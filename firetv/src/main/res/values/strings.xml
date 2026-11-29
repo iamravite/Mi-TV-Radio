@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">Mi TV</string>
+    <string name="quality_label">Calidad</string>
+    <string name="quality_auto">Automático</string>
+    <string name="quality_auto_sub">Adaptativo según tu conexión</string>
+    <string name="quality_data_saver">Ahorro de datos (360p)</string>
+    <string name="quality_data_saver_sub">Menor consumo para datos móviles</string>
+    <string name="others_channels">Otros</string>
+    <string name="about_title">Acerca de Mi TV</string>
+    <string name="about_button_label">Acerca de</string>
+    <string name="about_button_desc">Acerca de Mi TV</string>
+    <string name="live_badge">EN VIVO</string>
+    <string name="live_subtitle">Transmisión oficial</string>
+    <string name="connecting">Conectando…</string>
+    <string name="reconnecting">Reconectando…</string>
+    <string name="channel_unavailable">Canal no disponible en este momento</string>
+    <string name="retry">Reintentar</string>
+    <string name="close">Cerrar</string>
+    <string name="remote_hint">Usa la cruceta para elegir canal • OK para confirmar • Atrás para ocultar</string>
+    <string name="author_name">Rafael Angel Avila Tejeda</string>
+    <string name="author_title">Pediatra | Locutor | Developer | CL8RAV</string>
+    <string name="author_photo_desc">Foto del desarrollador</string>
+    <string name="disclaimer_p1">Mi TV es un reproductor nativo de televisión en vivo en español optimizado para Fire TV con carga rápida y control de calidad.</string>
+    <string name="disclaimer_p2">Las transmisiones pueden dejar de funcionar en cualquier momento si la fuente las retira o cambia. Esta aplicación solo actúa como reproductor y no aloja ni distribuye contenido alguno.</string>
+    <string name="disclaimer_p3">Aviso: algunos canales pueden no estar disponibles por restricciones geográficas o certificados del servidor de origen. Si un canal no carga, prueba con otro.</string>
+    <string name="contact_email">Correo</string>
+    <string name="contact_facebook">Facebook</string>
+</resources>

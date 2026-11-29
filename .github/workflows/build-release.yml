@@ -1,4 +1,4 @@
-name: Build Universal Release APK
+name: Build Universal Release APKs (Apklis + FireTV)
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
         run: |
           APP_VER=$(TZ=America/Havana date +"%y%m%d")
           echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
-          echo "Building Mi TV version $APP_VER"
+          echo "Building Mi TV Apklis + FireTV version $APP_VER"
 
       - name: Prepare Release Keystore
         run: |
@@ -66,7 +66,7 @@ jobs:
               -dname "CN=Mi TV, OU=RAAT, O=CL8RAV, L=La Habana, C=CU"
           fi
 
-      - name: Build Release APK
+      - name: Build Apklis and FireTV Release APKs simultaneously
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'mitvraat2026' }}
@@ -80,28 +80,50 @@ jobs:
             gradle assembleRelease -PappVersion=${{ steps.version.outputs.app_version }}
           fi
 
-      - name: Strip signatures & metadata and zipalign unsigned Release APK
+      - name: Strip signatures & metadata and zipalign both unsigned Release APKs
         run: |
-          APK_IN=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          if [ -z "$APK_IN" ]; then
-            echo "::error::Release APK not found in app/build/outputs/apk/release"
-            exit 1
-          fi
-          cp "$APK_IN" unsigned-clean.apk
-
-          zip -d unsigned-clean.apk "META-INF/version-control-info.textproto" || true
-          zip -d unsigned-clean.apk "META-INF/com/android/build/*" || true
-          zip -d unsigned-clean.apk "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
-
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          FINAL_APK="MiTV-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
-          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 unsigned-clean.apk "$FINAL_APK"
-          "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$FINAL_APK"
+          mkdir -p release-apks
 
-          echo "FINAL_APK=$FINAL_APK" >> "$GITHUB_ENV"
+          process_apk() {
+            local IN_DIR="$1"
+            local VARIANT_NAME="$2"
+            local APK_IN
+            APK_IN=$(find "$IN_DIR" -name "*.apk" | head -n 1)
+            if [ -z "$APK_IN" ]; then
+              echo "::error::Release APK not found in $IN_DIR"
+              exit 1
+            fi
 
-      - name: Upload Unsigned Release APK
+            local TMP_APK="unsigned-${VARIANT_NAME}.apk"
+            local OUT_APK="release-apks/MiTV-${VARIANT_NAME}-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
+            cp "$APK_IN" "$TMP_APK"
+
+            zip -d "$TMP_APK" "META-INF/version-control-info.textproto" || true
+            zip -d "$TMP_APK" "META-INF/com/android/build/*" || true
+            zip -d "$TMP_APK" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_APK" "$OUT_APK"
+            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
+            echo "Prepared $OUT_APK"
+          }
+
+          process_apk "app/build/outputs/apk/release" "Apklis"
+          process_apk "firetv/build/outputs/apk/release" "FireTV"
+
+          APKLIS_APK="release-apks/MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
+          FIRETV_APK="release-apks/MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
+          echo "APKLIS_APK=$APKLIS_APK" >> "$GITHUB_ENV"
+          echo "FIRETV_APK=$FIRETV_APK" >> "$GITHUB_ENV"
+
+      - name: Upload Unsigned Release APK (Apklis)
         uses: actions/upload-artifact@v7
         with:
-          name: MiTV-${{ steps.version.outputs.app_version }}-release-unsigned
-          path: ${{ env.FINAL_APK }}
+          name: MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-unsigned
+          path: ${{ env.APKLIS_APK }}
+
+      - name: Upload Unsigned Release APK (FireTV)
+        uses: actions/upload-artifact@v7
+        with:
+          name: MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-unsigned
+          path: ${{ env.FIRETV_APK }}

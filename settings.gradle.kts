@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "My Application"
+rootProject.name = "Mi TV"
 
-include(":app")
+include(":app", ":firetv")

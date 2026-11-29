@@ -1,6 +1,6 @@
 {
   "name": "Mi TV",
-  "description": "Reproductor nativo de canales de TV en español mediante listas M3U8 con selector de calidad, optimizado para el mercado cubano.",
+  "description": "Reproductor nativo de canales de televisión en español en vivo con selector de calidad, disponible en versiones Apklis y FireTV.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
