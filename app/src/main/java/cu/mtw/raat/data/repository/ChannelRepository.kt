@@ -81,6 +81,7 @@ class ChannelRepository(private val context: Context) {
         name = "Telemundo",
         url = "https://streamer1.nexgen.bz/TELEMUNDO/index.m3u8",
         logoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/68/Telemundo_logo_2018.svg/3840px-Telemundo_logo_2018.svg.png",
+        fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/6/68/Telemundo_logo_2018.svg/512px-Telemundo_logo_2018.svg.png",
         category = "Principal",
         isPriority = true,
         isHeroPriority = true,
@@ -177,7 +178,7 @@ class ChannelRepository(private val context: Context) {
         }
         val body = response.body?.string().orEmpty()
         if (body.isBlank()) {
-          error("Lista M3U vacía")
+          error("Catálogo vacío")
         }
         File(context.cacheDir, CACHE_FILE_NAME).writeText(body)
         parseM3u(body, excludedUrls = priorityUrlSet())

@@ -579,7 +579,7 @@ fun PlayerOverlay(
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-              text = "EN VIVO • Transmisión M3U8 • ${playerState.activeResolutionLabel}",
+              text = "EN VIVO • Transmisión oficial • ${playerState.activeResolutionLabel}",
               style = MaterialTheme.typography.bodySmall,
               color = RoseTextSecondary,
             )

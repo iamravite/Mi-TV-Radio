@@ -3,6 +3,7 @@ package cu.mtw.raat
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import cu.mtw.raat.data.repository.ChannelRepository
+import cu.mtw.raat.player.MiTvPlayerManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -53,5 +54,35 @@ class MiTvRepositoryTest {
     val parsed = repo.parseM3u(sampleM3u)
     assertEquals(1, parsed.size)
     assertEquals("Canal Cubano", parsed.first().name)
+  }
+
+  @Test
+  fun `ui strings exclude m3u, iptv, and package references`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val uiTexts = listOf(
+      context.getString(R.string.disclaimer_p1),
+      context.getString(R.string.disclaimer_p2),
+      context.getString(R.string.disclaimer_p3),
+      context.getString(R.string.error_loading_catalog),
+      context.getString(R.string.contact_facebook),
+    ).joinToString(" ").lowercase()
+
+    assertFalse(uiTexts.contains("m3u"))
+    assertFalse(uiTexts.contains("iptv"))
+    assertFalse(uiTexts.contains("cu.mtw.raat"))
+    assertEquals("Facebook", context.getString(R.string.contact_facebook))
+  }
+
+  @Test
+  fun `network quality defaults to auto on wifi and data saver on mobile data`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = ChannelRepository(context)
+    val manager = MiTvPlayerManager(context, repo.okHttpClient, repo)
+    try {
+      assertEquals(ChannelRepository.QUALITY_AUTO, manager.recommendedQualityForNetwork(isMobile = false))
+      assertEquals(ChannelRepository.QUALITY_DATA_SAVER, manager.recommendedQualityForNetwork(isMobile = true))
+    } finally {
+      manager.release()
+    }
   }
 }

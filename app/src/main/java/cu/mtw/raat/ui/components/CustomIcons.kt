@@ -56,7 +56,6 @@ fun MiTvBrandIcon(
     val h = this.size.height
     val strokeW = w * 0.085f
 
-    // Outer screen frame
     drawRoundRect(
       color = tint,
       topLeft = Offset(w * 0.08f, h * 0.14f),
@@ -65,7 +64,6 @@ fun MiTvBrandIcon(
       style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
 
-    // Diagonal screen glare lines
     drawLine(
       color = tint,
       start = Offset(w * 0.22f, h * 0.34f),
@@ -81,7 +79,6 @@ fun MiTvBrandIcon(
       cap = StrokeCap.Round,
     )
 
-    // Center play triangle
     val playPath = Path().apply {
       moveTo(w * 0.44f, h * 0.31f)
       lineTo(w * 0.63f, h * 0.42f)
@@ -94,7 +91,6 @@ fun MiTvBrandIcon(
       style = Stroke(width = strokeW * 0.9f, join = StrokeJoin.Round, cap = StrokeCap.Round),
     )
 
-    // Stand neck and base
     drawLine(
       color = tint,
       start = Offset(w * 0.50f, h * 0.70f),
@@ -113,68 +109,111 @@ fun MiTvBrandIcon(
 }
 
 /**
- * Custom bespoke Email envelope icon for the About contact button.
+ * Custom Gmail-style multicolor 'M' envelope icon inside a white circle badge.
  */
 @Composable
 fun EmailContactIcon(
   modifier: Modifier = Modifier,
-  size: Dp = 18.dp,
-  tint: Color = Color.White,
+  size: Dp = 22.dp,
 ) {
   Canvas(modifier = modifier.size(size)) {
     val w = this.size.width
     val h = this.size.height
-    val strokeW = w * 0.10f
 
-    drawRoundRect(
-      color = tint,
-      topLeft = Offset(w * 0.08f, h * 0.18f),
-      size = Size(w * 0.84f, h * 0.64f),
-      cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
-      style = Stroke(width = strokeW, join = StrokeJoin.Round),
-    )
+    // Crisp white circular badge
+    drawCircle(color = Color.White)
 
-    val flapPath = Path().apply {
-      moveTo(w * 0.12f, h * 0.24f)
-      lineTo(w * 0.50f, h * 0.54f)
-      lineTo(w * 0.88f, h * 0.24f)
+    // Left blue pillar + shoulder
+    val leftBlue = Path().apply {
+      moveTo(w * 0.23f, h * 0.67f)
+      lineTo(w * 0.23f, h * 0.39f)
+      lineTo(w * 0.34f, h * 0.48f)
+      lineTo(w * 0.34f, h * 0.67f)
+      close()
     }
-    drawPath(
-      path = flapPath,
-      color = tint,
-      style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
-    )
+    drawPath(leftBlue, Color(0xFF4285F4))
+
+    // Right green pillar + shoulder
+    val rightGreen = Path().apply {
+      moveTo(w * 0.66f, h * 0.67f)
+      lineTo(w * 0.66f, h * 0.48f)
+      lineTo(w * 0.77f, h * 0.39f)
+      lineTo(w * 0.77f, h * 0.67f)
+      close()
+    }
+    drawPath(rightGreen, Color(0xFF34A853))
+
+    // Center red 'M' V-fold
+    val centerRed = Path().apply {
+      moveTo(w * 0.34f, h * 0.48f)
+      lineTo(w * 0.50f, h * 0.60f)
+      lineTo(w * 0.66f, h * 0.48f)
+      lineTo(w * 0.66f, h * 0.36f)
+      lineTo(w * 0.50f, h * 0.48f)
+      lineTo(w * 0.34f, h * 0.36f)
+      close()
+    }
+    drawPath(centerRed, Color(0xFFEA4335))
+
+    // Left top red corner
+    val leftCorner = Path().apply {
+      moveTo(w * 0.23f, h * 0.39f)
+      lineTo(w * 0.23f, h * 0.35f)
+      cubicTo(w * 0.23f, h * 0.31f, w * 0.28f, h * 0.30f, w * 0.34f, h * 0.36f)
+      lineTo(w * 0.34f, h * 0.48f)
+      close()
+    }
+    drawPath(leftCorner, Color(0xFFC5221F))
+
+    // Right top amber corner
+    val rightCorner = Path().apply {
+      moveTo(w * 0.66f, h * 0.36f)
+      cubicTo(w * 0.72f, h * 0.30f, w * 0.77f, h * 0.31f, w * 0.77f, h * 0.35f)
+      lineTo(w * 0.77f, h * 0.39f)
+      lineTo(w * 0.66f, h * 0.48f)
+      close()
+    }
+    drawPath(rightCorner, Color(0xFFFBBC04))
   }
 }
 
 /**
- * Custom bespoke YouTube rounded-rectangle play logo icon for the About social button.
+ * Custom authentic Facebook 'f' emblem inside a white circle badge.
  */
 @Composable
-fun YouTubeSocialIcon(
+fun FacebookSocialIcon(
   modifier: Modifier = Modifier,
-  size: Dp = 20.dp,
-  badgeColor: Color = Color.White,
-  playColor: Color = Color(0xFFB91C1C),
+  size: Dp = 22.dp,
+  brandBlue: Color = Color(0xFF1877F2),
 ) {
   Canvas(modifier = modifier.size(size)) {
     val w = this.size.width
     val h = this.size.height
 
-    drawRoundRect(
-      color = badgeColor,
-      topLeft = Offset(w * 0.05f, h * 0.18f),
-      size = Size(w * 0.90f, h * 0.64f),
-      cornerRadius = CornerRadius(w * 0.20f, w * 0.20f),
-    )
+    // White circular disc
+    drawCircle(color = Color.White)
 
-    val playPath = Path().apply {
-      moveTo(w * 0.42f, h * 0.34f)
-      lineTo(w * 0.67f, h * 0.50f)
-      lineTo(w * 0.42f, h * 0.66f)
+    // Authentic Facebook lowercase 'f' silhouette reaching bottom edge of disc
+    val fPath = Path().apply {
+      moveTo(w * 0.555f, h * 0.99f)
+      lineTo(w * 0.555f, h * 0.58f)
+      lineTo(w * 0.685f, h * 0.58f)
+      lineTo(w * 0.708f, h * 0.445f)
+      lineTo(w * 0.555f, h * 0.445f)
+      lineTo(w * 0.555f, h * 0.365f)
+      cubicTo(w * 0.555f, h * 0.315f, w * 0.578f, h * 0.288f, w * 0.642f, h * 0.288f)
+      lineTo(w * 0.715f, h * 0.288f)
+      lineTo(w * 0.715f, h * 0.172f)
+      cubicTo(w * 0.680f, h * 0.166f, w * 0.645f, h * 0.162f, w * 0.605f, h * 0.162f)
+      cubicTo(w * 0.475f, h * 0.162f, w * 0.415f, h * 0.235f, w * 0.415f, h * 0.352f)
+      lineTo(w * 0.415f, h * 0.445f)
+      lineTo(w * 0.295f, h * 0.445f)
+      lineTo(w * 0.295f, h * 0.58f)
+      lineTo(w * 0.415f, h * 0.58f)
+      lineTo(w * 0.415f, h * 0.99f)
       close()
     }
-    drawPath(path = playPath, color = playColor)
+    drawPath(path = fPath, color = brandBlue)
   }
 }
 

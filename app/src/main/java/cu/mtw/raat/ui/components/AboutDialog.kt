@@ -2,6 +2,7 @@ package cu.mtw.raat.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -33,14 +35,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import cu.mtw.raat.BuildConfig
@@ -53,7 +56,6 @@ import cu.mtw.raat.ui.theme.CrimsonPrimary
 import cu.mtw.raat.ui.theme.CrimsonSurface
 import cu.mtw.raat.ui.theme.CrimsonSurfaceHigh
 import cu.mtw.raat.ui.theme.CrimsonSurfaceLow
-import cu.mtw.raat.ui.theme.ObsidianBgDeep
 import cu.mtw.raat.ui.theme.RoseText
 import cu.mtw.raat.ui.theme.RoseTextSecondary
 
@@ -112,30 +114,24 @@ fun AboutDialog(onDismiss: () -> Unit) {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Stylized author emblem with CL8RAV callsign badge
+        // Cropped Studio Ghibli style developer portrait
         Box(
           modifier = Modifier
-            .size(92.dp)
+            .size(110.dp)
             .clip(CircleShape)
-            .background(
-              Brush.radialGradient(
-                colors = listOf(CrimsonDeep.copy(alpha = 0.45f), ObsidianBgDeep),
-              )
-            )
-            .border(2.5.dp, CrimsonDeep, CircleShape),
+            .border(
+              width = 3.dp,
+              brush = Brush.linearGradient(colors = listOf(CrimsonPrimary, CrimsonDeep)),
+              shape = CircleShape,
+            ),
           contentAlignment = Alignment.Center,
         ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            MiTvBrandIcon(size = 34.dp, tint = CrimsonPrimary)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-              text = "CL8RAV",
-              color = RoseText,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.ExtraBold,
-              letterSpacing = 1.1.sp,
-            )
-          }
+          Image(
+            painter = painterResource(id = R.drawable.dev_avatar),
+            contentDescription = stringResource(R.string.author_photo_desc),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -213,7 +209,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            EmailContactIcon(size = 18.dp, tint = Color.White)
+            EmailContactIcon(size = 22.dp)
             Text(
               text = stringResource(R.string.contact_email),
               color = Color.White,
@@ -227,30 +223,26 @@ fun AboutDialog(onDismiss: () -> Unit) {
               .minimumInteractiveComponentSize()
               .clip(RoundedCornerShape(999.dp))
               .background(
-                Brush.linearGradient(colors = listOf(Color(0xFFB91C1C), Color(0xFF7F1D1D))),
+                Brush.linearGradient(colors = listOf(Color(0xFF1877F2), Color(0xFF0E5FD8))),
               )
-              .border(1.dp, CrimsonBorder, RoundedCornerShape(999.dp))
+              .border(1.dp, Color(0xFF60A5FA).copy(alpha = 0.45f), RoundedCornerShape(999.dp))
               .clickable {
                 runCatching {
                   val intent = Intent(
                     Intent.ACTION_VIEW,
-                    Uri.parse("https://youtube.com/@cl8rav"),
+                    Uri.parse("https://www.facebook.com/profile.php?id=61551231973867"),
                   )
                   context.startActivity(intent)
                 }
               }
               .padding(horizontal = 14.dp, vertical = 12.dp)
-              .testTag("about_youtube_button"),
+              .testTag("about_facebook_button"),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            YouTubeSocialIcon(
-              size = 20.dp,
-              badgeColor = Color.White,
-              playColor = Color(0xFFB91C1C),
-            )
+            FacebookSocialIcon(size = 22.dp, brandBlue = Color(0xFF1877F2))
             Text(
-              text = stringResource(R.string.contact_youtube),
+              text = stringResource(R.string.contact_facebook),
               color = Color.White,
               style = MaterialTheme.typography.labelLarge,
             )
@@ -260,9 +252,9 @@ fun AboutDialog(onDismiss: () -> Unit) {
         Spacer(modifier = Modifier.height(14.dp))
 
         Text(
-          text = "Versión ${BuildConfig.VERSION_NAME} • cu.mtw.raat",
+          text = "Versión ${BuildConfig.VERSION_NAME}",
           style = MaterialTheme.typography.labelSmall,
-          color = RoseTextSecondary.copy(alpha = 0.7f),
+          color = RoseTextSecondary.copy(alpha = 0.75f),
         )
       }
     }

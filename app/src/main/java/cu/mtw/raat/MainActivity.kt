@@ -67,7 +67,6 @@ fun MiTvApp(viewModel: MiTvViewModel = viewModel()) {
       onSelectTab = viewModel::onSelectTab,
       onChannelClick = viewModel::openChannel,
       onToggleFavorite = viewModel::toggleFavorite,
-      onRefreshClick = viewModel::refreshCatalog,
       onAboutClick = viewModel::openAbout,
     )
 

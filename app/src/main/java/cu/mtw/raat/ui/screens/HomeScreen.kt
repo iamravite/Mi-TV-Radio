@@ -37,9 +37,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,7 +93,6 @@ fun HomeScreen(
   onSelectTab: (ChannelFilterTab) -> Unit,
   onChannelClick: (TvChannel) -> Unit,
   onToggleFavorite: (String) -> Unit,
-  onRefreshClick: () -> Unit,
   onAboutClick: () -> Unit,
 ) {
   Column(
@@ -124,9 +121,6 @@ fun HomeScreen(
       },
   ) {
     HomeHeader(
-      channelCount = uiState.totalVisibleCount,
-      isRefreshing = uiState.isRefreshing,
-      onRefreshClick = onRefreshClick,
       onAboutClick = onAboutClick,
     )
 
@@ -214,7 +208,7 @@ fun HomeScreen(
           ) {
             SectionHeader(
               title = stringResource(R.string.catalog_section_title),
-              subtitle = if (uiState.catalogChannels.isNotEmpty()) "${uiState.catalogChannels.size} señales" else null,
+              subtitle = null,
               showStar = false,
             )
             AnimatedVisibility(
@@ -293,9 +287,6 @@ fun HomeScreen(
 
 @Composable
 private fun HomeHeader(
-  channelCount: Int,
-  isRefreshing: Boolean,
-  onRefreshClick: () -> Unit,
   onAboutClick: () -> Unit,
 ) {
   Row(
@@ -310,42 +301,13 @@ private fun HomeHeader(
   ) {
     MiTvBrandIcon(size = 30.dp, tint = CrimsonPrimary)
     Spacer(modifier = Modifier.width(10.dp))
-    Column(modifier = Modifier.weight(1f)) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Text(
-          text = stringResource(R.string.app_name),
-          style = MaterialTheme.typography.titleLarge,
-          color = CrimsonPrimary,
-          fontWeight = FontWeight.ExtraBold,
-        )
-        LivePulseBadge(label = "$channelCount TV", compact = true)
-      }
-    }
-
-    IconButton(
-      onClick = onRefreshClick,
-      enabled = !isRefreshing,
-      modifier = Modifier
-        .minimumInteractiveComponentSize()
-        .testTag("refresh_button"),
-    ) {
-      if (isRefreshing) {
-        CircularProgressIndicator(
-          modifier = Modifier.size(18.dp),
-          strokeWidth = 2.dp,
-          color = CrimsonPrimary,
-        )
-      } else {
-        Icon(
-          imageVector = Icons.Rounded.Refresh,
-          contentDescription = stringResource(R.string.refresh_button_desc),
-          tint = RoseTextSecondary,
-        )
-      }
-    }
+    Text(
+      text = stringResource(R.string.app_name),
+      style = MaterialTheme.typography.titleLarge,
+      color = CrimsonPrimary,
+      fontWeight = FontWeight.ExtraBold,
+      modifier = Modifier.weight(1f),
+    )
 
     IconButton(
       onClick = onAboutClick,
@@ -577,6 +539,7 @@ private fun PriorityHeroCard(
     ) {
       ChannelLogo(
         logoUrl = channel.logoUrl,
+        fallbackLogoUrl = channel.fallbackLogoUrl,
         name = channel.name,
         imageLoader = imageLoader,
         modifier = Modifier.fillMaxSize(),
@@ -627,17 +590,28 @@ private fun PriorityHeroCard(
             .background(Color.White.copy(alpha = 0.06f))
             .border(1.dp, CrimsonBorder, RoundedCornerShape(10.dp))
             .clickable { onChannelClick(sub) }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
             .testTag("sub_channel_${sub.id}"),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.LiveTv,
-            contentDescription = null,
-            tint = CrimsonPrimary,
-            modifier = Modifier.size(14.dp),
-          )
+          Box(
+            modifier = Modifier
+              .size(24.dp)
+              .clip(RoundedCornerShape(6.dp))
+              .background(ObsidianBgDeep)
+              .padding(2.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            ChannelLogo(
+              logoUrl = sub.logoUrl,
+              fallbackLogoUrl = sub.fallbackLogoUrl,
+              name = sub.name,
+              imageLoader = imageLoader,
+              modifier = Modifier.fillMaxSize(),
+              fallbackIconSize = 14.dp,
+            )
+          }
           Text(
             text = sub.name,
             style = MaterialTheme.typography.labelMedium,
@@ -690,6 +664,7 @@ private fun PriorityCompactCard(
     ) {
       ChannelLogo(
         logoUrl = channel.logoUrl,
+        fallbackLogoUrl = channel.fallbackLogoUrl,
         name = channel.name,
         imageLoader = imageLoader,
         modifier = Modifier
@@ -759,6 +734,7 @@ private fun CatalogChannelCard(
     ) {
       ChannelLogo(
         logoUrl = channel.logoUrl,
+        fallbackLogoUrl = channel.fallbackLogoUrl,
         name = channel.name,
         imageLoader = imageLoader,
         modifier = Modifier
@@ -800,12 +776,14 @@ private fun CatalogChannelCard(
 @Composable
 private fun ChannelLogo(
   logoUrl: String,
+  fallbackLogoUrl: String = "",
   name: String,
   imageLoader: ImageLoader,
   modifier: Modifier = Modifier,
+  fallbackIconSize: androidx.compose.ui.unit.Dp = 28.dp,
 ) {
   if (logoUrl.isBlank()) {
-    MiTvBrandIcon(size = 30.dp, tint = CrimsonDeep.copy(alpha = 0.85f))
+    MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
   } else {
     SubcomposeAsyncImage(
       model = logoUrl,
@@ -815,12 +793,27 @@ private fun ChannelLogo(
       modifier = modifier,
       loading = {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          MiTvBrandIcon(size = 26.dp, tint = CrimsonDeep.copy(alpha = 0.45f))
+          MiTvBrandIcon(size = fallbackIconSize * 0.9f, tint = CrimsonDeep.copy(alpha = 0.45f))
         }
       },
       error = {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          MiTvBrandIcon(size = 28.dp, tint = CrimsonDeep.copy(alpha = 0.85f))
+        if (fallbackLogoUrl.isNotBlank() && fallbackLogoUrl != logoUrl) {
+          SubcomposeAsyncImage(
+            model = fallbackLogoUrl,
+            imageLoader = imageLoader,
+            contentDescription = name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+            error = {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
+              }
+            },
+          )
+        } else {
+          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
+          }
         }
       },
     )

@@ -1,6 +1,9 @@
 package cu.mtw.raat.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -42,6 +45,7 @@ data class PlayerUiState(
   val qualities: List<VideoQualityOption> = emptyList(),
   val selectedQualityId: String = ChannelRepository.QUALITY_AUTO,
   val activeResolutionLabel: String = "Auto",
+  val isOnMobileData: Boolean = false,
 )
 
 @OptIn(UnstableApi::class)
@@ -52,6 +56,9 @@ class MiTvPlayerManager(
 ) {
   private val appContext = context.applicationContext
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  private val connectivityManager =
+    appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
   private val trackSelector = DefaultTrackSelector(appContext).apply {
     parameters = buildUponParameters()
@@ -87,8 +94,22 @@ class MiTvPlayerManager(
 
   private var currentChannel: TvChannel? = null
   private var timeoutJob: Job? = null
-  private var hasAppliedSavedQuality = false
   private var networkRetryCount = 0
+  private var lastKnownMobileData: Boolean = isMobileDataActive()
+
+  private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) {
+      handleNetworkChange()
+    }
+
+    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+      handleNetworkChange()
+    }
+
+    override fun onLost(network: Network) {
+      handleNetworkChange()
+    }
+  }
 
   private val listener = object : Player.Listener {
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -177,13 +198,63 @@ class MiTvPlayerManager(
 
   init {
     player.addListener(listener)
+    runCatching {
+      connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+    }
+  }
+
+  /**
+   * Returns true when active network is cellular/mobile data (not Wi-Fi or Ethernet).
+   */
+  fun isMobileDataActive(): Boolean {
+    val cm = connectivityManager ?: return false
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    if (
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+      caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    ) {
+      return false
+    }
+    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+      return true
+    }
+    return cm.isActiveNetworkMetered
+  }
+
+  fun recommendedQualityForNetwork(isMobile: Boolean = isMobileDataActive()): String =
+    if (isMobile) ChannelRepository.QUALITY_DATA_SAVER else ChannelRepository.QUALITY_AUTO
+
+  private fun handleNetworkChange() {
+    scope.launch {
+      val mobileNow = isMobileDataActive()
+      if (mobileNow != lastKnownMobileData) {
+        lastKnownMobileData = mobileNow
+        val targetQualityId = recommendedQualityForNetwork(mobileNow)
+        if (currentChannel != null) {
+          val currentQualities = _state.value.qualities
+          applyQualityConstraints(targetQualityId, currentQualities)
+          _state.update {
+            it.copy(
+              isOnMobileData = mobileNow,
+              selectedQualityId = targetQualityId,
+              activeResolutionLabel = labelForQualityId(targetQualityId),
+            )
+          }
+        } else {
+          _state.update { it.copy(isOnMobileData = mobileNow) }
+        }
+      }
+    }
   }
 
   fun playChannel(channel: TvChannel) {
     currentChannel = channel
-    hasAppliedSavedQuality = false
     networkRetryCount = 0
-    val savedQualityId = repository.getSavedQuality(channel.id)
+
+    val mobileNow = isMobileDataActive()
+    lastKnownMobileData = mobileNow
+    val initialQualityId = recommendedQualityForNetwork(mobileNow)
 
     _state.update {
       PlayerUiState(
@@ -193,12 +264,13 @@ class MiTvPlayerManager(
         isMuted = it.isMuted,
         volume = it.volume,
         qualities = baseQualityOptions(),
-        selectedQualityId = savedQualityId,
-        activeResolutionLabel = labelForQualityId(savedQualityId),
+        selectedQualityId = initialQualityId,
+        activeResolutionLabel = labelForQualityId(initialQualityId),
+        isOnMobileData = mobileNow,
       )
     }
 
-    applyQualityConstraints(savedQualityId, emptyList())
+    applyQualityConstraints(initialQualityId, emptyList())
 
     val mediaItem = MediaItem.Builder()
       .setUri(Uri.parse(channel.url))
@@ -273,6 +345,9 @@ class MiTvPlayerManager(
 
   fun release() {
     cancelWatchdog()
+    runCatching {
+      connectivityManager?.unregisterNetworkCallback(networkCallback)
+    }
     player.removeListener(listener)
     player.release()
     scope.cancel()
@@ -363,22 +438,16 @@ class MiTvPlayerManager(
       .sortedWith(compareByDescending<VideoQualityOption> { it.heightPx }.thenByDescending { it.bitrateBps })
 
     val fullList = baseQualityOptions() + sortedDistinct
-    val ch = currentChannel
-    val savedId = ch?.let { repository.getSavedQuality(it.id) } ?: ChannelRepository.QUALITY_AUTO
+    val currentQualityId = _state.value.selectedQualityId
 
     val effectiveId = if (
-      savedId == ChannelRepository.QUALITY_AUTO ||
-      savedId == ChannelRepository.QUALITY_DATA_SAVER ||
-      fullList.any { it.id == savedId }
+      currentQualityId == ChannelRepository.QUALITY_AUTO ||
+      currentQualityId == ChannelRepository.QUALITY_DATA_SAVER ||
+      fullList.any { it.id == currentQualityId }
     ) {
-      savedId
+      currentQualityId
     } else {
-      ChannelRepository.QUALITY_AUTO
-    }
-
-    if (!hasAppliedSavedQuality && sortedDistinct.isNotEmpty()) {
-      hasAppliedSavedQuality = true
-      applyQualityConstraints(effectiveId, fullList)
+      recommendedQualityForNetwork()
     }
 
     val badgeLabel = when (effectiveId) {

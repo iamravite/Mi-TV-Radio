@@ -8,6 +8,7 @@ data class TvChannel(
   val name: String,
   val url: String,
   val logoUrl: String = "",
+  val fallbackLogoUrl: String = "",
   val category: String = "",
   val isPriority: Boolean = false,
   val isHeroPriority: Boolean = false,

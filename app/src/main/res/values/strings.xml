@@ -4,7 +4,6 @@
     <string name="clear_search">Limpiar búsqueda</string>
     <string name="about_title">Acerca de Mi TV</string>
     <string name="about_button_desc">Acerca de</string>
-    <string name="refresh_button_desc">Actualizar lista de canales</string>
     <string name="priority_section_title">Canales Prioritarios</string>
     <string name="priority_section_subtitle">Señales destacadas en vivo</string>
     <string name="other_featured_title">Más destacados</string>
@@ -25,12 +24,13 @@
     <string name="fullscreen">Pantalla completa</string>
     <string name="empty_search">No se encontraron canales con ese nombre.</string>
     <string name="empty_catalog">No hay canales disponibles en este momento.</string>
-    <string name="error_loading_catalog">No se pudo actualizar la lista. Verifica tu conexión.</string>
+    <string name="error_loading_catalog">No se pudo cargar la guía de canales. Verifica tu conexión.</string>
     <string name="author_name">Rafael Angel Avila Tejeda</string>
     <string name="author_title">Pediatra | Locutor | Developer | CL8RAV</string>
-    <string name="disclaimer_p1">Mi TV es un reproductor nativo de canales IPTV en español optimizado para carga rápida y control de calidad.</string>
-    <string name="disclaimer_p2">Los streams pueden dejar de funcionar en cualquier momento si la fuente los retira o cambia. Esta aplicación solo actúa como reproductor y no aloja ni distribuye contenido alguno.</string>
+    <string name="author_photo_desc">Foto del desarrollador</string>
+    <string name="disclaimer_p1">Mi TV es un reproductor nativo de televisión en vivo en español optimizado para carga rápida y control de calidad.</string>
+    <string name="disclaimer_p2">Las transmisiones pueden dejar de funcionar en cualquier momento si la fuente las retira o cambia. Esta aplicación solo actúa como reproductor y no aloja ni distribuye contenido alguno.</string>
     <string name="disclaimer_p3">Aviso: algunos canales pueden no estar disponibles por restricciones geográficas o certificados del servidor de origen. Si un canal no carga, prueba con otro.</string>
-    <string name="contact_email">Contacto</string>
-    <string name="contact_youtube">YouTube</string>
+    <string name="contact_email">Correo</string>
+    <string name="contact_facebook">Facebook</string>
 </resources>
