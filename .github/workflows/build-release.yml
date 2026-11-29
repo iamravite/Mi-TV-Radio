@@ -1,4 +1,4 @@
-name: Build Universal Release APKs (Apklis + FireTV)
+name: Build & Sign Universal Release APKs (Apklis + FireTV)
 
 on:
   push:
@@ -46,6 +46,17 @@ jobs:
             exit 1
           fi
 
+      - name: Verify signing secrets are configured
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD y KEY_PASSWORD)."
+            exit 1
+          fi
+
       - name: Compute YYMMDD build version
         id: version
         run: |
@@ -53,27 +64,24 @@ jobs:
           echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
           echo "Building Mi TV Apklis + FireTV version $APP_VER"
 
-      - name: Prepare Release Keystore
+      - name: Prepare temporary Gradle build keystore
         run: |
-          if [ -n "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
-          else
-            keytool -genkeypair -v \
-              -keystore my-upload-key.jks \
-              -alias upload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -storepass "${{ secrets.STORE_PASSWORD || 'mitvraat2026' }}" \
-              -keypass "${{ secrets.KEY_PASSWORD || 'mitvraat2026' }}" \
-              -dname "CN=Mi TV, OU=RAAT, O=CL8RAV, L=La Habana, C=CU"
-          fi
+          rm -f my-upload-key.jks
+          keytool -genkeypair -v \
+            -keystore my-upload-key.jks \
+            -alias upload \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "tempbuild2026" \
+            -keypass "tempbuild2026" \
+            -dname "CN=Mi TV Build, OU=RAAT, O=CL8RAV, L=La Habana, C=CU"
 
       - name: Build Apklis and FireTV Release APKs simultaneously
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'mitvraat2026' }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'mitvraat2026' }}
+          STORE_PASSWORD: tempbuild2026
+          KEY_PASSWORD: tempbuild2026
           APP_VERSION: ${{ steps.version.outputs.app_version }}
         run: |
           if [ -f ./gradlew ]; then
@@ -83,12 +91,21 @@ jobs:
             gradle assembleRelease -PappVersion=${{ steps.version.outputs.app_version }}
           fi
 
-      - name: Strip signatures & metadata and zipalign both unsigned Release APKs
+      - name: Strip metadata, zipalign, and sign both Release APKs (v1 + v2)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          REAL_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          REAL_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          REAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           mkdir -p release-apks
 
-          process_apk() {
+          SIGN_KEYSTORE="/tmp/release-signing.jks"
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$SIGN_KEYSTORE"
+          ALIAS_NAME="${REAL_KEY_ALIAS:-cu.x.raat}"
+
+          process_and_sign_apk() {
             local IN_DIR="$1"
             local VARIANT_NAME="$2"
             local APK_IN
@@ -98,34 +115,51 @@ jobs:
               exit 1
             fi
 
-            local TMP_APK="unsigned-${VARIANT_NAME}.apk"
-            local OUT_APK="release-apks/MiTV-${VARIANT_NAME}-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
-            cp "$APK_IN" "$TMP_APK"
+            local TMP_CLEAN="tmp-clean-${VARIANT_NAME}.apk"
+            local TMP_ALIGNED="tmp-aligned-${VARIANT_NAME}.apk"
+            local OUT_APK="release-apks/MiTV-${VARIANT_NAME}-${{ steps.version.outputs.app_version }}-release-signed.apk"
+            cp "$APK_IN" "$TMP_CLEAN"
 
-            zip -d "$TMP_APK" "META-INF/version-control-info.textproto" || true
-            zip -d "$TMP_APK" "META-INF/com/android/build/*" || true
-            zip -d "$TMP_APK" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+            zip -d "$TMP_CLEAN" "META-INF/version-control-info.textproto" || true
+            zip -d "$TMP_CLEAN" "META-INF/com/android/build/*" || true
+            zip -d "$TMP_CLEAN" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
 
-            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_APK" "$OUT_APK"
-            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
-            echo "Prepared $OUT_APK"
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
+            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$TMP_ALIGNED"
+
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "$SIGN_KEYSTORE" \
+              --ks-key-alias "$ALIAS_NAME" \
+              --ks-pass env:REAL_STORE_PASS \
+              --key-pass env:REAL_KEY_PASS \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled false \
+              --v4-signing-enabled false \
+              --out "$OUT_APK" \
+              "$TMP_ALIGNED"
+
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
+            rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+            echo "Signed and verified $OUT_APK"
           }
 
-          process_apk "app/build/outputs/apk/release" "Apklis"
-          process_apk "firetv/build/outputs/apk/release" "FireTV"
+          process_and_sign_apk "app/build/outputs/apk/release" "Apklis"
+          process_and_sign_apk "firetv/build/outputs/apk/release" "FireTV"
+          rm -f "$SIGN_KEYSTORE" my-upload-key.jks
 
-          APKLIS_APK="release-apks/MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
-          FIRETV_APK="release-apks/MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-unsigned.apk"
+          APKLIS_APK="release-apks/MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-signed.apk"
+          FIRETV_APK="release-apks/MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-signed.apk"
           echo "APKLIS_APK=$APKLIS_APK" >> "$GITHUB_ENV"
           echo "FIRETV_APK=$FIRETV_APK" >> "$GITHUB_ENV"
 
-      - name: Publish both unsigned APKs directly to GitHub Releases
+      - name: Publish both signed APKs directly to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v${{ steps.version.outputs.app_version }}"
           TITLE="Mi TV v${{ steps.version.outputs.app_version }} (Apklis + FireTV)"
-          NOTES="Compilación Release sin firmar (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
+          NOTES="Compilación Release firmada v1+v2 (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APKLIS_APK" "$FIRETV_APK" --clobber
