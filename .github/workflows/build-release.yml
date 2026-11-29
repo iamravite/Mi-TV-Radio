@@ -103,7 +103,13 @@ jobs:
 
           SIGN_KEYSTORE="/tmp/release-signing.jks"
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$SIGN_KEYSTORE"
-          ALIAS_NAME="${REAL_KEY_ALIAS:-cu.x.raat}"
+          CLEAN_ALIAS=$(printf '%s' "$REAL_KEY_ALIAS" | tr -d '[:space:]')
+          ALIAS_NAME="${CLEAN_ALIAS:-cu.x.raat}"
+          if [ -z "$CLEAN_ALIAS" ]; then
+            echo "::warning::KEY_ALIAS secret is not set; defaulting to '$ALIAS_NAME'. Your keystore may contain other aliases."
+          fi
+          echo "Signing APKs with key alias: $ALIAS_NAME"
+          keytool -list -keystore "$SIGN_KEYSTORE" -storepass:env REAL_STORE_PASS 2>/dev/null | grep -E "Alias name:|Entry type:|Certificate fingerprint|SHA-256|SHA256" || true
 
           process_and_sign_apk() {
             local IN_DIR="$1"
