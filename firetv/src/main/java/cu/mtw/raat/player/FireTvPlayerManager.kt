@@ -228,16 +228,24 @@ class FireTvPlayerManager(
       val mobileNow = isMobileDataActive()
       if (mobileNow != lastKnownMobileData) {
         lastKnownMobileData = mobileNow
-        val targetQualityId = recommendedQualityForNetwork(mobileNow)
-        if (currentChannel != null) {
-          val currentQualities = _state.value.qualities
-          applyQualityConstraints(targetQualityId, currentQualities)
-          _state.update {
-            it.copy(
-              isOnMobileData = mobileNow,
-              selectedQualityId = targetQualityId,
-              activeResolutionLabel = labelForQualityId(targetQualityId),
-            )
+        val ch = currentChannel
+        val userSavedQuality = ch?.let { repository.getSavedQuality(it.id) }
+        // If the user has manually chosen a resolution for this channel, preserve it.
+        // Only adapt automatically if no manual quality was chosen for this channel.
+        if (userSavedQuality == null) {
+          val targetQualityId = recommendedQualityForNetwork(mobileNow)
+          if (ch != null) {
+            val currentQualities = _state.value.qualities
+            applyQualityConstraints(targetQualityId, currentQualities)
+            _state.update {
+              it.copy(
+                isOnMobileData = mobileNow,
+                selectedQualityId = targetQualityId,
+                activeResolutionLabel = labelForQualityId(targetQualityId),
+              )
+            }
+          } else {
+            _state.update { it.copy(isOnMobileData = mobileNow) }
           }
         } else {
           _state.update { it.copy(isOnMobileData = mobileNow) }
@@ -272,7 +280,12 @@ class FireTvPlayerManager(
       return
     }
 
-    val initialQualityId = recommendedQualityForNetwork(mobileNow)
+    val savedQuality = repository.getSavedQuality(channel.id)
+    val initialQualityId = when {
+      savedQuality != null -> savedQuality
+      mobileNow -> FireTvChannelRepository.QUALITY_DATA_SAVER
+      else -> FireTvChannelRepository.QUALITY_AUTO
+    }
 
     _state.update {
       FireTvPlayerUiState(
@@ -429,22 +442,33 @@ class FireTvPlayerManager(
       .sortedWith(compareByDescending<VideoQualityOption> { it.heightPx }.thenByDescending { it.bitrateBps })
 
     val fullList = baseQualityOptions() + sortedDistinct
-    val currentQualityId = _state.value.selectedQualityId
+    val ch = currentChannel
+    val savedQuality = ch?.let { repository.getSavedQuality(it.id) }
+    val currentSelected = _state.value.selectedQualityId
 
-    val effectiveId = if (
-      currentQualityId == FireTvChannelRepository.QUALITY_AUTO ||
-      currentQualityId == FireTvChannelRepository.QUALITY_DATA_SAVER ||
-      fullList.any { it.id == currentQualityId }
-    ) {
-      currentQualityId
-    } else {
-      recommendedQualityForNetwork()
+    val effectiveId = when {
+      // 1. If saved quality is an exact match in fullList
+      savedQuality != null && fullList.any { it.id == savedQuality } -> savedQuality
+      // 2. If saved quality was Auto or Data Saver
+      savedQuality == FireTvChannelRepository.QUALITY_AUTO -> FireTvChannelRepository.QUALITY_AUTO
+      savedQuality == FireTvChannelRepository.QUALITY_DATA_SAVER -> FireTvChannelRepository.QUALITY_DATA_SAVER
+      // 3. If saved quality was a specific resolution, match by label (e.g. "720p", "1080p", "480p", "360p")
+      savedQuality != null && fullList.any { it.label.equals(labelForQualityId(savedQuality), ignoreCase = true) } -> {
+        fullList.first { it.label.equals(labelForQualityId(savedQuality), ignoreCase = true) }.id
+      }
+      // 4. If current selected is still valid in fullList
+      fullList.any { it.id == currentSelected } -> currentSelected
+      currentSelected == FireTvChannelRepository.QUALITY_AUTO || currentSelected == FireTvChannelRepository.QUALITY_DATA_SAVER -> currentSelected
+      // 5. Default network recommendation
+      else -> recommendedQualityForNetwork()
     }
+
+    applyQualityConstraints(effectiveId, fullList)
 
     val badgeLabel = when (effectiveId) {
       FireTvChannelRepository.QUALITY_AUTO -> if (activeHeight > 0) "Auto (${activeHeight}p)" else "Auto"
       FireTvChannelRepository.QUALITY_DATA_SAVER -> "360p"
-      else -> fullList.firstOrNull { it.id == effectiveId }?.label ?: "Auto"
+      else -> fullList.firstOrNull { it.id == effectiveId }?.label ?: labelForQualityId(effectiveId)
     }
 
     _state.update {
@@ -474,17 +498,23 @@ class FireTvPlayerManager(
       }
       else -> {
         val opt = options.firstOrNull { it.id == qualityId }
+          ?: options.firstOrNull { it.label.equals(labelForQualityId(qualityId), ignoreCase = true) }
         val groupIdx = opt?.trackGroupIndex
         val trackIdx = opt?.trackIndex
         if (groupIdx != null && trackIdx != null) {
           val groups = player.currentTracks.groups
           if (groupIdx in groups.indices) {
-            builder.clearVideoSizeConstraints()
-            builder.setMaxVideoBitrate(Int.MAX_VALUE)
-            builder.setOverrideForType(
-              TrackSelectionOverride(groups[groupIdx].mediaTrackGroup, listOf(trackIdx))
-            )
+            val group = groups[groupIdx]
+            if (trackIdx in 0 until group.length) {
+              builder.clearVideoSizeConstraints()
+              builder.setMaxVideoBitrate(Int.MAX_VALUE)
+              builder.setOverrideForType(
+                TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIdx))
+              )
+            }
           }
+        } else if (opt?.heightPx != null && opt.heightPx > 0) {
+          builder.setMaxVideoSize(Int.MAX_VALUE, opt.heightPx)
         }
       }
     }

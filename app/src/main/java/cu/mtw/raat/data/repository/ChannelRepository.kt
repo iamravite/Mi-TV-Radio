@@ -58,7 +58,7 @@ class ChannelRepository(private val context: Context) {
     val telemundoSub = TvChannel(
       id = "telemundo_miami",
       name = "Telemundo FL Noticias",
-      url = "https://d368vp0qqzvkid.cloudfront.net/manifest/3fec3e5cac39a52b2132f9c66c83dae043dc17d4/prod_default_nbc-direct/d43fbcf5-00a4-4f4d-8e17-e7cd99a9d420/4.m3u8",
+      url = "https://nbcu-telemundoflorida-firetv.amagi.tv/playlist.m3u8",
       logoUrl = "https://media.telemundo51.com/2024/11/Tile-TLMD-Noticias-Florida.png",
       category = "Noticias",
       isPriority = true,
@@ -117,7 +117,7 @@ class ChannelRepository(private val context: Context) {
       TvChannel(
         id = "venevision",
         name = "Venevisión",
-        url = "https://dai.google.com/linear/hls/pa/event/q2LqrJ2ZRP6UuyzA6X0VsA/stream/83c693c2-a9ad-4a55-9ded-c641593345b5:ATL/master.m3u8",
+        url = "http://181.78.8.199:8000/play/a0if/index.m3u8",
         logoUrl = "https://static.wikia.nocookie.net/logopedia/images/6/68/Logo_de_venevision_1995-2000.png",
         category = "Entretenimiento",
         isPriority = true,
@@ -279,8 +279,8 @@ class ChannelRepository(private val context: Context) {
     return line.substring(valStart, end).trim()
   }
 
-  fun getSavedQuality(channelId: String): String =
-    prefs.getString(KEY_QUALITY_PREFIX + channelId, QUALITY_AUTO) ?: QUALITY_AUTO
+  fun getSavedQuality(channelId: String): String? =
+    prefs.getString(KEY_QUALITY_PREFIX + channelId, null)
 
   fun saveQuality(channelId: String, qualityId: String) {
     prefs.edit().putString(KEY_QUALITY_PREFIX + channelId, qualityId).apply()

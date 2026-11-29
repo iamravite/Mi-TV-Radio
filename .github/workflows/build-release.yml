@@ -152,7 +152,7 @@ jobs:
           echo "APKLIS_APK=$APKLIS_APK" >> "$GITHUB_ENV"
           echo "FIRETV_APK=$FIRETV_APK" >> "$GITHUB_ENV"
 
-      - name: Publish both signed APKs directly to GitHub Releases
+      - name: Publish both signed APKs directly to GitHub Releases and update version json
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -168,3 +168,12 @@ jobs:
               --notes "$NOTES" \
               --target "${{ github.sha }}"
           fi
+
+          # Crear o actualizar un archivo latest.json público/crudo en el repositorio o usar el release asset
+          echo "{\"version\": \"${{ steps.version.outputs.app_version }}\"}" > latest.json
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git add latest.json
+          git commit -m "chore: update latest version to ${{ steps.version.outputs.app_version }}" || true
+          git push || true
+
