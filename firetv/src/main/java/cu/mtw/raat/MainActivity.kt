@@ -61,6 +61,11 @@ class MainActivity : ComponentActivity() {
         )
       }
     }
+
+    // Comprobar y descargar APK de FireTV automáticamente desde GitHub Releases (con filtrado estricto y auto-borrado)
+    val fireUpdater = cu.mtw.raat.updater.AppUpdater(this, isFireTv = true)
+    val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "261129"
+    fireUpdater.checkForUpdate(currentVersion, "iamravite", "MiTV-APK")
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {

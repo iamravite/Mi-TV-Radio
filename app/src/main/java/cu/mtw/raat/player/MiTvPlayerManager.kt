@@ -254,7 +254,14 @@ class MiTvPlayerManager(
 
     val mobileNow = isMobileDataActive()
     lastKnownMobileData = mobileNow
-    val initialQualityId = recommendedQualityForNetwork(mobileNow)
+    
+    // Obtener la calidad guardada por el usuario para este canal (o la recomendada por red si no hay ninguna previa)
+    val savedQualityId = repository.getSavedQuality(channel.id)
+    val initialQualityId = if (savedQualityId != ChannelRepository.QUALITY_AUTO) {
+      savedQualityId
+    } else {
+      recommendedQualityForNetwork(mobileNow)
+    }
 
     _state.update {
       PlayerUiState(
