@@ -1,0 +1,434 @@
+package cu.mtw.raat.player
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import cu.mtw.raat.data.model.TvChannel
+import cu.mtw.raat.data.model.VideoQualityOption
+import cu.mtw.raat.data.repository.ChannelRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+
+data class PlayerUiState(
+  val isLoading: Boolean = false,
+  val statusMessage: String = "",
+  val errorMessage: String? = null,
+  val isPlaying: Boolean = false,
+  val isMuted: Boolean = false,
+  val volume: Float = 1f,
+  val qualities: List<VideoQualityOption> = emptyList(),
+  val selectedQualityId: String = ChannelRepository.QUALITY_AUTO,
+  val activeResolutionLabel: String = "Auto",
+)
+
+@OptIn(UnstableApi::class)
+class MiTvPlayerManager(
+  context: Context,
+  okHttpClient: OkHttpClient,
+  private val repository: ChannelRepository,
+) {
+  private val appContext = context.applicationContext
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+  private val trackSelector = DefaultTrackSelector(appContext).apply {
+    parameters = buildUponParameters()
+      .setAllowVideoMixedMimeTypeAdaptiveness(true)
+      .setAllowAudioMixedMimeTypeAdaptiveness(true)
+      .setPreferredAudioLanguage("es")
+      .build()
+  }
+
+  private val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+    .setUserAgent("MiTV-Android/1.0")
+
+  private val hlsMediaSourceFactory = HlsMediaSource.Factory(dataSourceFactory)
+    .setAllowChunklessPreparation(true)
+
+  private val loadControl = DefaultLoadControl.Builder()
+    .setBufferDurationsMs(
+      /* minBufferMs = */ 2000,
+      /* maxBufferMs = */ 25000,
+      /* bufferForPlaybackMs = */ 500,
+      /* bufferForPlaybackAfterRebufferMs = */ 1500,
+    )
+    .setPrioritizeTimeOverSizeThresholds(true)
+    .build()
+
+  val player: ExoPlayer = ExoPlayer.Builder(appContext)
+    .setTrackSelector(trackSelector)
+    .setLoadControl(loadControl)
+    .build()
+
+  private val _state = MutableStateFlow(PlayerUiState())
+  val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+  private var currentChannel: TvChannel? = null
+  private var timeoutJob: Job? = null
+  private var hasAppliedSavedQuality = false
+  private var networkRetryCount = 0
+
+  private val listener = object : Player.Listener {
+    override fun onPlaybackStateChanged(playbackState: Int) {
+      when (playbackState) {
+        Player.STATE_BUFFERING -> {
+          _state.update {
+            it.copy(
+              isLoading = true,
+              statusMessage = if (networkRetryCount > 0) "Reconectando…" else "Conectando…",
+            )
+          }
+          startWatchdog()
+        }
+        Player.STATE_READY -> {
+          cancelWatchdog()
+          networkRetryCount = 0
+          _state.update {
+            it.copy(
+              isLoading = false,
+              errorMessage = null,
+              statusMessage = "",
+            )
+          }
+        }
+        Player.STATE_ENDED -> {
+          cancelWatchdog()
+          currentChannel?.let { playChannel(it) }
+        }
+        Player.STATE_IDLE -> {
+          cancelWatchdog()
+        }
+      }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+      _state.update { it.copy(isPlaying = isPlaying) }
+      if (isPlaying) {
+        cancelWatchdog()
+        _state.update { it.copy(isLoading = false, errorMessage = null) }
+      }
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+      updateQualitiesFromTracks(tracks)
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+      cancelWatchdog()
+      val msg = (error.message ?: "") + " " + (error.cause?.message ?: "")
+      val lower = msg.lowercase()
+      val isSsl = lower.contains("ssl") || lower.contains("cert") || lower.contains("trust")
+
+      if (!isSsl && networkRetryCount < 1 && currentChannel != null) {
+        networkRetryCount++
+        _state.update {
+          it.copy(
+            isLoading = true,
+            errorMessage = null,
+            statusMessage = "Reconectando…",
+          )
+        }
+        player.prepare()
+        player.play()
+        startWatchdog()
+        return
+      }
+
+      val friendlyError = when {
+        isSsl -> "Canal no disponible (error de certificado SSL del origen)."
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+          error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+          "No se pudo conectar. Verifica tu conexión o prueba otro canal."
+        else -> "Canal no disponible en este momento."
+      }
+
+      _state.update {
+        it.copy(
+          isLoading = false,
+          isPlaying = false,
+          errorMessage = friendlyError,
+          statusMessage = "",
+        )
+      }
+    }
+  }
+
+  init {
+    player.addListener(listener)
+  }
+
+  fun playChannel(channel: TvChannel) {
+    currentChannel = channel
+    hasAppliedSavedQuality = false
+    networkRetryCount = 0
+    val savedQualityId = repository.getSavedQuality(channel.id)
+
+    _state.update {
+      PlayerUiState(
+        isLoading = true,
+        statusMessage = "Conectando…",
+        errorMessage = null,
+        isMuted = it.isMuted,
+        volume = it.volume,
+        qualities = baseQualityOptions(),
+        selectedQualityId = savedQualityId,
+        activeResolutionLabel = labelForQualityId(savedQualityId),
+      )
+    }
+
+    applyQualityConstraints(savedQualityId, emptyList())
+
+    val mediaItem = MediaItem.Builder()
+      .setUri(Uri.parse(channel.url))
+      .setMimeType(MimeTypes.APPLICATION_M3U8)
+      .build()
+
+    val mediaSource = hlsMediaSourceFactory.createMediaSource(mediaItem)
+    player.setMediaSource(mediaSource)
+    player.volume = if (_state.value.isMuted) 0f else _state.value.volume
+    player.playWhenReady = true
+    player.prepare()
+    startWatchdog()
+  }
+
+  fun retry() {
+    currentChannel?.let { playChannel(it) }
+  }
+
+  fun togglePlayPause() {
+    if (player.isPlaying) {
+      player.pause()
+    } else {
+      if (player.playbackState == Player.STATE_IDLE && currentChannel != null) {
+        retry()
+      } else {
+        player.play()
+      }
+    }
+  }
+
+  fun toggleMute() {
+    val newMuted = !_state.value.isMuted
+    player.volume = if (newMuted) 0f else _state.value.volume
+    _state.update { it.copy(isMuted = newMuted) }
+  }
+
+  fun setVolume(volume: Float) {
+    val clamped = volume.coerceIn(0f, 1f)
+    val muted = clamped == 0f
+    player.volume = clamped
+    _state.update { it.copy(volume = clamped, isMuted = muted) }
+  }
+
+  fun selectQuality(option: VideoQualityOption) {
+    val ch = currentChannel ?: return
+    repository.saveQuality(ch.id, option.id)
+    val currentQualities = _state.value.qualities
+    applyQualityConstraints(option.id, currentQualities)
+    _state.update {
+      it.copy(
+        selectedQualityId = option.id,
+        activeResolutionLabel = option.label,
+      )
+    }
+  }
+
+  fun stop() {
+    cancelWatchdog()
+    currentChannel = null
+    player.stop()
+    player.clearMediaItems()
+    _state.update {
+      it.copy(
+        isLoading = false,
+        isPlaying = false,
+        errorMessage = null,
+        statusMessage = "",
+        qualities = emptyList(),
+      )
+    }
+  }
+
+  fun release() {
+    cancelWatchdog()
+    player.removeListener(listener)
+    player.release()
+    scope.cancel()
+  }
+
+  private fun startWatchdog() {
+    cancelWatchdog()
+    timeoutJob = scope.launch {
+      delay(12_000L)
+      if (player.playbackState == Player.STATE_BUFFERING && !player.isPlaying) {
+        player.stop()
+        _state.update {
+          it.copy(
+            isLoading = false,
+            errorMessage = "Tiempo de espera agotado. Prueba otro canal o reintenta.",
+            statusMessage = "",
+          )
+        }
+      }
+    }
+  }
+
+  private fun cancelWatchdog() {
+    timeoutJob?.cancel()
+    timeoutJob = null
+  }
+
+  private fun baseQualityOptions(): List<VideoQualityOption> = listOf(
+    VideoQualityOption(
+      id = ChannelRepository.QUALITY_AUTO,
+      label = "Automático",
+      subtitle = "Según tu ancho de banda",
+      isAuto = true,
+    ),
+    VideoQualityOption(
+      id = ChannelRepository.QUALITY_DATA_SAVER,
+      label = "Ahorro de datos (360p)",
+      subtitle = "Menor consumo en datos móviles",
+      isDataSaver = true,
+      heightPx = 360,
+    ),
+  )
+
+  private fun labelForQualityId(id: String): String = when (id) {
+    ChannelRepository.QUALITY_AUTO -> "Auto"
+    ChannelRepository.QUALITY_DATA_SAVER -> "360p"
+    else -> id.substringAfter('_', "Auto")
+  }
+
+  private fun updateQualitiesFromTracks(tracks: Tracks) {
+    val videoOptions = mutableListOf<VideoQualityOption>()
+    var activeHeight = 0
+
+    tracks.groups.forEachIndexed { groupIdx, group ->
+      if (group.type == C.TRACK_TYPE_VIDEO && group.isSupported) {
+        for (trackIdx in 0 until group.length) {
+          if (!group.isTrackSupported(trackIdx)) continue
+          val format = group.getTrackFormat(trackIdx)
+          if (group.isTrackSelected(trackIdx) && format.height > 0) {
+            activeHeight = format.height
+          }
+          val height = format.height
+          val bitrate = format.bitrate
+          val label = when {
+            height > 0 -> "${height}p"
+            bitrate > 0 -> "${bitrate / 1000} kbps"
+            else -> "Nivel ${trackIdx + 1}"
+          }
+          val sub = if (bitrate > 0) "${bitrate / 1000} kbps" else ""
+          val optionId = "track_${groupIdx}_${trackIdx}_${label}"
+          videoOptions.add(
+            VideoQualityOption(
+              id = optionId,
+              label = label,
+              subtitle = sub,
+              trackGroupIndex = groupIdx,
+              trackIndex = trackIdx,
+              heightPx = height,
+              bitrateBps = bitrate,
+            )
+          )
+        }
+      }
+    }
+
+    val sortedDistinct = videoOptions
+      .distinctBy { "${it.heightPx}_${it.bitrateBps / 50000}" }
+      .sortedWith(compareByDescending<VideoQualityOption> { it.heightPx }.thenByDescending { it.bitrateBps })
+
+    val fullList = baseQualityOptions() + sortedDistinct
+    val ch = currentChannel
+    val savedId = ch?.let { repository.getSavedQuality(it.id) } ?: ChannelRepository.QUALITY_AUTO
+
+    val effectiveId = if (
+      savedId == ChannelRepository.QUALITY_AUTO ||
+      savedId == ChannelRepository.QUALITY_DATA_SAVER ||
+      fullList.any { it.id == savedId }
+    ) {
+      savedId
+    } else {
+      ChannelRepository.QUALITY_AUTO
+    }
+
+    if (!hasAppliedSavedQuality && sortedDistinct.isNotEmpty()) {
+      hasAppliedSavedQuality = true
+      applyQualityConstraints(effectiveId, fullList)
+    }
+
+    val badgeLabel = when (effectiveId) {
+      ChannelRepository.QUALITY_AUTO -> if (activeHeight > 0) "Auto (${activeHeight}p)" else "Auto"
+      ChannelRepository.QUALITY_DATA_SAVER -> "360p"
+      else -> fullList.firstOrNull { it.id == effectiveId }?.label ?: "Auto"
+    }
+
+    _state.update {
+      it.copy(
+        qualities = fullList,
+        selectedQualityId = effectiveId,
+        activeResolutionLabel = badgeLabel,
+      )
+    }
+  }
+
+  private fun applyQualityConstraints(
+    qualityId: String,
+    options: List<VideoQualityOption>,
+  ) {
+    val builder = player.trackSelectionParameters.buildUpon()
+      .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+
+    when (qualityId) {
+      ChannelRepository.QUALITY_AUTO -> {
+        builder.clearVideoSizeConstraints()
+        builder.setMaxVideoBitrate(Int.MAX_VALUE)
+      }
+      ChannelRepository.QUALITY_DATA_SAVER -> {
+        builder.setMaxVideoSize(640, 360)
+        builder.setMaxVideoBitrate(850_000)
+      }
+      else -> {
+        val opt = options.firstOrNull { it.id == qualityId }
+        val groupIdx = opt?.trackGroupIndex
+        val trackIdx = opt?.trackIndex
+        if (groupIdx != null && trackIdx != null) {
+          val groups = player.currentTracks.groups
+          if (groupIdx in groups.indices) {
+            builder.clearVideoSizeConstraints()
+            builder.setMaxVideoBitrate(Int.MAX_VALUE)
+            builder.setOverrideForType(
+              TrackSelectionOverride(groups[groupIdx].mediaTrackGroup, listOf(trackIdx))
+            )
+          }
+        }
+      }
+    }
+
+    player.trackSelectionParameters = builder.build()
+  }
+}

@@ -1,0 +1,242 @@
+package cu.mtw.raat.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import cu.mtw.raat.data.model.ChannelFilterTab
+import cu.mtw.raat.data.model.TvChannel
+import cu.mtw.raat.data.model.VideoQualityOption
+import cu.mtw.raat.data.repository.ChannelRepository
+import cu.mtw.raat.player.MiTvPlayerManager
+import cu.mtw.raat.player.PlayerUiState
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class HomeUiState(
+  val priorityHeroes: List<TvChannel> = emptyList(),
+  val prioritySecondary: List<TvChannel> = emptyList(),
+  val catalogChannels: List<TvChannel> = emptyList(),
+  val favoriteIds: Set<String> = emptySet(),
+  val searchQuery: String = "",
+  val selectedTab: ChannelFilterTab = ChannelFilterTab.ALL,
+  val isRefreshing: Boolean = false,
+  val catalogError: String? = null,
+  val activeChannel: TvChannel? = null,
+  val isFullscreen: Boolean = false,
+  val showAboutDialog: Boolean = false,
+) {
+  val totalVisibleCount: Int
+    get() = priorityHeroes.size + prioritySecondary.size + catalogChannels.size
+}
+
+class MiTvViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val repository = ChannelRepository(application)
+  val playerManager = MiTvPlayerManager(application, repository.okHttpClient, repository)
+
+  val imageLoader: ImageLoader = ImageLoader.Builder(application)
+    .okHttpClient(repository.okHttpClient)
+    .memoryCache {
+      MemoryCache.Builder(application)
+        .maxSizePercent(0.20)
+        .build()
+    }
+    .diskCache {
+      DiskCache.Builder()
+        .directory(File(application.cacheDir, "coil_logo_cache"))
+        .maxSizeBytes(30L * 1024L * 1024L)
+        .build()
+    }
+    .crossfade(180)
+    .build()
+
+  private val allPriorityChannels: List<TvChannel> = repository.getPriorityChannels()
+
+  private val _spaChannels = MutableStateFlow<List<TvChannel>>(emptyList())
+  private val _favoriteIds = MutableStateFlow(repository.getFavoriteIds())
+  private val _searchQuery = MutableStateFlow("")
+  private val _selectedTab = MutableStateFlow(ChannelFilterTab.ALL)
+  private val _isRefreshing = MutableStateFlow(false)
+  private val _catalogError = MutableStateFlow<String?>(null)
+  private val _activeChannel = MutableStateFlow<TvChannel?>(null)
+  private val _isFullscreen = MutableStateFlow(false)
+  private val _showAboutDialog = MutableStateFlow(false)
+
+  val playerState: StateFlow<PlayerUiState> = playerManager.state
+
+  private val filterInputs = combine(
+    _spaChannels,
+    _favoriteIds,
+    _searchQuery,
+    _selectedTab,
+  ) { spa, favs, query, tab ->
+    FilterSnapshot(spa, favs, query, tab)
+  }
+
+  private val metaInputs = combine(
+    _isRefreshing,
+    _catalogError,
+    _activeChannel,
+    _isFullscreen,
+    _showAboutDialog,
+  ) { refreshing, error, active, fullscreen, about ->
+    MetaSnapshot(refreshing, error, active, fullscreen, about)
+  }
+
+  val uiState: StateFlow<HomeUiState> = combine(filterInputs, metaInputs) { f, m ->
+    val q = f.query.trim().lowercase()
+
+    fun matchesQuery(ch: TvChannel): Boolean {
+      if (q.isEmpty()) return true
+      if (ch.name.lowercase().contains(q)) return true
+      if (ch.category.lowercase().contains(q)) return true
+      return ch.subChannels.any { it.name.lowercase().contains(q) }
+    }
+
+    fun matchesTab(ch: TvChannel): Boolean = when (f.tab) {
+      ChannelFilterTab.ALL -> true
+      ChannelFilterTab.PRIORITY -> ch.isPriority
+      ChannelFilterTab.FAVORITES ->
+        f.favs.contains(ch.id) || ch.subChannels.any { f.favs.contains(it.id) }
+    }
+
+    val heroes = allPriorityChannels
+      .filter { it.isHeroPriority && matchesQuery(it) && matchesTab(it) }
+
+    val secondary = allPriorityChannels
+      .filter { !it.isHeroPriority && matchesQuery(it) && matchesTab(it) }
+
+    val catalog = if (f.tab == ChannelFilterTab.PRIORITY) {
+      emptyList()
+    } else {
+      f.spa.filter { matchesQuery(it) && matchesTab(it) }
+    }
+
+    HomeUiState(
+      priorityHeroes = heroes,
+      prioritySecondary = secondary,
+      catalogChannels = catalog,
+      favoriteIds = f.favs,
+      searchQuery = f.query,
+      selectedTab = f.tab,
+      isRefreshing = m.isRefreshing,
+      catalogError = m.catalogError,
+      activeChannel = m.activeChannel,
+      isFullscreen = m.isFullscreen,
+      showAboutDialog = m.showAboutDialog,
+    )
+  }.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5_000),
+    initialValue = HomeUiState(
+      priorityHeroes = allPriorityChannels.filter { it.isHeroPriority },
+      prioritySecondary = allPriorityChannels.filter { !it.isHeroPriority },
+      favoriteIds = _favoriteIds.value,
+    ),
+  )
+
+  init {
+    loadInitialCatalog()
+  }
+
+  private fun loadInitialCatalog() {
+    viewModelScope.launch {
+      val cached = repository.loadCachedSpaChannels()
+      if (cached.isNotEmpty()) {
+        _spaChannels.value = cached
+      }
+      refreshCatalog()
+    }
+  }
+
+  fun refreshCatalog() {
+    if (_isRefreshing.value) return
+    viewModelScope.launch {
+      _isRefreshing.value = true
+      _catalogError.value = null
+      repository.fetchSpaChannels()
+        .onSuccess { list ->
+          _spaChannels.value = list
+          _catalogError.value = null
+        }
+        .onFailure {
+          if (_spaChannels.value.isEmpty()) {
+            _catalogError.value = "No se pudo cargar la lista general. Puedes ver los canales prioritarios."
+          }
+        }
+      _isRefreshing.value = false
+    }
+  }
+
+  fun onSearchQueryChange(query: String) {
+    _searchQuery.value = query
+  }
+
+  fun onSelectTab(tab: ChannelFilterTab) {
+    _selectedTab.value = tab
+  }
+
+  fun toggleFavorite(channelId: String) {
+    _favoriteIds.value = repository.toggleFavorite(channelId)
+  }
+
+  fun openChannel(channel: TvChannel) {
+    _activeChannel.value = channel
+    playerManager.playChannel(channel)
+  }
+
+  fun closePlayer() {
+    _isFullscreen.value = false
+    _activeChannel.value = null
+    playerManager.stop()
+  }
+
+  fun toggleFullscreen() {
+    _isFullscreen.update { !it }
+  }
+
+  fun setFullscreen(fullscreen: Boolean) {
+    _isFullscreen.value = fullscreen
+  }
+
+  fun selectQuality(option: VideoQualityOption) {
+    playerManager.selectQuality(option)
+  }
+
+  fun openAbout() {
+    _showAboutDialog.value = true
+  }
+
+  fun closeAbout() {
+    _showAboutDialog.value = false
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    playerManager.release()
+  }
+
+  private data class FilterSnapshot(
+    val spa: List<TvChannel>,
+    val favs: Set<String>,
+    val query: String,
+    val tab: ChannelFilterTab,
+  )
+
+  private data class MetaSnapshot(
+    val isRefreshing: Boolean,
+    val catalogError: String?,
+    val activeChannel: TvChannel?,
+    val isFullscreen: Boolean,
+    val showAboutDialog: Boolean,
+  )
+}
