@@ -118,11 +118,27 @@ class FireTvChannelRepository(private val context: Context) {
       inOtros = true,
     ),
     FireTvChannel(
+      id = "euronews",
+      name = "Euronews",
+      youtubeId = "O9mOtdZ-nSk",
+      logoUrl = "https://wwwimage-us.plutostatic.tv/thumbnails/photos/w400-q80/ptv/channels/619d59b7cbef25000728221c/colorLogoPNG_1781045575622.png",
+      category = "Noticias",
+      inOtros = true,
+    ),
+    FireTvChannel(
       id = "rt",
       name = "RT Español",
       url = "https://rt-esp.rttv.com/dvr/rtesp/playlist.m3u8",
       logoUrl = "https://static.wikia.nocookie.net/logopedia/images/e/e2/RT_Espa%C3%B1ol_2010.png",
       category = "Noticias",
+      inOtros = true,
+    ),
+    FireTvChannel(
+      id = "caracol",
+      name = "Caracol TV",
+      youtubeId = "HyuGqSkoeJg",
+      logoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/20/Logocaracol.svg/500px-Logocaracol.svg.png",
+      category = "Principal",
       inOtros = true,
     ),
     FireTvChannel(

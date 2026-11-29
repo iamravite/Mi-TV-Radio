@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 class FireTvRepositoryTest {
 
   @Test
-  fun `firetv catalog contains exact second html tv channels plus tv marti and no radio or youtube`() {
+  fun `firetv catalog contains exact second html tv channels including youtube embeds and tv marti without radio`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     assertEquals("Mi TV", context.getString(R.string.app_name))
 
@@ -34,15 +34,24 @@ class FireTvRepositoryTest {
       "cnn",
       "revry_latinx",
       "dw",
+      "euronews",
       "rt",
+      "caracol",
       "venevision",
       "azteca",
       "ewtn",
     )
     assertEquals(expectedIds, ids)
 
+    val euronews = all.first { it.id == "euronews" }
+    val caracol = all.first { it.id == "caracol" }
+    assertTrue(euronews.isYouTube)
+    assertEquals("O9mOtdZ-nSk", euronews.youtubeId)
+    assertTrue(caracol.isYouTube)
+    assertEquals("HyuGqSkoeJg", caracol.youtubeId)
+
     val allText = all.flatMap { listOf(it.name.lowercase(), it.url.lowercase()) }
-    assertFalse(allText.any { it.contains("radio") || it.contains("youtube") || it.contains("spa.m3u") })
+    assertFalse(allText.any { it.contains("radio") || it.contains("spa.m3u") })
     assertEquals("marti", repo.getInitialChannel().id)
   }
 

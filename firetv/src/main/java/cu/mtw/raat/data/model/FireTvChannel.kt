@@ -6,14 +6,18 @@ import androidx.compose.runtime.Immutable
 data class FireTvChannel(
   val id: String,
   val name: String,
-  val url: String,
+  val url: String = "",
+  val youtubeId: String? = null,
   val logoUrl: String = "",
   val fallbackLogoUrl: String = "",
   val category: String = "En vivo",
   val inOtros: Boolean = false,
   val parentId: String? = null,
   val subChannels: List<FireTvChannel> = emptyList(),
-)
+) {
+  val isYouTube: Boolean
+    get() = !youtubeId.isNullOrBlank()
+}
 
 @Immutable
 data class VideoQualityOption(

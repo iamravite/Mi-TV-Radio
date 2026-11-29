@@ -252,6 +252,26 @@ class FireTvPlayerManager(
 
     val mobileNow = isMobileDataActive()
     lastKnownMobileData = mobileNow
+
+    if (channel.isYouTube) {
+      cancelWatchdog()
+      player.stop()
+      player.clearMediaItems()
+      _state.update {
+        FireTvPlayerUiState(
+          isLoading = false,
+          statusMessage = "",
+          errorMessage = null,
+          isPlaying = true,
+          qualities = listOf(baseQualityOptions().first()),
+          selectedQualityId = FireTvChannelRepository.QUALITY_AUTO,
+          activeResolutionLabel = "Auto",
+          isOnMobileData = mobileNow,
+        )
+      }
+      return
+    }
+
     val initialQualityId = recommendedQualityForNetwork(mobileNow)
 
     _state.update {
@@ -301,10 +321,15 @@ class FireTvPlayerManager(
     repository.saveQuality(ch.id, option.id)
     val currentQualities = _state.value.qualities
     applyQualityConstraints(option.id, currentQualities)
+    val compactLabel = when {
+      option.isAuto -> "Auto"
+      option.isDataSaver -> "360p"
+      else -> option.label
+    }
     _state.update {
       it.copy(
         selectedQualityId = option.id,
-        activeResolutionLabel = option.label,
+        activeResolutionLabel = compactLabel,
       )
     }
   }

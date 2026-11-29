@@ -88,6 +88,7 @@ import cu.mtw.raat.ui.components.FireTvAboutDialog
 import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.components.MiTvBrandIcon
 import cu.mtw.raat.ui.components.TvChannelLogo
+import cu.mtw.raat.ui.components.YouTubeAssetWebPlayer
 import cu.mtw.raat.ui.theme.CrimsonBorder
 import cu.mtw.raat.ui.theme.CrimsonBorderBright
 import cu.mtw.raat.ui.theme.CrimsonDeep
@@ -223,29 +224,38 @@ fun FireTvPlayerScreen(
         }
       },
   ) {
-    // Fullscreen Media3 PlayerView (non-focusable so D-pad always goes to Compose OSD)
-    AndroidView(
-      factory = { ctx ->
-        PlayerView(ctx).apply {
-          useController = false
-          keepScreenOn = true
-          isFocusable = false
-          isFocusableInTouchMode = false
-          descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-          resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-          setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-          this.player = player
-        }
-      },
-      update = { view ->
-        if (view.player !== player) {
-          view.player = player
-        }
-      },
-      modifier = Modifier
-        .fillMaxSize()
-        .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },
-    )
+    // Video Surface: YouTube via WebViewAssetLoader (https://androidplatform.net) or HLS ExoPlayer
+    if (uiState.activeChannel.isYouTube) {
+      YouTubeAssetWebPlayer(
+        videoId = uiState.activeChannel.youtubeId.orEmpty(),
+        modifier = Modifier
+          .fillMaxSize()
+          .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },
+      )
+    } else {
+      AndroidView(
+        factory = { ctx ->
+          PlayerView(ctx).apply {
+            useController = false
+            keepScreenOn = true
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+            this.player = player
+          }
+        },
+        update = { view ->
+          if (view.player !== player) {
+            view.player = player
+          }
+        },
+        modifier = Modifier
+          .fillMaxSize()
+          .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },
+      )
+    }
 
     // Loading state indicator
     AnimatedVisibility(
@@ -327,8 +337,8 @@ fun FireTvPlayerScreen(
               1.0f to ObsidianBgDeep.copy(alpha = 0.90f),
             )
           )
-          // Overscan-safe margins for 32" Insignia F20 Fire TV
-          .padding(horizontal = 36.dp, vertical = 22.dp),
+          // Overscan-safe margins tuned for 32" Insignia F20 Fire TV
+          .padding(horizontal = 24.dp, vertical = 18.dp),
       ) {
         // TOP CONTROLS & DROPDOWN OVERLAYS
         Column(
@@ -339,7 +349,7 @@ fun FireTvPlayerScreen(
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             // Left: Calidad button
             TvBarActionPill(
@@ -357,7 +367,7 @@ fun FireTvPlayerScreen(
                   imageVector = Icons.Rounded.HighQuality,
                   contentDescription = null,
                   tint = Color.White,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(15.dp),
                 )
               },
               testTag = "firetv_quality_button",
@@ -365,9 +375,9 @@ fun FireTvPlayerScreen(
 
             // Center: Main Channel Bar + Otros
             Row(
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier.weight(1f),
+              horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
               verticalAlignment = Alignment.Top,
-              modifier = Modifier.padding(horizontal = 12.dp),
             ) {
               uiState.mainChannels.forEach { channel ->
                 val hasSub = channel.subChannels.isNotEmpty()
@@ -413,17 +423,18 @@ fun FireTvPlayerScreen(
                           onExpandedSubParentChange(channel.id)
                         },
                         onClick = { onSelectChannel(subChannel) },
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                       )
                     }
                   }
                 }
               }
 
-              // "Otros" dropdown trigger pill
+              // "Otros" dropdown trigger pill (kept compact so it never clips or compresses)
               TvBarActionPill(
                 text = stringResource(R.string.others_channels),
-                badgeText = if (uiState.activeChannel.inOtros) uiState.activeChannel.name else null,
+                badgeText = null,
+                showIndicatorDot = uiState.activeChannel.inOtros,
                 isActive = uiState.activeChannel.inOtros || uiState.activePanel == FireTvPanel.OTROS,
                 focusRequester = otrosButtonFocus,
                 onFocused = {
@@ -436,7 +447,7 @@ fun FireTvPlayerScreen(
                     imageVector = Icons.Rounded.Tv,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(15.dp),
                   )
                 },
                 trailingIcon = {
@@ -444,7 +455,7 @@ fun FireTvPlayerScreen(
                     imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(15.dp),
                   )
                 },
                 testTag = "firetv_otros_button",
@@ -467,7 +478,7 @@ fun FireTvPlayerScreen(
                   imageVector = Icons.Outlined.Info,
                   contentDescription = stringResource(R.string.about_button_desc),
                   tint = Color.White,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(15.dp),
                 )
               },
               testTag = "firetv_about_button",
@@ -598,13 +609,13 @@ private fun TvChannelPill(
   Row(
     modifier = Modifier
       .scale(scale)
-      .height(48.dp)
-      .clip(RoundedCornerShape(14.dp))
+      .height(38.dp)
+      .clip(RoundedCornerShape(11.dp))
       .background(bgBrush)
       .border(
         width = if (isFocused) 2.5.dp else 1.dp,
         color = borderColor,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
       )
       .focusRequester(focusRequester)
       .focusProperties {
@@ -618,17 +629,17 @@ private fun TvChannelPill(
       }
       .focusable()
       .clickable(onClick = onClick)
-      .padding(horizontal = 12.dp)
+      .padding(horizontal = 8.dp)
       .testTag("firetv_channel_${channel.id}"),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
     Box(
       modifier = Modifier
-        .size(30.dp)
-        .clip(RoundedCornerShape(8.dp))
+        .size(22.dp)
+        .clip(RoundedCornerShape(6.dp))
         .background(Color.White.copy(alpha = 0.94f))
-        .padding(3.dp),
+        .padding(2.dp),
       contentAlignment = Alignment.Center,
     ) {
       TvChannelLogo(
@@ -637,16 +648,17 @@ private fun TvChannelPill(
         name = channel.name,
         imageLoader = imageLoader,
         modifier = Modifier.fillMaxSize(),
-        fallbackIconSize = 18.dp,
+        fallbackIconSize = 14.dp,
       )
     }
 
     Text(
       text = channel.name,
-      style = MaterialTheme.typography.labelLarge,
+      fontSize = 12.sp,
       fontWeight = if (isActive || isFocused) FontWeight.Bold else FontWeight.SemiBold,
       color = Color.White,
       maxLines = 1,
+      softWrap = false,
       overflow = TextOverflow.Ellipsis,
     )
 
@@ -655,7 +667,7 @@ private fun TvChannelPill(
         imageVector = Icons.Rounded.ExpandMore,
         contentDescription = null,
         tint = Color.White.copy(alpha = 0.82f),
-        modifier = Modifier.size(16.dp),
+        modifier = Modifier.size(14.dp),
       )
     }
   }
@@ -673,15 +685,15 @@ private fun TvSubChannelPill(
 ) {
   var isFocused by remember { mutableStateOf(false) }
   val scale by animateFloatAsState(
-    targetValue = if (isFocused) 1.07f else 1f,
+    targetValue = if (isFocused) 1.06f else 1f,
     label = "sub_pill_scale",
   )
 
   Row(
     modifier = modifier
       .scale(scale)
-      .height(44.dp)
-      .clip(RoundedCornerShape(12.dp))
+      .height(36.dp)
+      .clip(RoundedCornerShape(10.dp))
       .background(
         when {
           isActive -> CrimsonDeep
@@ -692,7 +704,7 @@ private fun TvSubChannelPill(
       .border(
         width = if (isFocused) 2.5.dp else 1.dp,
         color = if (isFocused) FocusRingWhite else CrimsonBorderBright,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
       )
       .focusRequester(focusRequester)
       .focusProperties {
@@ -704,23 +716,24 @@ private fun TvSubChannelPill(
       }
       .focusable()
       .clickable(onClick = onClick)
-      .padding(horizontal = 12.dp)
+      .padding(horizontal = 10.dp)
       .testTag("firetv_subchannel_${channel.id}"),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
     Icon(
       imageVector = Icons.Rounded.SubdirectoryArrowRight,
       contentDescription = null,
       tint = CrimsonGlowColor(isActive, isFocused),
-      modifier = Modifier.size(16.dp),
+      modifier = Modifier.size(14.dp),
     )
     Text(
       text = channel.name,
-      style = MaterialTheme.typography.labelMedium,
+      fontSize = 11.sp,
       fontWeight = FontWeight.Bold,
       color = Color.White,
       maxLines = 1,
+      softWrap = false,
     )
   }
 }
@@ -739,19 +752,20 @@ private fun TvBarActionPill(
   onClick: () -> Unit,
   leadingIcon: @Composable () -> Unit,
   trailingIcon: (@Composable () -> Unit)? = null,
+  showIndicatorDot: Boolean = false,
   testTag: String,
 ) {
   var isFocused by remember { mutableStateOf(false) }
   val scale by animateFloatAsState(
-    targetValue = if (isFocused) 1.07f else 1f,
+    targetValue = if (isFocused) 1.06f else 1f,
     label = "action_pill_scale",
   )
 
   Row(
     modifier = Modifier
       .scale(scale)
-      .height(48.dp)
-      .clip(RoundedCornerShape(14.dp))
+      .height(38.dp)
+      .clip(RoundedCornerShape(11.dp))
       .background(
         when {
           isActive -> CrimsonDeep
@@ -766,7 +780,7 @@ private fun TvBarActionPill(
           isActive -> CrimsonPrimary
           else -> Color.White.copy(alpha = 0.24f)
         },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
       )
       .focusRequester(focusRequester)
       .onFocusChanged { state ->
@@ -775,30 +789,40 @@ private fun TvBarActionPill(
       }
       .focusable()
       .clickable(onClick = onClick)
-      .padding(horizontal = 13.dp)
+      .padding(horizontal = 9.dp)
       .testTag(testTag),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(7.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
   ) {
     leadingIcon()
     Text(
       text = text,
-      style = MaterialTheme.typography.labelLarge,
+      fontSize = 12.sp,
       fontWeight = FontWeight.SemiBold,
       color = Color.White,
       maxLines = 1,
+      softWrap = false,
     )
+    if (showIndicatorDot) {
+      Box(
+        modifier = Modifier
+          .size(6.dp)
+          .clip(CircleShape)
+          .background(GoldAccent),
+      )
+    }
     if (!badgeText.isNullOrBlank()) {
       Text(
         text = badgeText,
-        style = MaterialTheme.typography.labelSmall,
+        fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
         color = if (isActive) Color.White else GoldAccent,
         maxLines = 1,
+        softWrap = false,
         modifier = Modifier
-          .clip(RoundedCornerShape(8.dp))
+          .clip(RoundedCornerShape(6.dp))
           .background(Color.White.copy(alpha = 0.14f))
-          .padding(horizontal = 7.dp, vertical = 2.dp),
+          .padding(horizontal = 5.dp, vertical = 1.dp),
       )
     }
     trailingIcon?.invoke()

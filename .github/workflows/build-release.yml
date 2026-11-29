@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-release:
     runs-on: ubuntu-latest
@@ -116,14 +119,19 @@ jobs:
           echo "APKLIS_APK=$APKLIS_APK" >> "$GITHUB_ENV"
           echo "FIRETV_APK=$FIRETV_APK" >> "$GITHUB_ENV"
 
-      - name: Upload Unsigned Release APK (Apklis)
-        uses: actions/upload-artifact@v7
-        with:
-          name: MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-unsigned
-          path: ${{ env.APKLIS_APK }}
+      - name: Publish both unsigned APKs directly to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.app_version }}"
+          TITLE="Mi TV v${{ steps.version.outputs.app_version }} (Apklis + FireTV)"
+          NOTES="Compilación Release sin firmar (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
 
-      - name: Upload Unsigned Release APK (FireTV)
-        uses: actions/upload-artifact@v7
-        with:
-          name: MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-unsigned
-          path: ${{ env.FIRETV_APK }}
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APKLIS_APK" "$FIRETV_APK" --clobber
+          else
+            gh release create "$TAG" "$APKLIS_APK" "$FIRETV_APK" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --target "${{ github.sha }}"
+          fi
