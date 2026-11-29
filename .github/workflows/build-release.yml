@@ -132,6 +132,8 @@ jobs:
               --ks-key-alias "$ALIAS_NAME" \
               --ks-pass env:REAL_STORE_PASS \
               --key-pass env:REAL_KEY_PASS \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
               --out "$OUT_APK" \
               "$TMP_ALIGNED"
 
