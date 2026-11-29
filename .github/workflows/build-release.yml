@@ -91,7 +91,7 @@ jobs:
             gradle assembleRelease -PappVersion=${{ steps.version.outputs.app_version }}
           fi
 
-      - name: Strip metadata, zipalign, and sign both Release APKs (v1 + v2)
+      - name: Zipalign and sign both Release APKs (v2 + v3)
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           REAL_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
@@ -121,16 +121,10 @@ jobs:
               exit 1
             fi
 
-            local TMP_CLEAN="tmp-clean-${VARIANT_NAME}.apk"
             local TMP_ALIGNED="tmp-aligned-${VARIANT_NAME}.apk"
             local OUT_APK="release-apks/MiTV-${VARIANT_NAME}-${{ steps.version.outputs.app_version }}-release-signed.apk"
-            cp "$APK_IN" "$TMP_CLEAN"
 
-            zip -d "$TMP_CLEAN" "META-INF/version-control-info.textproto" || true
-            zip -d "$TMP_CLEAN" "META-INF/com/android/build/*" || true
-            zip -d "$TMP_CLEAN" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
-
-            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
+            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$APK_IN" "$TMP_ALIGNED"
             "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$TMP_ALIGNED"
 
             "$BUILD_TOOLS_DIR/apksigner" sign \
@@ -138,15 +132,12 @@ jobs:
               --ks-key-alias "$ALIAS_NAME" \
               --ks-pass env:REAL_STORE_PASS \
               --key-pass env:REAL_KEY_PASS \
-              --v1-signing-enabled true \
-              --v2-signing-enabled true \
-              --v3-signing-enabled false \
-              --v4-signing-enabled false \
               --out "$OUT_APK" \
               "$TMP_ALIGNED"
 
+            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
             "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
-            rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+            rm -f "$TMP_ALIGNED"
             echo "Signed and verified $OUT_APK"
           }
 
@@ -165,7 +156,7 @@ jobs:
         run: |
           TAG="v${{ steps.version.outputs.app_version }}"
           TITLE="Mi TV v${{ steps.version.outputs.app_version }} (Apklis + FireTV)"
-          NOTES="Compilación Release firmada v1+v2 (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
+          NOTES="Compilación Release firmada v2+v3 (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APKLIS_APK" "$FIRETV_APK" --clobber
