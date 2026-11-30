@@ -11,10 +11,11 @@
     @androidx.annotation.Keep <methods>;
 }
 
-# Data models, repositories (SharedPreferences), and auto-updater
+# Data models, repositories (SharedPreferences), auto-updater, and push service
 -keep class cu.mtw.raat.data.model.** { *; }
 -keepclassmembers class cu.mtw.raat.data.repository.** { *; }
 -keep class cu.mtw.raat.updater.** { *; }
+-keep class cu.mtw.raat.notifications.** { *; }
 
 # Keep ViewModels referenced dynamically via Compose viewModel()
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {

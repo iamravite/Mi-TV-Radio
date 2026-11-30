@@ -1,10 +1,15 @@
 package cu.mtw.raat
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,9 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import cu.mtw.raat.notifications.NtfyPushManager
 import cu.mtw.raat.ui.components.AboutDialog
 import cu.mtw.raat.ui.screens.HomeScreen
 import cu.mtw.raat.ui.screens.PlayerOverlay
@@ -42,6 +50,7 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       MiTvTheme {
+        RequestNotificationsPermissionOnAndroid13Plus()
         MiTvApp()
       }
     }
@@ -50,6 +59,40 @@ class MainActivity : ComponentActivity() {
     val updater = cu.mtw.raat.updater.AppUpdater(this, isFireTv = false)
     val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: BuildConfig.VERSION_NAME
     updater.checkForUpdate(currentVersion, "iamravite", "MiTV-APK")
+  }
+
+  override fun onStart() {
+    super.onStart()
+    NtfyPushManager.startInAppStream(this)
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) {
+      NtfyPushManager.stopInAppStream()
+      NtfyPushManager.scheduleBackgroundPolling(this)
+    }
+  }
+}
+
+@Composable
+private fun RequestNotificationsPermissionOnAndroid13Plus() {
+  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+  val context = LocalContext.current
+  val launcher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { _ ->
+    // NtfyPushService already runs while app is open; granted permission enables posting alerts.
+  }
+
+  LaunchedEffect(Unit) {
+    val granted = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!granted) {
+      launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
   }
 }
 
