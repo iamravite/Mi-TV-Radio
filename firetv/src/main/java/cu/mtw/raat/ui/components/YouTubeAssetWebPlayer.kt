@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,12 @@ private const val ASSET_DOMAIN = "androidplatform.net"
 private const val JS_BRIDGE_NAME = "MiTvYouTubeBridge"
 private val BLOCKED_EMBED_ERROR_CODES = setOf(100, 101, 150, 152, 153)
 
+private const val FIRETV_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 9; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+private const val MOBILE_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 11; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
 @Keep
 private class YouTubeBridge(
   private val onEmbedBlocked: (String, Int) -> Unit,
@@ -88,6 +95,13 @@ private class YouTubeBridge(
   }
 }
 
+private class WebViewLoadTracker {
+  var lastVideoId: String = ""
+  var lastReloadNonce: Int = -1
+  var lastLocalRetryNonce: Int = -1
+  var usingMobileFallback: Boolean = false
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubeAssetWebPlayer(
@@ -96,6 +110,7 @@ fun YouTubeAssetWebPlayer(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val currentVideoId by rememberUpdatedState(videoId)
   val assetLoader = remember(context) {
     WebViewAssetLoader.Builder()
       .setDomain(ASSET_DOMAIN)
@@ -103,13 +118,11 @@ fun YouTubeAssetWebPlayer(
       .build()
   }
 
+  val loadTracker = remember { WebViewLoadTracker() }
   var hasLoadError by remember(videoId) { mutableStateOf(false) }
   var localRetryNonce by remember(videoId) { mutableIntStateOf(0) }
-  var usingMobileFallback by remember(videoId) { mutableStateOf(false) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-  var lastLoadedVideoId by remember { mutableStateOf("") }
-  var lastHandledReloadKey by remember { mutableStateOf("") }
 
   val retryFocusRequester = remember { FocusRequester() }
 
@@ -158,17 +171,17 @@ fun YouTubeAssetWebPlayer(
         loadWithOverviewMode = true
         useWideViewPort = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString =
-          "Mozilla/5.0 (Linux; Android 11; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        userAgentString = FIRETV_USER_AGENT
       }
 
       addJavascriptInterface(
         YouTubeBridge { blockedVideoId, _ ->
           post {
-            val targetId = blockedVideoId.ifBlank { videoId }
-            if (targetId.isNotBlank() && !usingMobileFallback) {
-              usingMobileFallback = true
+            val targetId = blockedVideoId.ifBlank { currentVideoId }
+            if (targetId.isNotBlank() && !loadTracker.usingMobileFallback) {
+              loadTracker.usingMobileFallback = true
               hasLoadError = false
+              settings.userAgentString = MOBILE_USER_AGENT
               loadUrl("https://m.youtube.com/watch?v=${Uri.encode(targetId)}")
             }
           }
@@ -183,46 +196,12 @@ fun YouTubeAssetWebPlayer(
           request: WebResourceRequest,
         ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
-        override fun shouldOverrideUrlLoading(
-          view: WebView,
-          request: WebResourceRequest,
-        ): Boolean {
-          val host = request.url.host?.lowercase().orEmpty()
-          val keepInsideWebView =
-            host == ASSET_DOMAIN ||
-              host.endsWith("youtube.com") ||
-              host.endsWith("youtube-nocookie.com") ||
-              host == "youtu.be" ||
-              host.endsWith("googlevideo.com") ||
-              host.endsWith("ytimg.com")
-          if (keepInsideWebView) {
-            return false
-          }
-          runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, request.url).apply {
-              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-          }
-          return true
-        }
-
         override fun onReceivedError(
           view: WebView,
           request: WebResourceRequest,
           error: WebResourceError,
         ) {
           if (request.isForMainFrame) {
-            hasLoadError = true
-          }
-        }
-
-        override fun onReceivedHttpError(
-          view: WebView,
-          request: WebResourceRequest,
-          errorResponse: WebResourceResponse,
-        ) {
-          if (request.isForMainFrame && errorResponse.statusCode >= 400) {
             hasLoadError = true
           }
         }
@@ -254,25 +233,29 @@ fun YouTubeAssetWebPlayer(
     }
   }
 
-  Box(modifier = modifier.background(Color.Black)) {
-    val combinedReloadKey = "${videoId}_${reloadNonce}_${localRetryNonce}"
-
+  Box(modifier = modifier) {
     AndroidView(
       factory = { webView },
       update = { view ->
         if (videoId.isBlank()) return@AndroidView
-        val reloadTriggered = lastHandledReloadKey != combinedReloadKey
-        if (!reloadTriggered && lastLoadedVideoId == videoId) {
+        val videoChanged = loadTracker.lastVideoId != videoId
+        val explicitReload =
+          (loadTracker.lastReloadNonce != -1 && loadTracker.lastReloadNonce != reloadNonce) ||
+            (loadTracker.lastLocalRetryNonce != -1 && loadTracker.lastLocalRetryNonce != localRetryNonce)
+
+        if (!videoChanged && !explicitReload) {
           return@AndroidView
         }
-        lastHandledReloadKey = combinedReloadKey
-        lastLoadedVideoId = videoId
-        hasLoadError = false
-        usingMobileFallback = false
+
+        loadTracker.lastVideoId = videoId
+        loadTracker.lastReloadNonce = reloadNonce
+        loadTracker.lastLocalRetryNonce = localRetryNonce
+        loadTracker.usingMobileFallback = false
+        view.settings.userAgentString = FIRETV_USER_AGENT
 
         val targetUrl = "https://$ASSET_DOMAIN/assets/youtube.html?v=${Uri.encode(videoId)}"
         val current = view.url.orEmpty()
-        if (current.startsWith("https://$ASSET_DOMAIN/assets/youtube.html") && !reloadTriggered) {
+        if (current.startsWith("https://$ASSET_DOMAIN/assets/youtube.html") && !explicitReload) {
           val sanitized = videoId.replace("'", "")
           view.evaluateJavascript("window.loadYouTubeVideo && window.loadYouTubeVideo('$sanitized', false);", null)
         } else {
@@ -344,7 +327,7 @@ fun YouTubeAssetWebPlayer(
               testTag = "youtube_retry_button",
               onClick = {
                 hasLoadError = false
-                usingMobileFallback = false
+                loadTracker.usingMobileFallback = false
                 localRetryNonce++
               },
             )

@@ -1,7 +1,5 @@
 package cu.mtw.raat.ui.components
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,13 +43,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -59,7 +55,6 @@ import cu.mtw.raat.BuildConfig
 import cu.mtw.raat.R
 import cu.mtw.raat.ui.theme.CrimsonBorderBright
 import cu.mtw.raat.ui.theme.CrimsonDeep
-import cu.mtw.raat.ui.theme.CrimsonMuted
 import cu.mtw.raat.ui.theme.CrimsonPrimary
 import cu.mtw.raat.ui.theme.CrimsonSurface
 import cu.mtw.raat.ui.theme.CrimsonSurfaceHigh
@@ -70,11 +65,8 @@ import cu.mtw.raat.ui.theme.RoseTextSecondary
 
 @Composable
 fun FireTvAboutDialog(onDismiss: () -> Unit) {
-  val context = LocalContext.current
   val closeFocusRequester = remember { FocusRequester() }
   var closeFocused by remember { mutableStateOf(false) }
-  var emailFocused by remember { mutableStateOf(false) }
-  var facebookFocused by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
     runCatching { closeFocusRequester.requestFocus() }
@@ -222,97 +214,6 @@ fun FireTvAboutDialog(onDismiss: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = RoseTextSecondary,
           )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-        ) {
-          val emailScale by animateFloatAsState(
-            targetValue = if (emailFocused) 1.05f else 1f,
-            label = "email_scale",
-          )
-          Row(
-            modifier = Modifier
-              .weight(1f)
-              .scale(emailScale)
-              .height(48.dp)
-              .clip(RoundedCornerShape(999.dp))
-              .background(
-                Brush.linearGradient(colors = listOf(CrimsonDeep, CrimsonMuted)),
-              )
-              .border(
-                width = if (emailFocused) 2.5.dp else 1.dp,
-                color = if (emailFocused) FocusRingWhite else CrimsonBorderBright,
-                shape = RoundedCornerShape(999.dp),
-              )
-              .onFocusChanged { emailFocused = it.isFocused }
-              .focusable()
-              .clickable {
-                runCatching {
-                  val intent = Intent(Intent.ACTION_SENDTO).apply {
-                    data = Uri.parse("mailto:cl8rav@gmail.com")
-                    putExtra(Intent.EXTRA_SUBJECT, "Mi TV (${BuildConfig.VERSION_NAME})")
-                  }
-                  context.startActivity(intent)
-                }
-              }
-              .padding(horizontal = 16.dp)
-              .testTag("about_email_button"),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            EmailContactIcon(size = 22.dp)
-            Text(
-              text = stringResource(R.string.contact_email),
-              color = Color.White,
-              style = MaterialTheme.typography.labelLarge,
-            )
-          }
-
-          val fbScale by animateFloatAsState(
-            targetValue = if (facebookFocused) 1.05f else 1f,
-            label = "fb_scale",
-          )
-          Row(
-            modifier = Modifier
-              .weight(1f)
-              .scale(fbScale)
-              .height(48.dp)
-              .clip(RoundedCornerShape(999.dp))
-              .background(
-                Brush.linearGradient(colors = listOf(Color(0xFF1877F2), Color(0xFF0E5FD8))),
-              )
-              .border(
-                width = if (facebookFocused) 2.5.dp else 1.dp,
-                color = if (facebookFocused) FocusRingWhite else Color(0xFF60A5FA).copy(alpha = 0.50f),
-                shape = RoundedCornerShape(999.dp),
-              )
-              .onFocusChanged { facebookFocused = it.isFocused }
-              .focusable()
-              .clickable {
-                runCatching {
-                  val intent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://www.facebook.com/profile.php?id=61551231973867"),
-                  )
-                  context.startActivity(intent)
-                }
-              }
-              .padding(horizontal = 16.dp)
-              .testTag("about_facebook_button"),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            FacebookSocialIcon(size = 22.dp, brandBlue = Color(0xFF1877F2))
-            Text(
-              text = stringResource(R.string.contact_facebook),
-              color = Color.White,
-              style = MaterialTheme.typography.labelLarge,
-            )
-          }
         }
       }
     }
