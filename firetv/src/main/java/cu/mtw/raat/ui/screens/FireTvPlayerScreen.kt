@@ -228,6 +228,7 @@ fun FireTvPlayerScreen(
     if (uiState.activeChannel.isYouTube) {
       YouTubeAssetWebPlayer(
         videoId = uiState.activeChannel.youtubeId.orEmpty(),
+        reloadNonce = playerState.youtubeReloadNonce,
         modifier = Modifier
           .fillMaxSize()
           .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },

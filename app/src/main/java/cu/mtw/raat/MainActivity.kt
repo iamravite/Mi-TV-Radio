@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
     // Comprobar actualización automáticamente en segundo plano
     val updater = cu.mtw.raat.updater.AppUpdater(this, isFireTv = false)
-    val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: "261129"
+    val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: BuildConfig.VERSION_NAME
     updater.checkForUpdate(currentVersion, "iamravite", "MiTV-APK")
   }
 }

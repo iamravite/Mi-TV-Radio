@@ -44,6 +44,7 @@ data class FireTvPlayerUiState(
   val selectedQualityId: String = FireTvChannelRepository.QUALITY_AUTO,
   val activeResolutionLabel: String = "Auto",
   val isOnMobileData: Boolean = false,
+  val youtubeReloadNonce: Int = 0,
 )
 
 @OptIn(UnstableApi::class)
@@ -265,7 +266,7 @@ class FireTvPlayerManager(
       cancelWatchdog()
       player.stop()
       player.clearMediaItems()
-      _state.update {
+      _state.update { prev ->
         FireTvPlayerUiState(
           isLoading = false,
           statusMessage = "",
@@ -275,6 +276,7 @@ class FireTvPlayerManager(
           selectedQualityId = FireTvChannelRepository.QUALITY_AUTO,
           activeResolutionLabel = "Auto",
           isOnMobileData = mobileNow,
+          youtubeReloadNonce = prev.youtubeReloadNonce + 1,
         )
       }
       return

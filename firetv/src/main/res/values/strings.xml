@@ -25,4 +25,6 @@
     <string name="disclaimer_p3">Aviso: algunos canales pueden no estar disponibles por restricciones geográficas o certificados del servidor de origen. Si un canal no carga, prueba con otro.</string>
     <string name="contact_email">Correo</string>
     <string name="contact_facebook">Facebook</string>
+    <string name="youtube_open_external">Abrir en YouTube</string>
+    <string name="youtube_load_error">No se pudo cargar la transmisión de YouTube.</string>
 </resources>

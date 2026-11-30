@@ -1,4 +1,4 @@
-name: Build & Sign Universal Release APKs (Apklis + FireTV)
+name: Build, Sign & Release Universal APKs (Apklis + FireTV)
 
 on:
   push:
@@ -9,8 +9,58 @@ permissions:
   contents: write
 
 jobs:
-  build-release:
+  prepare:
+    name: Validate Secrets, PNG Icons & Version
     runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify no mipmap-anydpi-v26 adaptive XML icons exist (APKLIS compatibility)
+        run: |
+          if find app/src firetv/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
+            echo "::error::Se detectó mipmap-anydpi-v26. Para compatibilidad con APKLIS solo deben existir iconos clásicos PNG."
+            exit 1
+          fi
+          echo "OK: Solo existen iconos clásicos PNG (sin mipmap-anydpi-v26)."
+
+      - name: Verify signing secrets are configured
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
+            echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD y KEY_ALIAS)."
+            exit 1
+          fi
+          echo "OK: Secretos de firma configurados."
+
+      - name: Compute YYMMDD build version (America/Havana)
+        id: version
+        run: |
+          APP_VER=$(TZ=America/Havana date +"%y%m%d")
+          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "Computed Mi TV version (America/Havana): $APP_VER"
+
+  build:
+    name: Build & Sign ${{ matrix.variant }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: Apklis
+            gradle_task: :app:assembleRelease
+            apk_dir: app/build/outputs/apk/release
+          - variant: FireTV
+            gradle_task: :firetv:assembleRelease
+            apk_dir: firetv/build/outputs/apk/release
 
     steps:
       - name: Checkout repository
@@ -22,12 +72,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
-      - name: Accept Android SDK licenses and ensure SDK packages
+      - name: Ensure Android SDK 36 and build-tools 36.0.0
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -46,24 +96,6 @@ jobs:
             exit 1
           fi
 
-      - name: Verify signing secrets are configured
-        env:
-          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
-          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
-        run: |
-          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
-            echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD y KEY_PASSWORD)."
-            exit 1
-          fi
-
-      - name: Compute YYMMDD build version
-        id: version
-        run: |
-          APP_VER=$(TZ=America/Havana date +"%y%m%d")
-          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
-          echo "Building Mi TV Apklis + FireTV version $APP_VER"
-
       - name: Prepare temporary Gradle build keystore
         run: |
           rm -f my-upload-key.jks
@@ -77,103 +109,232 @@ jobs:
             -keypass "tempbuild2026" \
             -dname "CN=Mi TV Build, OU=RAAT, O=CL8RAV, L=La Habana, C=CU"
 
-      - name: Build Apklis and FireTV Release APKs simultaneously
+      - name: Build ${{ matrix.variant }} Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: tempbuild2026
           KEY_PASSWORD: tempbuild2026
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
         run: |
           if [ -f ./gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleRelease -PappVersion=${{ steps.version.outputs.app_version }}
+            ./gradlew ${{ matrix.gradle_task }} -PappVersion=${{ needs.prepare.outputs.app_version }}
           else
-            gradle assembleRelease -PappVersion=${{ steps.version.outputs.app_version }}
+            gradle ${{ matrix.gradle_task }} -PappVersion=${{ needs.prepare.outputs.app_version }}
           fi
+          rm -f my-upload-key.jks
 
-      - name: Zipalign and sign both Release APKs (v2 + v3)
+      - name: Strip build metadata, zipalign and sign (V1 + V2 + V3)
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           REAL_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           REAL_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
           REAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -d "$BUILD_TOOLS_DIR" ]; then
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          fi
+
+          APK_IN=$(find "${{ matrix.apk_dir }}" -maxdepth 2 -name "*.apk" | head -n 1)
+          if [ -z "$APK_IN" ]; then
+            echo "::error::Release APK not found in ${{ matrix.apk_dir }}"
+            exit 1
+          fi
+
           mkdir -p release-apks
+          TMP_CLEAN="tmp-clean-${{ matrix.variant }}.apk"
+          TMP_ALIGNED="tmp-aligned-${{ matrix.variant }}.apk"
+          OUT_APK="release-apks/MiTV-${{ matrix.variant }}-${{ needs.prepare.outputs.app_version }}-release-signed.apk"
+
+          cp "$APK_IN" "$TMP_CLEAN"
+          zip -d "$TMP_CLEAN" \
+            "META-INF/version-control-info.textproto" \
+            "META-INF/com/android/build/*" \
+            "META-INF/*.SF" \
+            "META-INF/*.RSA" \
+            "META-INF/*.DSA" \
+            "META-INF/*.EC" \
+            "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
+          "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$TMP_ALIGNED"
 
           SIGN_KEYSTORE="/tmp/release-signing.jks"
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$SIGN_KEYSTORE"
-          CLEAN_ALIAS=$(printf '%s' "$REAL_KEY_ALIAS" | tr -d '[:space:]')
-          ALIAS_NAME="${CLEAN_ALIAS:-cu.x.raat}"
-          if [ -z "$CLEAN_ALIAS" ]; then
-            echo "::warning::KEY_ALIAS secret is not set; defaulting to '$ALIAS_NAME'. Your keystore may contain other aliases."
+          ALIAS_NAME=$(printf '%s' "$REAL_KEY_ALIAS" | tr -d '[:space:]')
+          if [ -z "$ALIAS_NAME" ]; then
+            echo "::error::KEY_ALIAS está vacío."
+            rm -f "$SIGN_KEYSTORE" "$TMP_CLEAN" "$TMP_ALIGNED"
+            exit 1
           fi
-          echo "Signing APKs with key alias: $ALIAS_NAME"
-          keytool -list -keystore "$SIGN_KEYSTORE" -storepass:env REAL_STORE_PASS 2>/dev/null | grep -E "Alias name:|Entry type:|Certificate fingerprint|SHA-256|SHA256" || true
 
-          process_and_sign_apk() {
-            local IN_DIR="$1"
-            local VARIANT_NAME="$2"
-            local APK_IN
-            APK_IN=$(find "$IN_DIR" -name "*.apk" | head -n 1)
-            if [ -z "$APK_IN" ]; then
-              echo "::error::Release APK not found in $IN_DIR"
-              exit 1
-            fi
+          echo "Signing ${{ matrix.variant }} APK with alias: $ALIAS_NAME"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$SIGN_KEYSTORE" \
+            --ks-key-alias "$ALIAS_NAME" \
+            --ks-pass env:REAL_STORE_PASS \
+            --key-pass env:REAL_KEY_PASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$OUT_APK" \
+            "$TMP_ALIGNED"
 
-            local TMP_ALIGNED="tmp-aligned-${VARIANT_NAME}.apk"
-            local OUT_APK="release-apks/MiTV-${VARIANT_NAME}-${{ steps.version.outputs.app_version }}-release-signed.apk"
+          rm -f "$SIGN_KEYSTORE" "$TMP_CLEAN" "$TMP_ALIGNED"
 
-            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$APK_IN" "$TMP_ALIGNED"
-            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$TMP_ALIGNED"
+          echo "Verifying alignment..."
+          "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
 
-            "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks "$SIGN_KEYSTORE" \
-              --ks-key-alias "$ALIAS_NAME" \
-              --ks-pass env:REAL_STORE_PASS \
-              --key-pass env:REAL_KEY_PASS \
-              --v1-signing-enabled true \
-              --v2-signing-enabled true \
-              --out "$OUT_APK" \
-              "$TMP_ALIGNED"
+          echo "Verifying APK signatures (standard)..."
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
 
-            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
-            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$OUT_APK"
-            rm -f "$TMP_ALIGNED"
-            echo "Signed and verified $OUT_APK"
-          }
+          echo "Verifying APK signatures (V1 + V2 + V3 with --min-sdk-version 21)..."
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --min-sdk-version 21 --print-certs "$OUT_APK"
 
-          process_and_sign_apk "app/build/outputs/apk/release" "Apklis"
-          process_and_sign_apk "firetv/build/outputs/apk/release" "FireTV"
-          rm -f "$SIGN_KEYSTORE" my-upload-key.jks
+          ls -lh "$OUT_APK"
 
-          APKLIS_APK="release-apks/MiTV-Apklis-${{ steps.version.outputs.app_version }}-release-signed.apk"
-          FIRETV_APK="release-apks/MiTV-FireTV-${{ steps.version.outputs.app_version }}-release-signed.apk"
-          echo "APKLIS_APK=$APKLIS_APK" >> "$GITHUB_ENV"
-          echo "FIRETV_APK=$FIRETV_APK" >> "$GITHUB_ENV"
+      - name: Upload signed ${{ matrix.variant }} APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk-${{ matrix.variant }}
+          path: release-apks/*.apk
+          if-no-files-found: error
+          retention-days: 5
 
-      - name: Publish both signed APKs directly to GitHub Releases and update version json
+  release:
+    name: Publish GitHub Release & Upload FTP
+    needs: [ prepare, build ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download signed APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-apk-*
+          path: release-apks
+          merge-multiple: true
+
+      - name: Publish signed APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v${{ steps.version.outputs.app_version }}"
-          TITLE="Mi TV v${{ steps.version.outputs.app_version }} (Apklis + FireTV)"
-          NOTES="Compilación Release firmada v2+v3 (${{ steps.version.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
+          ls -lh release-apks/
+          TAG="v${{ needs.prepare.outputs.app_version }}"
+          TITLE="Mi TV v${{ needs.prepare.outputs.app_version }} (Apklis + FireTV)"
+          NOTES="Compilación Release firmada V1+V2+V3 (${{ needs.prepare.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APKLIS_APK" "$FIRETV_APK" --clobber
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-apks/*.apk \
+              --repo "${{ github.repository }}" \
+              --clobber
           else
-            gh release create "$TAG" "$APKLIS_APK" "$FIRETV_APK" \
+            gh release create "$TAG" release-apks/*.apk \
+              --repo "${{ github.repository }}" \
               --title "$TITLE" \
               --notes "$NOTES" \
               --target "${{ github.sha }}"
           fi
 
-          # Crear o actualizar un archivo latest.json público/crudo en el repositorio o usar el release asset
-          echo "{\"version\": \"${{ steps.version.outputs.app_version }}\"}" > latest.json
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add latest.json
-          git commit -m "chore: update latest version to ${{ steps.version.outputs.app_version }}" || true
-          git push || true
+      - name: Upload APKLIS/Gratis APKs to FTP and clean up previous versions
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_DIR: ${{ secrets.FTP_REMOTE_DIR }}
+        run: |
+          if [ -z "$FTP_HOST" ] || [ -z "$FTP_USER" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::warning::Secretos FTP (FTP_HOST, FTP_USER o FTP_PASSWORD) no configurados; se omite la subida FTP sin fallar el Release."
+            exit 0
+          fi
 
+          CLEAN_HOST=$(printf '%s' "$FTP_HOST" | sed -E 's#^ftps?://##I; s#/.*$##' | tr -d '[:space:]')
+          CLEAN_DIR=$(printf '%s' "$FTP_REMOTE_DIR" | sed -E 's#^/+##; s#/+$##' | tr -d '\r\n')
+
+          if [ -n "$CLEAN_DIR" ]; then
+            REMOTE_URL="ftp://${CLEAN_HOST}/${CLEAN_DIR}/"
+          else
+            REMOTE_URL="ftp://${CLEAN_HOST}/"
+          fi
+
+          declare -a UPLOADED_NAMES=()
+          for APK_PATH in release-apks/*.apk; do
+            [ -f "$APK_PATH" ] || continue
+            APK_NAME=$(basename "$APK_PATH")
+            LOWER_NAME=$(printf '%s' "$APK_NAME" | tr '[:upper:]' '[:lower:]')
+
+            if echo "$LOWER_NAME" | grep -qE "propia|firetv"; then
+              echo "Omitiendo variante excluida del FTP (propia/firetv): $APK_NAME"
+              continue
+            fi
+
+            if echo "$LOWER_NAME" | grep -qE "apklis|gratis"; then
+              echo "Subiendo $APK_NAME a ${REMOTE_URL}${APK_NAME}..."
+              curl --silent --show-error --fail \
+                --ftp-pasv --ssl --insecure --ftp-create-dirs \
+                --user "$FTP_USER:$FTP_PASSWORD" \
+                -T "$APK_PATH" \
+                "${REMOTE_URL}${APK_NAME}"
+              UPLOADED_NAMES+=("$APK_NAME")
+              echo "Subida completada: $APK_NAME"
+            else
+              echo "Omitiendo variante no FTP: $APK_NAME"
+            fi
+          done
+
+          if [ "${#UPLOADED_NAMES[@]}" -eq 0 ]; then
+            echo "::warning::No se encontraron APKs con 'apklis' o 'gratis' para subir al FTP."
+            exit 0
+          fi
+
+          echo "Consultando directorio remoto para limpiar versiones antiguas de Mi TV..."
+          REMOTE_LIST=$(curl --silent --show-error --fail \
+            --ftp-pasv --ssl --insecure \
+            --user "$FTP_USER:$FTP_PASSWORD" \
+            --list-only \
+            "$REMOTE_URL" || true)
+
+          while IFS= read -r RAW_ENTRY; do
+            ENTRY=$(basename "$(printf '%s' "$RAW_ENTRY" | tr -d '\r')")
+            [ -z "$ENTRY" ] && continue
+            LOWER_ENTRY=$(printf '%s' "$ENTRY" | tr '[:upper:]' '[:lower:]')
+
+            # Solo limpiar APKs anteriores de esta app (MiTV-*) que correspondan a apklis/gratis
+            if ! echo "$LOWER_ENTRY" | grep -qE '^mitv-.*\.apk$'; then
+              continue
+            fi
+            if echo "$LOWER_ENTRY" | grep -qE "propia|firetv"; then
+              continue
+            fi
+            if ! echo "$LOWER_ENTRY" | grep -qE "apklis|gratis"; then
+              continue
+            fi
+
+            IS_CURRENT=0
+            for NEW_NAME in "${UPLOADED_NAMES[@]}"; do
+              if [ "$ENTRY" = "$NEW_NAME" ]; then
+                IS_CURRENT=1
+                break
+              fi
+            done
+
+            if [ "$IS_CURRENT" -eq 0 ]; then
+              echo "Eliminando versión anterior en FTP: $ENTRY"
+              if [ -n "$CLEAN_DIR" ]; then
+                curl --silent --show-error --fail \
+                  --ftp-pasv --ssl --insecure \
+                  --user "$FTP_USER:$FTP_PASSWORD" \
+                  -Q "CWD /${CLEAN_DIR}" \
+                  -Q "DELE ${ENTRY}" \
+                  "ftp://${CLEAN_HOST}/" || echo "::warning::No se pudo eliminar $ENTRY del FTP."
+              else
+                curl --silent --show-error --fail \
+                  --ftp-pasv --ssl --insecure \
+                  --user "$FTP_USER:$FTP_PASSWORD" \
+                  -Q "DELE ${ENTRY}" \
+                  "ftp://${CLEAN_HOST}/" || echo "::warning::No se pudo eliminar $ENTRY del FTP."
+              fi
+            fi
+          done <<< "$REMOTE_LIST"
+
+          echo "FTP actualizado correctamente manteniendo solo la versión más reciente."

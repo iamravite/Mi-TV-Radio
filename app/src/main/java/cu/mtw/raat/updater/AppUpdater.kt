@@ -20,8 +20,8 @@ class AppUpdater(private val context: Context, private val isFireTv: Boolean) {
     private val client = OkHttpClient()
 
     fun checkForUpdate(currentVersionName: String, repoOwner: String, repoName: String) {
-        val apiUrl = "https://raw.githubusercontent.com/$repoOwner/$repoName/main/latest.json"
-        val request = Request.Builder().url(apiUrl).build()
+        val apiUrl = "https://api.github.com/repos/$repoOwner/$repoName/releases/latest"
+        val request = Request.Builder().url(apiUrl).header("Accept", "application/vnd.github+json").build()
 
         client.newCall(request).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {}
@@ -31,15 +31,33 @@ class AppUpdater(private val context: Context, private val isFireTv: Boolean) {
                 val body = response.body?.string() ?: return
                 try {
                     val json = JSONObject(body)
-                    val latestVersion = json.optString("version", "").trim()
+                    val latestVersion = json.optString("tag_name", "").removePrefix("v").trim()
                     if (latestVersion.isNotEmpty() && latestVersion != currentVersionName) {
-                        val variantName = if (isFireTv) "FireTV" else "Apklis"
-                        val targetAssetUrl = "https://github.com/$repoOwner/$repoName/releases/download/v$latestVersion/MiTV-$variantName-$latestVersion-release-signed.apk"
-                        val targetAssetName = "MiTV-$variantName-$latestVersion-release-signed.apk"
+                        val assets = json.optJSONArray("assets")
+                        var targetAssetUrl: String? = null
+                        var targetAssetName: String? = null
 
-                        if (isFireTv) {
+                        if (assets != null) {
+                            for (i in 0 until assets.length()) {
+                                val asset = assets.getJSONObject(i)
+                                val name = asset.getString("name")
+                                val downloadUrl = asset.getString("browser_download_url")
+                                val matchesVariant = if (isFireTv) {
+                                    name.contains("FireTV", ignoreCase = true)
+                                } else {
+                                    name.contains("Apklis", ignoreCase = true)
+                                }
+                                if (matchesVariant && name.endsWith(".apk")) {
+                                    targetAssetUrl = downloadUrl
+                                    targetAssetName = name
+                                    break
+                                }
+                            }
+                        }
+
+                        if (isFireTv && targetAssetUrl != null && targetAssetName != null) {
                             downloadAndInstallFireTvApk(latestVersion, targetAssetUrl, targetAssetName)
-                        } else {
+                        } else if (!isFireTv) {
                             showApklisUpdateNotification(latestVersion)
                         }
                     }

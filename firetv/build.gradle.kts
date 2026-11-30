@@ -1,3 +1,7 @@
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -11,11 +15,14 @@ android {
     applicationId = "cu.mtw.raat"
     minSdk = 24
     targetSdk = 33
+    val havanaDateVersion =
+      ZonedDateTime.now(ZoneId.of("America/Havana"))
+        .format(DateTimeFormatter.ofPattern("yyMMdd"))
     val buildVersionProp =
-      (project.findProperty("appVersion") as String?)
-        ?: System.getenv("APP_VERSION")
-        ?: "261129"
-    versionCode = buildVersionProp.toIntOrNull() ?: 261129
+      (project.findProperty("appVersion") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("APP_VERSION")?.takeIf { it.isNotBlank() }
+        ?: havanaDateVersion
+    versionCode = buildVersionProp.toIntOrNull() ?: havanaDateVersion.toInt()
     versionName = buildVersionProp
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -41,8 +48,8 @@ android {
     release {
       isDebuggable = false
       isCrunchPngs = false
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -77,6 +84,14 @@ android {
       excludes += listOf(
         "META-INF/version-control-info.textproto",
         "META-INF/com/android/build/**",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "META-INF/DEPENDENCIES",
+        "META-INF/AL2.0",
+        "META-INF/LGPL2.1",
+        "DebugProbesKt.bin",
+        "kotlin-tooling-metadata.json",
+        "**/*.kotlin_builtins",
       )
     }
   }
