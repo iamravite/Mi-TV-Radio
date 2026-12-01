@@ -1,9 +1,11 @@
 package cu.mtw.raat.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -91,6 +93,9 @@ fun WebEmbedPlayer(
 
   val chromeClient = remember {
     object : WebChromeClient() {
+      override fun getDefaultVideoPoster(): Bitmap =
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
       override fun onProgressChanged(view: WebView?, newProgress: Int) {
         if (newProgress >= 90) {
           isBuffering = false
@@ -121,15 +126,23 @@ fun WebEmbedPlayer(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
-      setLayerType(View.LAYER_TYPE_HARDWARE, null)
-      setBackgroundColor(AndroidColor.BLACK)
+      setLayerType(View.LAYER_TYPE_NONE, null)
+      setBackgroundColor(AndroidColor.TRANSPARENT)
       keepScreenOn = true
       isVerticalScrollBarEnabled = false
       isHorizontalScrollBarEnabled = false
 
+      val webViewInstance = this
+      runCatching {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webViewInstance, true)
+      }
+
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
         mediaPlaybackRequiresUserGesture = false
         allowFileAccess = false
         allowContentAccess = false
@@ -195,6 +208,8 @@ fun WebEmbedPlayer(
   }
 
   DisposableEffect(webView) {
+    webView.onResume()
+    webView.resumeTimers()
     onDispose {
       runCatching { chromeClient.onHideCustomView() }
       webView.stopLoading()

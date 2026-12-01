@@ -1,11 +1,14 @@
 package cu.mtw.raat.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -90,6 +93,18 @@ private const val FIRETV_USER_AGENT =
 private const val MOBILE_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 11; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+private fun resolveFireTvWebUserAgent(context: Context): String {
+  val raw = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+  if (raw.isBlank()) return FIRETV_USER_AGENT
+  val chromeMajor = Regex("Chrome/(\\d+)").find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+  if (chromeMajor < 100) return FIRETV_USER_AGENT
+  return raw
+    .replace("; wv)", ")")
+    .replace("; wv ", " ")
+    .replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
+    .trim()
+}
+
 @Keep
 private class YouTubeBridge(
   private val onEmbedReadyCallback: (String) -> Unit,
@@ -115,6 +130,7 @@ private class WebViewLoadTracker {
   var lastReloadNonce: Int = -1
   var lastLocalRetryNonce: Int = -1
   var usingMobileFallback: Boolean = false
+  var isAssetPageLoaded: Boolean = false
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -154,8 +170,13 @@ fun YouTubeAssetWebPlayer(
     }
   }
 
+  val resolvedUserAgent = remember(context) { resolveFireTvWebUserAgent(context) }
+
   val chromeClient = remember {
     object : WebChromeClient() {
+      override fun getDefaultVideoPoster(): Bitmap =
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
       override fun onProgressChanged(view: WebView?, newProgress: Int) {
         if (loadTracker.usingMobileFallback && newProgress >= 90) {
           isEmbedBuffering = false
@@ -190,16 +211,26 @@ fun YouTubeAssetWebPlayer(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
-      setLayerType(View.LAYER_TYPE_HARDWARE, null)
-      setBackgroundColor(AndroidColor.BLACK)
+      // Use LAYER_TYPE_NONE (standard hardware-accelerated window compositing) instead of
+      // LAYER_TYPE_HARDWARE, which creates an offscreen FBO that breaks WebView <video> frames on FireTV.
+      setLayerType(View.LAYER_TYPE_NONE, null)
+      setBackgroundColor(AndroidColor.TRANSPARENT)
       keepScreenOn = true
       isFocusable = false
       isFocusableInTouchMode = false
       descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
 
+      val webViewInstance = this
+      runCatching {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webViewInstance, true)
+      }
+
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
         mediaPlaybackRequiresUserGesture = false
         allowFileAccess = false
         allowContentAccess = false
@@ -207,7 +238,7 @@ fun YouTubeAssetWebPlayer(
         useWideViewPort = true
         cacheMode = WebSettings.LOAD_DEFAULT
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = FIRETV_USER_AGENT
+        userAgentString = resolvedUserAgent
       }
 
       addJavascriptInterface(
@@ -224,6 +255,7 @@ fun YouTubeAssetWebPlayer(
               val targetId = blockedVideoId.ifBlank { currentVideoId }
               if (targetId.isNotBlank() && !loadTracker.usingMobileFallback) {
                 loadTracker.usingMobileFallback = true
+                loadTracker.isAssetPageLoaded = false
                 hasLoadError = false
                 isEmbedBuffering = true
                 settings.userAgentString = MOBILE_USER_AGENT
@@ -237,12 +269,42 @@ fun YouTubeAssetWebPlayer(
 
       webChromeClient = chromeClient
       webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+          view: WebView?,
+          request: WebResourceRequest?,
+        ): Boolean {
+          val url = request?.url ?: return false
+          val scheme = url.scheme?.lowercase().orEmpty()
+          if (scheme != "http" && scheme != "https") return true
+
+          val host = url.host?.lowercase().orEmpty()
+          val path = url.path.orEmpty()
+          val isBackupExternalWatch =
+            !loadTracker.usingMobileFallback &&
+              (host.endsWith("youtube.com") || host == "youtu.be") &&
+              !path.startsWith("/embed/")
+          if (isBackupExternalWatch && request.isForMainFrame) {
+            runCatching {
+              context.startActivity(
+                Intent(Intent.ACTION_VIEW, url).apply {
+                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+              )
+            }
+            return true
+          }
+          return false
+        }
+
         override fun shouldInterceptRequest(
           view: WebView,
           request: WebResourceRequest,
         ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
         override fun onPageFinished(view: WebView?, url: String?) {
+          if (url?.startsWith("https://$ASSET_DOMAIN/assets/youtube.html") == true) {
+            loadTracker.isAssetPageLoaded = true
+          }
           if (loadTracker.usingMobileFallback) {
             isEmbedBuffering = false
           }
@@ -273,6 +335,8 @@ fun YouTubeAssetWebPlayer(
   }
 
   DisposableEffect(webView) {
+    webView.onResume()
+    webView.resumeTimers()
     onDispose {
       runCatching { chromeClient.onHideCustomView() }
       runCatching { webView.evaluateJavascript("window.cleanupYouTubePlayer && window.cleanupYouTubePlayer();", null) }
@@ -286,7 +350,7 @@ fun YouTubeAssetWebPlayer(
     }
   }
 
-  Box(modifier = modifier) {
+  Box(modifier = modifier.background(Color.Black)) {
     AndroidView(
       factory = { webView },
       update = { view ->
@@ -306,14 +370,19 @@ fun YouTubeAssetWebPlayer(
         loadTracker.usingMobileFallback = false
         isEmbedBuffering = true
         hasLoadError = false
-        view.settings.userAgentString = FIRETV_USER_AGENT
+        view.settings.userAgentString = resolvedUserAgent
 
         val targetUrl = "https://$ASSET_DOMAIN/assets/youtube.html?v=${Uri.encode(videoId)}"
         val current = view.url.orEmpty()
-        if (current.startsWith("https://$ASSET_DOMAIN/assets/youtube.html") && !explicitReload) {
+        if (
+          loadTracker.isAssetPageLoaded &&
+          current.startsWith("https://$ASSET_DOMAIN/assets/youtube.html") &&
+          !explicitReload
+        ) {
           val sanitized = videoId.replace("'", "")
           view.evaluateJavascript("window.loadYouTubeVideo && window.loadYouTubeVideo('$sanitized', false);", null)
         } else {
+          loadTracker.isAssetPageLoaded = false
           view.loadUrl(targetUrl)
         }
       },

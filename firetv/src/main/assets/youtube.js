@@ -2,10 +2,16 @@
   'use strict';
 
   var root = document.getElementById('player-root');
+  var fallbackLink = document.getElementById('yt-fallback-link');
   var currentVideoId = '';
   var embedErrorReported = false;
   var embedReadyReported = false;
   var BLOCKED_EMBED_CODES = { 100: true, 101: true, 150: true, 152: true, 153: true };
+
+  function updateFallbackHref(videoId) {
+    if (!fallbackLink || !videoId) return;
+    fallbackLink.href = 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId);
+  }
 
   function notifyBridgeReady(videoId) {
     if (embedReadyReported || !videoId) return;
@@ -54,6 +60,7 @@
     currentVideoId = videoId;
     embedErrorReported = false;
     embedReadyReported = false;
+    updateFallbackHref(videoId);
     root.innerHTML = '';
 
     var iframe = document.createElement('iframe');
@@ -65,6 +72,7 @@
       'allow',
       'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'
     );
+    iframe.setAttribute('frameborder', '0');
     iframe.setAttribute('allowfullscreen', '');
     iframe.allowFullscreen = true;
     iframe.onload = function () {

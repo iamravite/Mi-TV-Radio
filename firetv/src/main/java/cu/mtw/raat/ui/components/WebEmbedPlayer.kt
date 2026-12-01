@@ -1,9 +1,12 @@
 package cu.mtw.raat.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -72,6 +75,18 @@ import kotlinx.coroutines.delay
 private const val FIRETV_EMBED_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 9; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+private fun resolveFireTvEmbedUserAgent(context: Context): String {
+  val raw = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+  if (raw.isBlank()) return FIRETV_EMBED_USER_AGENT
+  val chromeMajor = Regex("Chrome/(\\d+)").find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+  if (chromeMajor < 100) return FIRETV_EMBED_USER_AGENT
+  return raw
+    .replace("; wv)", ")")
+    .replace("; wv ", " ")
+    .replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
+    .trim()
+}
+
 private class TvEmbedLoadTracker {
   var lastUrl: String = ""
   var lastReloadNonce: Int = -1
@@ -109,22 +124,32 @@ fun WebEmbedPlayer(
     }
   }
 
+  val resolvedUserAgent = remember(context) { resolveFireTvEmbedUserAgent(context) }
+
   val webView = remember(context) {
     WebView(context).apply {
       layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
-      setLayerType(View.LAYER_TYPE_HARDWARE, null)
-      setBackgroundColor(AndroidColor.BLACK)
+      setLayerType(View.LAYER_TYPE_NONE, null)
+      setBackgroundColor(AndroidColor.TRANSPARENT)
       keepScreenOn = true
       isFocusable = false
       isFocusableInTouchMode = false
       descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
 
+      val webViewInstance = this
+      runCatching {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webViewInstance, true)
+      }
+
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
         mediaPlaybackRequiresUserGesture = false
         allowFileAccess = false
         allowContentAccess = false
@@ -132,10 +157,13 @@ fun WebEmbedPlayer(
         useWideViewPort = true
         cacheMode = WebSettings.LOAD_DEFAULT
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = FIRETV_EMBED_USER_AGENT
+        userAgentString = resolvedUserAgent
       }
 
       webChromeClient = object : WebChromeClient() {
+        override fun getDefaultVideoPoster(): Bitmap =
+          Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+
         override fun onProgressChanged(view: WebView?, newProgress: Int) {
           if (newProgress >= 90) {
             isEmbedBuffering = false
@@ -161,11 +189,15 @@ fun WebEmbedPlayer(
                 if (document.documentElement) {
                   document.documentElement.style.backgroundColor = '#000000';
                   document.documentElement.style.overflow = 'hidden';
+                  document.documentElement.style.width = '100%';
+                  document.documentElement.style.height = '100%';
                 }
                 if (document.body) {
                   document.body.style.backgroundColor = '#000000';
                   document.body.style.overflow = 'hidden';
                   document.body.style.margin = '0';
+                  document.body.style.width = '100%';
+                  document.body.style.height = '100%';
                 }
                 var v = document.querySelector('video');
                 if (v && v.paused) {
@@ -193,6 +225,8 @@ fun WebEmbedPlayer(
   }
 
   DisposableEffect(webView) {
+    webView.onResume()
+    webView.resumeTimers()
     onDispose {
       webView.stopLoading()
       webView.onPause()
@@ -203,7 +237,7 @@ fun WebEmbedPlayer(
     }
   }
 
-  Box(modifier = modifier) {
+  Box(modifier = modifier.background(Color.Black)) {
     AndroidView(
       factory = { webView },
       update = { view ->
