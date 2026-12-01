@@ -8,6 +8,7 @@ data class FireTvChannel(
   val name: String,
   val url: String = "",
   val youtubeId: String? = null,
+  val embedUrl: String? = null,
   val logoUrl: String = "",
   val fallbackLogoUrl: String = "",
   val category: String = "En vivo",
@@ -17,6 +18,9 @@ data class FireTvChannel(
 ) {
   val isYouTube: Boolean
     get() = !youtubeId.isNullOrBlank()
+
+  val isWebEmbed: Boolean
+    get() = !embedUrl.isNullOrBlank()
 }
 
 @Immutable

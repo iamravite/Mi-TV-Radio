@@ -10,8 +10,13 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.Keep
@@ -24,6 +29,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,6 +95,11 @@ internal fun extractHttpUrls(rawText: String, decodedText: String): List<String>
   return found.toList()
 }
 
+internal fun resolveSinceCursor(lastMessageId: String?, baselineTimestampSec: Long): String {
+  val cleanId = lastMessageId?.trim().orEmpty()
+  return if (cleanId.isNotEmpty()) cleanId else baselineTimestampSec.toString()
+}
+
 internal fun parseNtfyJsonEvent(
   rawJson: String,
   defaultTitle: String,
@@ -145,19 +156,23 @@ internal fun parseNtfyJsonEvent(
 @Keep
 object NtfyPushManager {
 
-  const val NTFY_SSE_URL = "https://ntfy.sh/cu-mtw-raat/sse"
-  const val NTFY_POLL_URL = "https://ntfy.sh/cu-mtw-raat/json"
+  const val NTFY_TOPIC = "cu-mtw-raat"
+  const val NTFY_SSE_URL = "https://ntfy.sh/$NTFY_TOPIC/sse"
+  const val NTFY_POLL_URL = "https://ntfy.sh/$NTFY_TOPIC/json"
   private const val PREFS_NAME = "mitv_ntfy_prefs"
+  private const val KEY_LAST_MESSAGE_ID = "last_message_id"
   private const val KEY_LAST_TIMESTAMP = "last_timestamp_sec"
   private const val KEY_SEEN_IDS = "seen_ids"
   private const val MESSAGES_CHANNEL_ID = "ntfy_messages_channel"
   private const val MESSAGE_NOTIFICATION_BASE_ID = 3000
   private const val BACKGROUND_POLL_JOB_ID = 4101
-  private const val MAX_SEEN_IDS = 120
+  private const val MAX_SEEN_IDS = 150
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val isStreaming = AtomicBoolean(false)
+  private val networkCallbackRegistered = AtomicBoolean(false)
   private val notificationSeq = AtomicInteger(0)
+  private val lastNetworkPollMs = AtomicLong(0L)
 
   private val streamClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
@@ -183,11 +198,25 @@ object NtfyPushManager {
   @Volatile
   private var streamJob: Job? = null
 
-  fun startInAppStream(context: Context) {
+  @Volatile
+  private var networkSyncJob: Job? = null
+
+  fun ensureInitialized(context: Context) {
     val appCtx = context.applicationContext
     ensureNotificationChannel(appCtx)
-    ensureBaselineTimestamp(appCtx)
+    ensureBaselineState(appCtx)
     scheduleBackgroundPolling(appCtx)
+    registerNetworkCallback(appCtx)
+  }
+
+  fun startInAppStream(context: Context) {
+    val appCtx = context.applicationContext
+    ensureInitialized(appCtx)
+
+    // Catch any offline-queued messages immediately upon foregrounding
+    scope.launch {
+      pollPendingMessagesWithRetries(appCtx, attempts = 2)
+    }
 
     if (!isStreaming.compareAndSet(false, true)) return
 
@@ -212,7 +241,7 @@ object NtfyPushManager {
 
   fun scheduleBackgroundPolling(context: Context) {
     val appCtx = context.applicationContext
-    ensureBaselineTimestamp(appCtx)
+    ensureBaselineState(appCtx)
     val scheduler = appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
     if (scheduler.getPendingJob(BACKGROUND_POLL_JOB_ID) != null) return
 
@@ -228,11 +257,82 @@ object NtfyPushManager {
     runCatching { scheduler.schedule(jobInfo) }
   }
 
+  private fun registerNetworkCallback(appCtx: Context) {
+    if (!networkCallbackRegistered.compareAndSet(false, true)) return
+    val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    if (cm == null) {
+      networkCallbackRegistered.set(false)
+      return
+    }
+
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        triggerNetworkSync(appCtx)
+      }
+
+      override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+        val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val validated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } else {
+          true
+        }
+        if (hasInternet && validated) {
+          triggerNetworkSync(appCtx)
+        }
+      }
+    }
+
+    val registered = runCatching {
+      val request = NetworkRequest.Builder()
+        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        .build()
+      cm.registerNetworkCallback(request, callback)
+    }.isSuccess
+
+    if (!registered) {
+      networkCallbackRegistered.set(false)
+    }
+  }
+
+  private fun triggerNetworkSync(appCtx: Context) {
+    val now = System.currentTimeMillis()
+    val prev = lastNetworkPollMs.get()
+    if (now - prev < 3_000L) return
+    if (!lastNetworkPollMs.compareAndSet(prev, now)) return
+
+    networkSyncJob?.cancel()
+    networkSyncJob = scope.launch {
+      pollPendingMessagesWithRetries(appCtx, attempts = 3)
+    }
+  }
+
+  suspend fun pollPendingMessagesWithRetries(context: Context, attempts: Int = 3): Boolean {
+    val appCtx = context.applicationContext
+    val delays = longArrayOf(0L, 2_000L, 5_000L)
+    for (attempt in 0 until attempts) {
+      val waitMs = delays.getOrElse(attempt) { 5_000L }
+      if (waitMs > 0L) delay(waitMs)
+      if (pollPendingMessages(appCtx)) {
+        return true
+      }
+    }
+    return false
+  }
+
   fun pollPendingMessages(context: Context): Boolean {
     val appCtx = context.applicationContext
     ensureNotificationChannel(appCtx)
-    val sinceSec = ensureBaselineTimestamp(appCtx)
-    val url = "$NTFY_POLL_URL?poll=1&since=$sinceSec"
+    val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val hasLastId = !prefs.getString(KEY_LAST_MESSAGE_ID, null).isNullOrBlank()
+    val sinceParam = if (hasLastId) {
+      currentSinceParam(appCtx)
+    } else {
+      // On very first sync before any ID exists, fetch recent 12h so we can lock onto the server's latest ID
+      // while only alerting on messages >= install baseline.
+      "12h"
+    }
+    val url = "$NTFY_POLL_URL?poll=1&since=$sinceParam"
     val request = Request.Builder()
       .url(url)
       .header("Accept", "application/x-ndjson, application/json")
@@ -257,8 +357,8 @@ object NtfyPushManager {
   }
 
   private fun runSseConnection(context: Context): Boolean {
-    val sinceSec = ensureBaselineTimestamp(context)
-    val streamUrl = "$NTFY_SSE_URL?since=$sinceSec"
+    val sinceParam = currentSinceParam(context)
+    val streamUrl = "$NTFY_SSE_URL?since=$sinceParam"
 
     val request = Request.Builder()
       .url(streamUrl)
@@ -317,8 +417,11 @@ object NtfyPushManager {
     val defaultTitle = context.getString(R.string.app_name)
     val event = parseNtfyJsonEvent(rawJson, defaultTitle) ?: return
 
+    var shouldNotify = false
     synchronized(this) {
       val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val baselineSec = ensureBaselineTimestampLocked(prefs)
+      val hadSavedId = !prefs.getString(KEY_LAST_MESSAGE_ID, null).isNullOrBlank()
       val editor = prefs.edit()
 
       if (event.id.isNotBlank()) {
@@ -329,26 +432,45 @@ object NtfyPushManager {
           return
         }
         currentSeen.add(event.id)
-        if (currentSeen.size > MAX_SEEN_IDS) {
+        while (currentSeen.size > MAX_SEEN_IDS) {
           currentSeen.removeAt(0)
         }
         editor.putStringSet(KEY_SEEN_IDS, currentSeen.toSet())
+        editor.putString(KEY_LAST_MESSAGE_ID, event.id)
       }
 
       if (event.timestampSec > 0L) {
-        val prevTime = prefs.getLong(KEY_LAST_TIMESTAMP, 0L)
+        val prevTime = prefs.getLong(KEY_LAST_TIMESTAMP, baselineSec)
         if (event.timestampSec >= prevTime) {
           editor.putLong(KEY_LAST_TIMESTAMP, event.timestampSec + 1L)
         }
       }
       editor.apply()
+
+      // Avoid blasting old messages from initial 12h ID-seeding poll before install baseline
+      shouldNotify = hadSavedId || event.timestampSec == 0L || event.timestampSec >= (baselineSec - 10L)
     }
 
-    showNativeNotification(context, event)
+    if (shouldNotify) {
+      showNativeNotification(context, event)
+    }
   }
 
-  private fun ensureBaselineTimestamp(context: Context): Long {
+  private fun currentSinceParam(context: Context): String {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val lastId = prefs.getString(KEY_LAST_MESSAGE_ID, null)
+    val baseline = synchronized(this) { ensureBaselineTimestampLocked(prefs) }
+    return resolveSinceCursor(lastId, baseline)
+  }
+
+  private fun ensureBaselineState(context: Context) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    synchronized(this) {
+      ensureBaselineTimestampLocked(prefs)
+    }
+  }
+
+  private fun ensureBaselineTimestampLocked(prefs: SharedPreferences): Long {
     val existing = prefs.getLong(KEY_LAST_TIMESTAMP, 0L)
     if (existing > 0L) return existing
     val nowSec = System.currentTimeMillis() / 1000L

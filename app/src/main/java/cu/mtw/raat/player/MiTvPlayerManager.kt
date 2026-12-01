@@ -46,6 +46,8 @@ data class PlayerUiState(
   val selectedQualityId: String = ChannelRepository.QUALITY_AUTO,
   val activeResolutionLabel: String = "Auto",
   val isOnMobileData: Boolean = false,
+  val isWebEmbed: Boolean = false,
+  val embedReloadNonce: Int = 0,
 )
 
 @OptIn(UnstableApi::class)
@@ -263,6 +265,30 @@ class MiTvPlayerManager(
     val mobileNow = isMobileDataActive()
     lastKnownMobileData = mobileNow
 
+    if (channel.isWebEmbed) {
+      cancelWatchdog()
+      player.playWhenReady = false
+      player.stop()
+      player.clearMediaItems()
+      _state.update { prev ->
+        PlayerUiState(
+          isLoading = false,
+          statusMessage = "",
+          errorMessage = null,
+          isPlaying = true,
+          isMuted = prev.isMuted,
+          volume = prev.volume,
+          qualities = emptyList(),
+          selectedQualityId = ChannelRepository.QUALITY_AUTO,
+          activeResolutionLabel = "En vivo",
+          isOnMobileData = mobileNow,
+          isWebEmbed = true,
+          embedReloadNonce = prev.embedReloadNonce + 1,
+        )
+      }
+      return
+    }
+
     val savedQuality = repository.getSavedQuality(channel.id)
     val initialQualityId = when {
       savedQuality != null -> savedQuality
@@ -281,6 +307,8 @@ class MiTvPlayerManager(
         selectedQualityId = initialQualityId,
         activeResolutionLabel = labelForQualityId(initialQualityId),
         isOnMobileData = mobileNow,
+        isWebEmbed = false,
+        embedReloadNonce = it.embedReloadNonce,
       )
     }
 
@@ -304,6 +332,10 @@ class MiTvPlayerManager(
   }
 
   fun togglePlayPause() {
+    if (currentChannel?.isWebEmbed == true) {
+      retry()
+      return
+    }
     if (player.isPlaying) {
       player.pause()
     } else {
@@ -353,6 +385,7 @@ class MiTvPlayerManager(
         errorMessage = null,
         statusMessage = "",
         qualities = emptyList(),
+        isWebEmbed = false,
       )
     }
   }

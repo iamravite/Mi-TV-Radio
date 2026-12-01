@@ -12,6 +12,7 @@ data class TvChannel(
   val category: String = "",
   val isPriority: Boolean = false,
   val isHeroPriority: Boolean = false,
+  val isWebEmbed: Boolean = false,
   val parentId: String? = null,
   val subChannels: List<TvChannel> = emptyList(),
 )

@@ -158,6 +158,15 @@ class FireTvChannelRepository(private val context: Context) {
       inOtros = true,
     ),
     FireTvChannel(
+      id = "cubavision_internacional",
+      name = "Cubavisión Internacional",
+      embedUrl = "https://teveo.cu/live/video/AKDdWvMTYzfsfnNJ/embed?auto=true",
+      logoUrl = "https://upload.wikimedia.org/wikipedia/commons/c/c3/Cvinternacional.png",
+      fallbackLogoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c3/Cvinternacional.png/960px-Cvinternacional.png",
+      category = "Internacional",
+      inOtros = true,
+    ),
+    FireTvChannel(
       id = "ewtn",
       name = "EWTN",
       url = "https://cdn3.wowza.com/1/SmVrQmZCUXZhVDgz/b3J3MFJv/hls/live/playlist.m3u8",

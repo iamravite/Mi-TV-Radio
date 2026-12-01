@@ -11,12 +11,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,18 +43,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cu.mtw.raat.notifications.NtfyPushManager
 import cu.mtw.raat.ui.components.AboutDialog
+import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.screens.HomeScreen
 import cu.mtw.raat.ui.screens.PlayerOverlay
+import cu.mtw.raat.ui.theme.CrimsonDeep
+import cu.mtw.raat.ui.theme.CrimsonPrimary
+import cu.mtw.raat.ui.theme.CrimsonSurfaceHigh
+import cu.mtw.raat.ui.theme.GoldAccent
 import cu.mtw.raat.ui.theme.MiTvTheme
+import cu.mtw.raat.ui.theme.ObsidianBg
+import cu.mtw.raat.ui.theme.ObsidianBgDeep
+import cu.mtw.raat.ui.theme.RoseTextSecondary
 import cu.mtw.raat.ui.viewmodel.MiTvViewModel
 import kotlinx.coroutines.delay
 
@@ -81,9 +115,7 @@ private fun RequestNotificationsPermissionOnAndroid13Plus() {
   val context = LocalContext.current
   val launcher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
-  ) { _ ->
-    // NtfyPushService already runs while app is open; granted permission enables posting alerts.
-  }
+  ) { _ -> }
 
   LaunchedEffect(Unit) {
     val granted = ContextCompat.checkSelfPermission(
@@ -103,7 +135,7 @@ fun MiTvApp(viewModel: MiTvViewModel = viewModel()) {
   var showSplash by remember { mutableStateOf(true) }
 
   LaunchedEffect(Unit) {
-    delay(450L)
+    delay(650L)
     showSplash = false
   }
 
@@ -148,19 +180,112 @@ fun MiTvApp(viewModel: MiTvViewModel = viewModel()) {
     AnimatedVisibility(
       visible = showSplash,
       enter = fadeIn(),
-      exit = fadeOut(),
+      exit = fadeOut(animationSpec = tween(durationMillis = 300)),
+    ) {
+      MiTvVerticalSplash()
+    }
+  }
+}
+
+@Composable
+private fun MiTvVerticalSplash() {
+  val transition = rememberInfiniteTransition(label = "mobile_splash_glow")
+  val glowPulse by transition.animateFloat(
+    initialValue = 0.72f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 850),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "mobile_glow_pulse",
+  )
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(
+        Brush.verticalGradient(
+          colors = listOf(ObsidianBgDeep, ObsidianBg, Color(0xFF19060A)),
+        )
+      )
+      .drawBehind {
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(CrimsonDeep.copy(alpha = 0.24f * glowPulse), Color.Transparent),
+            center = Offset(size.width * 0.5f, size.height * 0.44f),
+            radius = size.width * 0.68f,
+          ),
+          radius = size.width * 0.68f,
+          center = Offset(size.width * 0.5f, size.height * 0.44f),
+        )
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+      modifier = Modifier.padding(horizontal = 32.dp),
     ) {
       Box(
         modifier = Modifier
-          .fillMaxSize()
-          .background(Color(0xFF2B2B2B)),
+          .size(116.dp)
+          .clip(CircleShape)
+          .background(CrimsonPrimary.copy(alpha = 0.14f))
+          .border(2.dp, CrimsonPrimary.copy(alpha = 0.45f * glowPulse), CircleShape)
+          .padding(10.dp),
         contentAlignment = Alignment.Center,
       ) {
         Image(
-          painter = painterResource(id = R.drawable.splash_mitv),
-          contentDescription = "Mi TV",
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
+          painter = painterResource(id = R.mipmap.ic_launcher),
+          contentDescription = stringResource(R.string.app_name),
+          contentScale = ContentScale.Fit,
+          modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape),
+        )
+      }
+
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.app_name),
+          style = MaterialTheme.typography.headlineMedium.copy(
+            fontSize = 36.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 0.8.sp,
+          ),
+          color = Color.White,
+        )
+        Text(
+          text = stringResource(R.string.priority_section_subtitle),
+          style = MaterialTheme.typography.bodyMedium,
+          color = RoseTextSecondary,
+        )
+      }
+
+      LivePulseBadge(label = stringResource(R.string.live_badge))
+
+      Spacer(modifier = Modifier.height(6.dp))
+
+      Box(
+        modifier = Modifier
+          .width(120.dp)
+          .height(3.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .background(CrimsonSurfaceHigh),
+      ) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth(0.55f * glowPulse)
+            .height(3.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+              Brush.horizontalGradient(
+                colors = listOf(CrimsonDeep, CrimsonPrimary, GoldAccent),
+              )
+            ),
         )
       }
     }

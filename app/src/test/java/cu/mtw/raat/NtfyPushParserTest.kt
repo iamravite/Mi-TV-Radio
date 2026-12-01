@@ -1,6 +1,7 @@
 package cu.mtw.raat
 
 import cu.mtw.raat.notifications.parseNtfyJsonEvent
+import cu.mtw.raat.notifications.resolveSinceCursor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -58,5 +59,12 @@ class NtfyPushParserTest {
     )
     assertEquals("https://apklis.cu/application/cu.mtw.raat", parsed?.clickUrl)
     assertEquals("https://apklis.cu/application/cu.mtw.raat", parsed?.linkUrl)
+  }
+
+  @Test
+  fun `resolveSinceCursor prefers saved message id over timestamp`() {
+    assertEquals("abc123", resolveSinceCursor("abc123", 1700000L))
+    assertEquals("1700000", resolveSinceCursor(null, 1700000L))
+    assertEquals("1700000", resolveSinceCursor("   ", 1700000L))
   }
 }

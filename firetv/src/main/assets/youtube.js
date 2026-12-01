@@ -4,7 +4,20 @@
   var root = document.getElementById('player-root');
   var currentVideoId = '';
   var embedErrorReported = false;
+  var embedReadyReported = false;
   var BLOCKED_EMBED_CODES = { 100: true, 101: true, 150: true, 152: true, 153: true };
+
+  function notifyBridgeReady(videoId) {
+    if (embedReadyReported || !videoId) return;
+    embedReadyReported = true;
+    try {
+      if (window.MiTvYouTubeBridge && typeof window.MiTvYouTubeBridge.onEmbedReady === 'function') {
+        window.MiTvYouTubeBridge.onEmbedReady(videoId);
+      }
+    } catch (_err) {
+      // Ignore bridge errors during teardown.
+    }
+  }
 
   function notifyBridgeError(code) {
     var numericCode = Number(code);
@@ -40,6 +53,7 @@
 
     currentVideoId = videoId;
     embedErrorReported = false;
+    embedReadyReported = false;
     root.innerHTML = '';
 
     var iframe = document.createElement('iframe');
@@ -53,6 +67,13 @@
     );
     iframe.setAttribute('allowfullscreen', '');
     iframe.allowFullscreen = true;
+    iframe.onload = function () {
+      window.setTimeout(function () {
+        if (currentVideoId === videoId) {
+          notifyBridgeReady(videoId);
+        }
+      }, 280);
+    };
 
     root.appendChild(iframe);
   }
@@ -64,6 +85,7 @@
   window.cleanupYouTubePlayer = function () {
     currentVideoId = '';
     embedErrorReported = false;
+    embedReadyReported = false;
     if (root) {
       root.innerHTML = '';
     }

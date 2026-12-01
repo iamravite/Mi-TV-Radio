@@ -4,7 +4,12 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -52,12 +57,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -88,6 +96,7 @@ import cu.mtw.raat.ui.components.FireTvAboutDialog
 import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.components.MiTvBrandIcon
 import cu.mtw.raat.ui.components.TvChannelLogo
+import cu.mtw.raat.ui.components.WebEmbedPlayer
 import cu.mtw.raat.ui.components.YouTubeAssetWebPlayer
 import cu.mtw.raat.ui.theme.CrimsonBorder
 import cu.mtw.raat.ui.theme.CrimsonBorderBright
@@ -113,6 +122,7 @@ fun FireTvPlayerScreen(
   player: Player,
   imageLoader: ImageLoader,
   showSplash: Boolean,
+  isAppActive: Boolean = true,
   onSelectChannel: (FireTvChannel) -> Unit,
   onZapChannel: (Int) -> Unit,
   onTogglePanel: (FireTvPanel) -> Unit,
@@ -224,16 +234,32 @@ fun FireTvPlayerScreen(
         }
       },
   ) {
-    // Video Surface: YouTube via WebViewAssetLoader (https://androidplatform.net) or HLS ExoPlayer
-    if (uiState.activeChannel.isYouTube) {
+    // Video Surface: YouTube via WebViewAssetLoader, web embed (teveo.cu), or HLS ExoPlayer
+    if (isAppActive && uiState.activeChannel.isYouTube) {
       YouTubeAssetWebPlayer(
         videoId = uiState.activeChannel.youtubeId.orEmpty(),
+        channelName = uiState.activeChannel.name,
+        channelLogoUrl = uiState.activeChannel.logoUrl,
+        channelFallbackLogoUrl = uiState.activeChannel.fallbackLogoUrl,
+        imageLoader = imageLoader,
         reloadNonce = playerState.youtubeReloadNonce,
         modifier = Modifier
           .fillMaxSize()
           .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },
       )
-    } else {
+    } else if (isAppActive && uiState.activeChannel.isWebEmbed) {
+      WebEmbedPlayer(
+        embedUrl = uiState.activeChannel.embedUrl.orEmpty(),
+        channelName = uiState.activeChannel.name,
+        channelLogoUrl = uiState.activeChannel.logoUrl,
+        channelFallbackLogoUrl = uiState.activeChannel.fallbackLogoUrl,
+        imageLoader = imageLoader,
+        reloadNonce = playerState.webEmbedReloadNonce,
+        modifier = Modifier
+          .fillMaxSize()
+          .clickable(enabled = !uiState.isOsdVisible) { onShowOsd() },
+      )
+    } else if (isAppActive) {
       AndroidView(
         factory = { ctx ->
           PlayerView(ctx).apply {
@@ -554,25 +580,132 @@ fun FireTvPlayerScreen(
       )
     }
 
-    // Quick Splash Reveal
+    // Modern Horizontal FireTV Splash Screen featuring app icon
     AnimatedVisibility(
       visible = showSplash,
       enter = fadeIn(),
-      exit = fadeOut(),
+      exit = fadeOut(animationSpec = tween(durationMillis = 320)),
       modifier = Modifier.fillMaxSize(),
+    ) {
+      FireTvHorizontalSplash()
+    }
+  }
+}
+
+@Composable
+private fun FireTvHorizontalSplash() {
+  val transition = rememberInfiniteTransition(label = "tv_splash_glow")
+  val glowPulse by transition.animateFloat(
+    initialValue = 0.72f,
+    targetValue = 1f,
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 900),
+      repeatMode = RepeatMode.Reverse,
+    ),
+    label = "tv_glow_pulse",
+  )
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(
+        Brush.verticalGradient(
+          colors = listOf(ObsidianBgDeep, Color(0xFF160408), ObsidianBgDeep),
+        )
+      )
+      .drawBehind {
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(CrimsonDeep.copy(alpha = 0.24f * glowPulse), Color.Transparent),
+            center = Offset(size.width * 0.36f, size.height * 0.5f),
+            radius = size.height * 0.65f,
+          ),
+          radius = size.height * 0.65f,
+          center = Offset(size.width * 0.36f, size.height * 0.5f),
+        )
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(CrimsonPrimary.copy(alpha = 0.14f), Color.Transparent),
+            center = Offset(size.width * 0.72f, size.height * 0.45f),
+            radius = size.height * 0.55f,
+          ),
+          radius = size.height * 0.55f,
+          center = Offset(size.width * 0.72f, size.height * 0.45f),
+        )
+      },
+    contentAlignment = Alignment.Center,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(28.dp),
+      modifier = Modifier.padding(horizontal = 48.dp),
     ) {
       Box(
         modifier = Modifier
-          .fillMaxSize()
-          .background(Color(0xFF2B2B2B)),
+          .size(116.dp)
+          .clip(CircleShape)
+          .background(CrimsonPrimary.copy(alpha = 0.14f))
+          .border(2.dp, CrimsonPrimary.copy(alpha = 0.45f * glowPulse), CircleShape)
+          .padding(10.dp),
         contentAlignment = Alignment.Center,
       ) {
         Image(
-          painter = painterResource(id = R.drawable.splash_mitv),
+          painter = painterResource(id = R.mipmap.ic_launcher),
           contentDescription = stringResource(R.string.app_name),
           contentScale = ContentScale.Fit,
-          modifier = Modifier.size(320.dp),
+          modifier = Modifier
+            .fillMaxSize()
+            .clip(CircleShape),
         )
+      }
+
+      Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineMedium.copy(
+              fontSize = 46.sp,
+              fontWeight = FontWeight.ExtraBold,
+              letterSpacing = 1.sp,
+            ),
+            color = Color.White,
+          )
+          LivePulseBadge(label = stringResource(R.string.live_badge))
+        }
+
+        Text(
+          text = stringResource(R.string.live_subtitle) + " • Fire TV",
+          style = MaterialTheme.typography.titleMedium,
+          color = RoseTextSecondary,
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Box(
+          modifier = Modifier
+            .width(190.dp)
+            .height(3.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(CrimsonSurfaceHigh),
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth(0.55f * glowPulse)
+              .height(3.dp)
+              .clip(RoundedCornerShape(999.dp))
+              .background(
+                Brush.horizontalGradient(
+                  colors = listOf(CrimsonDeep, CrimsonPrimary, GoldAccent),
+                )
+              )
+              .alpha(0.95f),
+          )
+        }
       }
     }
   }

@@ -1,0 +1,235 @@
+package cu.mrw.raat.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import coil.ImageLoader
+import coil.decode.SvgDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import cu.mrw.raat.data.model.RadioStation
+import cu.mrw.raat.data.model.StationFilterTab
+import cu.mrw.raat.data.repository.RadioRepository
+import cu.mrw.raat.player.MiRadioPlayerManager
+import cu.mrw.raat.player.RadioPlayerUiState
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class RadioHomeUiState(
+  val priorityStations: List<RadioStation> = emptyList(),
+  val allStations: List<RadioStation> = emptyList(),
+  val visibleStations: List<RadioStation> = emptyList(),
+  val favoriteIds: Set<String> = emptySet(),
+  val searchQuery: String = "",
+  val selectedTab: StationFilterTab = StationFilterTab.ALL,
+  val isInitialLoading: Boolean = true,
+  val isLoadingMore: Boolean = false,
+  val hasMorePages: Boolean = true,
+  val catalogError: String? = null,
+  val activeStation: RadioStation? = null,
+  val showAboutDialog: Boolean = false,
+) {
+  val totalVisibleCount: Int
+    get() = priorityStations.size + visibleStations.size
+}
+
+class MiRadioViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val repository = RadioRepository(application)
+  val playerManager = MiRadioPlayerManager(application, repository.okHttpClient)
+
+  private val imageHttpClient = repository.okHttpClient.newBuilder()
+    .addInterceptor { chain ->
+      val req = chain.request().newBuilder()
+        .header(
+          "User-Agent",
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+        )
+        .header(
+          "Accept",
+          "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        )
+        .build()
+      chain.proceed(req)
+    }
+    .build()
+
+  val imageLoader: ImageLoader = ImageLoader.Builder(application)
+    .okHttpClient(imageHttpClient)
+    .components {
+      add(SvgDecoder.Factory())
+    }
+    .memoryCache {
+      MemoryCache.Builder(application)
+        .maxSizePercent(0.20)
+        .build()
+    }
+    .diskCache {
+      DiskCache.Builder()
+        .directory(File(application.cacheDir, "coil_radio_logos"))
+        .maxSizeBytes(30L * 1024L * 1024L)
+        .build()
+    }
+    .crossfade(160)
+    .build()
+
+  private val allPriorityStations: List<RadioStation> = repository.getPriorityStations()
+  private var nextPage = 0
+
+  private val _uiState = MutableStateFlow(
+    RadioHomeUiState(
+      priorityStations = allPriorityStations,
+      favoriteIds = repository.loadFavoriteIds(),
+      isInitialLoading = true,
+    )
+  )
+  val uiState: StateFlow<RadioHomeUiState> = _uiState.asStateFlow()
+  val playerState: StateFlow<RadioPlayerUiState> = playerManager.state
+
+  init {
+    loadInitialStations()
+  }
+
+  fun loadInitialStations() {
+    nextPage = 0
+    _uiState.update {
+      it.copy(
+        isInitialLoading = true,
+        isLoadingMore = false,
+        hasMorePages = true,
+        catalogError = null,
+        allStations = emptyList(),
+        visibleStations = emptyList(),
+      )
+    }
+    loadNextPage()
+  }
+
+  fun loadNextPage() {
+    val current = _uiState.value
+    if (current.isLoadingMore || !current.hasMorePages) return
+    if (current.searchQuery.isNotBlank() && current.allStations.isNotEmpty()) return
+
+    _uiState.update { it.copy(isLoadingMore = true, catalogError = null) }
+    viewModelScope.launch {
+      try {
+        val offset = nextPage * RadioRepository.PAGE_LIMIT
+        val result = repository.fetchStationsPage(offset = offset, limit = RadioRepository.PAGE_LIMIT)
+        nextPage++
+
+        _uiState.update { state ->
+          val existingUrls = state.allStations.mapTo(HashSet()) { it.url.lowercase() }
+          val appended = result.stations.filter { existingUrls.add(it.url.lowercase()) }
+          val combined = state.allStations + appended
+          val next = state.copy(
+            allStations = combined,
+            isInitialLoading = false,
+            isLoadingMore = false,
+            hasMorePages = result.hasMore,
+            catalogError = null,
+          )
+          applyFilters(next)
+        }
+      } catch (_: Exception) {
+        _uiState.update { state ->
+          state.copy(
+            isInitialLoading = false,
+            isLoadingMore = false,
+            catalogError = if (state.allStations.isEmpty()) {
+              "No se pudieron cargar las emisoras. Verifica tu conexión."
+            } else {
+              null
+            },
+          )
+        }
+      }
+    }
+  }
+
+  fun onSearchQueryChange(query: String) {
+    _uiState.update { state ->
+      applyFilters(state.copy(searchQuery = query))
+    }
+  }
+
+  fun onSelectTab(tab: StationFilterTab) {
+    _uiState.update { state ->
+      applyFilters(state.copy(selectedTab = tab))
+    }
+  }
+
+  fun toggleFavorite(stationId: String) {
+    _uiState.update { state ->
+      val updated = state.favoriteIds.toMutableSet().apply {
+        if (!add(stationId)) remove(stationId)
+      }.toSet()
+      repository.saveFavoriteIds(updated)
+      applyFilters(state.copy(favoriteIds = updated))
+    }
+  }
+
+  fun openStation(station: RadioStation) {
+    _uiState.update { it.copy(activeStation = station) }
+    playerManager.playStation(station)
+  }
+
+  fun closePlayer() {
+    playerManager.stop()
+    _uiState.update { it.copy(activeStation = null) }
+  }
+
+  fun openAbout() {
+    _uiState.update { it.copy(showAboutDialog = true) }
+  }
+
+  fun closeAbout() {
+    _uiState.update { it.copy(showAboutDialog = false) }
+  }
+
+  private fun applyFilters(state: RadioHomeUiState): RadioHomeUiState {
+    val q = state.searchQuery.trim().lowercase()
+
+    fun matchesSearch(station: RadioStation): Boolean {
+      if (q.isEmpty()) return true
+      return station.name.lowercase().contains(q) ||
+        station.country.lowercase().contains(q) ||
+        station.category.lowercase().contains(q)
+    }
+
+    val filteredPriority = allPriorityStations.filter { station ->
+      val matchesTab = when (state.selectedTab) {
+        StationFilterTab.ALL, StationFilterTab.PRIORITY -> true
+        StationFilterTab.FAVORITES -> state.favoriteIds.contains(station.id)
+      }
+      matchesTab && matchesSearch(station)
+    }
+
+    val filteredCatalog = if (state.selectedTab == StationFilterTab.PRIORITY) {
+      emptyList()
+    } else {
+      state.allStations.filter { station ->
+        val matchesTab = when (state.selectedTab) {
+          StationFilterTab.ALL -> true
+          StationFilterTab.PRIORITY -> station.isPriority
+          StationFilterTab.FAVORITES -> state.favoriteIds.contains(station.id)
+        }
+        matchesTab && matchesSearch(station)
+      }
+    }
+
+    return state.copy(
+      priorityStations = filteredPriority,
+      visibleStations = filteredCatalog,
+    )
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    playerManager.release()
+    imageLoader.shutdown()
+  }
+}

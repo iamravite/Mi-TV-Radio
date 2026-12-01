@@ -244,6 +244,11 @@ class FireTvViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun shutdownPlayback() {
+    autoHideJob?.cancel()
+    playerManager.stopPlayback()
+  }
+
   override fun onCleared() {
     super.onCleared()
     autoHideJob?.cancel()

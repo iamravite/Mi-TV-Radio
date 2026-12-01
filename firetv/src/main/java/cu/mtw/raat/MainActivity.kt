@@ -1,5 +1,9 @@
 package cu.mtw.raat
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -23,12 +27,24 @@ import kotlinx.coroutines.delay
 class MainActivity : ComponentActivity() {
 
   private val viewModel: FireTvViewModel by viewModels()
+  private var isAppActive by mutableStateOf(true)
+  private var screenOffReceiverRegistered = false
+
+  private val screenOffReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+        terminateAppAndPlayback()
+      }
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     hideSystemBars()
+
+    registerScreenOffReceiver()
 
     setContent {
       MiTvTheme {
@@ -47,6 +63,7 @@ class MainActivity : ComponentActivity() {
           player = viewModel.playerManager.player,
           imageLoader = viewModel.imageLoader,
           showSplash = showSplash,
+          isAppActive = isAppActive,
           onSelectChannel = viewModel::selectChannel,
           onZapChannel = viewModel::zapChannel,
           onTogglePanel = viewModel::togglePanel,
@@ -68,10 +85,47 @@ class MainActivity : ComponentActivity() {
     fireUpdater.checkForUpdate(currentVersion, "iamravite", "MiTV-APK")
   }
 
+  override fun onStart() {
+    super.onStart()
+    isAppActive = true
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) {
+      terminateAppAndPlayback()
+    }
+  }
+
+  override fun onDestroy() {
+    if (screenOffReceiverRegistered) {
+      runCatching { unregisterReceiver(screenOffReceiver) }
+      screenOffReceiverRegistered = false
+    }
+    super.onDestroy()
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
       hideSystemBars()
+    }
+  }
+
+  private fun registerScreenOffReceiver() {
+    if (screenOffReceiverRegistered) return
+    val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+    runCatching {
+      registerReceiver(screenOffReceiver, filter)
+      screenOffReceiverRegistered = true
+    }
+  }
+
+  private fun terminateAppAndPlayback() {
+    isAppActive = false
+    viewModel.shutdownPlayback()
+    if (!isFinishing && !isDestroyed) {
+      finishAndRemoveTask()
     }
   }
 

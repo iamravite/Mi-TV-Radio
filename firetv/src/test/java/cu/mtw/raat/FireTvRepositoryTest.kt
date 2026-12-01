@@ -39,9 +39,19 @@ class FireTvRepositoryTest {
       "caracol",
       "venevision",
       "azteca",
+      "cubavision_internacional",
       "ewtn",
     )
     assertEquals(expectedIds, ids)
+
+    val cubavisionIntl = all.first { it.id == "cubavision_internacional" }
+    assertTrue(cubavisionIntl.inOtros)
+    assertTrue(cubavisionIntl.isWebEmbed)
+    assertEquals("https://teveo.cu/live/video/AKDdWvMTYzfsfnNJ/embed?auto=true", cubavisionIntl.embedUrl)
+    assertFalse(ids.contains("cubavision"))
+    assertFalse(ids.contains("telerebelde"))
+    assertFalse(ids.contains("multivision"))
+    assertFalse(ids.contains("canal_caribe"))
 
     val euronews = all.first { it.id == "euronews" }
     val caracol = all.first { it.id == "caracol" }

@@ -89,6 +89,7 @@ import cu.mtw.raat.data.model.VideoQualityOption
 import cu.mtw.raat.player.PlayerUiState
 import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.components.MiTvBrandIcon
+import cu.mtw.raat.ui.components.WebEmbedPlayer
 import cu.mtw.raat.ui.theme.CrimsonBorder
 import cu.mtw.raat.ui.theme.CrimsonBorderBright
 import cu.mtw.raat.ui.theme.CrimsonDeep
@@ -248,26 +249,34 @@ fun PlayerOverlay(
           MiTvBrandIcon(size = 64.dp, tint = CrimsonDeep.copy(alpha = 0.45f))
         }
 
-        AndroidView(
-          factory = { ctx ->
-            PlayerView(ctx).apply {
-              this.player = player
-              useController = false
-              keepScreenOn = true
-              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-              layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-              )
-            }
-          },
-          update = { view ->
-            if (view.player !== player) {
-              view.player = player
-            }
-          },
-          modifier = Modifier.fillMaxSize(),
-        )
+        if (channel.isWebEmbed) {
+          WebEmbedPlayer(
+            embedUrl = channel.url,
+            reloadNonce = playerState.embedReloadNonce,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          AndroidView(
+            factory = { ctx ->
+              PlayerView(ctx).apply {
+                this.player = player
+                useController = false
+                keepScreenOn = true
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                layoutParams = ViewGroup.LayoutParams(
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+              }
+            },
+            update = { view ->
+              if (view.player !== player) {
+                view.player = player
+              }
+            },
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
 
         // Loading Overlay
         androidx.compose.animation.AnimatedVisibility(
@@ -366,9 +375,9 @@ fun PlayerOverlay(
           }
         }
 
-        // Controls Layer (Top Bar + Bottom Bar)
+        // Controls Layer (For web embeds, keep compact top controls always accessible without blocking the bottom Video.js bar)
         androidx.compose.animation.AnimatedVisibility(
-          visible = controlsVisible || playerState.errorMessage != null,
+          visible = channel.isWebEmbed || controlsVisible || playerState.errorMessage != null,
           enter = fadeIn(),
           exit = fadeOut(),
           modifier = Modifier.fillMaxSize(),
@@ -404,33 +413,66 @@ fun PlayerOverlay(
                 LivePulseBadge(compact = true)
               }
 
-              // Quality selector button
-              Row(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(999.dp))
-                  .background(Color.White.copy(alpha = 0.14f))
-                  .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
-                  .clickable {
-                    showQualitySheet = true
-                    interactionTick++
-                  }
-                  .padding(horizontal = 10.dp, vertical = 6.dp)
-                  .testTag("player_quality_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.HighQuality,
-                  contentDescription = stringResource(R.string.quality_label),
-                  tint = GoldAccent,
-                  modifier = Modifier.size(16.dp),
-                )
-                Text(
-                  text = playerState.activeResolutionLabel,
-                  color = Color.White,
-                  fontSize = 11.sp,
-                  fontWeight = FontWeight.Bold,
-                )
+              if (channel.isWebEmbed) {
+                IconButton(
+                  onClick = onRetry,
+                  modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .testTag("player_embed_retry_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.retry),
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+                IconButton(
+                  onClick = onToggleFullscreen,
+                  modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .testTag("player_fullscreen_button"),
+                ) {
+                  Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = stringResource(R.string.fullscreen),
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              } else {
+                // Quality selector button
+                Row(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                    .clickable {
+                      showQualitySheet = true
+                      interactionTick++
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("player_quality_button"),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.HighQuality,
+                    contentDescription = stringResource(R.string.quality_label),
+                    tint = GoldAccent,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = playerState.activeResolutionLabel,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
               }
 
               IconButton(
@@ -450,104 +492,106 @@ fun PlayerOverlay(
               }
             }
 
-            // Bottom Controls Bar
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .background(
-                  Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f)),
+            // Bottom Controls Bar (ExoPlayer streams only; web embeds provide native player controls)
+            if (!channel.isWebEmbed) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .align(Alignment.BottomCenter)
+                  .background(
+                    Brush.verticalGradient(
+                      colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f)),
+                    ),
+                  )
+                  .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                IconButton(
+                  onClick = {
+                    onTogglePlayPause()
+                    interactionTick++
+                  },
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .testTag("player_play_pause_button"),
+                ) {
+                  Icon(
+                    imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(R.string.play_pause),
+                    tint = Color.White,
+                  )
+                }
+
+                IconButton(
+                  onClick = {
+                    onToggleMute()
+                    interactionTick++
+                  },
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .testTag("player_mute_button"),
+                ) {
+                  Icon(
+                    imageVector = if (playerState.isMuted || playerState.volume == 0f) {
+                      Icons.Rounded.VolumeOff
+                    } else {
+                      Icons.Rounded.VolumeUp
+                    },
+                    contentDescription = stringResource(R.string.mute_unmute),
+                    tint = Color.White,
+                  )
+                }
+
+                Slider(
+                  value = if (playerState.isMuted) 0f else playerState.volume,
+                  onValueChange = {
+                    onVolumeChange(it)
+                    interactionTick++
+                  },
+                  modifier = Modifier
+                    .width(84.dp)
+                    .height(24.dp),
+                  colors = SliderDefaults.colors(
+                    thumbColor = CrimsonPrimary,
+                    activeTrackColor = CrimsonPrimary,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
                   ),
                 )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              IconButton(
-                onClick = {
-                  onTogglePlayPause()
-                  interactionTick++
-                },
-                modifier = Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(Color.White.copy(alpha = 0.12f))
-                  .testTag("player_play_pause_button"),
-              ) {
-                Icon(
-                  imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                  contentDescription = stringResource(R.string.play_pause),
-                  tint = Color.White,
-                )
-              }
 
-              IconButton(
-                onClick = {
-                  onToggleMute()
-                  interactionTick++
-                },
-                modifier = Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(Color.White.copy(alpha = 0.12f))
-                  .testTag("player_mute_button"),
-              ) {
-                Icon(
-                  imageVector = if (playerState.isMuted || playerState.volume == 0f) {
-                    Icons.Rounded.VolumeOff
-                  } else {
-                    Icons.Rounded.VolumeUp
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (isFullscreen) {
+                  Text(
+                    text = currentClock.first,
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(end = 6.dp),
+                  )
+                }
+
+                IconButton(
+                  onClick = {
+                    onToggleFullscreen()
+                    interactionTick++
                   },
-                  contentDescription = stringResource(R.string.mute_unmute),
-                  tint = Color.White,
-                )
-              }
-
-              Slider(
-                value = if (playerState.isMuted) 0f else playerState.volume,
-                onValueChange = {
-                  onVolumeChange(it)
-                  interactionTick++
-                },
-                modifier = Modifier
-                  .width(84.dp)
-                  .height(24.dp),
-                colors = SliderDefaults.colors(
-                  thumbColor = CrimsonPrimary,
-                  activeTrackColor = CrimsonPrimary,
-                  inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                ),
-              )
-
-              Spacer(modifier = Modifier.weight(1f))
-
-              if (isFullscreen) {
-                Text(
-                  text = currentClock.first,
-                  color = Color.White.copy(alpha = 0.85f),
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.Bold,
-                  modifier = Modifier.padding(end = 6.dp),
-                )
-              }
-
-              IconButton(
-                onClick = {
-                  onToggleFullscreen()
-                  interactionTick++
-                },
-                modifier = Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(Color.White.copy(alpha = 0.12f))
-                  .testTag("player_fullscreen_button"),
-              ) {
-                Icon(
-                  imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                  contentDescription = stringResource(R.string.fullscreen),
-                  tint = Color.White,
-                )
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .testTag("player_fullscreen_button"),
+                ) {
+                  Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = stringResource(R.string.fullscreen),
+                    tint = Color.White,
+                  )
+                }
               }
             }
           }

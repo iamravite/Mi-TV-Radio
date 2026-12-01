@@ -45,6 +45,7 @@ data class FireTvPlayerUiState(
   val activeResolutionLabel: String = "Auto",
   val isOnMobileData: Boolean = false,
   val youtubeReloadNonce: Int = 0,
+  val webEmbedReloadNonce: Int = 0,
 )
 
 @OptIn(UnstableApi::class)
@@ -264,6 +265,7 @@ class FireTvPlayerManager(
 
     if (channel.isYouTube) {
       cancelWatchdog()
+      player.playWhenReady = false
       player.stop()
       player.clearMediaItems()
       _state.update { prev ->
@@ -277,6 +279,29 @@ class FireTvPlayerManager(
           activeResolutionLabel = "Auto",
           isOnMobileData = mobileNow,
           youtubeReloadNonce = prev.youtubeReloadNonce + 1,
+          webEmbedReloadNonce = prev.webEmbedReloadNonce,
+        )
+      }
+      return
+    }
+
+    if (channel.isWebEmbed) {
+      cancelWatchdog()
+      player.playWhenReady = false
+      player.stop()
+      player.clearMediaItems()
+      _state.update { prev ->
+        FireTvPlayerUiState(
+          isLoading = false,
+          statusMessage = "",
+          errorMessage = null,
+          isPlaying = true,
+          qualities = listOf(baseQualityOptions().first()),
+          selectedQualityId = FireTvChannelRepository.QUALITY_AUTO,
+          activeResolutionLabel = "Web",
+          isOnMobileData = mobileNow,
+          youtubeReloadNonce = prev.youtubeReloadNonce,
+          webEmbedReloadNonce = prev.webEmbedReloadNonce + 1,
         )
       }
       return
@@ -320,6 +345,9 @@ class FireTvPlayerManager(
   }
 
   fun togglePlayPause() {
+    if (currentChannel?.isYouTube == true || currentChannel?.isWebEmbed == true) {
+      return
+    }
     if (player.isPlaying) {
       player.pause()
     } else {
@@ -345,6 +373,20 @@ class FireTvPlayerManager(
       it.copy(
         selectedQualityId = option.id,
         activeResolutionLabel = compactLabel,
+      )
+    }
+  }
+
+  fun stopPlayback() {
+    cancelWatchdog()
+    player.playWhenReady = false
+    player.stop()
+    player.clearMediaItems()
+    _state.update {
+      it.copy(
+        isLoading = false,
+        isPlaying = false,
+        statusMessage = "",
       )
     }
   }

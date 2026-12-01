@@ -23,6 +23,20 @@ class MiTvRepositoryTest {
 
     val repo = ChannelRepository(context)
     val priority = repo.getPriorityChannels()
+    val expectedCubanTopIds = listOf(
+      "cubavision",
+      "telerebelde",
+      "multivision",
+      "canal_caribe",
+      "cubavision_internacional",
+    )
+    assertEquals(expectedCubanTopIds, priority.take(5).map { it.id })
+    priority.take(5).forEach { ch ->
+      assertTrue("${ch.id} should be hero priority", ch.isPriority && ch.isHeroPriority)
+      assertTrue("${ch.id} should be web embed", ch.isWebEmbed)
+      assertTrue("${ch.id} should use teveo.cu embed", ch.url.startsWith("https://teveo.cu/live/video/"))
+      assertTrue("${ch.id} should have logoUrl", ch.logoUrl.isNotBlank())
+    }
     assertTrue(priority.any { it.name == "Telemundo" })
     assertTrue(priority.any { it.name == "Univisión" })
     assertTrue(priority.any { it.name == "CNN en Español" })

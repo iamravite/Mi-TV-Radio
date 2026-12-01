@@ -18,7 +18,7 @@ class NtfyBackgroundJobService : JobService() {
 
   override fun onStartJob(params: JobParameters?): Boolean {
     activeJob = jobScope.launch {
-      val success = NtfyPushManager.pollPendingMessages(applicationContext)
+      val success = NtfyPushManager.pollPendingMessagesWithRetries(applicationContext, attempts = 2)
       jobFinished(params, !success)
     }
     return true

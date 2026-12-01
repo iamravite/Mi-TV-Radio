@@ -1,4 +1,4 @@
-name: Build, Sign & Release Universal APKs (Apklis + FireTV)
+name: Build, Sign & Release Universal APKs (Mi TV Apklis + FireTV + Mi Radio)
 
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
 
       - name: Verify no mipmap-anydpi-v26 adaptive XML icons exist (APKLIS compatibility)
         run: |
-          if find app/src firetv/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
+          if find app/src firetv/src radio/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
             echo "::error::Se detectó mipmap-anydpi-v26. Para compatibilidad con APKLIS solo deben existir iconos clásicos PNG."
             exit 1
           fi
@@ -45,7 +45,7 @@ jobs:
         run: |
           APP_VER=$(TZ=America/Havana date +"%y%m%d")
           echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
-          echo "Computed Mi TV version (America/Havana): $APP_VER"
+          echo "Computed build version (America/Havana): $APP_VER"
 
   build:
     name: Build & Sign ${{ matrix.variant }}
@@ -58,9 +58,15 @@ jobs:
           - variant: Apklis
             gradle_task: :app:assembleRelease
             apk_dir: app/build/outputs/apk/release
+            apk_prefix: MiTV-Apklis
           - variant: FireTV
             gradle_task: :firetv:assembleRelease
             apk_dir: firetv/build/outputs/apk/release
+            apk_prefix: MiTV-FireTV
+          - variant: Radio
+            gradle_task: :radio:assembleRelease
+            apk_dir: radio/build/outputs/apk/release
+            apk_prefix: MiRadio-Apklis
 
     steps:
       - name: Checkout repository
@@ -145,7 +151,7 @@ jobs:
           mkdir -p release-apks
           TMP_CLEAN="tmp-clean-${{ matrix.variant }}.apk"
           TMP_ALIGNED="tmp-aligned-${{ matrix.variant }}.apk"
-          OUT_APK="release-apks/MiTV-${{ matrix.variant }}-${{ needs.prepare.outputs.app_version }}-release-signed.apk"
+          OUT_APK="release-apks/${{ matrix.apk_prefix }}-${{ needs.prepare.outputs.app_version }}-release-signed.apk"
 
           cp "$APK_IN" "$TMP_CLEAN"
           zip -d "$TMP_CLEAN" \
@@ -221,8 +227,8 @@ jobs:
         run: |
           ls -lh release-apks/
           TAG="v${{ needs.prepare.outputs.app_version }}"
-          TITLE="Mi TV v${{ needs.prepare.outputs.app_version }} (Apklis + FireTV)"
-          NOTES="Compilación Release firmada V1+V2+V3 (${{ needs.prepare.outputs.app_version }}) para **Apklis** y **FireTV** (cu.mtw.raat)."
+          TITLE="Mi TV & Mi Radio v${{ needs.prepare.outputs.app_version }}"
+          NOTES="Compilación Release firmada V1+V2+V3 (${{ needs.prepare.outputs.app_version }}) para **Mi TV (Apklis + FireTV - cu.mtw.raat)** y **Mi Radio (Apklis / Radio - cu.mrw.raat)**."
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" release-apks/*.apk \
@@ -287,7 +293,7 @@ jobs:
             exit 0
           fi
 
-          echo "Consultando directorio remoto para limpiar versiones antiguas de Mi TV..."
+          echo "Consultando directorio remoto para limpiar versiones antiguas (Mi TV y Mi Radio)..."
           REMOTE_LIST=$(curl --silent --show-error --fail \
             --ftp-pasv --ssl --insecure \
             --user "$FTP_USER:$FTP_PASSWORD" \
@@ -299,8 +305,7 @@ jobs:
             [ -z "$ENTRY" ] && continue
             LOWER_ENTRY=$(printf '%s' "$ENTRY" | tr '[:upper:]' '[:lower:]')
 
-            # Solo limpiar APKs anteriores de esta app (MiTV-*) que correspondan a apklis/gratis
-            if ! echo "$LOWER_ENTRY" | grep -qE '^mitv-.*\.apk$'; then
+            if ! echo "$LOWER_ENTRY" | grep -qE '^(mitv|miradio)-.*\.apk$'; then
               continue
             fi
             if echo "$LOWER_ENTRY" | grep -qE "propia|firetv"; then
@@ -311,14 +316,20 @@ jobs:
             fi
 
             IS_CURRENT=0
+            HAS_MATCHING_APP_UPLOAD=0
+            ENTRY_PREFIX=$(printf '%s' "$LOWER_ENTRY" | cut -d'-' -f1)
             for NEW_NAME in "${UPLOADED_NAMES[@]}"; do
+              LOWER_NEW=$(printf '%s' "$NEW_NAME" | tr '[:upper:]' '[:lower:]')
               if [ "$ENTRY" = "$NEW_NAME" ]; then
                 IS_CURRENT=1
                 break
               fi
+              if printf '%s' "$LOWER_NEW" | grep -qE "^${ENTRY_PREFIX}-"; then
+                HAS_MATCHING_APP_UPLOAD=1
+              fi
             done
 
-            if [ "$IS_CURRENT" -eq 0 ]; then
+            if [ "$IS_CURRENT" -eq 0 ] && [ "$HAS_MATCHING_APP_UPLOAD" -eq 1 ]; then
               echo "Eliminando versión anterior en FTP: $ENTRY"
               if [ -n "$CLEAN_DIR" ]; then
                 curl --silent --show-error --fail \

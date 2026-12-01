@@ -17,6 +17,9 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.Keep
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -62,7 +66,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import coil.ImageLoader
 import cu.mtw.raat.R
+import cu.mtw.raat.ui.theme.CrimsonBorder
 import cu.mtw.raat.ui.theme.CrimsonBorderBright
 import cu.mtw.raat.ui.theme.CrimsonMuted
 import cu.mtw.raat.ui.theme.CrimsonPrimary
@@ -71,6 +77,8 @@ import cu.mtw.raat.ui.theme.CrimsonSurfaceHigh
 import cu.mtw.raat.ui.theme.FocusRingWhite
 import cu.mtw.raat.ui.theme.ObsidianBgDeep
 import cu.mtw.raat.ui.theme.RoseText
+import cu.mtw.raat.ui.theme.RoseTextSecondary
+import kotlinx.coroutines.delay
 
 private const val ASSET_DOMAIN = "androidplatform.net"
 private const val JS_BRIDGE_NAME = "MiTvYouTubeBridge"
@@ -84,8 +92,15 @@ private const val MOBILE_USER_AGENT =
 
 @Keep
 private class YouTubeBridge(
+  private val onEmbedReadyCallback: (String) -> Unit,
   private val onEmbedBlocked: (String, Int) -> Unit,
 ) {
+  @Keep
+  @JavascriptInterface
+  fun onEmbedReady(videoId: String) {
+    onEmbedReadyCallback(videoId)
+  }
+
   @Keep
   @JavascriptInterface
   fun onEmbedError(videoId: String, errorCode: Int) {
@@ -106,6 +121,10 @@ private class WebViewLoadTracker {
 @Composable
 fun YouTubeAssetWebPlayer(
   videoId: String,
+  channelName: String = "",
+  channelLogoUrl: String = "",
+  channelFallbackLogoUrl: String = "",
+  imageLoader: ImageLoader? = null,
   reloadNonce: Int = 0,
   modifier: Modifier = Modifier,
 ) {
@@ -120,14 +139,29 @@ fun YouTubeAssetWebPlayer(
 
   val loadTracker = remember { WebViewLoadTracker() }
   var hasLoadError by remember(videoId) { mutableStateOf(false) }
+  var isEmbedBuffering by remember(videoId, reloadNonce) { mutableStateOf(true) }
   var localRetryNonce by remember(videoId) { mutableIntStateOf(0) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
   val retryFocusRequester = remember { FocusRequester() }
 
+  // Ensure buffering overlay clears cleanly once player loads or after safety timeout
+  LaunchedEffect(videoId, reloadNonce, localRetryNonce, isEmbedBuffering) {
+    if (isEmbedBuffering) {
+      delay(3_200L)
+      isEmbedBuffering = false
+    }
+  }
+
   val chromeClient = remember {
     object : WebChromeClient() {
+      override fun onProgressChanged(view: WebView?, newProgress: Int) {
+        if (loadTracker.usingMobileFallback && newProgress >= 90) {
+          isEmbedBuffering = false
+        }
+      }
+
       override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
         if (view == null) {
           callback?.onCustomViewHidden()
@@ -156,6 +190,7 @@ fun YouTubeAssetWebPlayer(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
       )
+      setLayerType(View.LAYER_TYPE_HARDWARE, null)
       setBackgroundColor(AndroidColor.BLACK)
       keepScreenOn = true
       isFocusable = false
@@ -170,22 +205,33 @@ fun YouTubeAssetWebPlayer(
         allowContentAccess = false
         loadWithOverviewMode = true
         useWideViewPort = true
+        cacheMode = WebSettings.LOAD_DEFAULT
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         userAgentString = FIRETV_USER_AGENT
       }
 
       addJavascriptInterface(
-        YouTubeBridge { blockedVideoId, _ ->
-          post {
-            val targetId = blockedVideoId.ifBlank { currentVideoId }
-            if (targetId.isNotBlank() && !loadTracker.usingMobileFallback) {
-              loadTracker.usingMobileFallback = true
-              hasLoadError = false
-              settings.userAgentString = MOBILE_USER_AGENT
-              loadUrl("https://m.youtube.com/watch?v=${Uri.encode(targetId)}")
+        YouTubeBridge(
+          onEmbedReadyCallback = { readyId ->
+            post {
+              if (readyId == currentVideoId || readyId.isBlank()) {
+                isEmbedBuffering = false
+              }
             }
-          }
-        },
+          },
+          onEmbedBlocked = { blockedVideoId, _ ->
+            post {
+              val targetId = blockedVideoId.ifBlank { currentVideoId }
+              if (targetId.isNotBlank() && !loadTracker.usingMobileFallback) {
+                loadTracker.usingMobileFallback = true
+                hasLoadError = false
+                isEmbedBuffering = true
+                settings.userAgentString = MOBILE_USER_AGENT
+                loadUrl("https://m.youtube.com/watch?v=${Uri.encode(targetId)}")
+              }
+            }
+          },
+        ),
         JS_BRIDGE_NAME,
       )
 
@@ -196,12 +242,19 @@ fun YouTubeAssetWebPlayer(
           request: WebResourceRequest,
         ): WebResourceResponse? = assetLoader.shouldInterceptRequest(request.url)
 
+        override fun onPageFinished(view: WebView?, url: String?) {
+          if (loadTracker.usingMobileFallback) {
+            isEmbedBuffering = false
+          }
+        }
+
         override fun onReceivedError(
           view: WebView,
           request: WebResourceRequest,
           error: WebResourceError,
         ) {
           if (request.isForMainFrame) {
+            isEmbedBuffering = false
             hasLoadError = true
           }
         }
@@ -251,6 +304,8 @@ fun YouTubeAssetWebPlayer(
         loadTracker.lastReloadNonce = reloadNonce
         loadTracker.lastLocalRetryNonce = localRetryNonce
         loadTracker.usingMobileFallback = false
+        isEmbedBuffering = true
+        hasLoadError = false
         view.settings.userAgentString = FIRETV_USER_AGENT
 
         val targetUrl = "https://$ASSET_DOMAIN/assets/youtube.html?v=${Uri.encode(videoId)}"
@@ -282,6 +337,78 @@ fun YouTubeAssetWebPlayer(
         },
         modifier = Modifier.fillMaxSize(),
       )
+    }
+
+    // Visual loading scrim prevents staring at a black screen while YouTube iframe warms up
+    AnimatedVisibility(
+      visible = isEmbedBuffering && !hasLoadError,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .background(ObsidianBgDeep.copy(alpha = 0.94f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+          modifier = Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(CrimsonSurface.copy(alpha = 0.88f))
+            .border(1.dp, CrimsonBorder, RoundedCornerShape(22.dp))
+            .padding(horizontal = 32.dp, vertical = 24.dp),
+        ) {
+          if (imageLoader != null && channelLogoUrl.isNotBlank()) {
+            Box(
+              modifier = Modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.95f))
+                .padding(8.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              TvChannelLogo(
+                logoUrl = channelLogoUrl,
+                fallbackLogoUrl = channelFallbackLogoUrl,
+                name = channelName,
+                imageLoader = imageLoader,
+                modifier = Modifier.fillMaxSize(),
+                fallbackIconSize = 30.dp,
+              )
+            }
+          } else {
+            MiTvBrandIcon(size = 42.dp, tint = CrimsonPrimary)
+          }
+
+          if (channelName.isNotBlank()) {
+            Text(
+              text = channelName,
+              style = MaterialTheme.typography.titleMedium,
+              color = RoseText,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            CircularProgressIndicator(
+              color = CrimsonPrimary,
+              strokeWidth = 3.dp,
+              modifier = Modifier.size(22.dp),
+            )
+            Text(
+              text = stringResource(R.string.connecting),
+              style = MaterialTheme.typography.bodyMedium,
+              color = RoseTextSecondary,
+            )
+          }
+        }
+      }
     }
 
     if (hasLoadError) {
@@ -327,6 +454,7 @@ fun YouTubeAssetWebPlayer(
               testTag = "youtube_retry_button",
               onClick = {
                 hasLoadError = false
+                isEmbedBuffering = true
                 loadTracker.usingMobileFallback = false
                 localRetryNonce++
               },
