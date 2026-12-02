@@ -27,18 +27,41 @@ jobs:
           fi
           echo "OK: Solo existen iconos clásicos PNG (sin mipmap-anydpi-v26)."
 
-      - name: Verify signing secrets are configured
+      - name: Verify signing secrets and GOOGLE_SERVICES_JSON are configured
         env:
           HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
           HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
             echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD y KEY_ALIAS)."
             exit 1
           fi
-          echo "OK: Secretos de firma configurados."
+          python3 - <<'PY'
+          import base64, json, os, sys
+          raw = (os.environ.get("GOOGLE_SERVICES_JSON_RAW") or "").strip()
+          if not raw:
+              print("::error::Falta el secreto GOOGLE_SERVICES_JSON en GitHub.")
+              sys.exit(1)
+          text = raw
+          if not text.lstrip().startswith("{"):
+              try:
+                  text = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")
+              except Exception as exc:
+                  print(f"::error::GOOGLE_SERVICES_JSON no es JSON ni Base64 UTF-8 válido: {exc}")
+                  sys.exit(1)
+          try:
+              data = json.loads(text)
+          except Exception as exc:
+              print(f"::error::GOOGLE_SERVICES_JSON contiene JSON inválido: {exc}")
+              sys.exit(1)
+          if not isinstance(data, dict) or not data.get("project_info") or not data.get("client"):
+              print("::error::GOOGLE_SERVICES_JSON no tiene la estructura esperada de Firebase (project_info / client).")
+              sys.exit(1)
+          print("OK: Secretos de firma y GOOGLE_SERVICES_JSON validados.")
+          PY
 
       - name: Compute YYMMDD build version (America/Havana)
         id: version
@@ -101,6 +124,54 @@ jobs:
             echo "::error::Android sdkmanager not found under $SDK_ROOT"
             exit 1
           fi
+
+      - name: Generate google-services.json from GOOGLE_SERVICES_JSON secret
+        env:
+          GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          TARGET_VARIANT: ${{ matrix.variant }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys
+          variant = os.environ.get("TARGET_VARIANT", "")
+          if variant == "FireTV":
+              print("FireTV no utiliza notificaciones ni Firebase; se omite google-services.json.")
+              sys.exit(0)
+          raw = (os.environ.get("GOOGLE_SERVICES_JSON_RAW") or "").strip()
+          if not raw:
+              print("::error::Falta el secreto GOOGLE_SERVICES_JSON en GitHub.")
+              sys.exit(1)
+          text = raw
+          if not text.lstrip().startswith("{"):
+              try:
+                  text = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")
+              except Exception as exc:
+                  print(f"::error::No se pudo decodificar GOOGLE_SERVICES_JSON desde Base64: {exc}")
+                  sys.exit(1)
+          try:
+              data = json.loads(text)
+          except Exception as exc:
+              print(f"::error::GOOGLE_SERVICES_JSON no es un JSON válido: {exc}")
+              sys.exit(1)
+          clients = data.get("client")
+          if not isinstance(data, dict) or not data.get("project_info") or not isinstance(clients, list) or not clients:
+              print("::error::GOOGLE_SERVICES_JSON no contiene project_info y client válidos.")
+              sys.exit(1)
+          formatted = json.dumps(data, indent=2, ensure_ascii=False)
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              f.write(formatted)
+          pkg_names = {
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for c in clients if isinstance(c, dict)
+          }
+          if "cu.mrw.raat" in pkg_names:
+              with open("radio/google-services.json", "w", encoding="utf-8") as f:
+                  f.write(formatted)
+              print("OK: Generados app/google-services.json y radio/google-services.json.")
+          elif variant == "Radio":
+              print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")
+          else:
+              print("OK: Generado app/google-services.json.")
+          PY
 
       - name: Prepare temporary Gradle build keystore
         run: |

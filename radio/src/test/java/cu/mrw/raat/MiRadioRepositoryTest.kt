@@ -3,8 +3,12 @@ package cu.mrw.raat
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import cu.mrw.raat.data.repository.RadioRepository
-import cu.mrw.raat.notifications.parseNtfyJsonEvent
-import cu.mrw.raat.notifications.resolveSinceCursor
+import cu.mrw.raat.notifications.InAppStyle
+import cu.mrw.raat.notifications.PanelMessageType
+import cu.mrw.raat.notifications.SoundProfile
+import cu.mrw.raat.notifications.parsePanelMessageFromMap
+import cu.mrw.raat.notifications.parseRemoteUpdateConfig
+import cu.mrw.raat.notifications.shouldShowRemoteUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -78,16 +82,41 @@ class MiRadioRepositoryTest {
   }
 
   @Test
-  fun `parses ntfy json html and prefers saved id cursor`() {
-    val event = parseNtfyJsonEvent(
-      """{"id":"r123","time":1700050,"event":"message","topic":"cu-mrw-raat","title":"<b>Nueva Emisora</b>","message":"Escucha <a href=\"https://apklis.cu/application/cu.mrw.raat\">aquí</a><br>En vivo"}""",
-      "Mi Radio",
+  fun `parses panel fcm payload and remote update config for Mi Radio`() {
+    val now = 1_700_000_000_000L
+    val msg = parsePanelMessageFromMap(
+      data = mapOf(
+        "message_id" to "radio_notice_1",
+        "tipo" to "in_app",
+        "in_app_estilo" to "Banner Superior",
+        "titulo" to "<b>Nueva Emisora</b>",
+        "cuerpo" to "Escucha en vivo<br>Audio HD",
+        "sonido" to "suave",
+        "pantalla_destino" to "emisora",
+        "parametro_id" to "radio_rebelde_fm",
+        "expires_at_ms" to (now + 120_000L).toString(),
+      ),
+      fallbackTitle = "Mi Radio",
+      nowMs = now,
     )
-    assertNotNull(event)
-    assertEquals("r123", event?.id)
-    assertEquals("Nueva Emisora", event?.title)
-    assertEquals("Escucha aquí\nEn vivo", event?.message)
-    assertEquals("https://apklis.cu/application/cu.mrw.raat", event?.linkUrl)
-    assertEquals("r123", resolveSinceCursor(event?.id, 1700000L))
+    assertNotNull(msg)
+    assertEquals("radio_notice_1", msg?.id)
+    assertEquals(PanelMessageType.IN_APP, msg?.tipo)
+    assertEquals(InAppStyle.TOP_BANNER, msg?.inAppStyle)
+    assertEquals(SoundProfile.SOFT, msg?.soundProfile)
+    assertEquals("Nueva Emisora", msg?.titulo)
+    assertEquals("Escucha en vivo\nAudio HD", msg?.cuerpo)
+
+    val update = parseRemoteUpdateConfig(
+      data = mapOf(
+        "version_code" to 261204L,
+        "apklis_url" to "https://apklis.cu/application/cu.mrw.raat",
+        "notas" to "Audio optimizado",
+        "obligatoria" to false,
+      ),
+      defaultApklisUrl = "https://apklis.cu/application/cu.mrw.raat",
+    )
+    assertTrue(shouldShowRemoteUpdate(update, 261202L))
+    assertFalse(update!!.obligatoria)
   }
 }

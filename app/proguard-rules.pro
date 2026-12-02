@@ -37,3 +37,8 @@
 -dontwarn androidx.media3.**
 -keep class androidx.media3.datasource.okhttp.** { *; }
 -keep class androidx.media3.exoplayer.hls.** { *; }
+
+# Firebase Messaging & Firestore
+-keep class com.google.firebase.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**

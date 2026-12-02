@@ -10,9 +10,11 @@ import coil.memory.MemoryCache
 import cu.mrw.raat.data.model.RadioStation
 import cu.mrw.raat.data.model.StationFilterTab
 import cu.mrw.raat.data.repository.RadioRepository
+import cu.mrw.raat.notifications.DeepLinkCommand
 import cu.mrw.raat.player.MiRadioPlayerManager
 import cu.mrw.raat.player.RadioPlayerUiState
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +81,7 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
 
   private val allPriorityStations: List<RadioStation> = repository.getPriorityStations()
   private var nextPage = 0
+  private var pendingDeepLinkStationKey: String? = null
 
   private val _uiState = MutableStateFlow(
     RadioHomeUiState(
@@ -134,6 +137,7 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
           )
           applyFilters(next)
         }
+        resolvePendingDeepLinkStation()
       } catch (_: Exception) {
         _uiState.update { state ->
           state.copy(
@@ -188,6 +192,71 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
 
   fun closeAbout() {
     _uiState.update { it.copy(showAboutDialog = false) }
+  }
+
+  fun handleDeepLink(command: DeepLinkCommand) {
+    val screen = command.pantallaDestino.trim().lowercase(Locale.ROOT)
+    val param = command.parametroId.trim()
+
+    when (screen) {
+      "acerca", "about" -> openAbout()
+      "favoritas", "favoritos", "favorites" -> {
+        closePlayer()
+        onSelectTab(StationFilterTab.FAVORITES)
+      }
+      "prioritarias", "prioritarios", "priority" -> {
+        closePlayer()
+        onSelectTab(StationFilterTab.PRIORITY)
+      }
+      "inicio", "home", "catalogo", "todas" -> {
+        closePlayer()
+        onSelectTab(StationFilterTab.ALL)
+        if (param.isNotBlank()) onSearchQueryChange(param)
+      }
+      "buscar", "search" -> {
+        closePlayer()
+        onSelectTab(StationFilterTab.ALL)
+        onSearchQueryChange(param)
+      }
+      "player", "emisora", "radio", "station", "reproductor" -> {
+        if (param.isNotBlank()) {
+          val match = findStationByKey(param)
+          if (match != null) {
+            pendingDeepLinkStationKey = null
+            openStation(match)
+          } else {
+            pendingDeepLinkStationKey = param
+            onSearchQueryChange(param)
+          }
+        }
+      }
+      else -> {
+        if (param.isNotBlank()) {
+          val match = findStationByKey(param)
+          if (match != null) {
+            openStation(match)
+          } else {
+            onSearchQueryChange(param)
+          }
+        }
+      }
+    }
+  }
+
+  private fun resolvePendingDeepLinkStation() {
+    val key = pendingDeepLinkStationKey ?: return
+    val match = findStationByKey(key) ?: return
+    pendingDeepLinkStationKey = null
+    openStation(match)
+  }
+
+  private fun findStationByKey(rawKey: String): RadioStation? {
+    val needle = rawKey.trim().lowercase(Locale.ROOT)
+    if (needle.isEmpty()) return null
+    val all = allPriorityStations + _uiState.value.allStations
+    return all.firstOrNull { it.id.equals(needle, ignoreCase = true) }
+      ?: all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
+      ?: all.firstOrNull { it.name.lowercase(Locale.ROOT).contains(needle) }
   }
 
   private fun applyFilters(state: RadioHomeUiState): RadioHomeUiState {

@@ -1,11 +1,11 @@
 package cu.mtw.raat
 
 import android.app.Application
-import cu.mtw.raat.notifications.NtfyPushManager
+import cu.mtw.raat.notifications.PanelMessagingManager
 
 class MiTvApplication : Application() {
   override fun onCreate() {
     super.onCreate()
-    NtfyPushManager.ensureInitialized(this)
+    PanelMessagingManager.initializeOnAppStart(this)
   }
 }

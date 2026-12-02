@@ -21,3 +21,4 @@ val RoseTextSecondary = Color(0xFFC9A5AA)
 val RoseTextMuted = Color(0xFF8C4A54)
 
 val GoldAccent = Color(0xFFF59E0B)
+val LiveGreen = Color(0xFF22C55E)

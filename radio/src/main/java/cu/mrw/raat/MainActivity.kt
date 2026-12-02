@@ -1,6 +1,7 @@
 package cu.mrw.raat
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -58,9 +59,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import cu.mrw.raat.notifications.NtfyPushManager
+import cu.mrw.raat.notifications.PanelMessagingManager
 import cu.mrw.raat.ui.components.AboutDialog
+import cu.mrw.raat.ui.components.InAppMessagingOverlay
 import cu.mrw.raat.ui.components.LivePulseBadge
+import cu.mrw.raat.ui.components.RemoteUpdateDialog
 import cu.mrw.raat.ui.screens.RadioHomeScreen
 import cu.mrw.raat.ui.screens.RadioPlayerOverlay
 import cu.mrw.raat.ui.theme.CrimsonDeep
@@ -82,28 +85,31 @@ class MainActivity : ComponentActivity() {
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
     )
 
+    PanelMessagingManager.handleLaunchIntent(this, intent)
+
     setContent {
       MiRadioTheme {
         RequestNotificationsPermissionOnAndroid13Plus()
         MiRadioApp()
       }
     }
+  }
 
-    val updater = cu.mrw.raat.updater.AppUpdater(this)
-    val currentVersion = packageManager.getPackageInfo(packageName, 0).versionName ?: BuildConfig.VERSION_NAME
-    updater.checkForUpdate(currentVersion, "iamravite", "MiTV-APK")
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    PanelMessagingManager.handleLaunchIntent(this, intent)
   }
 
   override fun onStart() {
     super.onStart()
-    NtfyPushManager.startInAppStream(this)
+    PanelMessagingManager.onForegroundChanged(this, inForeground = true)
   }
 
   override fun onStop() {
     super.onStop()
     if (!isChangingConfigurations) {
-      NtfyPushManager.stopInAppStream()
-      NtfyPushManager.scheduleBackgroundPolling(this)
+      PanelMessagingManager.onForegroundChanged(this, inForeground = false)
     }
   }
 }
@@ -129,13 +135,24 @@ private fun RequestNotificationsPermissionOnAndroid13Plus() {
 
 @Composable
 fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
+  val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+  val activeInApp by PanelMessagingManager.activeInAppMessage.collectAsStateWithLifecycle()
+  val pendingUpdate by PanelMessagingManager.pendingUpdateConfig.collectAsStateWithLifecycle()
+  val pendingDeepLink by PanelMessagingManager.pendingDeepLink.collectAsStateWithLifecycle()
   var showSplash by remember { mutableStateOf(true) }
 
   LaunchedEffect(Unit) {
     delay(650L)
     showSplash = false
+  }
+
+  LaunchedEffect(pendingDeepLink) {
+    pendingDeepLink?.let { command ->
+      viewModel.handleDeepLink(command)
+      PanelMessagingManager.consumeDeepLink()
+    }
   }
 
   Box(modifier = Modifier.fillMaxSize()) {
@@ -173,6 +190,20 @@ fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
     if (uiState.showAboutDialog) {
       AboutDialog(onDismiss = viewModel::closeAbout)
     }
+
+    InAppMessagingOverlay(
+      message = activeInApp,
+      imageLoader = viewModel.imageLoader,
+      onDismiss = { PanelMessagingManager.dismissInAppMessage(context) },
+      onNavigateDeepLink = { screen, paramId ->
+        PanelMessagingManager.triggerDeepLink(screen, paramId)
+      },
+    )
+
+    RemoteUpdateDialog(
+      config = pendingUpdate,
+      onDismissOptional = PanelMessagingManager::dismissOptionalUpdateDialog,
+    )
 
     AnimatedVisibility(
       visible = showSplash,

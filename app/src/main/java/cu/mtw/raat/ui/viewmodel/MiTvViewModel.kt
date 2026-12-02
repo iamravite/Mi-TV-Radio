@@ -11,9 +11,11 @@ import cu.mtw.raat.data.model.ChannelFilterTab
 import cu.mtw.raat.data.model.TvChannel
 import cu.mtw.raat.data.model.VideoQualityOption
 import cu.mtw.raat.data.repository.ChannelRepository
+import cu.mtw.raat.notifications.DeepLinkCommand
 import cu.mtw.raat.player.MiTvPlayerManager
 import cu.mtw.raat.player.PlayerUiState
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,6 +92,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
   private val _activeChannel = MutableStateFlow<TvChannel?>(null)
   private val _isFullscreen = MutableStateFlow(false)
   private val _showAboutDialog = MutableStateFlow(false)
+  private var pendingDeepLinkChannelKey: String? = null
 
   val playerState: StateFlow<PlayerUiState> = playerManager.state
 
@@ -173,6 +176,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       val cached = repository.loadCachedSpaChannels()
       if (cached.isNotEmpty()) {
         _spaChannels.value = cached
+        resolvePendingDeepLinkChannel()
       }
       refreshCatalog()
     }
@@ -187,6 +191,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
         .onSuccess { list ->
           _spaChannels.value = list
           _catalogError.value = null
+          resolvePendingDeepLinkChannel()
         }
         .onFailure {
           if (_spaChannels.value.isEmpty()) {
@@ -238,6 +243,72 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
 
   fun closeAbout() {
     _showAboutDialog.value = false
+  }
+
+  fun handleDeepLink(command: DeepLinkCommand) {
+    val screen = command.pantallaDestino.trim().lowercase(Locale.ROOT)
+    val param = command.parametroId.trim()
+
+    when (screen) {
+      "acerca", "about" -> openAbout()
+      "favoritos", "favorites" -> {
+        closePlayer()
+        onSelectTab(ChannelFilterTab.FAVORITES)
+      }
+      "prioritarios", "priority" -> {
+        closePlayer()
+        onSelectTab(ChannelFilterTab.PRIORITY)
+      }
+      "inicio", "home", "catalogo", "todos" -> {
+        closePlayer()
+        onSelectTab(ChannelFilterTab.ALL)
+        if (param.isNotBlank()) onSearchQueryChange(param)
+      }
+      "buscar", "search" -> {
+        closePlayer()
+        onSelectTab(ChannelFilterTab.ALL)
+        onSearchQueryChange(param)
+      }
+      "player", "canal", "channel", "reproductor" -> {
+        if (param.isNotBlank()) {
+          val match = findChannelByKey(param)
+          if (match != null) {
+            pendingDeepLinkChannelKey = null
+            openChannel(match)
+          } else {
+            pendingDeepLinkChannelKey = param
+            onSearchQueryChange(param)
+          }
+        }
+      }
+      else -> {
+        if (param.isNotBlank()) {
+          val match = findChannelByKey(param)
+          if (match != null) {
+            openChannel(match)
+          } else {
+            onSearchQueryChange(param)
+          }
+        }
+      }
+    }
+  }
+
+  private fun resolvePendingDeepLinkChannel() {
+    val key = pendingDeepLinkChannelKey ?: return
+    val match = findChannelByKey(key) ?: return
+    pendingDeepLinkChannelKey = null
+    openChannel(match)
+  }
+
+  private fun findChannelByKey(rawKey: String): TvChannel? {
+    val needle = rawKey.trim().lowercase(Locale.ROOT)
+    if (needle.isEmpty()) return null
+    val flatPriority = allPriorityChannels.flatMap { listOf(it) + it.subChannels }
+    val all = flatPriority + _spaChannels.value
+    return all.firstOrNull { it.id.equals(needle, ignoreCase = true) }
+      ?: all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
+      ?: all.firstOrNull { it.name.lowercase(Locale.ROOT).contains(needle) }
   }
 
   override fun onCleared() {
