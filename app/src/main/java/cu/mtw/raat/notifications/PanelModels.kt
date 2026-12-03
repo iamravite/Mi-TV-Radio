@@ -135,7 +135,7 @@ data class PanelMessage(
 }
 
 data class AppUpdateConfig(
-  val versionCode: Long,
+  val versionCode: Int,
   val apklisUrl: String,
   val notas: String,
   val obligatoria: Boolean,
@@ -164,7 +164,7 @@ fun parsePanelMessageFromMap(
   val rawTipo = data["tipo"] ?: data["type"]
   val tipo = PanelMessageType.fromRaw(rawTipo)
 
-  val expiresAtMs = parseFlexibleTimestampMs(data["expires_at_ms"] ?: data["expires_at"])
+  val expiresAtMs = parseFlexibleTimestampMs(data["expires_at"] ?: data["expires_at_ms"])
   if (expiresAtMs != null && expiresAtMs <= nowMs) {
     return null
   }
@@ -186,7 +186,6 @@ fun parsePanelMessageFromMap(
   val id = rawId.ifBlank { "${tipo.name}_${titulo}_${cuerpo}".hashCode().toString() }
 
   if (tipo != PanelMessageType.SILENT && cuerpo.isBlank() && titulo == fallbackTitle) {
-    // Allow if there's an image, poll, or action; otherwise drop empty payload
     val hasExtra = !data["imagenes_urls"].isNullOrBlank() ||
       !data["encuesta_pregunta"].isNullOrBlank() ||
       !data["opcion_1"].isNullOrBlank() ||
@@ -202,7 +201,8 @@ fun parsePanelMessageFromMap(
   )
 
   val style = InAppStyle.fromRaw(data["in_app_estilo"])
-  val resolvedStyle = if (style == InAppStyle.MODAL && (opciones.isNotEmpty() || !data["encuesta_pregunta"].isNullOrBlank()) &&
+  val resolvedStyle = if (style == InAppStyle.MODAL &&
+    (opciones.isNotEmpty() || !data["encuesta_pregunta"].isNullOrBlank()) &&
     data["in_app_estilo"].isNullOrBlank()
   ) {
     InAppStyle.POLL
@@ -237,18 +237,31 @@ fun parsePanelMessageFromMap(
   )
 }
 
-fun parsePanelMessageFromFirestore(
+fun parseInAppMessageFromFirestore(
   docId: String,
   data: Map<String, Any?>,
+  targetTopics: Set<String>,
   fallbackTitle: String,
   nowMs: Long = System.currentTimeMillis(),
 ): PanelMessage? {
-  val status = data["status"]?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
-  val scheduledAtMs = parseFlexibleTimestampMs(data["scheduled_at_ms"] ?: data["scheduled_at"])
-  val isDeliverable = status == "sent" || (scheduledAtMs != null && scheduledAtMs <= nowMs)
-  if (!isDeliverable) return null
+  // active == true check
+  if (!parseFlexibleBoolean(data["active"])) return null
 
-  val expiresAtMs = parseFlexibleTimestampMs(data["expires_at_ms"] ?: data["expires_at"])
+  // Match topic in ["global", packageName] or package_name fallback
+  val docTopic = data["topic"]?.toString()?.trim().orEmpty()
+  val docPackage = data["package_name"]?.toString()?.trim().orEmpty()
+  val docTargetChannel = data["target_channel"]?.toString()?.trim().orEmpty()
+  val matchesTarget = (docTopic.isNotEmpty() && targetTopics.contains(docTopic)) ||
+    (docPackage.isNotEmpty() && targetTopics.contains(docPackage)) ||
+    (docTargetChannel.isNotEmpty() && targetTopics.contains(docTargetChannel))
+  if (!matchesTarget) return null
+
+  // scheduled_at <= now if present
+  val scheduledAtMs = parseFlexibleTimestampMs(data["scheduled_at"] ?: data["scheduled_at_ms"])
+  if (scheduledAtMs != null && scheduledAtMs > nowMs) return null
+
+  // expires_at > now if present
+  val expiresAtMs = parseFlexibleTimestampMs(data["expires_at"] ?: data["expires_at_ms"])
   if (expiresAtMs != null && expiresAtMs <= nowMs) return null
 
   val stringMap = buildMap<String, String> {
@@ -269,6 +282,9 @@ fun parsePanelMessageFromFirestore(
           else -> put(key, value.toString())
         }
       }
+    }
+    if (!containsKey("tipo") && !containsKey("type")) {
+      put("tipo", "in_app")
     }
     if (!containsKey("message_id") && !containsKey("id")) {
       put("message_id", docId)
@@ -331,8 +347,8 @@ fun parseRemoteUpdateConfig(
 ): AppUpdateConfig? {
   val rawVersion = data["version_code"] ?: return null
   val versionCode = when (rawVersion) {
-    is Number -> rawVersion.toLong()
-    else -> rawVersion.toString().trim().toLongOrNull()
+    is Number -> rawVersion.toInt()
+    else -> rawVersion.toString().trim().toIntOrNull()
   } ?: return null
 
   val apklisUrl = data["apklis_url"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: defaultApklisUrl
@@ -347,7 +363,7 @@ fun parseRemoteUpdateConfig(
   )
 }
 
-fun shouldShowRemoteUpdate(config: AppUpdateConfig?, currentVersionCode: Long): Boolean =
+fun shouldShowRemoteUpdate(config: AppUpdateConfig?, currentVersionCode: Int): Boolean =
   config != null && config.versionCode > currentVersionCode
 
 fun resolveContactUri(contactoDirecto: String, tipoContacto: ContactType?): String? {
@@ -380,6 +396,18 @@ fun resolveContactUri(contactoDirecto: String, tipoContacto: ContactType?): Stri
         null
       }
     }
+  }
+}
+
+fun resolveReadableCountryName(isoCountryCode: String, displayLocale: Locale = Locale.forLanguageTag("es")): String {
+  val code = isoCountryCode.trim().uppercase(Locale.ROOT)
+  if (code.length != 2) return code
+  val regionLocale = Locale.Builder().setRegion(code).build()
+  val displayName = regionLocale.getDisplayCountry(displayLocale).trim()
+  return if (displayName.isNotEmpty() && !displayName.equals(code, ignoreCase = true)) {
+    displayName
+  } else {
+    code
   }
 }
 
@@ -420,21 +448,47 @@ fun parseFlexibleTimestampMs(raw: Any?): Long? {
   text.toLongOrNull()?.let { num ->
     return if (num <= 0L) null else if (num < 10_000_000_000L) num * 1000L else num
   }
+
+  // Normalize ISO-8601 variations cleanly for Android < 8.0 (SimpleDateFormat UTC/offsets):
+  // e.g. "2026-12-03T18:00:00.123456Z", "2026-12-03T18:00:00+00:00", "2026-12-03T13:00:00-05:00"
+  val normalized = normalizeIso8601ForSimpleDateFormat(text)
   val formats = listOf(
-    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+    "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+    "yyyy-MM-dd'T'HH:mm:ssZ",
+    "yyyy-MM-dd'T'HH:mmZ",
+    "yyyy-MM-dd HH:mm:ssZ",
     "yyyy-MM-dd HH:mm:ss",
     "yyyy-MM-dd",
   )
   for (pattern in formats) {
     val parsed = runCatching {
       SimpleDateFormat(pattern, Locale.US).apply {
+        isLenient = false
         timeZone = TimeZone.getTimeZone("UTC")
-      }.parse(text)?.time
+      }.parse(normalized)?.time
     }.getOrNull()
     if (parsed != null) return parsed
   }
   return null
+}
+
+private fun normalizeIso8601ForSimpleDateFormat(input: String): String {
+  var value = input.trim()
+  // Truncate or pad fractional seconds to exactly 3 digits (.SSS) if present
+  value = Regex("""\.(\d+)""").replace(value) { match ->
+    val digits = match.groupValues[1]
+    val millis = digits.padEnd(3, '0').take(3)
+    ".$millis"
+  }
+  // Convert trailing Z to +0000 and +HH:MM / -HH:MM to +HHMM / -HHMM for SimpleDateFormat 'Z'
+  if (value.endsWith("Z", ignoreCase = true)) {
+    value = value.dropLast(1) + "+0000"
+  } else {
+    value = Regex("""([+-]\d{2}):(\d{2})$""").replace(value) { m ->
+      "${m.groupValues[1]}${m.groupValues[2]}"
+    }
+  }
+  return value
 }
 
 fun cleanPanelText(raw: String): String {

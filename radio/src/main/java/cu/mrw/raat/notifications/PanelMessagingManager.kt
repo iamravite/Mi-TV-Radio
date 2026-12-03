@@ -14,6 +14,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.telephony.TelephonyManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
@@ -26,15 +27,21 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
+import com.google.firebase.firestore.firestoreSettings
+import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.messaging.messaging
 import cu.mrw.raat.BuildConfig
 import cu.mrw.raat.MainActivity
 import cu.mrw.raat.R
+import java.util.ArrayDeque
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +59,8 @@ import okhttp3.Request
 private val Context.panelDataStore by preferencesDataStore(name = "panel_messaging_prefs")
 
 object PanelMessagingManager {
+
+  private const val TELEMETRY_TAG = "RaviteTelemetry"
 
   const val TOPIC_GLOBAL = "global"
   const val EXTRA_PANEL_MESSAGE_JSON = "extra_panel_message_json"
@@ -73,9 +82,14 @@ object PanelMessagingManager {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val lastForegroundSyncMs = AtomicLong(0L)
+  private val firestorePersistenceConfigured = AtomicBoolean(false)
+  private val inAppQueue = ArrayDeque<PanelMessage>()
 
   @Volatile
   private var isAppInForeground = false
+
+  @Volatile
+  private var inAppListener: ListenerRegistration? = null
 
   private val _activeInAppMessage = MutableStateFlow<PanelMessage?>(null)
   val activeInAppMessage: StateFlow<PanelMessage?> = _activeInAppMessage.asStateFlow()
@@ -97,6 +111,20 @@ object PanelMessagingManager {
 
   private fun isFirebaseReady(context: Context): Boolean =
     runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)
+
+  private fun getFirestore(): FirebaseFirestore {
+    val db = Firebase.firestore
+    if (firestorePersistenceConfigured.compareAndSet(false, true)) {
+      runCatching {
+        db.firestoreSettings = firestoreSettings {
+          setLocalCacheSettings(persistentCacheSettings {})
+        }
+      }.onFailure { err ->
+        Log.e(TELEMETRY_TAG, "No se pudo configurar caché offline de Firestore", err)
+      }
+    }
+    return db
+  }
 
   fun ensureChannels(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -165,8 +193,9 @@ object PanelMessagingManager {
 
   fun onForegroundChanged(context: Context, inForeground: Boolean) {
     isAppInForeground = inForeground
+    val appCtx = context.applicationContext
     if (inForeground) {
-      val appCtx = context.applicationContext
+      attachInAppMessagesListener(appCtx)
       scope.launch {
         restorePendingInApp(appCtx)
         val now = System.currentTimeMillis()
@@ -174,6 +203,16 @@ object PanelMessagingManager {
           refreshConfigsAndMessages(appCtx, force = false)
         }
       }
+    } else {
+      detachInAppMessagesListener()
+    }
+  }
+
+  fun onNewFcmToken(context: Context, token: String) {
+    val appCtx = context.applicationContext
+    subscribeToTopics(appCtx)
+    scope.launch {
+      syncInstallTelemetry(appCtx, tokenOverride = token)
     }
   }
 
@@ -183,6 +222,8 @@ object PanelMessagingManager {
       val messaging = Firebase.messaging
       messaging.subscribeToTopic(TOPIC_GLOBAL)
       messaging.subscribeToTopic(BuildConfig.APPLICATION_ID)
+    }.onFailure { err ->
+      Log.e(TELEMETRY_TAG, "Error suscribiendo a tópicos FCM", err)
     }
   }
 
@@ -227,12 +268,9 @@ object PanelMessagingManager {
 
     when (message.tipo) {
       PanelMessageType.IN_APP -> {
-        savePendingInApp(appCtx, message)
-        _activeInAppMessage.value = message
+        enqueueOrShowInApp(appCtx, message, recordOpenIfImmediate = isAppInForeground)
         if (!isAppInForeground) {
           showRichNotification(appCtx, message)
-        } else {
-          recordUserResponse(appCtx, message.id, "open")
         }
       }
       PanelMessageType.PUSH -> {
@@ -250,38 +288,45 @@ object PanelMessagingManager {
     lastForegroundSyncMs.set(now)
 
     fetchRemoteUpdateConfig(appCtx)
-    syncMissedAppMessages(appCtx)
+    syncInAppMessagesOnce(appCtx)
   }
 
-  private suspend fun syncInstallTelemetry(context: Context) {
+  private suspend fun syncInstallTelemetry(
+    context: Context,
+    tokenOverride: String? = null,
+  ) {
     if (!isFirebaseReady(context)) return
-    runCatching {
+    try {
       val uuid = getOrCreateInstallUuid(context)
       val store = context.panelDataStore
       val alreadyCreated = store.data.first()[KEY_INSTALL_CREATED] ?: false
+      val brand = Build.MANUFACTURER.orEmpty().trim()
       val deviceModel = listOf(Build.MANUFACTURER, Build.MODEL)
-        .filter { it.isNotBlank() }
+        .filter { !it.isNullOrBlank() }
         .joinToString(" ")
         .trim()
-      val country = resolveCountryCode(context)
+      val fcmToken = tokenOverride?.takeIf { it.isNotBlank() }
+        ?: runCatching { Firebase.messaging.token.await() }.getOrDefault("")
+      val pushEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+      val country = resolveCountryName(context)
 
       val payload = hashMapOf<String, Any>(
-        "uuid" to uuid,
         "package_name" to BuildConfig.APPLICATION_ID,
-        "version_code" to BuildConfig.VERSION_CODE,
-        "version_name" to BuildConfig.VERSION_NAME,
+        "uuid" to uuid,
+        "last_active" to FieldValue.serverTimestamp(),
+        "version_code" to BuildConfig.VERSION_CODE.toString(),
+        "brand" to brand,
         "device_model" to deviceModel,
         "android_version" to (Build.VERSION.RELEASE ?: Build.VERSION.SDK_INT.toString()),
+        "fcm_token" to fcmToken,
+        "push_enabled" to pushEnabled,
         "country" to country,
-        "province" to "",
-        "city" to "",
-        "last_active" to FieldValue.serverTimestamp(),
       )
       if (!alreadyCreated) {
         payload["created_at"] = FieldValue.serverTimestamp()
       }
 
-      Firebase.firestore
+      getFirestore()
         .collection("app_installs")
         .document(uuid)
         .set(payload, SetOptions.merge())
@@ -290,66 +335,136 @@ object PanelMessagingManager {
       if (!alreadyCreated) {
         store.edit { it[KEY_INSTALL_CREATED] = true }
       }
+    } catch (e: Exception) {
+      Log.e(TELEMETRY_TAG, "Error enviando telemetría a app_installs", e)
     }
   }
 
   private suspend fun fetchRemoteUpdateConfig(context: Context) {
     if (!isFirebaseReady(context)) return
-    runCatching {
-      val snap = Firebase.firestore
+    try {
+      val snap = getFirestore()
         .collection("app_configs")
         .document(BuildConfig.APPLICATION_ID)
         .get()
         .await()
-      if (!snap.exists()) return@runCatching
-      val data = snap.data ?: return@runCatching
+      if (!snap.exists()) return
+      val data = snap.data ?: return
       val config = parseRemoteUpdateConfig(
         data = data,
         defaultApklisUrl = "https://apklis.cu/application/${BuildConfig.APPLICATION_ID}",
       )
-      if (shouldShowRemoteUpdate(config, BuildConfig.VERSION_CODE.toLong())) {
+      if (shouldShowRemoteUpdate(config, BuildConfig.VERSION_CODE)) {
         _pendingUpdateConfig.value = config
       } else {
         _pendingUpdateConfig.value = null
       }
+    } catch (e: Exception) {
+      Log.e(TELEMETRY_TAG, "Error leyendo app_configs/${BuildConfig.APPLICATION_ID}", e)
     }
   }
 
-  private suspend fun syncMissedAppMessages(context: Context) {
-    if (!isFirebaseReady(context)) return
+  private fun attachInAppMessagesListener(context: Context) {
+    if (!isFirebaseReady(context) || inAppListener != null) return
     runCatching {
-      val snapshot = Firebase.firestore
-        .collection("app_messages")
-        .whereIn("target_channel", listOf(TOPIC_GLOBAL, BuildConfig.APPLICATION_ID))
+      inAppListener = getFirestore()
+        .collection("in_app_messages")
+        .whereEqualTo("active", true)
+        .addSnapshotListener { snapshot, error ->
+          if (error != null) {
+            Log.e(TELEMETRY_TAG, "Error escuchando in_app_messages", error)
+            return@addSnapshotListener
+          }
+          if (snapshot == null) return@addSnapshotListener
+          val docs = snapshot.documents
+          scope.launch {
+            processInAppDocuments(
+              context = context,
+              documents = docs.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                doc.id to data
+              },
+            )
+          }
+        }
+    }.onFailure { err ->
+      Log.e(TELEMETRY_TAG, "Error al adjuntar listener de in_app_messages", err)
+    }
+  }
+
+  private fun detachInAppMessagesListener() {
+    inAppListener?.remove()
+    inAppListener = null
+  }
+
+  private suspend fun syncInAppMessagesOnce(context: Context) {
+    if (!isFirebaseReady(context)) return
+    try {
+      val snapshot = getFirestore()
+        .collection("in_app_messages")
+        .whereEqualTo("active", true)
         .get()
         .await()
-
-      val seen = context.panelDataStore.data.first()[KEY_SEEN_IDS] ?: emptySet()
-      val nowMs = System.currentTimeMillis()
-      val fallbackTitle = context.getString(R.string.app_name)
-
-      val pendingMessages = snapshot.documents
-        .mapNotNull { doc ->
-          if (seen.contains(doc.id)) return@mapNotNull null
+      processInAppDocuments(
+        context = context,
+        documents = snapshot.documents.mapNotNull { doc ->
           val data = doc.data ?: return@mapNotNull null
-          parsePanelMessageFromFirestore(
-            docId = doc.id,
-            data = data,
-            fallbackTitle = fallbackTitle,
-            nowMs = nowMs,
-          )
-        }
+          doc.id to data
+        },
+      )
+    } catch (e: Exception) {
+      Log.e(TELEMETRY_TAG, "Error sincronizando in_app_messages", e)
+    }
+  }
 
-      for (msg in pendingMessages) {
-        markMessageSeen(context, msg.id)
-        if (msg.tipo == PanelMessageType.SILENT) continue
-        if (_activeInAppMessage.value == null) {
-          savePendingInApp(context, msg)
-          _activeInAppMessage.value = msg
-          recordUserResponse(context, msg.id, "open")
-        } else {
-          showRichNotification(context, msg)
+  private suspend fun processInAppDocuments(
+    context: Context,
+    documents: List<Pair<String, Map<String, Any?>>>,
+  ) {
+    val seen = context.panelDataStore.data.first()[KEY_SEEN_IDS] ?: emptySet()
+    val nowMs = System.currentTimeMillis()
+    val fallbackTitle = context.getString(R.string.app_name)
+    val targets = setOf(TOPIC_GLOBAL, BuildConfig.APPLICATION_ID)
+
+    val validMessages = documents.mapNotNull { (docId, data) ->
+      if (seen.contains(docId)) return@mapNotNull null
+      parseInAppMessageFromFirestore(
+        docId = docId,
+        data = data,
+        targetTopics = targets,
+        fallbackTitle = fallbackTitle,
+        nowMs = nowMs,
+      )
+    }
+
+    for (msg in validMessages) {
+      markMessageSeen(context, msg.id)
+      if (msg.tipo == PanelMessageType.SILENT) continue
+      enqueueOrShowInApp(context, msg, recordOpenIfImmediate = true)
+    }
+  }
+
+  private suspend fun enqueueOrShowInApp(
+    context: Context,
+    message: PanelMessage,
+    recordOpenIfImmediate: Boolean,
+  ) {
+    val showNow = synchronized(inAppQueue) {
+      val current = _activeInAppMessage.value
+      if (current == null) {
+        true
+      } else {
+        if (current.id != message.id && inAppQueue.none { it.id == message.id }) {
+          inAppQueue.addLast(message)
         }
+        false
+      }
+    }
+    if (showNow) {
+      savePendingInApp(context, message)
+      _activeInAppMessage.value = message
+      if (recordOpenIfImmediate) {
+        recordUserResponse(context, message.id, "open")
       }
     }
   }
@@ -364,26 +479,38 @@ object PanelMessagingManager {
     replyText: String? = null,
   ) {
     val appCtx = context.applicationContext
-    if (!isFirebaseReady(appCtx) || messageId.isBlank()) return
-    runCatching {
+    if (!isFirebaseReady(appCtx)) return
+    try {
       val uuid = getOrCreateInstallUuid(appCtx)
+      val brand = Build.MANUFACTURER.orEmpty().trim()
+      val deviceModel = listOf(Build.MANUFACTURER, Build.MODEL)
+        .filter { !it.isNullOrBlank() }
+        .joinToString(" ")
+        .trim()
+      val country = resolveCountryName(appCtx)
+
       val payload = hashMapOf<String, Any>(
         "package_name" to BuildConfig.APPLICATION_ID,
-        "created_at" to FieldValue.serverTimestamp(),
         "uuid" to uuid,
-        "message_id" to messageId,
+        "created_at" to FieldValue.serverTimestamp(),
+        "brand" to brand,
+        "device_model" to deviceModel,
+        "country" to country,
         "opened" to true,
         "type" to type,
       )
+      if (messageId.isNotBlank()) payload["message_id"] = messageId
       if (!encuestaPregunta.isNullOrBlank()) payload["encuesta_pregunta"] = encuestaPregunta
       if (!selectedOption.isNullOrBlank()) payload["selected_option"] = selectedOption
       if (stars != null) payload["stars"] = stars
       if (!replyText.isNullOrBlank()) payload["reply_text"] = replyText
 
-      Firebase.firestore
+      getFirestore()
         .collection("user_responses")
         .add(payload)
         .await()
+    } catch (e: Exception) {
+      Log.e(TELEMETRY_TAG, "Error enviando respuesta ($type) a user_responses", e)
     }
   }
 
@@ -407,7 +534,7 @@ object PanelMessagingManager {
         context = appCtx,
         messageId = message.id,
         type = "stars",
-        stars = stars.toDouble(),
+        stars = stars.toDouble().coerceIn(1.0, 5.0),
       )
     }
   }
@@ -427,10 +554,18 @@ object PanelMessagingManager {
   }
 
   fun dismissInAppMessage(context: Context) {
-    _activeInAppMessage.value = null
     val appCtx = context.applicationContext
+    val next = synchronized(inAppQueue) {
+      if (inAppQueue.isNotEmpty()) inAppQueue.removeFirst() else null
+    }
+    _activeInAppMessage.value = next
     scope.launch {
-      appCtx.panelDataStore.edit { it.remove(KEY_PENDING_IN_APP_JSON) }
+      if (next != null) {
+        savePendingInApp(appCtx, next)
+        recordUserResponse(appCtx, next.id, "open")
+      } else {
+        appCtx.panelDataStore.edit { it.remove(KEY_PENDING_IN_APP_JSON) }
+      }
     }
   }
 
@@ -649,6 +784,8 @@ object PanelMessagingManager {
 
     runCatching {
       NotificationManagerCompat.from(context).notify(message.notificationId, builder.build())
+    }.onFailure { err ->
+      Log.e(TELEMETRY_TAG, "No se pudo mostrar la notificación", err)
     }
   }
 
@@ -691,15 +828,19 @@ object PanelMessagingManager {
     }
   }
 
-  private fun resolveCountryCode(context: Context): String {
+  private fun resolveCountryName(context: Context): String {
     val telephony = runCatching {
       context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     }.getOrNull()
     val netCountry = telephony?.networkCountryIso?.trim().orEmpty()
-    if (netCountry.length == 2) return netCountry.uppercase(Locale.ROOT)
     val simCountry = telephony?.simCountryIso?.trim().orEmpty()
-    if (simCountry.length == 2) return simCountry.uppercase(Locale.ROOT)
     val localeCountry = Locale.getDefault().country.trim()
-    return if (localeCountry.isNotEmpty()) localeCountry.uppercase(Locale.ROOT) else ""
+    val iso = when {
+      netCountry.length == 2 -> netCountry
+      simCountry.length == 2 -> simCountry
+      localeCountry.length == 2 -> localeCountry
+      else -> ""
+    }
+    return if (iso.isNotEmpty()) resolveReadableCountryName(iso) else ""
   }
 }

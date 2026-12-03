@@ -5,11 +5,13 @@ import cu.mtw.raat.notifications.InAppStyle
 import cu.mtw.raat.notifications.PanelMessageType
 import cu.mtw.raat.notifications.SoundProfile
 import cu.mtw.raat.notifications.formatCountdownRemaining
-import cu.mtw.raat.notifications.parsePanelMessageFromFirestore
+import cu.mtw.raat.notifications.parseFlexibleTimestampMs
+import cu.mtw.raat.notifications.parseInAppMessageFromFirestore
 import cu.mtw.raat.notifications.parsePanelMessageFromJson
 import cu.mtw.raat.notifications.parsePanelMessageFromMap
 import cu.mtw.raat.notifications.parseRemoteUpdateConfig
 import cu.mtw.raat.notifications.resolveContactUri
+import cu.mtw.raat.notifications.resolveReadableCountryName
 import cu.mtw.raat.notifications.shouldShowRemoteUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,8 +28,8 @@ import org.robolectric.annotation.Config
 class PanelMessagingParserTest {
 
   @Test
-  fun `parses rich fcm payload with html, images, actions, poll, stars, and countdown`() {
-    val now = 1_700_000_000_000L
+  fun `parses rich fcm payload with iso-8601 dates, html, images, actions, poll, stars, and countdown`() {
+    val now = parseFlexibleTimestampMs("2026-12-03T12:00:00Z")!!
     val payload = mapOf(
       "message_id" to "msg_2026_01",
       "tipo" to "in_app",
@@ -49,8 +51,8 @@ class PanelMessagingParserTest {
       "opcion_2" to "Regular",
       "opcion_3" to "Mejorar",
       "pedir_estrellas" to "true",
-      "countdown_timestamp" to (now + 90_065_000L).toString(),
-      "expires_at_ms" to (now + 86_400_000L).toString(),
+      "countdown_timestamp" to "2026-12-04T13:01:05Z",
+      "expires_at" to "2026-12-10T18:00:00Z",
     )
 
     val parsed = parsePanelMessageFromMap(payload, fallbackTitle = "Mi TV", nowMs = now)
@@ -70,11 +72,9 @@ class PanelMessagingParserTest {
     assertEquals(listOf("Mucho", "Regular", "Mejorar"), parsed.opciones)
     assertTrue(parsed.pedirEstrellas)
 
-    // Roundtrip JSON persistence
     val roundtrip = parsePanelMessageFromJson(parsed.toJsonString())
     assertEquals(parsed, roundtrip)
 
-    // Countdown parts
     val parts = formatCountdownRemaining(parsed.countdownTimestampMs!!, nowMs = now)
     assertNotNull(parts)
     assertEquals(1L, parts!!.days)
@@ -84,42 +84,88 @@ class PanelMessagingParserTest {
   }
 
   @Test
-  fun `drops expired messages and parses firestore scheduled docs`() {
-    val now = 1_700_000_000_000L
-    val expired = parsePanelMessageFromMap(
+  fun `parses iso-8601 offsets and fractional seconds cleanly`() {
+    val zulu = parseFlexibleTimestampMs("2026-12-03T18:00:00Z")
+    val micro = parseFlexibleTimestampMs("2026-12-03T18:00:00.000000Z")
+    val offset = parseFlexibleTimestampMs("2026-12-03T13:00:00-05:00")
+    assertNotNull(zulu)
+    assertEquals(zulu, micro)
+    assertEquals(zulu, offset)
+  }
+
+  @Test
+  fun `filters in_app_messages by active, topic or package_name, scheduled_at, and expires_at`() {
+    val now = parseFlexibleTimestampMs("2026-12-03T12:00:00Z")!!
+    val targets = setOf("global", "cu.mtw.raat")
+
+    val valid = parseInAppMessageFromFirestore(
+      docId = "doc_123",
       data = mapOf(
-        "tipo" to "push",
+        "active" to true,
+        "topic" to "global",
+        "in_app_estilo" to "Banner Superior",
+        "titulo" to "Aviso Firestore",
+        "cuerpo" to "Sincronizado en caché offline",
+        "sonido" to "suave",
+        "scheduled_at" to "2026-12-03T10:00:00Z",
+        "expires_at" to "2026-12-04T18:00:00Z",
+      ),
+      targetTopics = targets,
+      fallbackTitle = "Mi TV",
+      nowMs = now,
+    )
+    assertNotNull(valid)
+    assertEquals("doc_123", valid?.id)
+    assertEquals(InAppStyle.TOP_BANNER, valid?.inAppStyle)
+    assertEquals(SoundProfile.SOFT, valid?.soundProfile)
+
+    val byPackageFallback = parseInAppMessageFromFirestore(
+      docId = "doc_pkg",
+      data = mapOf(
+        "active" to true,
+        "package_name" to "cu.mtw.raat",
+        "titulo" to "Solo Mi TV",
+        "cuerpo" to "Mensaje exclusivo",
+      ),
+      targetTopics = targets,
+      fallbackTitle = "Mi TV",
+      nowMs = now,
+    )
+    assertNotNull(byPackageFallback)
+
+    val futureScheduled = parseInAppMessageFromFirestore(
+      docId = "doc_future",
+      data = mapOf(
+        "active" to true,
+        "topic" to "global",
+        "titulo" to "Futuro",
+        "cuerpo" to "Aún no",
+        "scheduled_at" to "2026-12-03T15:00:00Z",
+      ),
+      targetTopics = targets,
+      fallbackTitle = "Mi TV",
+      nowMs = now,
+    )
+    assertNull(futureScheduled)
+
+    val expired = parseInAppMessageFromFirestore(
+      docId = "doc_expired",
+      data = mapOf(
+        "active" to true,
+        "topic" to "global",
         "titulo" to "Expirado",
         "cuerpo" to "Ya pasó",
-        "expires_at_ms" to (now - 1000L).toString(),
+        "expires_at" to "2026-12-03T11:59:59Z",
       ),
+      targetTopics = targets,
       fallbackTitle = "Mi TV",
       nowMs = now,
     )
     assertNull(expired)
-
-    val firestoreMsg = parsePanelMessageFromFirestore(
-      docId = "doc_123",
-      data = mapOf(
-        "status" to "sent",
-        "tipo" to "in_app",
-        "in_app_estilo" to "Banner Superior",
-        "titulo" to "Aviso Firestore",
-        "cuerpo" to "Sincronizado en línea",
-        "sonido" to "suave",
-        "expires_at_ms" to (now + 60_000L),
-      ),
-      fallbackTitle = "Mi TV",
-      nowMs = now,
-    )
-    assertNotNull(firestoreMsg)
-    assertEquals("doc_123", firestoreMsg?.id)
-    assertEquals(InAppStyle.TOP_BANNER, firestoreMsg?.inAppStyle)
-    assertEquals(SoundProfile.SOFT, firestoreMsg?.soundProfile)
   }
 
   @Test
-  fun `resolves contact uris and remote update config`() {
+  fun `resolves contact uris, readable country name, and remote update config`() {
     assertEquals(
       "https://wa.me/5355551234",
       resolveContactUri("+53 5555-1234", ContactType.WHATSAPP),
@@ -132,6 +178,7 @@ class PanelMessagingParserTest {
       "tel:+5355551234",
       resolveContactUri("+53 5555 1234", ContactType.PHONE),
     )
+    assertEquals("Cuba", resolveReadableCountryName("cu"))
 
     val config = parseRemoteUpdateConfig(
       data = mapOf(
@@ -143,8 +190,8 @@ class PanelMessagingParserTest {
       defaultApklisUrl = "https://apklis.cu/application/cu.mtw.raat",
     )
     assertNotNull(config)
-    assertTrue(shouldShowRemoteUpdate(config, 261202L))
-    assertFalse(shouldShowRemoteUpdate(config, 261205L))
+    assertTrue(shouldShowRemoteUpdate(config, 261203))
+    assertFalse(shouldShowRemoteUpdate(config, 261205))
     assertTrue(config!!.obligatoria)
   }
 }

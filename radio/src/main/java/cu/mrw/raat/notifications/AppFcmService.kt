@@ -7,9 +7,10 @@ import kotlinx.coroutines.runBlocking
 
 class AppFcmService : FirebaseMessagingService() {
 
+  @Suppress("OVERRIDE_DEPRECATION")
   override fun onNewToken(token: String) {
     super.onNewToken(token)
-    PanelMessagingManager.subscribeToTopics(applicationContext)
+    PanelMessagingManager.onNewFcmToken(applicationContext, token)
   }
 
   override fun onMessageReceived(message: RemoteMessage) {

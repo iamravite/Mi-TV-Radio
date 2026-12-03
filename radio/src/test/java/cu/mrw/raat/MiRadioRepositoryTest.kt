@@ -6,6 +6,8 @@ import cu.mrw.raat.data.repository.RadioRepository
 import cu.mrw.raat.notifications.InAppStyle
 import cu.mrw.raat.notifications.PanelMessageType
 import cu.mrw.raat.notifications.SoundProfile
+import cu.mrw.raat.notifications.parseFlexibleTimestampMs
+import cu.mrw.raat.notifications.parseInAppMessageFromFirestore
 import cu.mrw.raat.notifications.parsePanelMessageFromMap
 import cu.mrw.raat.notifications.parseRemoteUpdateConfig
 import cu.mrw.raat.notifications.shouldShowRemoteUpdate
@@ -82,8 +84,8 @@ class MiRadioRepositoryTest {
   }
 
   @Test
-  fun `parses panel fcm payload and remote update config for Mi Radio`() {
-    val now = 1_700_000_000_000L
+  fun `parses panel fcm payload, in_app_messages, and remote update config for Mi Radio`() {
+    val now = parseFlexibleTimestampMs("2026-12-03T12:00:00Z")!!
     val msg = parsePanelMessageFromMap(
       data = mapOf(
         "message_id" to "radio_notice_1",
@@ -94,7 +96,7 @@ class MiRadioRepositoryTest {
         "sonido" to "suave",
         "pantalla_destino" to "emisora",
         "parametro_id" to "radio_rebelde_fm",
-        "expires_at_ms" to (now + 120_000L).toString(),
+        "expires_at" to "2026-12-04T12:00:00Z",
       ),
       fallbackTitle = "Mi Radio",
       nowMs = now,
@@ -107,16 +109,32 @@ class MiRadioRepositoryTest {
     assertEquals("Nueva Emisora", msg?.titulo)
     assertEquals("Escucha en vivo\nAudio HD", msg?.cuerpo)
 
+    val firestoreDoc = parseInAppMessageFromFirestore(
+      docId = "radio_fs_1",
+      data = mapOf(
+        "active" to true,
+        "topic" to "cu.mrw.raat",
+        "titulo" to "Aviso Radio",
+        "cuerpo" to "Activo ahora",
+        "scheduled_at" to "2026-12-03T11:00:00Z",
+        "expires_at" to "2026-12-05T11:00:00Z",
+      ),
+      targetTopics = setOf("global", "cu.mrw.raat"),
+      fallbackTitle = "Mi Radio",
+      nowMs = now,
+    )
+    assertNotNull(firestoreDoc)
+
     val update = parseRemoteUpdateConfig(
       data = mapOf(
-        "version_code" to 261204L,
+        "version_code" to "261205",
         "apklis_url" to "https://apklis.cu/application/cu.mrw.raat",
         "notas" to "Audio optimizado",
         "obligatoria" to false,
       ),
       defaultApklisUrl = "https://apklis.cu/application/cu.mrw.raat",
     )
-    assertTrue(shouldShowRemoteUpdate(update, 261202L))
+    assertTrue(shouldShowRemoteUpdate(update, 261203))
     assertFalse(update!!.obligatoria)
   }
 }
