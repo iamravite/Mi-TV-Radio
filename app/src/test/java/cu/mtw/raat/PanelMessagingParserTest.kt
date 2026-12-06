@@ -2,6 +2,7 @@ package cu.mtw.raat
 
 import cu.mtw.raat.notifications.ContactType
 import cu.mtw.raat.notifications.InAppStyle
+import cu.mtw.raat.notifications.PanelActionKind
 import cu.mtw.raat.notifications.PanelMessageType
 import cu.mtw.raat.notifications.SoundProfile
 import cu.mtw.raat.notifications.formatCountdownRemaining
@@ -12,6 +13,7 @@ import cu.mtw.raat.notifications.parsePanelMessageFromMap
 import cu.mtw.raat.notifications.parseRemoteUpdateConfig
 import cu.mtw.raat.notifications.resolveContactUri
 import cu.mtw.raat.notifications.resolveReadableCountryName
+import cu.mtw.raat.notifications.resolveUniquePanelActions
 import cu.mtw.raat.notifications.shouldShowRemoteUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -193,5 +195,44 @@ class PanelMessagingParserTest {
     assertTrue(shouldShowRemoteUpdate(config, 261203))
     assertFalse(shouldShowRemoteUpdate(config, 261205))
     assertTrue(config!!.obligatoria)
+  }
+
+  @Test
+  fun `deduplicates overlapping web_url, contacto_directo, and correo actions`() {
+    val duplicateWhatsApp = parsePanelMessageFromMap(
+      data = mapOf(
+        "message_id" to "dup_wa",
+        "tipo" to "in_app",
+        "titulo" to "Soporte",
+        "cuerpo" to "Escríbenos",
+        "contacto_directo" to "+53 5555-1234",
+        "tipo_contacto" to "whatsapp",
+        "web_url" to "https://wa.me/5355551234/",
+        "correo" to "soporte@example.com",
+        "texto_copiar" to "CL8RAV",
+      ),
+      fallbackTitle = "Mi TV",
+    )!!
+
+    val actions = resolveUniquePanelActions(duplicateWhatsApp)
+    assertEquals(
+      listOf(PanelActionKind.WHATSAPP, PanelActionKind.EMAIL, PanelActionKind.COPY_TEXT),
+      actions.map { it.kind },
+    )
+
+    val webMailDuplicate = parsePanelMessageFromMap(
+      data = mapOf(
+        "message_id" to "dup_mail",
+        "tipo" to "push",
+        "titulo" to "Correo",
+        "cuerpo" to "Contacto",
+        "correo" to "info@example.com",
+        "web_url" to "mailto:info@example.com",
+      ),
+      fallbackTitle = "Mi TV",
+    )!!
+
+    val mailActions = resolveUniquePanelActions(webMailDuplicate)
+    assertEquals(listOf(PanelActionKind.EMAIL), mailActions.map { it.kind })
   }
 }

@@ -704,82 +704,101 @@ object PanelMessagingManager {
       actionCount++
     }
 
-    if (message.webUrl.isNotBlank() && actionCount < maxActions) {
-      val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(message.webUrl)).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-      }
-      val webPending = PendingIntent.getActivity(
-        context,
-        message.notificationId + 2,
-        webIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      builder.addAction(
-        R.drawable.ic_stat_notify,
-        context.getString(R.string.panel_open_link),
-        webPending,
-      )
-      actionCount++
-    }
+    val uniqueActions = resolveUniquePanelActions(message)
+      .filter { it.kind != PanelActionKind.DEEP_LINK } // Tapping the notification already handles deep link
 
-    val contactUri = resolveContactUri(message.contactoDirecto, message.tipoContacto)
-    if (contactUri != null && actionCount < maxActions) {
-      val contactLabel = when (message.tipoContacto) {
-        ContactType.WHATSAPP -> context.getString(R.string.panel_contact_whatsapp)
-        ContactType.TELEGRAM -> context.getString(R.string.panel_contact_telegram)
-        ContactType.PHONE -> context.getString(R.string.panel_contact_phone)
-        null -> context.getString(R.string.panel_open_link)
+    for ((index, actionItem) in uniqueActions.withIndex()) {
+      if (actionCount >= maxActions) break
+      val reqCode = message.notificationId + 2 + index
+      when (actionItem.kind) {
+        PanelActionKind.WHATSAPP -> {
+          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(actionItem.target)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+          }
+          val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          builder.addAction(R.drawable.ic_stat_notify, context.getString(R.string.panel_contact_whatsapp), pending)
+          actionCount++
+        }
+        PanelActionKind.TELEGRAM -> {
+          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(actionItem.target)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+          }
+          val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          builder.addAction(R.drawable.ic_stat_notify, context.getString(R.string.panel_contact_telegram), pending)
+          actionCount++
+        }
+        PanelActionKind.PHONE -> {
+          val intent = Intent(Intent.ACTION_DIAL, Uri.parse(actionItem.target)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+          }
+          val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          builder.addAction(R.drawable.ic_stat_notify, context.getString(R.string.panel_contact_phone), pending)
+          actionCount++
+        }
+        PanelActionKind.EMAIL -> {
+          val intent = Intent(Intent.ACTION_SENDTO, Uri.parse(actionItem.target)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+          }
+          val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          builder.addAction(R.drawable.ic_stat_notify, context.getString(R.string.panel_send_email), pending)
+          actionCount++
+        }
+        PanelActionKind.WEB_LINK -> {
+          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(actionItem.target)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+          }
+          val pending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          val label = if (actionItem.target.contains("apklis.cu", ignoreCase = true)) {
+            context.getString(R.string.panel_open_apklis)
+          } else {
+            context.getString(R.string.panel_open_link)
+          }
+          builder.addAction(R.drawable.ic_stat_notify, label, pending)
+          actionCount++
+        }
+        PanelActionKind.COPY_TEXT -> {
+          val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_COPY_TEXT
+            putExtra(EXTRA_MESSAGE_ID, message.id)
+            putExtra(EXTRA_NOTIFICATION_ID, message.notificationId)
+            putExtra(EXTRA_COPY_TEXT, actionItem.target)
+          }
+          val copyPending = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            copyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+          builder.addAction(R.drawable.ic_stat_notify, context.getString(R.string.panel_copy_text), copyPending)
+          actionCount++
+        }
+        PanelActionKind.DEEP_LINK -> Unit
       }
-      val intentAction = if (message.tipoContacto == ContactType.PHONE) Intent.ACTION_DIAL else Intent.ACTION_VIEW
-      val contactIntent = Intent(intentAction, Uri.parse(contactUri)).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-      }
-      val contactPending = PendingIntent.getActivity(
-        context,
-        message.notificationId + 3,
-        contactIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      builder.addAction(R.drawable.ic_stat_notify, contactLabel, contactPending)
-      actionCount++
-    }
-
-    if (message.correo.isNotBlank() && actionCount < maxActions) {
-      val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${message.correo}")).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-      }
-      val mailPending = PendingIntent.getActivity(
-        context,
-        message.notificationId + 4,
-        mailIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      builder.addAction(
-        R.drawable.ic_stat_notify,
-        context.getString(R.string.panel_send_email),
-        mailPending,
-      )
-      actionCount++
-    }
-
-    if (message.textoCopiar.isNotBlank() && actionCount < maxActions) {
-      val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-        action = ACTION_COPY_TEXT
-        putExtra(EXTRA_MESSAGE_ID, message.id)
-        putExtra(EXTRA_NOTIFICATION_ID, message.notificationId)
-        putExtra(EXTRA_COPY_TEXT, message.textoCopiar)
-      }
-      val copyPending = PendingIntent.getBroadcast(
-        context,
-        message.notificationId + 5,
-        copyIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-      builder.addAction(
-        R.drawable.ic_stat_notify,
-        context.getString(R.string.panel_copy_text),
-        copyPending,
-      )
     }
 
     runCatching {

@@ -315,3 +315,72 @@ fun AudioWaveIndicator(
     }
   }
 }
+
+/**
+ * Custom WhatsApp-style speech bubble + handset emblem inside a white circle badge.
+ */
+@Composable
+fun WhatsAppBrandIcon(
+  modifier: Modifier = Modifier,
+  size: Dp = 22.dp,
+  brandGreen: Color = Color(0xFF16A34A),
+) {
+  Canvas(modifier = modifier.size(size)) {
+    val w = this.size.width
+    val h = this.size.height
+    drawCircle(color = Color.White)
+
+    drawCircle(
+      color = brandGreen,
+      radius = w * 0.30f,
+      center = Offset(w * 0.51f, h * 0.49f),
+      style = Stroke(width = w * 0.085f),
+    )
+    val tail = Path().apply {
+      moveTo(w * 0.27f, h * 0.65f)
+      lineTo(w * 0.21f, h * 0.80f)
+      lineTo(w * 0.37f, h * 0.74f)
+      close()
+    }
+    drawPath(tail, color = brandGreen)
+
+    val phone = Path().apply {
+      moveTo(w * 0.41f, h * 0.37f)
+      cubicTo(w * 0.37f, h * 0.41f, w * 0.39f, h * 0.50f, w * 0.46f, h * 0.56f)
+      cubicTo(w * 0.52f, h * 0.62f, w * 0.60f, h * 0.63f, w * 0.64f, h * 0.59f)
+    }
+    drawPath(
+      path = phone,
+      color = brandGreen,
+      style = Stroke(width = w * 0.095f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+  }
+}
+
+/**
+ * Custom Telegram paper-plane emblem inside a white circle badge.
+ */
+@Composable
+fun TelegramBrandIcon(
+  modifier: Modifier = Modifier,
+  size: Dp = 22.dp,
+  brandBlue: Color = Color(0xFF1A8CD8),
+) {
+  Canvas(modifier = modifier.size(size)) {
+    val w = this.size.width
+    val h = this.size.height
+    drawCircle(color = Color.White)
+
+    val plane = Path().apply {
+      moveTo(w * 0.77f, h * 0.25f)
+      lineTo(w * 0.20f, h * 0.48f)
+      lineTo(w * 0.41f, h * 0.56f)
+      lineTo(w * 0.68f, h * 0.36f)
+      lineTo(w * 0.48f, h * 0.60f)
+      lineTo(w * 0.64f, h * 0.74f)
+      close()
+    }
+    drawPath(plane, color = brandBlue)
+  }
+}
+

@@ -153,6 +153,95 @@ data class CountdownParts(
   val seconds: Long,
 )
 
+enum class PanelActionKind {
+  DEEP_LINK,
+  WHATSAPP,
+  TELEGRAM,
+  PHONE,
+  EMAIL,
+  WEB_LINK,
+  COPY_TEXT,
+}
+
+data class PanelActionItem(
+  val kind: PanelActionKind,
+  val target: String,
+  val secondaryParam: String = "",
+)
+
+private fun normalizeActionTarget(raw: String): String =
+  raw.trim().lowercase(Locale.ROOT).trimEnd('/')
+
+private fun classifyUriKind(uri: String): PanelActionKind {
+  val lower = uri.trim().lowercase(Locale.ROOT)
+  return when {
+    lower.startsWith("mailto:") -> PanelActionKind.EMAIL
+    lower.startsWith("tel:") -> PanelActionKind.PHONE
+    lower.contains("wa.me/") || lower.contains("api.whatsapp.com") || lower.contains("whatsapp.com/") ->
+      PanelActionKind.WHATSAPP
+    lower.contains("t.me/") || lower.contains("telegram.me/") ->
+      PanelActionKind.TELEGRAM
+    else -> PanelActionKind.WEB_LINK
+  }
+}
+
+/**
+ * Returns a deduplicated, prioritized list of actions for a [PanelMessage] so neither
+ * In-App overlays nor system push notifications ever render duplicate or redundant buttons.
+ */
+fun resolveUniquePanelActions(message: PanelMessage): List<PanelActionItem> {
+  val result = mutableListOf<PanelActionItem>()
+  val seenKinds = HashSet<PanelActionKind>()
+  val seenTargets = HashSet<String>()
+
+  fun tryAdd(kind: PanelActionKind, target: String, secondaryParam: String = "") {
+    val cleanTarget = target.trim()
+    if (cleanTarget.isEmpty()) return
+    val normalized = normalizeActionTarget(cleanTarget)
+    if (seenKinds.contains(kind) || seenTargets.contains(normalized)) return
+    seenKinds.add(kind)
+    seenTargets.add(normalized)
+    result.add(PanelActionItem(kind = kind, target = cleanTarget, secondaryParam = secondaryParam.trim()))
+  }
+
+  if (message.pantallaDestino.isNotBlank()) {
+    tryAdd(PanelActionKind.DEEP_LINK, message.pantallaDestino, message.parametroId)
+  }
+
+  val contactUri = resolveContactUri(message.contactoDirecto, message.tipoContacto)
+  if (contactUri != null) {
+    val contactKind = when (message.tipoContacto) {
+      ContactType.WHATSAPP -> PanelActionKind.WHATSAPP
+      ContactType.TELEGRAM -> PanelActionKind.TELEGRAM
+      ContactType.PHONE -> PanelActionKind.PHONE
+      null -> classifyUriKind(contactUri)
+    }
+    tryAdd(contactKind, contactUri)
+  }
+
+  val cleanMail = message.correo.trim().removePrefix("mailto:")
+  if (cleanMail.isNotBlank()) {
+    tryAdd(PanelActionKind.EMAIL, "mailto:$cleanMail", cleanMail)
+  }
+
+  val cleanWeb = message.webUrl.trim()
+  if (cleanWeb.isNotBlank()) {
+    val webKind = classifyUriKind(cleanWeb)
+    val webSecondary = if (webKind == PanelActionKind.EMAIL) cleanWeb.removePrefix("mailto:") else ""
+    tryAdd(webKind, cleanWeb, webSecondary)
+  }
+
+  if (message.textoCopiar.isNotBlank()) {
+    val copyClean = message.textoCopiar.trim()
+    if (!seenKinds.contains(PanelActionKind.COPY_TEXT)) {
+      seenKinds.add(PanelActionKind.COPY_TEXT)
+      result.add(PanelActionItem(kind = PanelActionKind.COPY_TEXT, target = copyClean))
+    }
+  }
+
+  return result
+}
+
 fun parsePanelMessageFromMap(
   data: Map<String, String>,
   fallbackTitle: String,

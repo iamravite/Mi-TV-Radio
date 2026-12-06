@@ -1,0 +1,59 @@
+====================================================================
+MI RADIO — FICHA DE PUBLICACIÓN PARA APKLIS
+Paquete: cu.mrw.raat
+Versión actual: v261206 (6 de diciembre de 2026)
+Desarrollador: Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE)
+====================================================================
+
+[IMÁGENES PROMOCIONALES INCLUIDAS EN public/assets/aistudio/]
+- Banner horizontal (16:9): miradio_apklis_banner.jpg
+- Póster vertical (9:16):   miradio_apklis_poster.jpg
+
+--------------------------------------------------------------------
+DESCRIPCIÓN CORTA (máx. 80 caracteres)
+--------------------------------------------------------------------
+Emisoras cubanas y radio en español en vivo, con bajo consumo de datos.
+
+--------------------------------------------------------------------
+DESCRIPCIÓN COMPLETA PARA APKLIS
+--------------------------------------------------------------------
+Mi Radio te permite escuchar las principales emisoras de radio de Cuba y cientos de estaciones en español en vivo desde cualquier lugar, con una interfaz rápida, elegante y optimizada para consumir pocos datos móviles.
+
+Características principales:
+• Emisoras cubanas prioritarias: acceso inmediato en lugar destacado a las principales cadenas nacionales y habaneras, incluyendo Radio Rebelde, Radio Reloj, Radio Progreso, Radio Taíno, Radio Enciclopedia, CMBF Radio Musical Nacional, Radio Habana Cuba, Radio Ciudad de La Habana, Radio Coco y Habana Radio.
+• Catálogo internacional en español: descubre emisoras de música, noticias, deportes y cultura de todo el mundo hispanohablante.
+• Reproducción en segundo plano: sigue escuchando tu emisora favorita con la pantalla apagada o mientras usas otras aplicaciones, con controles rápidos desde la barra de notificaciones.
+• Bajo consumo de datos: transmisión de audio estable pensada para redes móviles y Wi-Fi.
+• Favoritos y búsqueda instantánea: guarda tus estaciones preferidas y filtra por nombre, género o país.
+• Diseño oscuro moderno: estética cuidada en tonos obsidiana, carmesí y dorado, pensada para una navegación cómoda y clara.
+• Avisos y novedades en tiempo real: recibe notificaciones sobre nuevas emisoras, encuestas rápidas y avisos de actualización directamente en la app.
+
+Compatibilidad:
+• Compatible desde Android 5.0 (API 21) hasta las versiones más recientes de Android.
+• Requiere conexión a internet (Wi-Fi o datos móviles).
+
+Aviso legal:
+Mi Radio no aloja ni retransmite flujos de audio en servidores propios. La aplicación únicamente enlaza emisoras públicas disponibles de forma abierta en internet. Todas las marcas, nombres y logotipos pertenecen a sus respectivos propietarios.
+
+Contacto y soporte:
+Desarrollado por Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE).
+
+--------------------------------------------------------------------
+HISTORIAL DE CAMBIOS (CHANGELOG)
+--------------------------------------------------------------------
+
+v261206 (06/12/2026) — Versión actual
+- Nuevo diseño visual para notificaciones y avisos dentro de la app (modal, banner superior, encuestas y alertas de actualización), totalmente integrado con la estética obsidiana, carmesí y dorado de Mi Radio.
+- Botones de acción modernos e inteligentes (WhatsApp, Telegram, Correo, Llamar, YouTube, Apklis, Enlace web y Copiar) con iconos personalizados y eliminación automática de botones duplicados o innecesarios.
+- Galería de imágenes con contador (1/N), temporizador regresivo y respuesta rápida integrada en los avisos.
+- Mejoras generales de estabilidad y rendimiento.
+
+v261203 (03/12/2026)
+- Migración completa del sistema de notificaciones a Firebase Cloud Messaging (FCM HTTP v1) y Cloud Firestore, eliminando por completo ntfy.sh.
+- Soporte para mensajes push enriquecidos con imagen, avisos in-app, encuestas interactivas, configuración remota y alertas de actualización.
+- Compatibilidad reforzada para fechas ISO-8601 UTC en versiones antiguas y recientes de Android.
+- Solicitud opcional del permiso de notificaciones en Android 13+.
+
+Versiones anteriores
+- Incorporación de las emisoras de radio cubanas en sección prioritaria con sus logotipos oficiales.
+- Integración del catálogo de emisoras en español, búsqueda rápida, favoritos y reproducción estable en segundo plano.
