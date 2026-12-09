@@ -220,10 +220,6 @@ jobs:
 
           "$GRADLE_CMD" \
             "${TASKS[@]}" \
-            -x lintVitalRelease \
-            -x lintVitalAnalyzeRelease \
-            -x lintVitalReportRelease \
-            -x generateReleaseLintVitalReportModel \
             -PappVersion="$APP_VERSION" \
             -Dorg.gradle.jvmargs="-Xmx10g -Xms2g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
             -Dorg.gradle.vfs.watch=false \
