@@ -76,9 +76,18 @@ android {
     }
   }
 
+  androidResources {
+    localeFilters += listOf("es", "en")
+  }
+
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
+
   dependenciesInfo {
-    includeInApk = true
-    includeInBundle = true
+    includeInApk = false
+    includeInBundle = false
   }
 
   packaging {

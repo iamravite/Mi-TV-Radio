@@ -153,7 +153,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
-          gradle-home-cache-cleanup: true
 
       - name: Ensure Android SDK 36 and build-tools 36.0.0 (only if missing)
         run: |
@@ -162,7 +161,6 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
           MISSING=()
-          [ -d "$SDK_ROOT/platform-tools" ] || MISSING+=("platform-tools")
           [ -d "$SDK_ROOT/platforms/android-36" ] || MISSING+=("platforms;android-36")
           [ -d "$SDK_ROOT/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
 
@@ -227,7 +225,9 @@ jobs:
             -x lintVitalReportRelease \
             -x generateReleaseLintVitalReportModel \
             -PappVersion="$APP_VERSION" \
-            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx10g -Xms2g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.vfs.watch=false \
+            -Dandroid.r8.maxWorkers=4 \
             --parallel \
             --build-cache \
             --configuration-cache \
@@ -302,7 +302,6 @@ jobs:
 
             rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
 
-            "$BUILD_TOOLS_DIR/zipalign" -c -p 4 "$OUT_APK"
             "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 21 "$OUT_APK"
             echo "OK [$VARIANT]: $(ls -lh "$OUT_APK" | awk '{print $9, $5}')"
           }

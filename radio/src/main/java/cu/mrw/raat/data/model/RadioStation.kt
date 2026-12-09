@@ -1,5 +1,6 @@
 package cu.mrw.raat.data.model
 
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 
 @Immutable
@@ -9,6 +10,7 @@ data class RadioStation(
   val url: String,
   val logoUrl: String = "",
   val fallbackLogoUrl: String = "",
+  @DrawableRes val localLogoResId: Int? = null,
   val country: String = "",
   val tags: String = "",
   val category: String = "",

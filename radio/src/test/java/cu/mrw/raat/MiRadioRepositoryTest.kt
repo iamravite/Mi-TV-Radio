@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 class MiRadioRepositoryTest {
 
   @Test
-  fun `priority cuban radio stations contain all 10 icecast streams with logos and none blocked`() {
+  fun `priority cuban radio stations contain national and provincial icecast streams without icrt, with bundled logos, and none blocked`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = RadioRepository(context)
     val priority = repo.getPriorityStations()
@@ -33,21 +33,41 @@ class MiRadioRepositoryTest {
     val expectedUrls = listOf(
       "https://icecast.teveo.cu/kHKL7tWd",
       "https://icecast.teveo.cu/zrXXWK9F",
+      "https://icecast.teveo.cu/b3jbfThq",
       "https://icecast.teveo.cu/XjfW7qWN",
       "https://icecast.teveo.cu/3MCwWg3V",
       "https://icecast.teveo.cu/9Rnrbjzq",
       "https://icecast.teveo.cu/Nbtz7HT3",
       "https://icecast.teveo.cu/XRHCz9jx",
-      "https://icecast.teveo.cu/hmVcdgM7",
       "https://icecast.teveo.cu/Jdq3Rbrg",
       "https://icecast.teveo.cu/McW3fLhs",
+      "https://icecast.teveo.cu/ngcdcV3k",
+      "https://icecast.teveo.cu/9HzjRcjX",
+      "https://icecast.teveo.cu/g73XCjCH",
+      "https://icecast.teveo.cu/Rsrm7P9h",
+      "https://icecast.teveo.cu/LsxKNz7b",
+      "https://icecast.teveo.cu/CL7jRXqn",
+      "https://icecast.teveo.cu/TsxMM94R",
+      "https://icecast.teveo.cu/NqWrgw7j",
+      "https://icecast.teveo.cu/F9tgnJVT",
+      "https://icecast.teveo.cu/j99xztkT",
+      "https://icecast.teveo.cu/P77NJX4X",
+      "https://icecast.teveo.cu/hmVcdgM7",
+      "https://icecast.teveo.cu/7hdNcTbM",
+      "https://icecast.teveo.cu/C9vVPN7h",
+      "https://icecast.teveo.cu/Csb3zdfv",
+      "https://icecast.teveo.cu/dXhtHs4P",
     )
 
-    assertEquals(10, priority.size)
+    assertEquals(26, priority.size)
     assertEquals(expectedUrls, priority.map { it.url })
+    assertEquals(priority.size, priority.map { it.id }.toSet().size)
+    assertEquals(priority.size, priority.map { it.url.lowercase() }.toSet().size)
     priority.forEach { station ->
       assertTrue("${station.id} must be priority", station.isPriority)
       assertTrue("${station.id} must have logoUrl", station.logoUrl.isNotBlank())
+      assertNotNull("${station.id} must have bundled localLogoResId", station.localLogoResId)
+      assertFalse("${station.id} stream URL must not contain icrt", station.url.contains("icrt", ignoreCase = true))
       assertFalse("${station.id} must not be blocked", RadioRepository.isBlockedStation(station.name, station.url))
     }
   }

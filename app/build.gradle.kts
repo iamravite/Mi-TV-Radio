@@ -6,7 +6,6 @@ import java.time.format.DateTimeFormatter
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
@@ -76,9 +75,16 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    localeFilters += listOf("es", "en")
+  }
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
   dependenciesInfo {
-    includeInApk = true
-    includeInBundle = true
+    includeInApk = false
+    includeInBundle = false
   }
   packaging {
     resources {

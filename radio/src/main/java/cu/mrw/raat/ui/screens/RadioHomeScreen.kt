@@ -1,8 +1,10 @@
 package cu.mrw.raat.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -208,19 +211,34 @@ fun RadioHomeScreen(
           }
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }, key = "priority_stations_row") {
-          LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 2.dp),
-          ) {
-            items(uiState.priorityStations, key = { it.id }) { station ->
-              PriorityStationHeroCard(
-                station = station,
-                isFavorite = uiState.favoriteIds.contains(station.id),
-                imageLoader = imageLoader,
-                onStationClick = { onStationClick(station) },
-                onToggleFavorite = { onToggleFavorite(station.id) },
-              )
+        if (uiState.selectedTab == StationFilterTab.PRIORITY) {
+          items(
+            items = uiState.priorityStations,
+            key = { "prio_grid_${it.id}" },
+          ) { station ->
+            StationCard(
+              station = station,
+              isFavorite = uiState.favoriteIds.contains(station.id),
+              imageLoader = imageLoader,
+              onClick = { onStationClick(station) },
+              onToggleFavorite = { onToggleFavorite(station.id) },
+            )
+          }
+        } else {
+          item(span = { GridItemSpan(maxLineSpan) }, key = "priority_stations_row") {
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+              items(uiState.priorityStations, key = { it.id }) { station ->
+                PriorityStationHeroCard(
+                  station = station,
+                  isFavorite = uiState.favoriteIds.contains(station.id),
+                  imageLoader = imageLoader,
+                  onStationClick = { onStationClick(station) },
+                  onToggleFavorite = { onToggleFavorite(station.id) },
+                )
+              }
             }
           }
         }
@@ -535,6 +553,7 @@ private fun StationCard(
       StationLogo(
         logoUrl = station.logoUrl,
         fallbackLogoUrl = station.fallbackLogoUrl,
+        localLogoResId = station.localLogoResId,
         name = station.name,
         imageLoader = imageLoader,
         modifier = Modifier
@@ -630,6 +649,7 @@ private fun PriorityStationHeroCard(
       StationLogo(
         logoUrl = station.logoUrl,
         fallbackLogoUrl = station.fallbackLogoUrl,
+        localLogoResId = station.localLogoResId,
         name = station.name,
         imageLoader = imageLoader,
         modifier = Modifier.fillMaxSize(),
@@ -677,12 +697,20 @@ private fun PriorityStationHeroCard(
 fun StationLogo(
   logoUrl: String,
   fallbackLogoUrl: String = "",
+  @DrawableRes localLogoResId: Int? = null,
   name: String,
   imageLoader: ImageLoader,
   modifier: Modifier = Modifier,
   fallbackIconSize: Dp = 28.dp,
 ) {
-  if (logoUrl.isBlank()) {
+  if (localLogoResId != null) {
+    Image(
+      painter = painterResource(id = localLogoResId),
+      contentDescription = name,
+      contentScale = ContentScale.Fit,
+      modifier = modifier,
+    )
+  } else if (logoUrl.isBlank()) {
     MiRadioBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
   } else {
     SubcomposeAsyncImage(

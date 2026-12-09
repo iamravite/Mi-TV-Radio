@@ -1,7 +1,7 @@
 ====================================================================
 MI RADIO — FICHA DE PUBLICACIÓN PARA APKLIS
 Paquete: cu.mrw.raat
-Versión actual: v261206 (6 de diciembre de 2026)
+Versión actual: v261209 (9 de diciembre de 2026)
 Desarrollador: Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE)
 ====================================================================
 
@@ -20,7 +20,7 @@ DESCRIPCIÓN COMPLETA PARA APKLIS
 Mi Radio te permite escuchar las principales emisoras de radio de Cuba y cientos de estaciones en español en vivo desde cualquier lugar, con una interfaz rápida, elegante y optimizada para consumir pocos datos móviles.
 
 Características principales:
-• Emisoras cubanas prioritarias: acceso inmediato en lugar destacado a las principales cadenas nacionales y habaneras, incluyendo Radio Rebelde, Radio Reloj, Radio Progreso, Radio Taíno, Radio Enciclopedia, CMBF Radio Musical Nacional, Radio Habana Cuba, Radio Ciudad de La Habana, Radio Coco y Habana Radio.
+• Emisoras cubanas prioritarias: acceso inmediato en lugar destacado a las principales cadenas nacionales (Radio Rebelde AM/FM, Radio Reloj, Radio Progreso, Radio Taíno, Radio Enciclopedia, CMBF Radio Musical Nacional, Radio Juvenil, Habana Radio y Radio Habana Cuba) y todas las emisoras provinciales y territoriales de Cuba (Radio Guamá, Radio Artemisa, Radio Ciudad de La Habana, Radio Mayabeque, Radio 26, Radio Ciudad del Mar, Radio CMHW, Radio Sancti Spíritus, Radio Surco, Radio Cadena Agramonte, Radio Victoria, Radio Angulo, Radio Bayamo, CMKC Radio Revolución, CMKS Radio Trinchera y Radio Caribe).
 • Catálogo internacional en español: descubre emisoras de música, noticias, deportes y cultura de todo el mundo hispanohablante.
 • Reproducción en segundo plano: sigue escuchando tu emisora favorita con la pantalla apagada o mientras usas otras aplicaciones, con controles rápidos desde la barra de notificaciones.
 • Bajo consumo de datos: transmisión de audio estable pensada para redes móviles y Wi-Fi.
@@ -42,7 +42,13 @@ Desarrollado por Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE).
 HISTORIAL DE CAMBIOS (CHANGELOG)
 --------------------------------------------------------------------
 
-v261206 (06/12/2026) — Versión actual
+v261209 (09/12/2026) — Versión actual
+- Incorporación de todas las emisoras provinciales y territoriales de Cuba en lugar prioritario (Radio Guamá, Radio Artemisa, Radio Ciudad de La Habana, Radio Mayabeque, Radio 26, Radio Ciudad del Mar, Radio CMHW, Radio Sancti Spíritus, Radio Surco, Radio Cadena Agramonte, Radio Victoria, Radio Angulo, Radio Bayamo, CMKC Radio Revolución, CMKS Radio Trinchera y Radio Caribe), además de Radio Reloj nacional.
+- Enlaces Icecast directos actualizados (icecast.teveo.cu sin subdominio icrt) para mayor compatibilidad y estabilidad.
+- Logotipos oficiales comprimidos en formato ligero WebP e integrados en la aplicación para carga instantánea sin aumentar el peso del APK.
+- Vista en cuadrícula dedicada al seleccionar la pestaña «Prioritarias» para explorar todas las emisoras nacionales y provinciales cómodamente y optimización general del tamaño del APK.
+
+v261206 (06/12/2026)
 - Nuevo diseño visual para notificaciones y avisos dentro de la app (modal, banner superior, encuestas y alertas de actualización), totalmente integrado con la estética obsidiana, carmesí y dorado de Mi Radio.
 - Botones de acción modernos e inteligentes (WhatsApp, Telegram, Correo, Llamar, YouTube, Apklis, Enlace web y Copiar) con iconos personalizados y eliminación automática de botones duplicados o innecesarios.
 - Galería de imágenes con contador (1/N), temporizador regresivo y respuesta rápida integrada en los avisos.

@@ -214,6 +214,7 @@ fun RadioPlayerOverlay(
             StationLogo(
               logoUrl = station.logoUrl,
               fallbackLogoUrl = station.fallbackLogoUrl,
+              localLogoResId = station.localLogoResId,
               name = station.name,
               imageLoader = imageLoader,
               modifier = Modifier.fillMaxSize(),
