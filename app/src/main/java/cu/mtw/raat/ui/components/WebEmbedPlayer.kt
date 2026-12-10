@@ -68,11 +68,20 @@ private class EmbedLoadTracker {
   var lastLocalRetryNonce: Int = -1
 }
 
+private class BackgroundPlayWebView(context: android.content.Context) : WebView(context) {
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    if (visibility != View.GONE) {
+      super.onWindowVisibilityChanged(visibility)
+    }
+  }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebEmbedPlayer(
   embedUrl: String,
   reloadNonce: Int = 0,
+  shouldPlay: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -121,7 +130,7 @@ fun WebEmbedPlayer(
   }
 
   val webView = remember(context) {
-    WebView(context).apply {
+    BackgroundPlayWebView(context).apply {
       layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -205,6 +214,15 @@ fun WebEmbedPlayer(
 
   BackHandler(enabled = customFullscreenView != null) {
     chromeClient.onHideCustomView()
+  }
+
+  LaunchedEffect(shouldPlay, webView) {
+    val js = if (shouldPlay) {
+      "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){if(m.paused)m.play().catch(function(){});});}catch(_){}})();"
+    } else {
+      "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){if(!m.paused)m.pause();});}catch(_){}})();"
+    }
+    runCatching { webView.evaluateJavascript(js, null) }
   }
 
   DisposableEffect(webView) {

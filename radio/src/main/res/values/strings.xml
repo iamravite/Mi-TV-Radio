@@ -4,7 +4,7 @@
     <string name="clear_search">Limpiar búsqueda</string>
     <string name="about_title">Acerca de Mi Radio</string>
     <string name="about_button_desc">Acerca de</string>
-    <string name="priority_section_title">Emisoras Prioritarias</string>
+    <string name="priority_section_title">Populares</string>
     <string name="priority_section_subtitle">Emisoras nacionales y provinciales de Cuba</string>
     <string name="catalog_section_title">Emisoras en español</string>
     <string name="live_badge">EN VIVO</string>
@@ -59,6 +59,7 @@
     <string name="update_dialog_later">Más tarde</string>
     <string name="update_dialog_mandatory_note">Esta actualización es obligatoria para continuar usando la aplicación.</string>
     <string name="playback_notification_channel_name">Reproducción de radio</string>
+    <string name="notification_close_app">Cerrar app</string>
     <string name="minimize_player">Minimizar reproductor</string>
     <string name="previous_station">Emisora anterior</string>
     <string name="next_station">Siguiente emisora</string>

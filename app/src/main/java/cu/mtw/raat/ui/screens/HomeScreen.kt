@@ -42,10 +42,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -106,8 +103,6 @@ fun HomeScreen(
   onChannelClick: (TvChannel) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onExpandPlayer: () -> Unit,
-  onPreviousChannel: () -> Unit,
-  onNextChannel: () -> Unit,
   onTogglePlayPause: () -> Unit,
   onClosePlayer: () -> Unit,
   onMiniVideoSlotPositioned: (Rect) -> Unit,
@@ -324,9 +319,7 @@ fun HomeScreen(
           channel = active,
           playerState = playerState,
           onExpand = onExpandPlayer,
-          onPrevious = onPreviousChannel,
           onTogglePlayPause = onTogglePlayPause,
-          onNext = onNextChannel,
           onClose = onClosePlayer,
           onVideoSlotPositioned = onMiniVideoSlotPositioned,
         )
@@ -340,9 +333,7 @@ private fun MiniVideoPlayerBar(
   channel: TvChannel,
   playerState: PlayerUiState,
   onExpand: () -> Unit,
-  onPrevious: () -> Unit,
   onTogglePlayPause: () -> Unit,
-  onNext: () -> Unit,
   onClose: () -> Unit,
   onVideoSlotPositioned: (Rect) -> Unit,
 ) {
@@ -362,13 +353,13 @@ private fun MiniVideoPlayerBar(
       .padding(6.dp)
       .testTag("tv_mini_player"),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     // 16:9 transparent anchor where MiTvVideoStage renders the live continuous video
     Box(
       modifier = Modifier
-        .width(124.dp)
-        .height(70.dp)
+        .width(120.dp)
+        .height(68.dp)
         .clip(RoundedCornerShape(10.dp))
         .border(1.dp, CrimsonPrimary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
         .onGloballyPositioned { coords ->
@@ -378,20 +369,14 @@ private fun MiniVideoPlayerBar(
     )
 
     Column(modifier = Modifier.weight(1f)) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Text(
-          text = channel.name,
-          style = MaterialTheme.typography.labelLarge,
-          color = RoseText,
-          fontWeight = FontWeight.Bold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f, fill = false),
-        )
-      }
+      Text(
+        text = channel.name,
+        style = MaterialTheme.typography.titleSmall,
+        color = RoseText,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
       Spacer(modifier = Modifier.height(2.dp))
       val statusText = when {
         playerState.errorMessage != null -> playerState.errorMessage
@@ -408,59 +393,25 @@ private fun MiniVideoPlayerBar(
     }
 
     IconButton(
-      onClick = onPrevious,
-      modifier = Modifier
-        .size(34.dp)
-        .clip(CircleShape)
-        .testTag("tv_mini_prev_button"),
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.SkipPrevious,
-        contentDescription = stringResource(R.string.previous_channel),
-        tint = RoseText,
-        modifier = Modifier.size(19.dp),
-      )
-    }
-
-    IconButton(
       onClick = onTogglePlayPause,
       modifier = Modifier
-        .size(38.dp)
+        .size(40.dp)
         .clip(CircleShape)
         .background(CrimsonDeep)
         .testTag("tv_mini_play_pause_button"),
     ) {
       Icon(
-        imageVector = when {
-          channel.isWebEmbed -> Icons.Rounded.Refresh
-          playerState.isPlaying -> Icons.Rounded.Pause
-          else -> Icons.Rounded.PlayArrow
-        },
+        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
         contentDescription = stringResource(R.string.play_pause),
         tint = Color.White,
-        modifier = Modifier.size(20.dp),
-      )
-    }
-
-    IconButton(
-      onClick = onNext,
-      modifier = Modifier
-        .size(34.dp)
-        .clip(CircleShape)
-        .testTag("tv_mini_next_button"),
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.SkipNext,
-        contentDescription = stringResource(R.string.next_channel),
-        tint = RoseText,
-        modifier = Modifier.size(19.dp),
+        modifier = Modifier.size(22.dp),
       )
     }
 
     IconButton(
       onClick = onClose,
       modifier = Modifier
-        .size(32.dp)
+        .size(36.dp)
         .clip(CircleShape)
         .testTag("tv_mini_close_button"),
     ) {
@@ -468,7 +419,7 @@ private fun MiniVideoPlayerBar(
         imageVector = Icons.Rounded.Close,
         contentDescription = stringResource(R.string.close),
         tint = RoseTextSecondary,
-        modifier = Modifier.size(16.dp),
+        modifier = Modifier.size(18.dp),
       )
     }
   }
@@ -754,7 +705,7 @@ private fun PriorityHeroCard(
           overflow = TextOverflow.Ellipsis,
         )
         Text(
-          text = channel.category.ifBlank { "Señal Prioritaria" },
+          text = channel.category.ifBlank { "Popular" },
           style = MaterialTheme.typography.labelSmall,
           color = RoseTextSecondary,
         )

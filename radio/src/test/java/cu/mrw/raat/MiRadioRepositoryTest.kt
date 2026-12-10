@@ -186,4 +186,11 @@ class MiRadioRepositoryTest {
       manager.release()
     }
   }
+
+  @Test
+  fun `popular section strings and filter tab use Populares`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertEquals("Populares", context.getString(R.string.priority_section_title))
+    assertEquals("Populares", cu.mrw.raat.data.model.StationFilterTab.PRIORITY.label)
+  }
 }

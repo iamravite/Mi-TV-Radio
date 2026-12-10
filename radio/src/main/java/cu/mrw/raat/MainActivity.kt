@@ -78,10 +78,12 @@ import cu.mrw.raat.ui.viewmodel.MiRadioViewModel
 import kotlinx.coroutines.delay
 
 import cu.mrw.raat.player.MiRadioPlaybackService
+import cu.mrw.raat.player.RadioPlaybackBridge
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    RadioPlaybackBridge.registerActivity(this)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -122,6 +124,11 @@ class MainActivity : ComponentActivity() {
     if (!isChangingConfigurations) {
       PanelMessagingManager.onForegroundChanged(this, inForeground = false)
     }
+  }
+
+  override fun onDestroy() {
+    RadioPlaybackBridge.unregisterActivity(this)
+    super.onDestroy()
   }
 }
 

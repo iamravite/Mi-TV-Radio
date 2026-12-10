@@ -12,6 +12,7 @@ import cu.mtw.raat.data.model.TvChannel
 import cu.mtw.raat.data.model.VideoQualityOption
 import cu.mtw.raat.data.repository.ChannelRepository
 import cu.mtw.raat.notifications.DeepLinkCommand
+import cu.mtw.raat.player.MiTvPlaybackBridge
 import cu.mtw.raat.player.MiTvPlayerManager
 import cu.mtw.raat.player.PlayerUiState
 import java.io.File
@@ -36,7 +37,6 @@ data class HomeUiState(
   val activeChannel: TvChannel? = null,
   val isPlayerExpanded: Boolean = true,
   val isFullscreen: Boolean = false,
-  val isAudioBackgroundEnabled: Boolean = false,
   val isInPipMode: Boolean = false,
   val showAboutDialog: Boolean = false,
 ) {
@@ -95,7 +95,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
   private val _activeChannel = MutableStateFlow<TvChannel?>(null)
   private val _isPlayerExpanded = MutableStateFlow(true)
   private val _isFullscreen = MutableStateFlow(false)
-  private val _isAudioBackgroundEnabled = MutableStateFlow(false)
   private val _isInPipMode = MutableStateFlow(false)
   private val _showAboutDialog = MutableStateFlow(false)
   private var pendingDeepLinkChannelKey: String? = null
@@ -115,10 +114,9 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     _activeChannel,
     _isPlayerExpanded,
     _isFullscreen,
-    _isAudioBackgroundEnabled,
     _isInPipMode,
-  ) { active, expanded, fullscreen, audioBg, pip ->
-    PlaybackModeSnapshot(active, expanded, fullscreen, audioBg, pip)
+  ) { active, expanded, fullscreen, pip ->
+    PlaybackModeSnapshot(active, expanded, fullscreen, pip)
   }
 
   private val metaInputs = combine(
@@ -133,7 +131,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       activeChannel = mode.activeChannel,
       isPlayerExpanded = mode.isPlayerExpanded,
       isFullscreen = mode.isFullscreen,
-      isAudioBackgroundEnabled = mode.isAudioBackgroundEnabled,
       isInPipMode = mode.isInPipMode,
       showAboutDialog = about,
     )
@@ -180,7 +177,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       activeChannel = m.activeChannel,
       isPlayerExpanded = m.isPlayerExpanded,
       isFullscreen = m.isFullscreen,
-      isAudioBackgroundEnabled = m.isAudioBackgroundEnabled,
       isInPipMode = m.isInPipMode,
       showAboutDialog = m.showAboutDialog,
     )
@@ -199,6 +195,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       onPrevious = ::playPreviousChannel,
       onNext = ::playNextChannel,
     )
+    MiTvPlaybackBridge.attachCloseHandler(::closePlayer)
     loadInitialCatalog()
   }
 
@@ -226,7 +223,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
         }
         .onFailure {
           if (_spaChannels.value.isEmpty()) {
-            _catalogError.value = "No se pudo cargar el catálogo general. Puedes ver los canales prioritarios."
+            _catalogError.value = "No se pudo cargar el catálogo general. Puedes ver los canales populares."
           }
         }
       _isRefreshing.value = false
@@ -262,10 +259,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     if (_activeChannel.value != null) {
       _isPlayerExpanded.value = true
     }
-  }
-
-  fun toggleAudioBackgroundMode() {
-    _isAudioBackgroundEnabled.update { !it }
   }
 
   fun setInPipMode(inPip: Boolean) {
@@ -345,7 +338,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
         closePlayer()
         onSelectTab(ChannelFilterTab.FAVORITES)
       }
-      "prioritarios", "priority" -> {
+      "populares", "popular", "prioritarios", "priority" -> {
         closePlayer()
         onSelectTab(ChannelFilterTab.PRIORITY)
       }
@@ -417,7 +410,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     val activeChannel: TvChannel?,
     val isPlayerExpanded: Boolean,
     val isFullscreen: Boolean,
-    val isAudioBackgroundEnabled: Boolean,
     val isInPipMode: Boolean,
   )
 
@@ -427,7 +419,6 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     val activeChannel: TvChannel?,
     val isPlayerExpanded: Boolean,
     val isFullscreen: Boolean,
-    val isAudioBackgroundEnabled: Boolean,
     val isInPipMode: Boolean,
     val showAboutDialog: Boolean,
   )

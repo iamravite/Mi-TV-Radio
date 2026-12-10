@@ -99,6 +99,7 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
       onPrevious = ::playPreviousStation,
       onNext = ::playNextStation,
     )
+    cu.mrw.raat.player.RadioPlaybackBridge.attachCloseHandler(::closePlayer)
     loadInitialStations()
   }
 
@@ -248,7 +249,7 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
         closePlayer()
         onSelectTab(StationFilterTab.FAVORITES)
       }
-      "prioritarias", "prioritarios", "priority" -> {
+      "populares", "popular", "prioritarias", "prioritarios", "priority" -> {
         closePlayer()
         onSelectTab(StationFilterTab.PRIORITY)
       }

@@ -223,6 +223,11 @@ class MiTvPlayerManager(
       onPrevious = { onPreviousHandler() },
       onNext = { onNextHandler() },
     )
+    MiTvPlaybackBridge.attachWebEmbedPlayPauseHandler { shouldPlay ->
+      if (currentChannel?.isWebEmbed == true) {
+        _state.update { it.copy(isPlaying = shouldPlay) }
+      }
+    }
     runCatching {
       connectivityManager?.registerDefaultNetworkCallback(networkCallback)
     }
@@ -306,6 +311,8 @@ class MiTvPlayerManager(
       player.playWhenReady = false
       player.stop()
       player.clearMediaItems()
+      MiTvPlaybackBridge.setWebEmbedState(channel, isPlaying = true)
+      ensurePlaybackServiceConnected()
       _state.update { prev ->
         PlayerUiState(
           isLoading = false,
@@ -324,6 +331,8 @@ class MiTvPlayerManager(
       }
       return
     }
+
+    MiTvPlaybackBridge.setWebEmbedState(null, isPlaying = false)
 
     val savedQuality = repository.getSavedQuality(channel.id)
     val initialQualityId = when {
@@ -396,8 +405,16 @@ class MiTvPlayerManager(
     }
   }
 
+  private fun disconnectPlaybackService() {
+    controllerFuture?.let { MediaController.releaseFuture(it) }
+    controllerFuture = null
+  }
+
   fun pause() {
-    if (currentChannel?.isWebEmbed != true) {
+    if (currentChannel?.isWebEmbed == true) {
+      MiTvPlaybackBridge.setWebEmbedState(currentChannel, isPlaying = false)
+      _state.update { it.copy(isPlaying = false) }
+    } else {
       player.pause()
     }
   }
@@ -408,7 +425,9 @@ class MiTvPlayerManager(
 
   fun togglePlayPause() {
     if (currentChannel?.isWebEmbed == true) {
-      retry()
+      val nextPlaying = !_state.value.isPlaying
+      MiTvPlaybackBridge.setWebEmbedState(currentChannel, isPlaying = nextPlaying)
+      _state.update { it.copy(isPlaying = nextPlaying) }
       return
     }
     if (player.isPlaying) {
@@ -451,8 +470,10 @@ class MiTvPlayerManager(
   fun stop() {
     cancelWatchdog()
     currentChannel = null
+    MiTvPlaybackBridge.setWebEmbedState(null, isPlaying = false)
     player.stop()
     player.clearMediaItems()
+    disconnectPlaybackService()
     _state.update {
       it.copy(
         isLoading = false,
@@ -467,8 +488,7 @@ class MiTvPlayerManager(
 
   fun release() {
     cancelWatchdog()
-    controllerFuture?.let { MediaController.releaseFuture(it) }
-    controllerFuture = null
+    disconnectPlaybackService()
     MiTvPlaybackBridge.detach(player)
     runCatching {
       connectivityManager?.unregisterNetworkCallback(networkCallback)

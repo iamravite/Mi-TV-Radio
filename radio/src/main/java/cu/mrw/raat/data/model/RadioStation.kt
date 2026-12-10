@@ -19,6 +19,6 @@ data class RadioStation(
 
 enum class StationFilterTab(val label: String) {
   ALL("Todas"),
-  PRIORITY("Prioritarias"),
+  PRIORITY("Populares"),
   FAVORITES("Favoritas"),
 }

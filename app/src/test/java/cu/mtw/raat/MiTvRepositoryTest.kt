@@ -115,4 +115,11 @@ class MiTvRepositoryTest {
       )
     }
   }
+
+  @Test
+  fun `popular section strings and filter tab use Populares`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertEquals("Populares", context.getString(R.string.priority_section_title))
+    assertEquals("Populares", cu.mtw.raat.data.model.ChannelFilterTab.PRIORITY.label)
+  }
 }

@@ -278,6 +278,11 @@ class MiRadioPlayerManager(
     }
   }
 
+  private fun disconnectPlaybackService() {
+    controllerFuture?.let { MediaController.releaseFuture(it) }
+    controllerFuture = null
+  }
+
   fun startSleepTimer(minutes: Int) {
     cancelSleepTimer()
     if (minutes <= 0) return
@@ -341,6 +346,7 @@ class MiRadioPlayerManager(
     currentStation = null
     player.stop()
     player.clearMediaItems()
+    disconnectPlaybackService()
     _state.update {
       it.copy(
         isLoading = false,
@@ -354,8 +360,6 @@ class MiRadioPlayerManager(
 
   fun release() {
     stop()
-    controllerFuture?.let { MediaController.releaseFuture(it) }
-    controllerFuture = null
     RadioPlaybackBridge.detach(player)
     player.removeListener(listener)
     player.release()

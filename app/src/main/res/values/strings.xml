@@ -4,7 +4,7 @@
     <string name="clear_search">Limpiar búsqueda</string>
     <string name="about_title">Acerca de Mi TV</string>
     <string name="about_button_desc">Acerca de</string>
-    <string name="priority_section_title">Canales Prioritarios</string>
+    <string name="priority_section_title">Populares</string>
     <string name="priority_section_subtitle">Señales destacadas en vivo</string>
     <string name="other_featured_title">Más destacados</string>
     <string name="catalog_section_title">Todos los canales</string>
@@ -64,10 +64,10 @@
     <string name="update_dialog_later">Más tarde</string>
     <string name="update_dialog_mandatory_note">Esta actualización es obligatoria para continuar usando la aplicación.</string>
     <string name="playback_notification_channel_name">Reproducción en vivo</string>
+    <string name="notification_close_app">Cerrar app</string>
     <string name="minimize_player">Minimizar reproductor</string>
     <string name="pip_mode">Ventana flotante</string>
-    <string name="background_audio_toggle">Audio en segundo plano</string>
-    <string name="bg_audio_active_short">2º plano</string>
+    <string name="fullscreen_exit">Salir de pantalla completa</string>
     <string name="previous_channel">Canal anterior</string>
     <string name="next_channel">Siguiente canal</string>
     <string name="toggle_favorite_desc">Favorito</string>

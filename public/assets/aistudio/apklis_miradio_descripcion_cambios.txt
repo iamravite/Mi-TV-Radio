@@ -43,17 +43,17 @@ HISTORIAL DE CAMBIOS (CHANGELOG)
 --------------------------------------------------------------------
 
 v261210 (10/12/2026) — Versión actual
-- Nuevo servicio profesional en segundo plano (Media3 MediaSessionService) con notificación multimedia enriquecida, carátula de la emisora y controles de Reproducir/Pausar, Anterior y Siguiente desde la barra de notificaciones y pantalla de bloqueo.
+- Nuevo servicio profesional en segundo plano (Media3 MediaSessionService) con notificación multimedia enriquecida, carátula de la emisora, controles de Reproducir/Pausar, Anterior, Siguiente y botón «Cerrar app» para detener definitivamente la reproducción y cerrar la aplicación.
 - Nuevo mini-reproductor integrado en la pantalla principal para seguir escuchando tu emisora mientras buscas o exploras el catálogo.
 - Temporizador de apagado automático (15, 30, 45 o 60 min) con cuenta regresiva en vivo y lectura de metadatos ICY de canción/programa en curso.
-- Acceso directo a emisora anterior/siguiente y botón de favoritos desde el reproductor, además de resaltado visual para la emisora activa.
+- Acceso directo a emisora anterior/siguiente y botón de favoritos desde el reproductor, resaltado visual para la emisora activa y nueva sección «Populares».
 - Logotipos oficiales actualizados desde Wikipedia / Wikimedia Commons para Radio Reloj y CMBF Radio Musical Nacional.
 
 v261209 (09/12/2026)
-- Incorporación de todas las emisoras provinciales y territoriales de Cuba en lugar prioritario (Radio Guamá, Radio Artemisa, Radio Ciudad de La Habana, Radio Mayabeque, Radio 26, Radio Ciudad del Mar, Radio CMHW, Radio Sancti Spíritus, Radio Surco, Radio Cadena Agramonte, Radio Victoria, Radio Angulo, Radio Bayamo, CMKC Radio Revolución, CMKS Radio Trinchera y Radio Caribe), además de Radio Reloj nacional.
+- Incorporación de todas las emisoras provinciales y territoriales de Cuba en lugar destacado (Radio Guamá, Radio Artemisa, Radio Ciudad de La Habana, Radio Mayabeque, Radio 26, Radio Ciudad del Mar, Radio CMHW, Radio Sancti Spíritus, Radio Surco, Radio Cadena Agramonte, Radio Victoria, Radio Angulo, Radio Bayamo, CMKC Radio Revolución, CMKS Radio Trinchera y Radio Caribe), además de Radio Reloj nacional.
 - Enlaces Icecast directos actualizados (icecast.teveo.cu sin subdominio icrt) para mayor compatibilidad y estabilidad.
 - Logotipos oficiales comprimidos en formato ligero WebP e integrados en la aplicación para carga instantánea sin aumentar el peso del APK.
-- Vista en cuadrícula dedicada al seleccionar la pestaña «Prioritarias» para explorar todas las emisoras nacionales y provinciales cómodamente y optimización general del tamaño del APK.
+- Vista en cuadrícula dedicada al seleccionar la pestaña «Populares» para explorar todas las emisoras nacionales y provinciales cómodamente y optimización general del tamaño del APK.
 
 v261206 (06/12/2026)
 - Nuevo diseño visual para notificaciones y avisos dentro de la app (modal, banner superior, encuestas y alertas de actualización), totalmente integrado con la estética obsidiana, carmesí y dorado de Mi Radio.

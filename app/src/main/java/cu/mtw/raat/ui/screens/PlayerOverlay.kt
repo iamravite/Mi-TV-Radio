@@ -33,15 +33,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
@@ -56,8 +53,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -140,7 +135,6 @@ fun MiTvVideoStage(
     if (fillFullScreen) {
       Modifier.fillMaxSize()
     } else if (rootSize.width > 0 && rootSize.height > 0) {
-      // Initial single frame before slot bounds arrive; stays hidden sized 0 to avoid jump
       Modifier.size(0.dp)
     } else {
       Modifier.fillMaxSize()
@@ -153,14 +147,17 @@ fun MiTvVideoStage(
     }
   }
 
-  val shape = if (roundedCorners) RoundedCornerShape(if (targetBounds != null && targetBounds.width < 500f) 10.dp else 16.dp) else RoundedCornerShape(0.dp)
+  val shape = if (roundedCorners) {
+    RoundedCornerShape(if (targetBounds != null && targetBounds.width < 500f) 10.dp else 14.dp)
+  } else {
+    RoundedCornerShape(0.dp)
+  }
 
   Box(
     modifier = boundsModifier
       .clip(shape)
       .background(Color.Black),
   ) {
-    // Poster background behind surface before first frame arrives
     Box(
       modifier = Modifier
         .fillMaxSize()
@@ -176,6 +173,7 @@ fun MiTvVideoStage(
       WebEmbedPlayer(
         embedUrl = channel.url,
         reloadNonce = playerState.embedReloadNonce,
+        shouldPlay = playerState.isPlaying,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
@@ -200,21 +198,34 @@ fun MiTvVideoStage(
 }
 
 /**
- * Dark backdrop + portrait theater info banner below the expanded video slot.
- * Keeps an empty transparent anchor box so [MiTvVideoStage] renders underneath the controls layer.
+ * Cinema-first theater backdrop:
+ * - Minimal header ABOVE the video (no overlap on the image)
+ * - Unobstructed 16:9 video frame in the center
+ * - Clean info & transport controls BELOW the video
  */
 @Composable
 fun ExpandedPlayerBackdropAndInfo(
   channel: TvChannel,
   playerState: PlayerUiState,
   isFullscreen: Boolean,
+  isPipSupported: Boolean,
   isFavorite: Boolean,
-  isAudioBackgroundEnabled: Boolean,
+  onMinimize: () -> Unit,
+  onClose: () -> Unit,
   onToggleFavorite: () -> Unit,
+  onPreviousChannel: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onNextChannel: () -> Unit,
+  onEnterPip: () -> Unit,
+  onToggleFullscreen: () -> Unit,
+  onRetry: () -> Unit,
+  onSelectQuality: (VideoQualityOption) -> Unit,
   onSwitchChannel: (TvChannel) -> Unit,
   onVideoSlotPositioned: (Rect) -> Unit,
 ) {
   var currentClock by remember { mutableStateOf(formatTimeDate()) }
+  var showQualitySheet by remember { mutableStateOf(false) }
+
   LaunchedEffect(Unit) {
     while (true) {
       currentClock = formatTimeDate()
@@ -225,7 +236,7 @@ fun ExpandedPlayerBackdropAndInfo(
   Box(
     modifier = Modifier
       .fillMaxSize()
-      .background(ObsidianBgDeep.copy(alpha = 0.96f))
+      .background(ObsidianBgDeep)
       .clickable(
         interactionSource = remember { MutableInteractionSource() },
         indication = null,
@@ -238,26 +249,86 @@ fun ExpandedPlayerBackdropAndInfo(
         Modifier.fillMaxSize()
       } else {
         Modifier
-          .fillMaxWidth()
+          .fillMaxSize()
           .widthIn(max = 760.dp)
           .statusBarsPadding()
           .navigationBarsPadding()
-          .padding(horizontal = 12.dp, vertical = 12.dp)
+          .padding(horizontal = 10.dp, vertical = 8.dp)
       },
-      verticalArrangement = Arrangement.Center,
+      verticalArrangement = if (isFullscreen) Arrangement.Center else Arrangement.spacedBy(8.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      if (!isFullscreen) {
+        // Minimal top header cleanly ABOVE the video frame
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          IconButton(
+            onClick = onMinimize,
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .background(CrimsonSurface.copy(alpha = 0.75f))
+              .testTag("player_minimize_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.KeyboardArrowDown,
+              contentDescription = stringResource(R.string.minimize_player),
+              tint = RoseText,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = channel.name,
+              style = MaterialTheme.typography.titleMedium,
+              color = RoseText,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            LivePulseBadge(compact = true)
+          }
+
+          IconButton(
+            onClick = onClose,
+            modifier = Modifier
+              .size(40.dp)
+              .clip(CircleShape)
+              .background(CrimsonSurface.copy(alpha = 0.75f))
+              .testTag("player_close_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = stringResource(R.string.close),
+              tint = RoseText,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+
+      // 16:9 unobstructed video anchor
       val videoBoxModifier = if (isFullscreen) {
         Modifier.fillMaxSize()
       } else {
         Modifier
           .fillMaxWidth()
           .aspectRatio(16f / 9f)
-          .clip(RoundedCornerShape(16.dp))
-          .border(1.dp, CrimsonPrimary.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+          .clip(RoundedCornerShape(14.dp))
+          .border(1.dp, CrimsonBorder, RoundedCornerShape(14.dp))
       }
 
-      // Anchor box positioned cleanly for MiTvVideoStage
       Box(
         modifier = videoBoxModifier.onGloballyPositioned { coords ->
           onVideoSlotPositioned(coords.boundsInRoot())
@@ -265,93 +336,217 @@ fun ExpandedPlayerBackdropAndInfo(
       )
 
       if (!isFullscreen) {
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
+        Column(
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-              Brush.verticalGradient(colors = listOf(CrimsonSurface, CrimsonSurfaceLow)),
-            )
-            .border(1.dp, CrimsonBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .weight(1f)
+            .verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 6.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = channel.name,
-              style = MaterialTheme.typography.titleMedium,
-              color = RoseText,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            val bgModeNote = if (isAudioBackgroundEnabled && !channel.isWebEmbed) {
-              " • ${stringResource(R.string.bg_audio_active_short)}"
-            } else {
-              ""
-            }
-            Text(
-              text = "${stringResource(R.string.live_badge)} • ${channel.category.ifBlank { "Señal oficial" }} • ${playerState.activeResolutionLabel}$bgModeNote",
-              style = MaterialTheme.typography.bodySmall,
-              color = RoseTextSecondary,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-
-          IconButton(
-            onClick = onToggleFavorite,
-            modifier = Modifier
-              .size(38.dp)
-              .clip(CircleShape)
-              .background(Color.White.copy(alpha = 0.08f))
-              .testTag("player_favorite_button"),
-          ) {
-            Icon(
-              imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-              contentDescription = stringResource(R.string.toggle_favorite_desc),
-              tint = if (isFavorite) CrimsonPrimary else RoseTextSecondary,
-              modifier = Modifier.size(20.dp),
-            )
-          }
-
-          Column(horizontalAlignment = Alignment.End) {
-            Text(
-              text = currentClock.first,
-              style = MaterialTheme.typography.titleMedium,
-              color = RoseText,
-              fontWeight = FontWeight.ExtraBold,
-            )
-            Text(
-              text = currentClock.second,
-              style = MaterialTheme.typography.labelSmall,
-              color = RoseTextSecondary,
-            )
-          }
-        }
-
-        if (channel.subChannels.isNotEmpty()) {
-          Spacer(modifier = Modifier.height(8.dp))
+          // Clean channel info & quick utility card
           Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(16.dp))
+              .background(
+                Brush.verticalGradient(colors = listOf(CrimsonSurface, CrimsonSurfaceLow)),
+              )
+              .border(1.dp, CrimsonBorder, RoundedCornerShape(16.dp))
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            channel.subChannels.forEach { sub ->
-              Box(
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = channel.category.ifBlank { "En vivo" },
+                style = MaterialTheme.typography.labelLarge,
+                color = RoseText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                text = "${currentClock.first} • ${currentClock.second}",
+                style = MaterialTheme.typography.labelSmall,
+                color = RoseTextSecondary,
+              )
+            }
+
+            if (channel.isWebEmbed) {
+              IconButton(
+                onClick = onRetry,
+                modifier = Modifier
+                  .size(38.dp)
+                  .clip(CircleShape)
+                  .background(Color.White.copy(alpha = 0.08f))
+                  .testTag("player_embed_retry_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Refresh,
+                  contentDescription = stringResource(R.string.retry),
+                  tint = RoseText,
+                  modifier = Modifier.size(19.dp),
+                )
+              }
+            } else {
+              Row(
                 modifier = Modifier
                   .clip(RoundedCornerShape(999.dp))
-                  .background(CrimsonSurfaceHigh)
+                  .background(Color.White.copy(alpha = 0.08f))
                   .border(1.dp, CrimsonBorderBright, RoundedCornerShape(999.dp))
-                  .clickable { onSwitchChannel(sub) }
-                  .padding(horizontal = 14.dp, vertical = 8.dp),
+                  .clickable { showQualitySheet = true }
+                  .padding(horizontal = 10.dp, vertical = 6.dp)
+                  .testTag("player_quality_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
-                Text(
-                  text = "Cambiar a ${sub.name}",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = RoseText,
+                Icon(
+                  imageVector = Icons.Rounded.HighQuality,
+                  contentDescription = stringResource(R.string.quality_label),
+                  tint = GoldAccent,
+                  modifier = Modifier.size(16.dp),
                 )
+                Text(
+                  text = playerState.activeResolutionLabel,
+                  color = RoseText,
+                  fontSize = 12.sp,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+            }
+
+            IconButton(
+              onClick = onToggleFavorite,
+              modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+                .testTag("player_favorite_button"),
+            ) {
+              Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = stringResource(R.string.toggle_favorite_desc),
+                tint = if (isFavorite) CrimsonPrimary else RoseTextSecondary,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+
+          // Spacious cinema transport bar BELOW the video
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(18.dp))
+              .background(CrimsonSurfaceLow)
+              .border(1.dp, CrimsonBorder, RoundedCornerShape(18.dp))
+              .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+          ) {
+            IconButton(
+              onClick = onPreviousChannel,
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(CrimsonSurface)
+                .testTag("player_previous_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.SkipPrevious,
+                contentDescription = stringResource(R.string.previous_channel),
+                tint = RoseText,
+                modifier = Modifier.size(24.dp),
+              )
+            }
+
+            IconButton(
+              onClick = onTogglePlayPause,
+              modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(CrimsonDeep)
+                .testTag("player_play_pause_button"),
+            ) {
+              Icon(
+                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(R.string.play_pause),
+                tint = Color.White,
+                modifier = Modifier.size(28.dp),
+              )
+            }
+
+            IconButton(
+              onClick = onNextChannel,
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(CrimsonSurface)
+                .testTag("player_next_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.SkipNext,
+                contentDescription = stringResource(R.string.next_channel),
+                tint = RoseText,
+                modifier = Modifier.size(24.dp),
+              )
+            }
+
+            if (isPipSupported) {
+              IconButton(
+                onClick = onEnterPip,
+                modifier = Modifier
+                  .size(48.dp)
+                  .clip(CircleShape)
+                  .background(CrimsonSurface)
+                  .testTag("player_pip_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.PictureInPictureAlt,
+                  contentDescription = stringResource(R.string.pip_mode),
+                  tint = RoseText,
+                  modifier = Modifier.size(22.dp),
+                )
+              }
+            }
+
+            IconButton(
+              onClick = onToggleFullscreen,
+              modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(CrimsonSurface)
+                .testTag("player_fullscreen_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Fullscreen,
+                contentDescription = stringResource(R.string.fullscreen),
+                tint = RoseText,
+                modifier = Modifier.size(24.dp),
+              )
+            }
+          }
+
+          if (channel.subChannels.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              channel.subChannels.forEach { sub ->
+                Box(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CrimsonSurfaceHigh)
+                    .border(1.dp, CrimsonBorderBright, RoundedCornerShape(999.dp))
+                    .clickable { onSwitchChannel(sub) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                  Text(
+                    text = "Cambiar a ${sub.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RoseText,
+                  )
+                }
               }
             }
           }
@@ -359,11 +554,24 @@ fun ExpandedPlayerBackdropAndInfo(
       }
     }
   }
+
+  if (showQualitySheet) {
+    QualityPickerDialog(
+      qualities = playerState.qualities,
+      selectedQualityId = playerState.selectedQualityId,
+      onSelect = { opt ->
+        onSelectQuality(opt)
+        showQualitySheet = false
+      },
+      onDismiss = { showQualitySheet = false },
+    )
+  }
 }
 
 /**
- * Interactive player controls, loading/error states, PiP trigger, background-audio toggle,
- * minimize-to-mini-player action, and fullscreen/orientation manager.
+ * Lightweight video-surface HUD:
+ * - Portrait: keeps 100% of video clear except loading/error or a quick tap-to-pause circle on ExoPlayer.
+ * - Fullscreen: minimal auto-hiding HUD (ExoPlayer) or a single discrete Exit Fullscreen pill (WebEmbed).
  */
 @Composable
 fun ExpandedPlayerControlsOverlay(
@@ -372,25 +580,20 @@ fun ExpandedPlayerControlsOverlay(
   targetBounds: Rect?,
   isFullscreen: Boolean,
   isPipSupported: Boolean,
-  isAudioBackgroundEnabled: Boolean,
   onMinimize: () -> Unit,
   onEnterPip: () -> Unit,
-  onToggleAudioBackground: () -> Unit,
   onPreviousChannel: () -> Unit,
   onNextChannel: () -> Unit,
   onTogglePlayPause: () -> Unit,
-  onToggleMute: () -> Unit,
-  onVolumeChange: (Float) -> Unit,
   onSelectQuality: (VideoQualityOption) -> Unit,
   onToggleFullscreen: () -> Unit,
   onRetry: () -> Unit,
-  onClose: () -> Unit,
 ) {
   val context = LocalContext.current
   val activity = context as? Activity
   val density = LocalDensity.current
 
-  var controlsVisible by remember { mutableStateOf(true) }
+  var controlsVisible by remember(isFullscreen) { mutableStateOf(false) }
   var showQualitySheet by remember { mutableStateOf(false) }
   var interactionTick by remember { mutableLongStateOf(0L) }
 
@@ -436,16 +639,8 @@ fun ExpandedPlayerControlsOverlay(
 
   LaunchedEffect(controlsVisible, playerState.isPlaying, playerState.isLoading, showQualitySheet, interactionTick) {
     if (controlsVisible && playerState.isPlaying && !playerState.isLoading && !showQualitySheet) {
-      delay(3_600L)
+      delay(2_600L)
       controlsVisible = false
-    }
-  }
-
-  var currentClock by remember { mutableStateOf(formatTimeDate()) }
-  LaunchedEffect(Unit) {
-    while (true) {
-      currentClock = formatTimeDate()
-      delay(15_000L)
     }
   }
 
@@ -456,10 +651,11 @@ fun ExpandedPlayerControlsOverlay(
       Modifier
         .offset { IntOffset(targetBounds.left.roundToInt(), targetBounds.top.roundToInt()) }
         .size(targetBounds.width.toDp(), targetBounds.height.toDp())
-        .clip(RoundedCornerShape(16.dp))
+        .clip(RoundedCornerShape(14.dp))
     }
   }
 
+  // On WebEmbed in portrait, do not cover or intercept clicks on Video.js
   val tapModifier = if (channel.isWebEmbed) {
     Modifier
   } else {
@@ -473,7 +669,7 @@ fun ExpandedPlayerControlsOverlay(
   }
 
   Box(modifier = overlayModifier.then(tapModifier)) {
-    // Loading Overlay (ExoPlayer streams; WebEmbed handles its own spinner)
+    // Loading Overlay (ExoPlayer streams)
     AnimatedVisibility(
       visible = !channel.isWebEmbed && playerState.isLoading && playerState.errorMessage == null,
       enter = fadeIn(),
@@ -483,28 +679,28 @@ fun ExpandedPlayerControlsOverlay(
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(ObsidianBgDeep.copy(alpha = 0.78f)),
+          .background(ObsidianBgDeep.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
       ) {
         Column(
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           CircularProgressIndicator(
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(38.dp),
             color = CrimsonPrimary,
             strokeWidth = 3.dp,
           )
           Text(
             text = playerState.statusMessage.ifBlank { stringResource(R.string.connecting) },
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = RoseText,
           )
         }
       }
     }
 
-    // Error Overlay
+    // Error Overlay (ExoPlayer streams)
     if (!channel.isWebEmbed && playerState.errorMessage != null) {
       Box(
         modifier = Modifier
@@ -541,403 +737,212 @@ fun ExpandedPlayerControlsOverlay(
       }
     }
 
-    // Center Play button when paused (ExoPlayer only)
-    AnimatedVisibility(
-      visible = !channel.isWebEmbed && !playerState.isPlaying && !playerState.isLoading && playerState.errorMessage == null,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier.align(Alignment.Center),
-    ) {
-      Box(
+    // Minimal WebEmbed fullscreen exit pill (top-right corner only, 98% unobstructed video)
+    if (channel.isWebEmbed && isFullscreen) {
+      IconButton(
+        onClick = onToggleFullscreen,
         modifier = Modifier
-          .size(64.dp)
+          .align(Alignment.TopEnd)
+          .statusBarsPadding()
+          .padding(12.dp)
+          .size(40.dp)
           .clip(CircleShape)
-          .background(CrimsonDeep.copy(alpha = 0.92f))
-          .border(2.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-          .clickable {
-            onTogglePlayPause()
-            interactionTick++
-          }
-          .testTag("player_big_play_button"),
-        contentAlignment = Alignment.Center,
+          .background(Color.Black.copy(alpha = 0.55f))
+          .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+          .testTag("player_fullscreen_exit_button"),
       ) {
         Icon(
-          imageVector = Icons.Rounded.PlayArrow,
-          contentDescription = stringResource(R.string.play_pause),
+          imageVector = Icons.Rounded.FullscreenExit,
+          contentDescription = stringResource(R.string.fullscreen_exit),
           tint = Color.White,
-          modifier = Modifier.size(34.dp),
+          modifier = Modifier.size(20.dp),
         )
       }
     }
 
-    // Controls HUD
-    AnimatedVisibility(
-      visible = channel.isWebEmbed || controlsVisible || playerState.errorMessage != null,
-      enter = fadeIn(),
-      exit = fadeOut(),
-      modifier = Modifier.fillMaxSize(),
-    ) {
-      Box(modifier = Modifier.fillMaxSize()) {
-        // Top Bar (keep lightweight on WebEmbed so native Video.js controls stay reachable)
-        Row(
+    // ExoPlayer tap-to-reveal minimal HUD
+    if (!channel.isWebEmbed) {
+      val showCenterPlayPause =
+        (!playerState.isPlaying && !playerState.isLoading && playerState.errorMessage == null) || controlsVisible
+
+      AnimatedVisibility(
+        visible = showCenterPlayPause && playerState.errorMessage == null && !playerState.isLoading,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.Center),
+      ) {
+        Box(
           modifier = Modifier
-            .fillMaxWidth()
-            .align(Alignment.TopCenter)
-            .background(
-              Brush.verticalGradient(
-                colors = listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent),
-              ),
-            )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          IconButton(
-            onClick = {
-              onMinimize()
+            .size(58.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.62f))
+            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+            .clickable {
+              onTogglePlayPause()
               interactionTick++
-            },
-            modifier = Modifier
-              .size(36.dp)
-              .clip(CircleShape)
-              .background(Color.White.copy(alpha = 0.14f))
-              .testTag("player_minimize_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.KeyboardArrowDown,
-              contentDescription = stringResource(R.string.minimize_player),
-              tint = Color.White,
-              modifier = Modifier.size(20.dp),
-            )
-          }
+            }
+            .testTag("player_overlay_play_pause_button"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = stringResource(R.string.play_pause),
+            tint = Color.White,
+            modifier = Modifier.size(30.dp),
+          )
+        }
+      }
 
-          Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Text(
-              text = channel.name,
-              style = MaterialTheme.typography.titleSmall,
-              color = Color.White,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false),
-            )
-            LivePulseBadge(compact = true)
-          }
-
-          if (channel.isWebEmbed) {
-            IconButton(
-              onClick = onPreviousChannel,
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .testTag("player_previous_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
-                contentDescription = stringResource(R.string.previous_channel),
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-            IconButton(
-              onClick = onNextChannel,
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .testTag("player_next_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipNext,
-                contentDescription = stringResource(R.string.next_channel),
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-            IconButton(
-              onClick = onRetry,
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .testTag("player_embed_retry_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = stringResource(R.string.retry),
-                tint = Color.White,
-                modifier = Modifier.size(17.dp),
-              )
-            }
-            if (isPipSupported) {
-              IconButton(
-                onClick = onEnterPip,
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(Color.White.copy(alpha = 0.14f))
-                  .testTag("player_pip_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.PictureInPictureAlt,
-                  contentDescription = stringResource(R.string.pip_mode),
-                  tint = Color.White,
-                  modifier = Modifier.size(17.dp),
-                )
-              }
-            }
-            IconButton(
-              onClick = onToggleFullscreen,
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .testTag("player_fullscreen_button"),
-            ) {
-              Icon(
-                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                contentDescription = stringResource(R.string.fullscreen),
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          } else {
-            // Background audio toggle
-            IconButton(
-              onClick = {
-                onToggleAudioBackground()
-                interactionTick++
-              },
-              modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(
-                  if (isAudioBackgroundEnabled) GoldAccent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f),
-                )
-                .border(
-                  width = 1.dp,
-                  color = if (isAudioBackgroundEnabled) GoldAccent else Color.Transparent,
-                  shape = CircleShape,
-                )
-                .testTag("player_bg_audio_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Headphones,
-                contentDescription = stringResource(R.string.background_audio_toggle),
-                tint = if (isAudioBackgroundEnabled) GoldAccent else Color.White,
-                modifier = Modifier.size(17.dp),
-              )
-            }
-
-            if (isPipSupported) {
-              IconButton(
-                onClick = {
-                  onEnterPip()
-                  interactionTick++
-                },
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(Color.White.copy(alpha = 0.14f))
-                  .testTag("player_pip_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.PictureInPictureAlt,
-                  contentDescription = stringResource(R.string.pip_mode),
-                  tint = Color.White,
-                  modifier = Modifier.size(17.dp),
-                )
-              }
-            }
-
-            // Quality selector pill
+      if (isFullscreen) {
+        AnimatedVisibility(
+          visible = controlsVisible || playerState.errorMessage != null,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier.fillMaxSize(),
+        ) {
+          Box(modifier = Modifier.fillMaxSize()) {
             Row(
               modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color.White.copy(alpha = 0.14f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
-                .clickable {
-                  showQualitySheet = true
-                  interactionTick++
-                }
-                .padding(horizontal = 9.dp, vertical = 5.dp)
-                .testTag("player_quality_button"),
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
+                  ),
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Icon(
-                imageVector = Icons.Rounded.HighQuality,
-                contentDescription = stringResource(R.string.quality_label),
-                tint = GoldAccent,
-                modifier = Modifier.size(15.dp),
-              )
-              Text(
-                text = playerState.activeResolutionLabel,
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-              )
-            }
-          }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Text(
+                  text = channel.name,
+                  style = MaterialTheme.typography.titleMedium,
+                  color = Color.White,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                LivePulseBadge(compact = true)
+              }
 
-          IconButton(
-            onClick = onClose,
-            modifier = Modifier
-              .size(36.dp)
-              .clip(CircleShape)
-              .background(Color.White.copy(alpha = 0.14f))
-              .testTag("player_close_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = stringResource(R.string.close),
-              tint = Color.White,
-              modifier = Modifier.size(18.dp),
-            )
-          }
-        }
-
-        // Bottom Controls Bar (ExoPlayer streams)
-        if (!channel.isWebEmbed) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .align(Alignment.BottomCenter)
-              .background(
-                Brush.verticalGradient(
-                  colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f)),
-                ),
-              )
-              .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            IconButton(
-              onClick = {
-                onPreviousChannel()
-                interactionTick++
-              },
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .testTag("player_previous_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
-                contentDescription = stringResource(R.string.previous_channel),
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-              )
+              IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .background(Color.White.copy(alpha = 0.16f))
+                  .testTag("player_fullscreen_exit_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.FullscreenExit,
+                  contentDescription = stringResource(R.string.fullscreen_exit),
+                  tint = Color.White,
+                  modifier = Modifier.size(22.dp),
+                )
+              }
             }
 
-            IconButton(
-              onClick = {
-                onTogglePlayPause()
-                interactionTick++
-              },
+            Row(
               modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(CrimsonDeep)
-                .testTag("player_play_pause_button"),
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
+                  ),
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Icon(
-                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = stringResource(R.string.play_pause),
-                tint = Color.White,
-                modifier = Modifier.size(21.dp),
-              )
-            }
+              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                IconButton(
+                  onClick = {
+                    onPreviousChannel()
+                    interactionTick++
+                  },
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f)),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = stringResource(R.string.previous_channel),
+                    tint = Color.White,
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    onNextChannel()
+                    interactionTick++
+                  },
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f)),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = stringResource(R.string.next_channel),
+                    tint = Color.White,
+                  )
+                }
+              }
 
-            IconButton(
-              onClick = {
-                onNextChannel()
-                interactionTick++
-              },
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .testTag("player_next_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipNext,
-                contentDescription = stringResource(R.string.next_channel),
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-              )
-            }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .clickable {
+                      showQualitySheet = true
+                      interactionTick++
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.HighQuality,
+                    contentDescription = stringResource(R.string.quality_label),
+                    tint = GoldAccent,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = playerState.activeResolutionLabel,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
 
-            IconButton(
-              onClick = {
-                onToggleMute()
-                interactionTick++
-              },
-              modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .testTag("player_mute_button"),
-            ) {
-              Icon(
-                imageVector = if (playerState.isMuted || playerState.volume == 0f) {
-                  Icons.AutoMirrored.Rounded.VolumeOff
-                } else {
-                  Icons.AutoMirrored.Rounded.VolumeUp
-                },
-                contentDescription = stringResource(R.string.mute_unmute),
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-
-            Slider(
-              value = if (playerState.isMuted) 0f else playerState.volume,
-              onValueChange = {
-                onVolumeChange(it)
-                interactionTick++
-              },
-              modifier = Modifier
-                .weight(1f)
-                .height(24.dp),
-              colors = SliderDefaults.colors(
-                thumbColor = CrimsonPrimary,
-                activeTrackColor = CrimsonPrimary,
-                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-              ),
-            )
-
-            if (isFullscreen) {
-              Text(
-                text = currentClock.first,
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(end = 4.dp),
-              )
-            }
-
-            IconButton(
-              onClick = {
-                onToggleFullscreen()
-                interactionTick++
-              },
-              modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .testTag("player_fullscreen_button"),
-            ) {
-              Icon(
-                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                contentDescription = stringResource(R.string.fullscreen),
-                tint = Color.White,
-              )
+                if (isPipSupported) {
+                  IconButton(
+                    onClick = {
+                      onEnterPip()
+                      interactionTick++
+                    },
+                    modifier = Modifier
+                      .size(40.dp)
+                      .clip(CircleShape)
+                      .background(Color.White.copy(alpha = 0.16f)),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.PictureInPictureAlt,
+                      contentDescription = stringResource(R.string.pip_mode),
+                      tint = Color.White,
+                      modifier = Modifier.size(20.dp),
+                    )
+                  }
+                }
+              }
             }
           }
         }

@@ -32,6 +32,6 @@ data class VideoQualityOption(
 
 enum class ChannelFilterTab(val label: String) {
   ALL("Todos"),
-  PRIORITY("Prioritarios"),
+  PRIORITY("Populares"),
   FAVORITES("Favoritos"),
 }

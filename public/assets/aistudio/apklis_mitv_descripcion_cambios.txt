@@ -42,10 +42,10 @@ HISTORIAL DE CAMBIOS (CHANGELOG)
 --------------------------------------------------------------------
 
 v261210 (10/12/2026) — Versión actual
-- Nuevo modo Picture-in-Picture (PiP) nativo para mantener el canal en una ventana flotante sobre otras apps con acciones rápidas integradas.
-- Nuevo servicio multimedia en segundo plano (Media3 MediaSession) con controles de reproducción, pausa, canal anterior y siguiente desde la barra de notificaciones y pantalla de bloqueo.
-- Mini-reproductor flotante dentro de la aplicación: sigue viendo y escuchando el canal en vivo sin recargas ni cortes mientras buscas y exploras el catálogo.
-- Nuevos botones de canal anterior/siguiente y favorito directamente en el reproductor, además de indicador visual para el canal activo.
+- Reproductor rediseñado dando prioridad absoluta a la imagen del video: sin botones invadiendo la pantalla, con controles limpios fuera del recuadro y HUD discreto en pantalla completa.
+- Reproducción continua automática al pasar la aplicación a segundo plano (incluso con pantalla apagada o en señales web cubanas) y modo Picture-in-Picture (PiP) nativo.
+- Nueva notificación multimedia (Media3 MediaSession) con controles rápidos y botón «Cerrar app» para detener definitivamente la reproducción y salir de la aplicación.
+- Mini-reproductor flotante dentro de la app para seguir viendo el canal en vivo mientras exploras el catálogo y nueva etiqueta «Populares».
 - Logotipos oficiales actualizados desde Wikipedia / Wikimedia Commons para los últimos canales incorporados (DW Español, Venevisión, Azteca, Revry Latinx, RT Español y EWTN).
 
 v261206 (06/12/2026)

@@ -14,6 +14,7 @@ import android.graphics.Rect as AndroidRect
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -82,6 +83,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cu.mtw.raat.notifications.PanelMessagingManager
+import cu.mtw.raat.player.MiTvPlaybackBridge
 import cu.mtw.raat.player.MiTvPlaybackService
 import cu.mtw.raat.ui.components.AboutDialog
 import cu.mtw.raat.ui.components.InAppMessagingOverlay
@@ -128,6 +130,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    MiTvPlaybackBridge.registerActivity(this)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -213,7 +216,9 @@ class MainActivity : ComponentActivity() {
     super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
     if (::mitvViewModel.isInitialized) {
       mitvViewModel.setInPipMode(isInPictureInPictureMode)
-      if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+      val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+      val isScreenOn = powerManager?.isInteractive ?: true
+      if (!isInPictureInPictureMode && isScreenOn && lifecycle.currentState == Lifecycle.State.CREATED) {
         mitvViewModel.pauseForPipDismiss()
       }
     }
@@ -228,15 +233,11 @@ class MainActivity : ComponentActivity() {
     super.onStop()
     if (!isChangingConfigurations) {
       PanelMessagingManager.onForegroundChanged(this, inForeground = false)
-      val ui = if (::mitvViewModel.isInitialized) mitvViewModel.uiState.value else null
-      val isInPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
-      if (ui != null && !isInPip && !ui.isAudioBackgroundEnabled) {
-        mitvViewModel.playerManager.pause()
-      }
     }
   }
 
   override fun onDestroy() {
+    MiTvPlaybackBridge.unregisterActivity(this)
     if (isPipReceiverRegistered) {
       runCatching { unregisterReceiver(pipActionReceiver) }
       isPipReceiverRegistered = false
@@ -249,7 +250,6 @@ class MainActivity : ComponentActivity() {
     val ui = mitvViewModel.uiState.value
     val pState = mitvViewModel.playerState.value
     return ui.activeChannel != null &&
-      !ui.isAudioBackgroundEnabled &&
       pState.errorMessage == null &&
       (pState.isPlaying || pState.isLoading || ui.activeChannel.isWebEmbed)
   }
@@ -419,7 +419,6 @@ fun MiTvApp(
   LaunchedEffect(
     activeChannel?.id,
     activeChannel?.isWebEmbed,
-    uiState.isAudioBackgroundEnabled,
     uiState.isPlayerExpanded,
     uiState.isFullscreen,
     playerState.isPlaying,
@@ -437,7 +436,6 @@ fun MiTvApp(
       )
     }
     val shouldAutoPip = activeChannel != null &&
-      !uiState.isAudioBackgroundEnabled &&
       playerState.errorMessage == null &&
       (playerState.isPlaying || playerState.isLoading || activeChannel.isWebEmbed)
 
@@ -467,8 +465,6 @@ fun MiTvApp(
         onChannelClick = viewModel::openChannel,
         onToggleFavorite = viewModel::toggleFavorite,
         onExpandPlayer = viewModel::expandPlayer,
-        onPreviousChannel = viewModel::playPreviousChannel,
-        onNextChannel = viewModel::playNextChannel,
         onTogglePlayPause = viewModel.playerManager::togglePlayPause,
         onClosePlayer = viewModel::closePlayer,
         onMiniVideoSlotPositioned = { rect -> miniVideoBounds = rect },
@@ -481,9 +477,18 @@ fun MiTvApp(
         channel = activeChannel,
         playerState = playerState,
         isFullscreen = uiState.isFullscreen,
+        isPipSupported = isPipSupported,
         isFavorite = uiState.favoriteIds.contains(activeChannel.id),
-        isAudioBackgroundEnabled = uiState.isAudioBackgroundEnabled,
+        onMinimize = viewModel::minimizePlayer,
+        onClose = viewModel::closePlayer,
         onToggleFavorite = { viewModel.toggleFavorite(activeChannel.id) },
+        onPreviousChannel = viewModel::playPreviousChannel,
+        onTogglePlayPause = viewModel.playerManager::togglePlayPause,
+        onNextChannel = viewModel::playNextChannel,
+        onEnterPip = onEnterPip,
+        onToggleFullscreen = viewModel::toggleFullscreen,
+        onRetry = viewModel.playerManager::retry,
+        onSelectQuality = viewModel::selectQuality,
         onSwitchChannel = viewModel::openChannel,
         onVideoSlotPositioned = { rect -> expandedVideoBounds = rect },
       )
@@ -510,19 +515,14 @@ fun MiTvApp(
           targetBounds = expandedVideoBounds,
           isFullscreen = uiState.isFullscreen,
           isPipSupported = isPipSupported,
-          isAudioBackgroundEnabled = uiState.isAudioBackgroundEnabled,
           onMinimize = viewModel::minimizePlayer,
           onEnterPip = onEnterPip,
-          onToggleAudioBackground = viewModel::toggleAudioBackgroundMode,
           onPreviousChannel = viewModel::playPreviousChannel,
           onNextChannel = viewModel::playNextChannel,
           onTogglePlayPause = viewModel.playerManager::togglePlayPause,
-          onToggleMute = viewModel.playerManager::toggleMute,
-          onVolumeChange = viewModel.playerManager::setVolume,
           onSelectQuality = viewModel::selectQuality,
           onToggleFullscreen = viewModel::toggleFullscreen,
           onRetry = viewModel.playerManager::retry,
-          onClose = viewModel::closePlayer,
         )
       } else {
         // Transparent click overlay over mini video slot so tapping live preview re-expands player cleanly
