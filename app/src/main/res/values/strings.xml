@@ -63,4 +63,16 @@
     <string name="update_dialog_button">Actualizar en Apklis</string>
     <string name="update_dialog_later">Más tarde</string>
     <string name="update_dialog_mandatory_note">Esta actualización es obligatoria para continuar usando la aplicación.</string>
+    <string name="playback_notification_channel_name">Reproducción en vivo</string>
+    <string name="minimize_player">Minimizar reproductor</string>
+    <string name="pip_mode">Ventana flotante</string>
+    <string name="background_audio_toggle">Audio en segundo plano</string>
+    <string name="bg_audio_active_short">2º plano</string>
+    <string name="previous_channel">Canal anterior</string>
+    <string name="next_channel">Siguiente canal</string>
+    <string name="toggle_favorite_desc">Favorito</string>
+    <string name="pip_play_pause">Reproducir o pausar</string>
+    <string name="pip_mute">Silenciar o activar audio</string>
+    <string name="pip_prev">Canal anterior</string>
+    <string name="pip_next">Siguiente canal</string>
 </resources>

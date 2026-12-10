@@ -157,4 +157,33 @@ class MiRadioRepositoryTest {
     assertTrue(shouldShowRemoteUpdate(update, 261203))
     assertFalse(update!!.obligatoria)
   }
+
+  @Test
+  fun `radio reloj and radio musical nacional use verified wikimedia commons logo urls`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = RadioRepository(context)
+    val byId = repo.getPriorityStations().associateBy { it.id }
+
+    val reloj = byId["radio_reloj"]
+    val cmbf = byId["radio_musical_nacional"]
+    assertNotNull(reloj)
+    assertNotNull(cmbf)
+    assertEquals("https://upload.wikimedia.org/wikipedia/commons/c/c7/Radio_Reloj.png", reloj?.logoUrl)
+    assertEquals("https://upload.wikimedia.org/wikipedia/commons/7/70/Cmbf_LOGO.jpg", cmbf?.logoUrl)
+  }
+
+  @Test
+  fun `sleep timer starts and cancels cleanly on player manager`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = RadioRepository(context)
+    val manager = cu.mrw.raat.player.MiRadioPlayerManager(context, repo.okHttpClient)
+    try {
+      manager.startSleepTimer(15)
+      assertEquals(15 * 60, manager.state.value.sleepTimerRemainingSec)
+      manager.cancelSleepTimer()
+      assertEquals(null, manager.state.value.sleepTimerRemainingSec)
+    } finally {
+      manager.release()
+    }
+  }
 }

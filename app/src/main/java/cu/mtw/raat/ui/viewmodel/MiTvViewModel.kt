@@ -34,7 +34,10 @@ data class HomeUiState(
   val isRefreshing: Boolean = false,
   val catalogError: String? = null,
   val activeChannel: TvChannel? = null,
+  val isPlayerExpanded: Boolean = true,
   val isFullscreen: Boolean = false,
+  val isAudioBackgroundEnabled: Boolean = false,
+  val isInPipMode: Boolean = false,
   val showAboutDialog: Boolean = false,
 ) {
   val totalVisibleCount: Int
@@ -90,7 +93,10 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
   private val _isRefreshing = MutableStateFlow(false)
   private val _catalogError = MutableStateFlow<String?>(null)
   private val _activeChannel = MutableStateFlow<TvChannel?>(null)
+  private val _isPlayerExpanded = MutableStateFlow(true)
   private val _isFullscreen = MutableStateFlow(false)
+  private val _isAudioBackgroundEnabled = MutableStateFlow(false)
+  private val _isInPipMode = MutableStateFlow(false)
   private val _showAboutDialog = MutableStateFlow(false)
   private var pendingDeepLinkChannelKey: String? = null
 
@@ -105,14 +111,32 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     FilterSnapshot(spa, favs, query, tab)
   }
 
+  private val playbackModeInputs = combine(
+    _activeChannel,
+    _isPlayerExpanded,
+    _isFullscreen,
+    _isAudioBackgroundEnabled,
+    _isInPipMode,
+  ) { active, expanded, fullscreen, audioBg, pip ->
+    PlaybackModeSnapshot(active, expanded, fullscreen, audioBg, pip)
+  }
+
   private val metaInputs = combine(
     _isRefreshing,
     _catalogError,
-    _activeChannel,
-    _isFullscreen,
     _showAboutDialog,
-  ) { refreshing, error, active, fullscreen, about ->
-    MetaSnapshot(refreshing, error, active, fullscreen, about)
+    playbackModeInputs,
+  ) { refreshing, error, about, mode ->
+    MetaSnapshot(
+      isRefreshing = refreshing,
+      catalogError = error,
+      activeChannel = mode.activeChannel,
+      isPlayerExpanded = mode.isPlayerExpanded,
+      isFullscreen = mode.isFullscreen,
+      isAudioBackgroundEnabled = mode.isAudioBackgroundEnabled,
+      isInPipMode = mode.isInPipMode,
+      showAboutDialog = about,
+    )
   }
 
   val uiState: StateFlow<HomeUiState> = combine(filterInputs, metaInputs) { f, m ->
@@ -154,7 +178,10 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       isRefreshing = m.isRefreshing,
       catalogError = m.catalogError,
       activeChannel = m.activeChannel,
+      isPlayerExpanded = m.isPlayerExpanded,
       isFullscreen = m.isFullscreen,
+      isAudioBackgroundEnabled = m.isAudioBackgroundEnabled,
+      isInPipMode = m.isInPipMode,
       showAboutDialog = m.showAboutDialog,
     )
   }.stateIn(
@@ -168,6 +195,10 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
   )
 
   init {
+    playerManager.setSkipHandlers(
+      onPrevious = ::playPreviousChannel,
+      onNext = ::playNextChannel,
+    )
     loadInitialCatalog()
   }
 
@@ -216,13 +247,72 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
 
   fun openChannel(channel: TvChannel) {
     _activeChannel.value = channel
+    _isPlayerExpanded.value = true
     playerManager.playChannel(channel)
+  }
+
+  fun minimizePlayer() {
+    if (_activeChannel.value != null) {
+      _isFullscreen.value = false
+      _isPlayerExpanded.value = false
+    }
+  }
+
+  fun expandPlayer() {
+    if (_activeChannel.value != null) {
+      _isPlayerExpanded.value = true
+    }
+  }
+
+  fun toggleAudioBackgroundMode() {
+    _isAudioBackgroundEnabled.update { !it }
+  }
+
+  fun setInPipMode(inPip: Boolean) {
+    _isInPipMode.value = inPip
+    if (inPip && _activeChannel.value != null) {
+      _isFullscreen.value = false
+      _isPlayerExpanded.value = true
+    }
+  }
+
+  fun pauseForPipDismiss() {
+    playerManager.pause()
   }
 
   fun closePlayer() {
     _isFullscreen.value = false
+    _isPlayerExpanded.value = true
+    _isInPipMode.value = false
     _activeChannel.value = null
     playerManager.stop()
+  }
+
+  fun playNextChannel() {
+    stepChannel(delta = 1)
+  }
+
+  fun playPreviousChannel() {
+    stepChannel(delta = -1)
+  }
+
+  private fun stepChannel(delta: Int) {
+    val state = uiState.value
+    val queue = (state.priorityHeroes + state.prioritySecondary + state.catalogChannels)
+      .ifEmpty { allPriorityChannels + _spaChannels.value }
+      .distinctBy { it.id }
+    if (queue.isEmpty()) return
+
+    val currentId = _activeChannel.value?.id
+    val currentIdx = queue.indexOfFirst { it.id == currentId }
+    val targetIdx = if (currentIdx == -1) {
+      0
+    } else {
+      ((currentIdx + delta) % queue.size + queue.size) % queue.size
+    }
+    val nextChannel = queue[targetIdx]
+    _activeChannel.value = nextChannel
+    playerManager.playChannel(nextChannel)
   }
 
   fun toggleFullscreen() {
@@ -323,11 +413,22 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     val tab: ChannelFilterTab,
   )
 
+  private data class PlaybackModeSnapshot(
+    val activeChannel: TvChannel?,
+    val isPlayerExpanded: Boolean,
+    val isFullscreen: Boolean,
+    val isAudioBackgroundEnabled: Boolean,
+    val isInPipMode: Boolean,
+  )
+
   private data class MetaSnapshot(
     val isRefreshing: Boolean,
     val catalogError: String?,
     val activeChannel: TvChannel?,
+    val isPlayerExpanded: Boolean,
     val isFullscreen: Boolean,
+    val isAudioBackgroundEnabled: Boolean,
+    val isInPipMode: Boolean,
     val showAboutDialog: Boolean,
   )
 }

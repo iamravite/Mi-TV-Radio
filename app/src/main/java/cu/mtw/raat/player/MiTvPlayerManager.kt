@@ -1,19 +1,26 @@
 package cu.mtw.raat.player
 
+import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -89,6 +96,14 @@ class MiTvPlayerManager(
   val player: ExoPlayer = ExoPlayer.Builder(appContext)
     .setTrackSelector(trackSelector)
     .setLoadControl(loadControl)
+    .setAudioAttributes(
+      AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build(),
+      /* handleAudioFocus = */ true,
+    )
+    .setWakeMode(C.WAKE_MODE_NETWORK)
     .build()
 
   private val _state = MutableStateFlow(PlayerUiState())
@@ -98,6 +113,9 @@ class MiTvPlayerManager(
   private var timeoutJob: Job? = null
   private var networkRetryCount = 0
   private var lastKnownMobileData: Boolean = isMobileDataActive()
+  private var controllerFuture: ListenableFuture<MediaController>? = null
+  private var onPreviousHandler: () -> Unit = {}
+  private var onNextHandler: () -> Unit = {}
 
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
     override fun onAvailable(network: Network) {
@@ -200,9 +218,27 @@ class MiTvPlayerManager(
 
   init {
     player.addListener(listener)
+    MiTvPlaybackBridge.attach(
+      exoPlayer = player,
+      onPrevious = { onPreviousHandler() },
+      onNext = { onNextHandler() },
+    )
     runCatching {
       connectivityManager?.registerDefaultNetworkCallback(networkCallback)
     }
+  }
+
+  fun setSkipHandlers(
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+  ) {
+    onPreviousHandler = onPrevious
+    onNextHandler = onNext
+    MiTvPlaybackBridge.attach(
+      exoPlayer = player,
+      onPrevious = onPrevious,
+      onNext = onNext,
+    )
   }
 
   /**
@@ -296,6 +332,8 @@ class MiTvPlayerManager(
       else -> ChannelRepository.QUALITY_AUTO
     }
 
+    ensurePlaybackServiceConnected()
+
     _state.update {
       PlayerUiState(
         isLoading = true,
@@ -314,9 +352,24 @@ class MiTvPlayerManager(
 
     applyQualityConstraints(initialQualityId, emptyList())
 
+    val metadata = MediaMetadata.Builder()
+      .setTitle(channel.name)
+      .setArtist(channel.category.ifBlank { "En vivo" })
+      .setAlbumTitle("Mi TV")
+      .setIsPlayable(true)
+      .apply {
+        val artwork = channel.logoUrl.trim()
+        if (artwork.startsWith("https://") || artwork.startsWith("http://")) {
+          setArtworkUri(Uri.parse(artwork))
+        }
+      }
+      .build()
+
     val mediaItem = MediaItem.Builder()
+      .setMediaId(channel.id)
       .setUri(Uri.parse(channel.url))
       .setMimeType(MimeTypes.APPLICATION_M3U8)
+      .setMediaMetadata(metadata)
       .build()
 
     val mediaSource = hlsMediaSourceFactory.createMediaSource(mediaItem)
@@ -325,6 +378,28 @@ class MiTvPlayerManager(
     player.playWhenReady = true
     player.prepare()
     startWatchdog()
+  }
+
+  private fun ensurePlaybackServiceConnected() {
+    if (controllerFuture != null) return
+    runCatching {
+      val token = SessionToken(
+        appContext,
+        ComponentName(appContext, MiTvPlaybackService::class.java),
+      )
+      val future = MediaController.Builder(appContext, token).buildAsync()
+      controllerFuture = future
+      future.addListener(
+        { runCatching { future.get() } },
+        ContextCompat.getMainExecutor(appContext),
+      )
+    }
+  }
+
+  fun pause() {
+    if (currentChannel?.isWebEmbed != true) {
+      player.pause()
+    }
   }
 
   fun retry() {
@@ -392,6 +467,9 @@ class MiTvPlayerManager(
 
   fun release() {
     cancelWatchdog()
+    controllerFuture?.let { MediaController.releaseFuture(it) }
+    controllerFuture = null
+    MiTvPlaybackBridge.detach(player)
     runCatching {
       connectivityManager?.unregisterNetworkCallback(networkCallback)
     }

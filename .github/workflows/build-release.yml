@@ -271,7 +271,7 @@ jobs:
 
             local TMP_CLEAN="tmp-clean-${VARIANT}.apk"
             local TMP_ALIGNED="tmp-aligned-${VARIANT}.apk"
-            local OUT_APK="release-apks/${APK_PREFIX}-${APP_VER}-release-signed.apk"
+            local OUT_APK="release-apks/${APK_PREFIX}-${APP_VER}.apk"
 
             cp "$APK_IN" "$TMP_CLEAN"
             zip -d "$TMP_CLEAN" \
@@ -337,6 +337,7 @@ jobs:
 
       - name: Upload APKLIS/Gratis APKs to FTP and clean up previous versions
         if: steps.prepare.outputs.build_app == 'true' || steps.prepare.outputs.build_radio == 'true'
+        continue-on-error: true
         env:
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
@@ -357,7 +358,7 @@ jobs:
             REMOTE_URL="ftp://${CLEAN_HOST}/"
           fi
 
-          declare -a UPLOADED_NAMES=()
+          declare -a CANDIDATE_NAMES=()
           declare -a UP_PIDS=()
           for APK_PATH in release-apks/*.apk; do
             [ -f "$APK_PATH" ] || continue
@@ -378,20 +379,31 @@ jobs:
                 -T "$APK_PATH" \
                 "${REMOTE_URL}${APK_NAME}" &
               UP_PIDS+=($!)
-              UPLOADED_NAMES+=("$APK_NAME")
+              CANDIDATE_NAMES+=("$APK_NAME")
             else
               echo "Omitiendo variante no FTP: $APK_NAME"
             fi
           done
 
+          declare -a UPLOADED_NAMES=()
           FAILED=0
-          for PID in "${UP_PIDS[@]}"; do
-            wait "$PID" || FAILED=1
+          for i in "${!UP_PIDS[@]}"; do
+            PID="${UP_PIDS[$i]}"
+            NAME="${CANDIDATE_NAMES[$i]}"
+            if wait "$PID"; then
+              UPLOADED_NAMES+=("$NAME")
+            else
+              FAILED=1
+              echo "::warning::Error al subir $NAME al FTP. Se continúa sin marcar el workflow como fallido."
+            fi
           done
-          [ "$FAILED" -eq 0 ]
 
           if [ "${#UPLOADED_NAMES[@]}" -eq 0 ]; then
-            echo "::warning::No se encontraron APKs con 'apklis' o 'gratis' para subir al FTP."
+            if [ "$FAILED" -ne 0 ]; then
+              echo "::warning::La subida FTP falló para los APKs candidatos; el workflow finaliza sin error."
+            else
+              echo "::warning::No se encontraron APKs con 'apklis' o 'gratis' para subir al FTP."
+            fi
             exit 0
           fi
           echo "Subida completada: ${UPLOADED_NAMES[*]}"
@@ -453,4 +465,9 @@ jobs:
             fi
           done <<< "$REMOTE_LIST"
 
-          echo "FTP actualizado correctamente manteniendo solo la versión más reciente."
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::warning::FTP actualizado parcialmente (algunos archivos fallaron, pero el workflow no se marca como erróneo)."
+          else
+            echo "FTP actualizado correctamente manteniendo solo la versión más reciente."
+          fi
+          exit 0

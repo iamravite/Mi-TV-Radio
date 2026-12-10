@@ -4,6 +4,8 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,9 +43,12 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,6 +86,8 @@ import coil.compose.SubcomposeAsyncImage
 import cu.mrw.raat.R
 import cu.mrw.raat.data.model.RadioStation
 import cu.mrw.raat.data.model.StationFilterTab
+import cu.mrw.raat.player.RadioPlayerUiState
+import cu.mrw.raat.ui.components.AudioWaveIndicator
 import cu.mrw.raat.ui.components.LivePulseBadge
 import cu.mrw.raat.ui.components.MiRadioBrandIcon
 import cu.mrw.raat.ui.theme.CrimsonBorder
@@ -100,6 +108,7 @@ import cu.mrw.raat.ui.viewmodel.RadioHomeUiState
 @Composable
 fun RadioHomeScreen(
   uiState: RadioHomeUiState,
+  playerState: RadioPlayerUiState,
   imageLoader: ImageLoader,
   onSearchChange: (String) -> Unit,
   onSelectTab: (StationFilterTab) -> Unit,
@@ -107,6 +116,11 @@ fun RadioHomeScreen(
   onToggleFavorite: (String) -> Unit,
   onLoadMore: () -> Unit,
   onRetryCatalog: () -> Unit,
+  onExpandPlayer: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onPreviousStation: () -> Unit,
+  onNextStation: () -> Unit,
+  onClosePlayer: () -> Unit,
   onAboutClick: () -> Unit,
 ) {
   val gridState = rememberLazyGridState()
@@ -136,7 +150,9 @@ fun RadioHomeScreen(
     }
   }
 
-  Column(
+  val showMiniPlayer = uiState.activeStation != null && !uiState.isPlayerExpanded
+
+  Box(
     modifier = Modifier
       .fillMaxSize()
       .background(ObsidianBg)
@@ -161,27 +177,28 @@ fun RadioHomeScreen(
         )
       },
   ) {
-    HomeHeader(onAboutClick = onAboutClick)
+    Column(modifier = Modifier.fillMaxSize()) {
+      HomeHeader(onAboutClick = onAboutClick)
 
-    SearchAndFilterBar(
-      searchQuery = uiState.searchQuery,
-      selectedTab = uiState.selectedTab,
-      favoriteCount = uiState.favoriteIds.size,
-      onSearchChange = onSearchChange,
-      onSelectTab = onSelectTab,
-    )
+      SearchAndFilterBar(
+        searchQuery = uiState.searchQuery,
+        selectedTab = uiState.selectedTab,
+        favoriteCount = uiState.favoriteIds.size,
+        onSearchChange = onSearchChange,
+        onSelectTab = onSelectTab,
+      )
 
-    LazyVerticalGrid(
-      state = gridState,
-      columns = GridCells.Adaptive(minSize = 112.dp),
-      modifier = Modifier
-        .weight(1f)
-        .fillMaxWidth()
-        .testTag("stations_grid"),
-      contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+      LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Adaptive(minSize = 112.dp),
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .testTag("stations_grid"),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
       if (uiState.priorityStations.isNotEmpty()) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "priority_header") {
           Row(
@@ -219,6 +236,7 @@ fun RadioHomeScreen(
             StationCard(
               station = station,
               isFavorite = uiState.favoriteIds.contains(station.id),
+              isActive = uiState.activeStation?.id == station.id,
               imageLoader = imageLoader,
               onClick = { onStationClick(station) },
               onToggleFavorite = { onToggleFavorite(station.id) },
@@ -234,6 +252,7 @@ fun RadioHomeScreen(
                 PriorityStationHeroCard(
                   station = station,
                   isFavorite = uiState.favoriteIds.contains(station.id),
+                  isActive = uiState.activeStation?.id == station.id,
                   imageLoader = imageLoader,
                   onStationClick = { onStationClick(station) },
                   onToggleFavorite = { onToggleFavorite(station.id) },
@@ -292,6 +311,7 @@ fun RadioHomeScreen(
           StationCard(
             station = station,
             isFavorite = uiState.favoriteIds.contains(station.id),
+            isActive = uiState.activeStation?.id == station.id,
             imageLoader = imageLoader,
             onClick = { onStationClick(station) },
             onToggleFavorite = { onToggleFavorite(station.id) },
@@ -353,8 +373,180 @@ fun RadioHomeScreen(
       }
 
       item(span = { GridItemSpan(maxLineSpan) }, key = "bottom_nav_spacer") {
-        Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        Column {
+          if (showMiniPlayer) {
+            Spacer(modifier = Modifier.height(84.dp))
+          }
+          Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        }
       }
+    }
+    }
+
+    AnimatedVisibility(
+      visible = showMiniPlayer,
+      enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+      modifier = Modifier.align(Alignment.BottomCenter),
+    ) {
+      uiState.activeStation?.let { active ->
+        RadioMiniPlayerBar(
+          station = active,
+          playerState = playerState,
+          imageLoader = imageLoader,
+          onExpand = onExpandPlayer,
+          onPrevious = onPreviousStation,
+          onTogglePlayPause = onTogglePlayPause,
+          onNext = onNextStation,
+          onClose = onClosePlayer,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun RadioMiniPlayerBar(
+  station: RadioStation,
+  playerState: RadioPlayerUiState,
+  imageLoader: ImageLoader,
+  onExpand: () -> Unit,
+  onPrevious: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onNext: () -> Unit,
+  onClose: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .navigationBarsPadding()
+      .padding(horizontal = 12.dp, vertical = 10.dp)
+      .clip(RoundedCornerShape(18.dp))
+      .background(
+        Brush.horizontalGradient(
+          colors = listOf(CrimsonSurfaceHigh, ObsidianBgDeep.copy(alpha = 0.96f)),
+        ),
+      )
+      .border(1.dp, CrimsonBorderBright, RoundedCornerShape(18.dp))
+      .clickable(onClick = onExpand)
+      .padding(horizontal = 10.dp, vertical = 8.dp)
+      .testTag("radio_mini_player"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .size(44.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(ObsidianBgDeep)
+        .border(1.dp, CrimsonBorder, RoundedCornerShape(12.dp))
+        .padding(4.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      StationLogo(
+        logoUrl = station.logoUrl,
+        fallbackLogoUrl = station.fallbackLogoUrl,
+        localLogoResId = station.localLogoResId,
+        name = station.name,
+        imageLoader = imageLoader,
+        modifier = Modifier.fillMaxSize(),
+        fallbackIconSize = 22.dp,
+      )
+    }
+
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = station.name,
+        style = MaterialTheme.typography.labelLarge,
+        color = RoseText,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        AudioWaveIndicator(
+          isAnimating = playerState.isPlaying && !playerState.isLoading && playerState.errorMessage == null,
+          barColor = CrimsonPrimary,
+          modifier = Modifier.height(12.dp),
+        )
+        val sub = when {
+          playerState.errorMessage != null -> playerState.errorMessage
+          playerState.isLoading -> playerState.statusMessage.ifBlank { stringResource(R.string.connecting) }
+          playerState.nowPlayingTitle.isNotBlank() -> playerState.nowPlayingTitle
+          else -> station.category.ifBlank { station.country.ifBlank { stringResource(R.string.live_badge) } }
+        }
+        Text(
+          text = sub,
+          style = MaterialTheme.typography.labelSmall,
+          color = RoseTextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+
+    IconButton(
+      onClick = onPrevious,
+      modifier = Modifier
+        .size(36.dp)
+        .clip(CircleShape)
+        .testTag("radio_mini_prev_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.SkipPrevious,
+        contentDescription = stringResource(R.string.previous_station),
+        tint = RoseText,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onTogglePlayPause,
+      modifier = Modifier
+        .size(40.dp)
+        .clip(CircleShape)
+        .background(CrimsonDeep)
+        .testTag("radio_mini_play_pause_button"),
+    ) {
+      Icon(
+        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+        contentDescription = stringResource(R.string.play_pause),
+        tint = Color.White,
+        modifier = Modifier.size(22.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onNext,
+      modifier = Modifier
+        .size(36.dp)
+        .clip(CircleShape)
+        .testTag("radio_mini_next_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.SkipNext,
+        contentDescription = stringResource(R.string.next_station),
+        tint = RoseText,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onClose,
+      modifier = Modifier
+        .size(32.dp)
+        .clip(CircleShape)
+        .testTag("radio_mini_close_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Close,
+        contentDescription = stringResource(R.string.close),
+        tint = RoseTextSecondary,
+        modifier = Modifier.size(16.dp),
+      )
     }
   }
 }
@@ -524,6 +716,7 @@ private fun SearchAndFilterBar(
 private fun StationCard(
   station: RadioStation,
   isFavorite: Boolean,
+  isActive: Boolean,
   imageLoader: ImageLoader,
   onClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -535,7 +728,11 @@ private fun StationCard(
       .background(
         Brush.verticalGradient(colors = listOf(CrimsonSurface, CrimsonSurfaceLow)),
       )
-      .border(1.dp, CrimsonBorder, RoundedCornerShape(14.dp))
+      .border(
+        width = if (isActive) 1.5.dp else 1.dp,
+        color = if (isActive) CrimsonPrimary else CrimsonBorder,
+        shape = RoundedCornerShape(14.dp),
+      )
       .clickable(onClick = onClick)
       .padding(8.dp)
       .testTag("station_card_${station.id}"),
@@ -596,6 +793,7 @@ private fun StationCard(
 private fun PriorityStationHeroCard(
   station: RadioStation,
   isFavorite: Boolean,
+  isActive: Boolean,
   imageLoader: ImageLoader,
   onStationClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -607,7 +805,11 @@ private fun PriorityStationHeroCard(
       .background(
         Brush.verticalGradient(colors = listOf(CrimsonSurfaceHigh, CrimsonSurfaceLow)),
       )
-      .border(1.dp, CrimsonBorderBright, RoundedCornerShape(18.dp))
+      .border(
+        width = if (isActive) 1.5.dp else 1.dp,
+        color = if (isActive) CrimsonPrimary else CrimsonBorderBright,
+        shape = RoundedCornerShape(18.dp),
+      )
       .clickable(onClick = onStationClick)
       .padding(12.dp)
       .testTag("hero_station_${station.id}"),

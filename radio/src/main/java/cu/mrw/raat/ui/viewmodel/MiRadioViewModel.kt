@@ -33,6 +33,7 @@ data class RadioHomeUiState(
   val hasMorePages: Boolean = true,
   val catalogError: String? = null,
   val activeStation: RadioStation? = null,
+  val isPlayerExpanded: Boolean = true,
   val showAboutDialog: Boolean = false,
 ) {
   val totalVisibleCount: Int
@@ -94,6 +95,10 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
   val playerState: StateFlow<RadioPlayerUiState> = playerManager.state
 
   init {
+    playerManager.setSkipHandlers(
+      onPrevious = ::playPreviousStation,
+      onNext = ::playNextStation,
+    )
     loadInitialStations()
   }
 
@@ -177,13 +182,52 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun openStation(station: RadioStation) {
-    _uiState.update { it.copy(activeStation = station) }
+    _uiState.update { it.copy(activeStation = station, isPlayerExpanded = true) }
     playerManager.playStation(station)
+  }
+
+  fun minimizePlayer() {
+    if (_uiState.value.activeStation != null) {
+      _uiState.update { it.copy(isPlayerExpanded = false) }
+    }
+  }
+
+  fun expandPlayer() {
+    if (_uiState.value.activeStation != null) {
+      _uiState.update { it.copy(isPlayerExpanded = true) }
+    }
   }
 
   fun closePlayer() {
     playerManager.stop()
-    _uiState.update { it.copy(activeStation = null) }
+    _uiState.update { it.copy(activeStation = null, isPlayerExpanded = true) }
+  }
+
+  fun playNextStation() {
+    stepStation(delta = 1)
+  }
+
+  fun playPreviousStation() {
+    stepStation(delta = -1)
+  }
+
+  private fun stepStation(delta: Int) {
+    val state = _uiState.value
+    val queue = (state.priorityStations + state.visibleStations)
+      .ifEmpty { allPriorityStations + state.allStations }
+      .distinctBy { it.id }
+    if (queue.isEmpty()) return
+
+    val currentId = state.activeStation?.id
+    val currentIdx = queue.indexOfFirst { it.id == currentId }
+    val targetIdx = if (currentIdx == -1) {
+      0
+    } else {
+      ((currentIdx + delta) % queue.size + queue.size) % queue.size
+    }
+    val nextStation = queue[targetIdx]
+    _uiState.update { it.copy(activeStation = nextStation) }
+    playerManager.playStation(nextStation)
   }
 
   fun openAbout() {

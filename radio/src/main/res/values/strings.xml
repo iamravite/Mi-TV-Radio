@@ -58,4 +58,12 @@
     <string name="update_dialog_button">Actualizar en Apklis</string>
     <string name="update_dialog_later">Más tarde</string>
     <string name="update_dialog_mandatory_note">Esta actualización es obligatoria para continuar usando la aplicación.</string>
+    <string name="playback_notification_channel_name">Reproducción de radio</string>
+    <string name="minimize_player">Minimizar reproductor</string>
+    <string name="previous_station">Emisora anterior</string>
+    <string name="next_station">Siguiente emisora</string>
+    <string name="toggle_favorite_desc">Favorita</string>
+    <string name="sleep_timer_title">Temporizador de apagado</string>
+    <string name="sleep_timer_label">Temporizador</string>
+    <string name="sleep_timer_off">Apagado</string>
 </resources>

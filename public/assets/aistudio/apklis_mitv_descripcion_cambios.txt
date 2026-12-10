@@ -1,7 +1,7 @@
 ====================================================================
 MI TV — FICHA DE PUBLICACIÓN PARA APKLIS
 Paquete: cu.mtw.raat
-Versión actual: v261206 (6 de diciembre de 2026)
+Versión actual: v261210 (10 de diciembre de 2026)
 Desarrollador: Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE)
 ====================================================================
 
@@ -12,7 +12,7 @@ Desarrollador: Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE)
 --------------------------------------------------------------------
 DESCRIPCIÓN CORTA (máx. 80 caracteres)
 --------------------------------------------------------------------
-Televisión cubana y canales en español en vivo, rápidos y con ahorro de datos.
+Televisión cubana y canales en vivo con PiP, mini-reproductor y ahorro de datos.
 
 --------------------------------------------------------------------
 DESCRIPCIÓN COMPLETA PARA APKLIS
@@ -20,16 +20,15 @@ DESCRIPCIÓN COMPLETA PARA APKLIS
 Mi TV es un reproductor moderno, ligero y rápido para disfrutar de la televisión nacional cubana y una amplia selección de canales en español en vivo desde tu dispositivo Android.
 
 Características principales:
-• Canales nacionales de Cuba en lugar privilegiado: acceso directo a las principales señales cubanas, incluyendo Cubavisión, Tele Rebelde, Canal Educativo, Canal Educativo 2, Multivisión, Canal Caribe, Canal Clave y Cubavisión Internacional.
-• Catálogo en español en vivo: noticias, deportes, entretenimiento, cultura, cine y música organizados por categorías.
-• Reproductor optimizado: carga ágil, soporte para señales IPTV y transmisiones web/YouTube embebidas, modo pantalla completa y controles limpios.
-• Selector de calidad y ahorro de datos: ajusta la calidad de video según tu conexión para evitar cortes y ahorrar megas.
-• Favoritos y búsqueda rápida: guarda tus canales preferidos y encuentra cualquier señal en segundos.
+• Canales nacionales de Cuba en lugar privilegiado: acceso directo a las principales señales cubanas, incluyendo Cubavisión, Tele Rebelde, Multivisión, Canal Caribe y Cubavisión Internacional, junto a canales internacionales destacados.
+• Ventana flotante Picture-in-Picture (PiP) y audio en segundo plano: sigue viendo tu canal en una ventana flotante sobre otras aplicaciones o activa el modo de audio en segundo plano con controles multimedia en la barra de notificaciones y pantalla de bloqueo.
+• Mini-reproductor continuo integrado: minimiza la transmisión para seguir mirando el video en vivo sin cortes ni recargas mientras buscas o exploras nuevos canales.
+• Cambio rápido y favoritos en el reproductor: pasa al canal anterior o siguiente al instante, guarda tus señales favoritas y ajusta calidad o modo ahorro de datos para consumir menos megas.
 • Diseño oscuro elegante: interfaz moderna en tonos obsidiana, carmesí y dorado, cómoda para ver de día o de noche en teléfonos y tabletas.
 • Avisos y novedades en tiempo real: recibe notificaciones sobre nuevos canales, encuestas rápidas y avisos de actualización directamente en la app, sin anuncios intrusivos.
 
 Compatibilidad:
-• Compatible desde Android 5.0 (API 21) hasta las versiones más recientes de Android.
+• Compatible desde Android 5.0 (API 21) hasta las versiones más recientes de Android (PiP nativo disponible desde Android 8.0+).
 • Requiere conexión a internet (Wi-Fi o datos móviles).
 
 Aviso legal:
@@ -42,7 +41,14 @@ Desarrollado por Rafael Ángel Ávila Tejeda (CL8RAV / Dev. RAVITE).
 HISTORIAL DE CAMBIOS (CHANGELOG)
 --------------------------------------------------------------------
 
-v261206 (06/12/2026) — Versión actual
+v261210 (10/12/2026) — Versión actual
+- Nuevo modo Picture-in-Picture (PiP) nativo para mantener el canal en una ventana flotante sobre otras apps con acciones rápidas integradas.
+- Nuevo servicio multimedia en segundo plano (Media3 MediaSession) con controles de reproducción, pausa, canal anterior y siguiente desde la barra de notificaciones y pantalla de bloqueo.
+- Mini-reproductor flotante dentro de la aplicación: sigue viendo y escuchando el canal en vivo sin recargas ni cortes mientras buscas y exploras el catálogo.
+- Nuevos botones de canal anterior/siguiente y favorito directamente en el reproductor, además de indicador visual para el canal activo.
+- Logotipos oficiales actualizados desde Wikipedia / Wikimedia Commons para los últimos canales incorporados (DW Español, Venevisión, Azteca, Revry Latinx, RT Español y EWTN).
+
+v261206 (06/12/2026)
 - Nuevo diseño visual para notificaciones y avisos dentro de la app (modal, banner superior, encuestas y alertas de actualización), totalmente integrado con la estética obsidiana, carmesí y dorado de Mi TV.
 - Botones de acción modernos e inteligentes (WhatsApp, Telegram, Correo, Llamar, Facebook, Apklis, Enlace web y Copiar) con iconos personalizados y eliminación automática de botones duplicados o innecesarios.
 - Galería de imágenes con contador (1/N), temporizador regresivo y respuesta rápida integrada en los avisos.

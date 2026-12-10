@@ -1,18 +1,24 @@
 package cu.mrw.raat.player
 
+import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import cu.mrw.raat.data.model.RadioStation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +40,8 @@ data class RadioPlayerUiState(
   val isPlaying: Boolean = false,
   val isMuted: Boolean = false,
   val volume: Float = 1f,
+  val nowPlayingTitle: String = "",
+  val sleepTimerRemainingSec: Int? = null,
 )
 
 @OptIn(UnstableApi::class)
@@ -47,7 +55,7 @@ class MiRadioPlayerManager(
   private val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
     .setUserAgent("MiRadio-Android/1.0")
 
-  private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+  private val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
 
   private val loadControl = DefaultLoadControl.Builder()
     .setBufferDurationsMs(
@@ -69,6 +77,7 @@ class MiRadioPlayerManager(
         .build(),
       /* handleAudioFocus = */ true,
     )
+    .setWakeMode(C.WAKE_MODE_NETWORK)
     .build()
 
   private val _state = MutableStateFlow(RadioPlayerUiState())
@@ -76,7 +85,12 @@ class MiRadioPlayerManager(
 
   private var currentStation: RadioStation? = null
   private var timeoutJob: Job? = null
+  private var sleepTimerJob: Job? = null
   private var retryCount = 0
+  private var controllerFuture: ListenableFuture<MediaController>? = null
+
+  private var onPreviousHandler: () -> Unit = {}
+  private var onNextHandler: () -> Unit = {}
 
   private val listener = object : Player.Listener {
     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -116,6 +130,22 @@ class MiRadioPlayerManager(
       if (isPlaying) {
         cancelWatchdog()
         _state.update { it.copy(isLoading = false, errorMessage = null) }
+      }
+    }
+
+    override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+      val stationName = currentStation?.name.orEmpty()
+      val icyParts = listOfNotNull(
+        mediaMetadata.title?.toString()?.trim(),
+        mediaMetadata.artist?.toString()?.trim(),
+      ).filter { part ->
+        part.isNotBlank() &&
+          !part.equals(stationName, ignoreCase = true) &&
+          !part.equals("Mi Radio", ignoreCase = true)
+      }.distinct()
+
+      if (icyParts.isNotEmpty()) {
+        _state.update { it.copy(nowPlayingTitle = icyParts.joinToString(" • ")) }
       }
     }
 
@@ -161,26 +191,114 @@ class MiRadioPlayerManager(
 
   init {
     player.addListener(listener)
+    RadioPlaybackBridge.attach(
+      exoPlayer = player,
+      onPrevious = { onPreviousHandler() },
+      onNext = { onNextHandler() },
+    )
+  }
+
+  fun setSkipHandlers(
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+  ) {
+    onPreviousHandler = onPrevious
+    onNextHandler = onNext
+    RadioPlaybackBridge.attach(
+      exoPlayer = player,
+      onPrevious = onPrevious,
+      onNext = onNext,
+    )
   }
 
   fun playStation(station: RadioStation) {
     currentStation = station
     retryCount = 0
 
+    ensurePlaybackServiceConnected()
+
     _state.update { prev ->
       prev.copy(
         isLoading = true,
         statusMessage = "Conectando…",
         errorMessage = null,
+        nowPlayingTitle = "",
       )
     }
 
-    val mediaItem = MediaItem.fromUri(Uri.parse(station.url))
+    val metadata = MediaMetadata.Builder()
+      .setTitle(station.name)
+      .setArtist(station.category.ifBlank { station.country.ifBlank { "En vivo" } })
+      .setAlbumTitle("Mi Radio")
+      .setIsPlayable(true)
+      .apply {
+        resolveArtworkUri(station)?.let { setArtworkUri(it) }
+      }
+      .build()
+
+    val mediaItem = MediaItem.Builder()
+      .setMediaId(station.id)
+      .setUri(Uri.parse(station.url))
+      .setMediaMetadata(metadata)
+      .build()
+
     player.setMediaItem(mediaItem)
     player.volume = if (_state.value.isMuted) 0f else _state.value.volume
     player.playWhenReady = true
     player.prepare()
     startWatchdog()
+  }
+
+  private fun resolveArtworkUri(station: RadioStation): Uri? {
+    val localResId = station.localLogoResId
+    if (localResId != null) {
+      return Uri.Builder()
+        .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+        .authority(appContext.packageName)
+        .appendPath(localResId.toString())
+        .build()
+    }
+    return station.logoUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }
+      ?.let { Uri.parse(it) }
+  }
+
+  private fun ensurePlaybackServiceConnected() {
+    if (controllerFuture != null) return
+    runCatching {
+      val token = SessionToken(
+        appContext,
+        ComponentName(appContext, MiRadioPlaybackService::class.java),
+      )
+      val future = MediaController.Builder(appContext, token).buildAsync()
+      controllerFuture = future
+      future.addListener(
+        { runCatching { future.get() } },
+        ContextCompat.getMainExecutor(appContext),
+      )
+    }
+  }
+
+  fun startSleepTimer(minutes: Int) {
+    cancelSleepTimer()
+    if (minutes <= 0) return
+    val totalSeconds = minutes * 60
+    _state.update { it.copy(sleepTimerRemainingSec = totalSeconds) }
+    sleepTimerJob = scope.launch {
+      var remaining = totalSeconds
+      while (remaining > 0) {
+        delay(1_000L)
+        remaining--
+        _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+      }
+      _state.update { it.copy(sleepTimerRemainingSec = null) }
+      player.pause()
+    }
+  }
+
+  fun cancelSleepTimer() {
+    sleepTimerJob?.cancel()
+    sleepTimerJob = null
+    _state.update { it.copy(sleepTimerRemainingSec = null) }
   }
 
   fun retry() {
@@ -219,6 +337,7 @@ class MiRadioPlayerManager(
 
   fun stop() {
     cancelWatchdog()
+    cancelSleepTimer()
     currentStation = null
     player.stop()
     player.clearMediaItems()
@@ -228,12 +347,16 @@ class MiRadioPlayerManager(
         isPlaying = false,
         errorMessage = null,
         statusMessage = "",
+        nowPlayingTitle = "",
       )
     }
   }
 
   fun release() {
     stop()
+    controllerFuture?.let { MediaController.releaseFuture(it) }
+    controllerFuture = null
+    RadioPlaybackBridge.detach(player)
     player.removeListener(listener)
     player.release()
     scope.cancel()

@@ -3,6 +3,8 @@ package cu.mtw.raat.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,8 +40,12 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -52,10 +59,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +78,7 @@ import coil.compose.SubcomposeAsyncImage
 import cu.mtw.raat.R
 import cu.mtw.raat.data.model.ChannelFilterTab
 import cu.mtw.raat.data.model.TvChannel
+import cu.mtw.raat.player.PlayerUiState
 import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.components.MiTvBrandIcon
 import cu.mtw.raat.ui.theme.CrimsonBorder
@@ -88,14 +99,23 @@ import cu.mtw.raat.ui.viewmodel.HomeUiState
 @Composable
 fun HomeScreen(
   uiState: HomeUiState,
+  playerState: PlayerUiState,
   imageLoader: ImageLoader,
   onSearchChange: (String) -> Unit,
   onSelectTab: (ChannelFilterTab) -> Unit,
   onChannelClick: (TvChannel) -> Unit,
   onToggleFavorite: (String) -> Unit,
+  onExpandPlayer: () -> Unit,
+  onPreviousChannel: () -> Unit,
+  onNextChannel: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onClosePlayer: () -> Unit,
+  onMiniVideoSlotPositioned: (Rect) -> Unit,
   onAboutClick: () -> Unit,
 ) {
-  Column(
+  val showMiniPlayer = uiState.activeChannel != null && !uiState.isPlayerExpanded
+
+  Box(
     modifier = Modifier
       .fillMaxSize()
       .background(ObsidianBg)
@@ -120,6 +140,7 @@ fun HomeScreen(
         )
       },
   ) {
+    Column(modifier = Modifier.fillMaxSize()) {
     HomeHeader(
       onAboutClick = onAboutClick,
     )
@@ -160,6 +181,7 @@ fun HomeScreen(
               PriorityHeroCard(
                 channel = hero,
                 isFavorite = uiState.favoriteIds.contains(hero.id),
+                isActive = uiState.activeChannel?.id == hero.id,
                 imageLoader = imageLoader,
                 onChannelClick = onChannelClick,
                 onToggleFavorite = onToggleFavorite,
@@ -188,6 +210,7 @@ fun HomeScreen(
               PriorityCompactCard(
                 channel = ch,
                 isFavorite = uiState.favoriteIds.contains(ch.id),
+                isActive = uiState.activeChannel?.id == ch.id,
                 imageLoader = imageLoader,
                 onClick = { onChannelClick(ch) },
                 onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -244,6 +267,7 @@ fun HomeScreen(
           CatalogChannelCard(
             channel = channel,
             isFavorite = uiState.favoriteIds.contains(channel.id),
+            isActive = uiState.activeChannel?.id == channel.id,
             imageLoader = imageLoader,
             onClick = { onChannelClick(channel) },
             onToggleFavorite = { onToggleFavorite(channel.id) },
@@ -279,8 +303,173 @@ fun HomeScreen(
       }
 
       item(span = { GridItemSpan(maxLineSpan) }, key = "bottom_nav_spacer") {
-        Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        Column {
+          if (showMiniPlayer) {
+            Spacer(modifier = Modifier.height(98.dp))
+          }
+          Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+        }
       }
+    }
+    }
+
+    AnimatedVisibility(
+      visible = showMiniPlayer,
+      enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+      exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+      modifier = Modifier.align(Alignment.BottomCenter),
+    ) {
+      uiState.activeChannel?.let { active ->
+        MiniVideoPlayerBar(
+          channel = active,
+          playerState = playerState,
+          onExpand = onExpandPlayer,
+          onPrevious = onPreviousChannel,
+          onTogglePlayPause = onTogglePlayPause,
+          onNext = onNextChannel,
+          onClose = onClosePlayer,
+          onVideoSlotPositioned = onMiniVideoSlotPositioned,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun MiniVideoPlayerBar(
+  channel: TvChannel,
+  playerState: PlayerUiState,
+  onExpand: () -> Unit,
+  onPrevious: () -> Unit,
+  onTogglePlayPause: () -> Unit,
+  onNext: () -> Unit,
+  onClose: () -> Unit,
+  onVideoSlotPositioned: (Rect) -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .navigationBarsPadding()
+      .padding(horizontal = 10.dp, vertical = 10.dp)
+      .clip(RoundedCornerShape(16.dp))
+      .background(
+        Brush.horizontalGradient(
+          colors = listOf(CrimsonSurfaceHigh, ObsidianBgDeep.copy(alpha = 0.96f)),
+        ),
+      )
+      .border(1.dp, CrimsonBorderBright, RoundedCornerShape(16.dp))
+      .clickable(onClick = onExpand)
+      .padding(6.dp)
+      .testTag("tv_mini_player"),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    // 16:9 transparent anchor where MiTvVideoStage renders the live continuous video
+    Box(
+      modifier = Modifier
+        .width(124.dp)
+        .height(70.dp)
+        .clip(RoundedCornerShape(10.dp))
+        .border(1.dp, CrimsonPrimary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        .onGloballyPositioned { coords ->
+          onVideoSlotPositioned(coords.boundsInRoot())
+        }
+        .testTag("tv_mini_video_slot"),
+    )
+
+    Column(modifier = Modifier.weight(1f)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = channel.name,
+          style = MaterialTheme.typography.labelLarge,
+          color = RoseText,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f, fill = false),
+        )
+      }
+      Spacer(modifier = Modifier.height(2.dp))
+      val statusText = when {
+        playerState.errorMessage != null -> playerState.errorMessage
+        playerState.isLoading -> playerState.statusMessage.ifBlank { stringResource(R.string.connecting) }
+        else -> "${stringResource(R.string.live_badge)} • ${playerState.activeResolutionLabel}"
+      }
+      Text(
+        text = statusText,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (playerState.errorMessage != null) CrimsonPrimary else RoseTextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+
+    IconButton(
+      onClick = onPrevious,
+      modifier = Modifier
+        .size(34.dp)
+        .clip(CircleShape)
+        .testTag("tv_mini_prev_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.SkipPrevious,
+        contentDescription = stringResource(R.string.previous_channel),
+        tint = RoseText,
+        modifier = Modifier.size(19.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onTogglePlayPause,
+      modifier = Modifier
+        .size(38.dp)
+        .clip(CircleShape)
+        .background(CrimsonDeep)
+        .testTag("tv_mini_play_pause_button"),
+    ) {
+      Icon(
+        imageVector = when {
+          channel.isWebEmbed -> Icons.Rounded.Refresh
+          playerState.isPlaying -> Icons.Rounded.Pause
+          else -> Icons.Rounded.PlayArrow
+        },
+        contentDescription = stringResource(R.string.play_pause),
+        tint = Color.White,
+        modifier = Modifier.size(20.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onNext,
+      modifier = Modifier
+        .size(34.dp)
+        .clip(CircleShape)
+        .testTag("tv_mini_next_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.SkipNext,
+        contentDescription = stringResource(R.string.next_channel),
+        tint = RoseText,
+        modifier = Modifier.size(19.dp),
+      )
+    }
+
+    IconButton(
+      onClick = onClose,
+      modifier = Modifier
+        .size(32.dp)
+        .clip(CircleShape)
+        .testTag("tv_mini_close_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Close,
+        contentDescription = stringResource(R.string.close),
+        tint = RoseTextSecondary,
+        modifier = Modifier.size(16.dp),
+      )
     }
   }
 }
@@ -490,6 +679,7 @@ private fun SectionHeader(
 private fun PriorityHeroCard(
   channel: TvChannel,
   isFavorite: Boolean,
+  isActive: Boolean,
   imageLoader: ImageLoader,
   onChannelClick: (TvChannel) -> Unit,
   onToggleFavorite: (String) -> Unit,
@@ -501,7 +691,11 @@ private fun PriorityHeroCard(
       .background(
         Brush.verticalGradient(colors = listOf(CrimsonSurfaceHigh, CrimsonSurfaceLow)),
       )
-      .border(1.dp, CrimsonBorderBright, RoundedCornerShape(18.dp))
+      .border(
+        width = if (isActive) 1.5.dp else 1.dp,
+        color = if (isActive) CrimsonPrimary else CrimsonBorderBright,
+        shape = RoundedCornerShape(18.dp),
+      )
       .clickable { onChannelClick(channel) }
       .padding(12.dp)
       .testTag("hero_channel_${channel.id}"),
@@ -636,6 +830,7 @@ private fun PriorityHeroCard(
 private fun PriorityCompactCard(
   channel: TvChannel,
   isFavorite: Boolean,
+  isActive: Boolean,
   imageLoader: ImageLoader,
   onClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -647,7 +842,11 @@ private fun PriorityCompactCard(
       .background(
         Brush.verticalGradient(colors = listOf(CrimsonSurface, CrimsonSurfaceLow)),
       )
-      .border(1.dp, CrimsonBorderBright.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+      .border(
+        width = if (isActive) 1.5.dp else 1.dp,
+        color = if (isActive) CrimsonPrimary else CrimsonBorderBright.copy(alpha = 0.8f),
+        shape = RoundedCornerShape(14.dp),
+      )
       .clickable(onClick = onClick)
       .padding(8.dp)
       .testTag("featured_channel_${channel.id}"),
@@ -706,6 +905,7 @@ private fun PriorityCompactCard(
 private fun CatalogChannelCard(
   channel: TvChannel,
   isFavorite: Boolean,
+  isActive: Boolean,
   imageLoader: ImageLoader,
   onClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -717,7 +917,11 @@ private fun CatalogChannelCard(
       .background(
         Brush.verticalGradient(colors = listOf(CrimsonSurface, CrimsonSurfaceLow)),
       )
-      .border(1.dp, CrimsonBorder, RoundedCornerShape(14.dp))
+      .border(
+        width = if (isActive) 1.5.dp else 1.dp,
+        color = if (isActive) CrimsonPrimary else CrimsonBorder,
+        shape = RoundedCornerShape(14.dp),
+      )
       .clickable(onClick = onClick)
       .padding(8.dp)
       .testTag("catalog_channel_${channel.id}"),

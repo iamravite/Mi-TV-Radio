@@ -77,6 +77,8 @@ import cu.mrw.raat.ui.theme.RoseTextSecondary
 import cu.mrw.raat.ui.viewmodel.MiRadioViewModel
 import kotlinx.coroutines.delay
 
+import cu.mrw.raat.player.MiRadioPlaybackService
+
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -90,7 +92,13 @@ class MainActivity : ComponentActivity() {
     setContent {
       MiRadioTheme {
         RequestNotificationsPermissionOnAndroid13Plus()
-        MiRadioApp()
+        val viewModel: MiRadioViewModel = viewModel()
+        LaunchedEffect(intent) {
+          if (intent?.getBooleanExtra(MiRadioPlaybackService.EXTRA_OPEN_PLAYER, false) == true) {
+            viewModel.expandPlayer()
+          }
+        }
+        MiRadioApp(viewModel = viewModel)
       }
     }
   }
@@ -99,6 +107,9 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     PanelMessagingManager.handleLaunchIntent(this, intent)
+    if (intent.getBooleanExtra(MiRadioPlaybackService.EXTRA_OPEN_PLAYER, false)) {
+      PanelMessagingManager.triggerDeepLink("player", "")
+    }
   }
 
   override fun onStart() {
@@ -150,7 +161,11 @@ fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
 
   LaunchedEffect(pendingDeepLink) {
     pendingDeepLink?.let { command ->
-      viewModel.handleDeepLink(command)
+      if (command.pantallaDestino == "player" && command.parametroId.isBlank()) {
+        viewModel.expandPlayer()
+      } else {
+        viewModel.handleDeepLink(command)
+      }
       PanelMessagingManager.consumeDeepLink()
     }
   }
@@ -158,6 +173,7 @@ fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
   Box(modifier = Modifier.fillMaxSize()) {
     RadioHomeScreen(
       uiState = uiState,
+      playerState = playerState,
       imageLoader = viewModel.imageLoader,
       onSearchChange = viewModel::onSearchQueryChange,
       onSelectTab = viewModel::onSelectTab,
@@ -165,11 +181,16 @@ fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
       onToggleFavorite = viewModel::toggleFavorite,
       onLoadMore = viewModel::loadNextPage,
       onRetryCatalog = viewModel::loadInitialStations,
+      onExpandPlayer = viewModel::expandPlayer,
+      onTogglePlayPause = viewModel.playerManager::togglePlayPause,
+      onPreviousStation = viewModel::playPreviousStation,
+      onNextStation = viewModel::playNextStation,
+      onClosePlayer = viewModel::closePlayer,
       onAboutClick = viewModel::openAbout,
     )
 
     AnimatedVisibility(
-      visible = uiState.activeStation != null,
+      visible = uiState.activeStation != null && uiState.isPlayerExpanded,
       enter = fadeIn(),
       exit = fadeOut(),
     ) {
@@ -177,10 +198,17 @@ fun MiRadioApp(viewModel: MiRadioViewModel = viewModel()) {
         RadioPlayerOverlay(
           station = activeStation,
           playerState = playerState,
+          isFavorite = uiState.favoriteIds.contains(activeStation.id),
           imageLoader = viewModel.imageLoader,
+          onMinimize = viewModel::minimizePlayer,
+          onToggleFavorite = { viewModel.toggleFavorite(activeStation.id) },
+          onPreviousStation = viewModel::playPreviousStation,
+          onNextStation = viewModel::playNextStation,
           onTogglePlayPause = viewModel.playerManager::togglePlayPause,
           onToggleMute = viewModel.playerManager::toggleMute,
           onVolumeChange = viewModel.playerManager::setVolume,
+          onStartSleepTimer = viewModel.playerManager::startSleepTimer,
+          onCancelSleepTimer = viewModel.playerManager::cancelSleepTimer,
           onRetry = viewModel.playerManager::retry,
           onClose = viewModel::closePlayer,
         )

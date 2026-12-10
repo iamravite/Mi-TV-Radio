@@ -99,4 +99,20 @@ class MiTvRepositoryTest {
       manager.release()
     }
   }
+
+  @Test
+  fun `recently added international channels use wikimedia commons logos`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = ChannelRepository(context)
+    val priorityById = repo.getPriorityChannels().associateBy { it.id }
+
+    listOf("dw", "venevision", "azteca", "revry_latinx", "rt", "ewtn").forEach { id ->
+      val channel = priorityById[id]
+      assertTrue("Channel $id must exist", channel != null)
+      assertTrue(
+        "Channel $id logoUrl must point to upload.wikimedia.org, got: ${channel?.logoUrl}",
+        channel!!.logoUrl.startsWith("https://upload.wikimedia.org/"),
+      )
+    }
+  }
 }
