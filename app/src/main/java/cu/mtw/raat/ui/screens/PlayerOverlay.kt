@@ -358,8 +358,12 @@ fun ExpandedPlayerBackdropAndInfo(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Column(modifier = Modifier.weight(1f)) {
+              val playerMeta = listOf(channel.country, channel.category)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+                .ifBlank { "En vivo" }
               Text(
-                text = channel.category.ifBlank { "En vivo" },
+                text = playerMeta,
                 style = MaterialTheme.typography.labelLarge,
                 color = RoseText,
                 maxLines = 1,

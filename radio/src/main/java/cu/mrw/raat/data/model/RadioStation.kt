@@ -17,6 +17,12 @@ data class RadioStation(
   val isPriority: Boolean = false,
 )
 
+@Immutable
+data class RadioFilterOption(
+  val name: String,
+  val count: Int,
+)
+
 enum class StationFilterTab(val label: String) {
   ALL("Todas"),
   PRIORITY("Populares"),

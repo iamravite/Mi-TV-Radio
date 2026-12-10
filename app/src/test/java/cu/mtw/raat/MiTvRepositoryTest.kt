@@ -122,4 +122,88 @@ class MiTvRepositoryTest {
     assertEquals("Populares", context.getString(R.string.priority_section_title))
     assertEquals("Populares", cu.mtw.raat.data.model.ChannelFilterTab.PRIORITY.label)
   }
+
+  @Test
+  fun `m3u parser extracts country from tvg-id and normalizes category to Spanish`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = ChannelRepository(context)
+
+    val sampleM3u = """
+      #EXTM3U
+      #EXTINF:-1 tvg-id="7TV.es@Andalucia" tvg-logo="https://example.com/7tv.png" group-title="News",7TV Andalucía
+      https://example.com/7tv.m3u8
+      #EXTINF:-1 tvg-id="5tv.ar@SD" group-title="Sports",5TV Deportes
+      https://example.com/5tv.m3u8
+      #EXTINF:-1 tvg-id="CineMix.mx@HD" group-title="Movies;Series",Cine Mix
+      https://example.com/cinemix.m3u8
+    """.trimIndent()
+
+    val parsed = repo.parseM3u(sampleM3u)
+    assertEquals(3, parsed.size)
+
+    assertEquals("España", parsed[0].country)
+    assertEquals("Noticias", parsed[0].category)
+
+    assertEquals("Argentina", parsed[1].country)
+    assertEquals("Deportes", parsed[1].category)
+
+    assertEquals("México", parsed[2].country)
+    assertEquals("Cine y Series", parsed[2].category)
+  }
+
+  @Test
+  fun `extra playlist parsing fixes names, classifies Colombia and regional channels, and excludes nsfw`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = ChannelRepository(context)
+
+    val sampleExtra = """
+      #EXTM3U
+      #EXTINF:-1,Canal Caracol
+      http://181.78.211.244:8005/caracol/index.m3u8
+      #EXTINF:-1,Win
+      http://181.78.211.244:8005/win/index.m3u8
+      #EXTINF:-1,De PelŦcula
+      http://181.78.211.244:8005/depelicula/index.m3u8
+      #EXTINF:-1,TV Perœ
+      http://181.78.211.244:8005/tvperu/index.m3u8
+      #EXTINF:-1,Gamavisiðn
+      http://181.78.211.244:8005/gamavision/index.m3u8
+      #EXTINF:-1,ATV
+      http://181.78.211.244:8005/atv/index.m3u8
+      #EXTINF:-1,Sextreme
+      http://181.78.211.244:8005/sextreme/index.m3u8
+    """.trimIndent()
+
+    val parsed = repo.parseM3u(
+      rawText = sampleExtra,
+      allowHttp = true,
+      isExtraServer = true,
+    )
+
+    assertEquals(6, parsed.size)
+    assertFalse(parsed.any { it.name.contains("Sextreme", ignoreCase = true) })
+
+    val caracol = parsed.first { it.name == "Canal Caracol" }
+    assertEquals("Colombia", caracol.country)
+    assertTrue(caracol.logoUrl.startsWith("https://upload.wikimedia.org/"))
+
+    val win = parsed.first { it.name == "Win" }
+    assertEquals("Colombia", win.country)
+    assertEquals("Deportes", win.category)
+
+    val dePelicula = parsed.first { it.name == "De Película" }
+    assertEquals("México", dePelicula.country)
+    assertEquals("Cine y Series", dePelicula.category)
+
+    val tvPeru = parsed.first { it.name == "TV Perú" }
+    assertEquals("Perú", tvPeru.country)
+    assertEquals("Público", tvPeru.category)
+
+    val gamavision = parsed.first { it.name == "Gamavisión" }
+    assertEquals("Ecuador", gamavision.country)
+
+    val atv = parsed.first { it.name == "ATV" }
+    assertEquals("Perú", atv.country)
+  }
 }
+

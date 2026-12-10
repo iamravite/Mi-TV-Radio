@@ -6,6 +6,8 @@ import cu.mtw.raat.data.model.TvChannel
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.ConnectionPool
@@ -16,10 +18,12 @@ class ChannelRepository(private val context: Context) {
 
   companion object {
     const val M3U_URL = "https://iptv-org.github.io/iptv/languages/spa.m3u"
+    const val EXTRA_M3U_URL = "http://181.78.211.244:8005/playlist.m3u8"
     private const val PREFS_NAME = "mitv_prefs"
     private const val KEY_QUALITY_PREFIX = "tvQuality_"
     private const val KEY_FAVORITES = "favorite_channel_ids"
     private const val CACHE_FILE_NAME = "spa_channels_cache.m3u"
+    private const val EXTRA_CACHE_FILE_NAME = "extra_channels_cache.m3u"
 
     const val QUALITY_AUTO = "auto"
     const val QUALITY_DATA_SAVER = "data_saver_360"
@@ -60,6 +64,7 @@ class ChannelRepository(private val context: Context) {
       name = "Telemundo FL Noticias",
       url = "https://nbcu-telemundoflorida-firetv.amagi.tv/playlist.m3u8",
       logoUrl = "https://media.telemundo51.com/2024/11/Tile-TLMD-Noticias-Florida.png",
+      country = "Estados Unidos",
       category = "Noticias",
       isPriority = true,
       parentId = "telemundo",
@@ -70,6 +75,7 @@ class ChannelRepository(private val context: Context) {
       name = "Univisión Noticias 24/7",
       url = "https://linear-254.frequency.stream:443/mt/studio/254/hls/master/playlist_1280x720.m3u8",
       logoUrl = "https://www.univision.com/api/image/x/us/noticias/noticias-univision-24-7-gratis",
+      country = "Estados Unidos",
       category = "Noticias",
       isPriority = true,
       parentId = "univision",
@@ -82,7 +88,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://teveo.cu/live/video/G9bkUAyaJDwyJh5S/embed?auto=true",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/2/2e/Cubavisi%C3%B3n.png",
         fallbackLogoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2e/Cubavisi%C3%B3n.png/512px-Cubavisi%C3%B3n.png",
-        category = "Nacional • Cuba",
+        country = "Cuba",
+        category = "General",
         isPriority = true,
         isHeroPriority = true,
         isWebEmbed = true,
@@ -92,7 +99,8 @@ class ChannelRepository(private val context: Context) {
         name = "Tele Rebelde",
         url = "https://teveo.cu/live/video/zeZmyVqvdkR4GWRu/embed?auto=true",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/1/1b/Telerebelde.png",
-        category = "Deportes • Cuba",
+        country = "Cuba",
+        category = "Deportes",
         isPriority = true,
         isHeroPriority = true,
         isWebEmbed = true,
@@ -103,7 +111,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://teveo.cu/live/video/ubXyE5z29hgjJHSH/embed?auto=true",
         logoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Multivisi%C3%B3n_Cuba.svg/960px-Multivisi%C3%B3n_Cuba.svg.png",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/7/7c/Multivisi%C3%B3n_Cuba.svg",
-        category = "Variedades • Cuba",
+        country = "Cuba",
+        category = "Variedades",
         isPriority = true,
         isHeroPriority = true,
         isWebEmbed = true,
@@ -114,7 +123,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://teveo.cu/live/video/d8wmFxA7rPfyctms/embed?auto=true",
         logoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bc/Canal_Caribe2023.svg/960px-Canal_Caribe2023.svg.png",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/b/bc/Canal_Caribe2023.svg",
-        category = "Noticias • Cuba",
+        country = "Cuba",
+        category = "Noticias",
         isPriority = true,
         isHeroPriority = true,
         isWebEmbed = true,
@@ -125,7 +135,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://teveo.cu/live/video/AKDdWvMTYzfsfnNJ/embed?auto=true",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/c/c3/Cvinternacional.png",
         fallbackLogoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c3/Cvinternacional.png/960px-Cvinternacional.png",
-        category = "Internacional • Cuba",
+        country = "Cuba",
+        category = "General",
         isPriority = true,
         isHeroPriority = true,
         isWebEmbed = true,
@@ -136,7 +147,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://streamer1.nexgen.bz/TELEMUNDO/index.m3u8",
         logoUrl = "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/68/Telemundo_logo_2018.svg/3840px-Telemundo_logo_2018.svg.png",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/6/68/Telemundo_logo_2018.svg/512px-Telemundo_logo_2018.svg.png",
-        category = "Principal",
+        country = "Estados Unidos",
+        category = "Entretenimiento",
         isPriority = true,
         isHeroPriority = true,
         subChannels = listOf(telemundoSub),
@@ -146,7 +158,8 @@ class ChannelRepository(private val context: Context) {
         name = "Univisión",
         url = "https://streaming-live-fcdn.api.prd.univisionnow.com/unieast/unieast.isml/hls/unieast.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/a/af/Logo_Univision_2019.svg",
-        category = "Principal",
+        country = "Estados Unidos",
+        category = "Entretenimiento",
         isPriority = true,
         isHeroPriority = true,
         subChannels = listOf(univisionSub),
@@ -156,6 +169,7 @@ class ChannelRepository(private val context: Context) {
         name = "CNN en Español",
         url = "https://streaming.onnethn.com/CNN_ESPANOL/playlist.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/b/b6/Logo_de_CNN_en_Espa%C3%B1ol_%282010-2015%29.svg",
+        country = "Estados Unidos",
         category = "Noticias",
         isPriority = true,
         isHeroPriority = true,
@@ -166,7 +180,8 @@ class ChannelRepository(private val context: Context) {
         url = "https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/master.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/6/69/Deutsche_Welle_Logo.svg",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/7/75/Deutsche_Welle_symbol_2012.svg",
-        category = "Internacional",
+        country = "Alemania",
+        category = "Noticias",
         isPriority = true,
       ),
       TvChannel(
@@ -175,6 +190,7 @@ class ChannelRepository(private val context: Context) {
         url = "http://181.78.8.199:8000/play/a0if/index.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/a/ac/Venevisi%C3%B3n2007.svg",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/2/2c/Logotipo_de_Venevisi%C3%B3n_%28alternate_blue_version%29.svg",
+        country = "Venezuela",
         category = "Entretenimiento",
         isPriority = true,
       ),
@@ -183,6 +199,7 @@ class ChannelRepository(private val context: Context) {
         name = "Azteca",
         url = "https://amg00658-amg00658c54-canelatv-international-5364.playouts.now.amagi.tv/playlist/amg00658-canelamediafast-mundotvaztecaappta-canelatvinternational/playlist.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/2/2b/Logotipo_de_TV_Azteca.svg",
+        country = "México",
         category = "Entretenimiento",
         isPriority = true,
       ),
@@ -191,6 +208,7 @@ class ChannelRepository(private val context: Context) {
         name = "Revry Latinx",
         url = "https://f731ead539e447dfa2866e8f589da1ed.mediatailor.us-west-2.amazonaws.com/v1/master/ba62fe743df0fe93366eba3a257d792884136c7f/LINEAR-142-REVRYLATINX-24i/mt/24i/142/hls/master/playlist.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/d/d3/Revry_Logo_2026.webp",
+        country = "Estados Unidos",
         category = "Entretenimiento",
         isPriority = true,
       ),
@@ -200,6 +218,7 @@ class ChannelRepository(private val context: Context) {
         url = "https://rt-esp.rttv.com/dvr/rtesp/playlist.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/2/26/RT_Logo.svg",
         fallbackLogoUrl = "https://upload.wikimedia.org/wikipedia/commons/a/a0/Russia-today-logo.svg",
+        country = "Rusia",
         category = "Noticias",
         isPriority = true,
       ),
@@ -208,39 +227,117 @@ class ChannelRepository(private val context: Context) {
         name = "EWTN",
         url = "https://cdn3.wowza.com/1/SmVrQmZCUXZhVDgz/b3J3MFJv/hls/live/playlist.m3u8",
         logoUrl = "https://upload.wikimedia.org/wikipedia/commons/e/e5/EWTN-Logo.svg",
-        category = "Cultural",
+        country = "Estados Unidos",
+        category = "Religioso",
         isPriority = true,
       ),
     )
   }
 
   suspend fun loadCachedSpaChannels(): List<TvChannel> = withContext(Dispatchers.IO) {
-    val file = File(context.cacheDir, CACHE_FILE_NAME)
-    if (!file.exists()) return@withContext emptyList()
-    runCatching {
-      parseM3u(file.readText(), excludedUrls = priorityUrlSet())
-    }.getOrDefault(emptyList())
+    val spaFile = File(context.cacheDir, CACHE_FILE_NAME)
+    val extraFile = File(context.cacheDir, EXTRA_CACHE_FILE_NAME)
+    val spaText = if (spaFile.exists()) runCatching { spaFile.readText() }.getOrNull() else null
+    val extraText = if (extraFile.exists()) runCatching { extraFile.readText() }.getOrNull() else null
+    mergeCatalogPlaylists(spaText = spaText, extraText = extraText)
   }
 
   suspend fun fetchSpaChannels(): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
     runCatching {
-      val request = Request.Builder()
-        .url(M3U_URL)
-        .header("Accept-Encoding", "gzip")
-        .build()
-
-      okHttpClient.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-          error("HTTP ${response.code}")
+      coroutineScope {
+        val spaDeferred = async {
+          runCatching {
+            fetchTextFromUrl(M3U_URL).also { body ->
+              if (body.isNotBlank()) {
+                File(context.cacheDir, CACHE_FILE_NAME).writeText(body)
+              }
+            }
+          }.getOrElse {
+            File(context.cacheDir, CACHE_FILE_NAME).takeIf { f -> f.exists() }?.readText()
+          }
         }
-        val body = response.body?.string().orEmpty()
-        if (body.isBlank()) {
+        val extraDeferred = async {
+          runCatching {
+            fetchTextFromUrl(EXTRA_M3U_URL).also { body ->
+              if (body.isNotBlank()) {
+                File(context.cacheDir, EXTRA_CACHE_FILE_NAME).writeText(body)
+              }
+            }
+          }.getOrElse {
+            File(context.cacheDir, EXTRA_CACHE_FILE_NAME).takeIf { f -> f.exists() }?.readText()
+          }
+        }
+
+        val spaText = spaDeferred.await()
+        val extraText = extraDeferred.await()
+        if (spaText.isNullOrBlank() && extraText.isNullOrBlank()) {
           error("Catálogo vacío")
         }
-        File(context.cacheDir, CACHE_FILE_NAME).writeText(body)
-        parseM3u(body, excludedUrls = priorityUrlSet())
+        mergeCatalogPlaylists(spaText = spaText, extraText = extraText)
       }
     }
+  }
+
+  private fun fetchTextFromUrl(url: String): String {
+    val request = Request.Builder()
+      .url(url)
+      .header("Accept-Encoding", "gzip")
+      .build()
+
+    okHttpClient.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) {
+        error("HTTP ${response.code}")
+      }
+      val body = response.body?.string().orEmpty()
+      if (body.isBlank()) {
+        error("Respuesta vacía")
+      }
+      return body
+    }
+  }
+
+  private fun mergeCatalogPlaylists(
+    spaText: String?,
+    extraText: String?,
+  ): List<TvChannel> {
+    val excluded = priorityUrlSet().toMutableSet()
+    val spaChannels = if (!spaText.isNullOrBlank()) {
+      parseM3u(spaText, excludedUrls = excluded)
+    } else {
+      emptyList()
+    }
+
+    val logoLookup = buildLogoLookup(getPriorityChannels() + spaChannels)
+    spaChannels.forEach { excluded.add(it.url.lowercase()) }
+
+    val extraChannels = if (!extraText.isNullOrBlank()) {
+      parseM3u(
+        rawText = extraText,
+        excludedUrls = excluded,
+        allowHttp = true,
+        isExtraServer = true,
+        fallbackLogoByNormalizedName = logoLookup,
+      )
+    } else {
+      emptyList()
+    }
+
+    return extraChannels + spaChannels
+  }
+
+  private fun buildLogoLookup(channels: List<TvChannel>): Map<String, String> {
+    val map = HashMap<String, String>(channels.size)
+    channels.forEach { ch ->
+      if (ch.logoUrl.isNotBlank()) {
+        val norm = ChannelCatalogClassifier.normalizeKey(
+          ch.name.replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " "),
+        )
+        if (norm.isNotBlank() && !map.containsKey(norm)) {
+          map[norm] = ch.logoUrl
+        }
+      }
+    }
+    return map
   }
 
   private fun priorityUrlSet(): Set<String> {
@@ -255,6 +352,9 @@ class ChannelRepository(private val context: Context) {
   fun parseM3u(
     rawText: String,
     excludedUrls: Set<String> = emptySet(),
+    allowHttp: Boolean = false,
+    isExtraServer: Boolean = false,
+    fallbackLogoByNormalizedName: Map<String, String> = emptyMap(),
   ): List<TvChannel> {
     val lines = rawText.lineSequence()
     val channels = ArrayList<TvChannel>(256)
@@ -280,7 +380,7 @@ class ChannelRepository(private val context: Context) {
           "Canal"
         }
       } else if (!line.startsWith("#")) {
-        val name = pendingName
+        val rawName = pendingName
         val logo = pendingLogo
         val group = pendingGroup
         val tvgId = pendingTvgId
@@ -289,21 +389,53 @@ class ChannelRepository(private val context: Context) {
         pendingGroup = ""
         pendingTvgId = ""
 
-        if (name == null) continue
+        if (rawName == null) continue
         val urlLower = line.lowercase()
-        if (!urlLower.startsWith("https://")) continue
+        val schemeAllowed = urlLower.startsWith("https://") || (allowHttp && urlLower.startsWith("http://"))
+        if (!schemeAllowed) continue
         if (seenUrls.contains(urlLower)) continue
-        if (isBlockedOrRadio(name, urlLower, group, tvgId)) continue
+
+        val cleanName = if (isExtraServer) {
+          ChannelCatalogClassifier.fixExtraPlaylistName(rawName)
+        } else {
+          rawName
+        }
+
+        if (isBlockedOrRadio(cleanName, urlLower, group, tvgId)) continue
+        if (ChannelCatalogClassifier.isExtraNsfwOrBlocked(cleanName, urlLower)) continue
+
+        val country: String
+        val category: String
+        val primaryLogo: String
+        val fallbackLogo: String
+
+        if (isExtraServer) {
+          val extraMeta = ChannelCatalogClassifier.classifyExtraChannel(cleanName)
+          country = extraMeta.country
+          category = extraMeta.category
+          val normKey = ChannelCatalogClassifier.normalizeKey(cleanName)
+          val matchedSpaLogo = fallbackLogoByNormalizedName[normKey].orEmpty()
+          primaryLogo = logo.ifBlank { extraMeta.logoUrl.ifBlank { matchedSpaLogo } }
+          fallbackLogo = if (primaryLogo == extraMeta.logoUrl) matchedSpaLogo else extraMeta.logoUrl
+        } else {
+          country = ChannelCatalogClassifier.extractCountryFromTvgId(tvgId)
+          category = ChannelCatalogClassifier.normalizeTvCategory(group)
+          primaryLogo = logo
+          fallbackLogo = ""
+        }
 
         seenUrls.add(urlLower)
-        val stableId = "m3u_${urlLower.hashCode().toUInt().toString(16)}"
+        val prefix = if (isExtraServer) "co_" else "m3u_"
+        val stableId = "$prefix${urlLower.hashCode().toUInt().toString(16)}"
         channels.add(
           TvChannel(
             id = stableId,
-            name = name,
+            name = cleanName,
             url = line,
-            logoUrl = logo,
-            category = group,
+            logoUrl = primaryLogo,
+            fallbackLogoUrl = fallbackLogo,
+            country = country,
+            category = category,
             isPriority = false,
           )
         )

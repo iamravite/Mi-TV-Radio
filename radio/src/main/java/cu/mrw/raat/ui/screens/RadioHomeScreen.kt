@@ -90,6 +90,7 @@ import cu.mrw.raat.player.RadioPlayerUiState
 import cu.mrw.raat.ui.components.AudioWaveIndicator
 import cu.mrw.raat.ui.components.LivePulseBadge
 import cu.mrw.raat.ui.components.MiRadioBrandIcon
+import cu.mrw.raat.ui.components.RadioCountryCategoryFilterBar
 import cu.mrw.raat.ui.theme.CrimsonBorder
 import cu.mrw.raat.ui.theme.CrimsonBorderBright
 import cu.mrw.raat.ui.theme.CrimsonDeep
@@ -112,6 +113,9 @@ fun RadioHomeScreen(
   imageLoader: ImageLoader,
   onSearchChange: (String) -> Unit,
   onSelectTab: (StationFilterTab) -> Unit,
+  onSelectCountry: (String?) -> Unit,
+  onSelectCategory: (String?) -> Unit,
+  onClearFilters: () -> Unit,
   onStationClick: (RadioStation) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onLoadMore: () -> Unit,
@@ -131,9 +135,18 @@ fun RadioHomeScreen(
     uiState.isLoadingMore,
     uiState.searchQuery,
     uiState.selectedTab,
+    uiState.selectedCountry,
+    uiState.selectedCategory,
   ) {
     derivedStateOf {
-      if (!uiState.hasMorePages || uiState.isLoadingMore || uiState.searchQuery.isNotBlank() || uiState.selectedTab != StationFilterTab.ALL) {
+      if (
+        !uiState.hasMorePages ||
+        uiState.isLoadingMore ||
+        uiState.searchQuery.isNotBlank() ||
+        uiState.selectedTab != StationFilterTab.ALL ||
+        uiState.selectedCountry != null ||
+        uiState.selectedCategory != null
+      ) {
         false
       } else {
         val layoutInfo = gridState.layoutInfo
@@ -183,9 +196,16 @@ fun RadioHomeScreen(
       SearchAndFilterBar(
         searchQuery = uiState.searchQuery,
         selectedTab = uiState.selectedTab,
+        selectedCountry = uiState.selectedCountry,
+        selectedCategory = uiState.selectedCategory,
+        availableCountries = uiState.availableCountries,
+        availableCategories = uiState.availableCategories,
         favoriteCount = uiState.favoriteIds.size,
         onSearchChange = onSearchChange,
         onSelectTab = onSelectTab,
+        onSelectCountry = onSelectCountry,
+        onSelectCategory = onSelectCategory,
+        onClearFilters = onClearFilters,
       )
 
       LazyVerticalGrid(
@@ -265,6 +285,10 @@ fun RadioHomeScreen(
 
       if (uiState.selectedTab != StationFilterTab.PRIORITY) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "catalog_header") {
+          val sectionTitle = listOfNotNull(
+            uiState.selectedCountry,
+            uiState.selectedCategory,
+          ).joinToString(" • ").ifBlank { stringResource(R.string.catalog_section_title) }
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -273,7 +297,7 @@ fun RadioHomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             Text(
-              text = stringResource(R.string.catalog_section_title),
+              text = sectionTitle,
               style = MaterialTheme.typography.titleMedium,
               color = RoseText,
               fontWeight = FontWeight.Bold,
@@ -345,7 +369,8 @@ fun RadioHomeScreen(
         item(span = { GridItemSpan(maxLineSpan) }, key = "empty_state") {
           EmptyCatalogState(
             message = when {
-              uiState.searchQuery.isNotBlank() -> stringResource(R.string.empty_search)
+              uiState.searchQuery.isNotBlank() || uiState.selectedCountry != null || uiState.selectedCategory != null ->
+                stringResource(R.string.empty_search)
               uiState.catalogError != null -> uiState.catalogError
               else -> stringResource(R.string.empty_catalog)
             },
@@ -598,9 +623,16 @@ private fun HomeHeader(onAboutClick: () -> Unit) {
 private fun SearchAndFilterBar(
   searchQuery: String,
   selectedTab: StationFilterTab,
+  selectedCountry: String?,
+  selectedCategory: String?,
+  availableCountries: List<cu.mrw.raat.data.model.RadioFilterOption>,
+  availableCategories: List<cu.mrw.raat.data.model.RadioFilterOption>,
   favoriteCount: Int,
   onSearchChange: (String) -> Unit,
   onSelectTab: (StationFilterTab) -> Unit,
+  onSelectCountry: (String?) -> Unit,
+  onSelectCategory: (String?) -> Unit,
+  onClearFilters: () -> Unit,
 ) {
   Column(
     modifier = Modifier
@@ -709,6 +741,16 @@ private fun SearchAndFilterBar(
         }
       }
     }
+
+    RadioCountryCategoryFilterBar(
+      selectedCountry = selectedCountry,
+      selectedCategory = selectedCategory,
+      availableCountries = availableCountries,
+      availableCategories = availableCategories,
+      onSelectCountry = onSelectCountry,
+      onSelectCategory = onSelectCategory,
+      onClearFilters = onClearFilters,
+    )
   }
 }
 
@@ -786,6 +828,21 @@ private fun StationCard(
       lineHeight = 14.sp,
       modifier = Modifier.height(29.dp),
     )
+
+    val cardMeta = listOf(station.country, station.category)
+      .filter { it.isNotBlank() }
+      .joinToString(" • ")
+    if (cardMeta.isNotBlank()) {
+      Text(
+        text = cardMeta,
+        style = MaterialTheme.typography.labelSmall,
+        color = RoseTextSecondary,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        fontSize = 10.sp,
+      )
+    }
   }
 }
 

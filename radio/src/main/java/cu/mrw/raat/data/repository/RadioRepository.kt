@@ -358,6 +358,28 @@ class RadioRepository(context: Context) {
       }
     }
 
+  suspend fun fetchStationsByCountry(
+    countryCode: String,
+    limit: Int = PAGE_LIMIT,
+  ): List<RadioStation> = withContext(Dispatchers.IO) {
+    val cleanCode = countryCode.trim().uppercase()
+    if (cleanCode.isEmpty()) return@withContext emptyList()
+    val url =
+      "$API_BASE/json/stations/search?countrycode=$cleanCode&order=votes&reverse=true&limit=$limit"
+    val request = Request.Builder()
+      .url(url)
+      .header("User-Agent", "MiRadio/1.0")
+      .build()
+
+    okHttpClient.newCall(request).execute().use { response ->
+      if (!response.isSuccessful) {
+        throw IOException("HTTP ${response.code}")
+      }
+      val body = response.body?.string().orEmpty()
+      parseStationsJson(body, excludedPriorityUrls = priorityUrlsLower())
+    }
+  }
+
   fun loadFavoriteIds(): Set<String> =
     prefs.getStringSet(KEY_FAVORITES, emptySet())?.toSet() ?: emptySet()
 
@@ -429,8 +451,11 @@ class RadioRepository(context: Context) {
 
         val uuid = obj.optString("stationuuid", "").trim().ifBlank { "${name}_$i" }
         val favicon = obj.optString("favicon", "").trim()
-        val country = obj.optString("country", "").trim()
+        val rawCountry = obj.optString("country", "").trim()
+        val rawCountryCode = obj.optString("countrycode", "").trim()
         val tags = obj.optString("tags", "").trim()
+        val country = RadioCatalogClassifier.normalizeCountry(rawCountry, rawCountryCode)
+        val category = RadioCatalogClassifier.normalizeCategoryFromTags(tags)
 
         result.add(
           RadioStation(
@@ -440,6 +465,7 @@ class RadioRepository(context: Context) {
             logoUrl = favicon,
             country = country,
             tags = tags,
+            category = category,
           )
         )
       }

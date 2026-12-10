@@ -67,4 +67,12 @@
     <string name="sleep_timer_title">Temporizador de apagado</string>
     <string name="sleep_timer_label">Temporizador</string>
     <string name="sleep_timer_off">Apagado</string>
+    <string name="filter_country_all">País: Todos</string>
+    <string name="filter_category_all">Categoría: Todas</string>
+    <string name="filter_all_countries">Todos los países</string>
+    <string name="filter_all_categories">Todas las categorías</string>
+    <string name="filter_country_title">Filtrar por país</string>
+    <string name="filter_category_title">Filtrar por categoría</string>
+    <string name="filter_search_country_hint">Buscar país…</string>
+    <string name="filter_clear">Limpiar</string>
 </resources>

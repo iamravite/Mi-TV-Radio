@@ -7,6 +7,7 @@ import coil.ImageLoader
 import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import cu.mtw.raat.data.model.CatalogFilterOption
 import cu.mtw.raat.data.model.ChannelFilterTab
 import cu.mtw.raat.data.model.TvChannel
 import cu.mtw.raat.data.model.VideoQualityOption
@@ -32,6 +33,10 @@ data class HomeUiState(
   val favoriteIds: Set<String> = emptySet(),
   val searchQuery: String = "",
   val selectedTab: ChannelFilterTab = ChannelFilterTab.ALL,
+  val selectedCountry: String? = null,
+  val selectedCategory: String? = null,
+  val availableCountries: List<CatalogFilterOption> = emptyList(),
+  val availableCategories: List<CatalogFilterOption> = emptyList(),
   val isRefreshing: Boolean = false,
   val catalogError: String? = null,
   val activeChannel: TvChannel? = null,
@@ -90,6 +95,8 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
   private val _favoriteIds = MutableStateFlow(repository.getFavoriteIds())
   private val _searchQuery = MutableStateFlow("")
   private val _selectedTab = MutableStateFlow(ChannelFilterTab.ALL)
+  private val _selectedCountry = MutableStateFlow<String?>(null)
+  private val _selectedCategory = MutableStateFlow<String?>(null)
   private val _isRefreshing = MutableStateFlow(false)
   private val _catalogError = MutableStateFlow<String?>(null)
   private val _activeChannel = MutableStateFlow<TvChannel?>(null)
@@ -101,13 +108,18 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
 
   val playerState: StateFlow<PlayerUiState> = playerManager.state
 
+  private val facetInputs = combine(_selectedCountry, _selectedCategory) { country, category ->
+    country to category
+  }
+
   private val filterInputs = combine(
     _spaChannels,
     _favoriteIds,
     _searchQuery,
     _selectedTab,
-  ) { spa, favs, query, tab ->
-    FilterSnapshot(spa, favs, query, tab)
+    facetInputs,
+  ) { spa, favs, query, tab, facets ->
+    FilterSnapshot(spa, favs, query, tab, facets.first, facets.second)
   }
 
   private val playbackModeInputs = combine(
@@ -142,6 +154,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     fun matchesQuery(ch: TvChannel): Boolean {
       if (q.isEmpty()) return true
       if (ch.name.lowercase().contains(q)) return true
+      if (ch.country.lowercase().contains(q)) return true
       if (ch.category.lowercase().contains(q)) return true
       return ch.subChannels.any { it.name.lowercase().contains(q) }
     }
@@ -153,16 +166,52 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
         f.favs.contains(ch.id) || ch.subChannels.any { f.favs.contains(it.id) }
     }
 
+    fun matchesCountry(ch: TvChannel): Boolean =
+      f.selectedCountry == null || ch.country.equals(f.selectedCountry, ignoreCase = true)
+
+    fun matchesCategory(ch: TvChannel): Boolean =
+      f.selectedCategory == null || ch.category.equals(f.selectedCategory, ignoreCase = true)
+
+    val combinedScopeChannels = if (f.tab == ChannelFilterTab.PRIORITY) {
+      allPriorityChannels
+    } else {
+      allPriorityChannels + f.spa
+    }
+
+    val countries = combinedScopeChannels
+      .filter { matchesTab(it) && matchesCategory(it) && it.country.isNotBlank() }
+      .groupingBy { it.country }
+      .eachCount()
+      .entries
+      .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+      .map { CatalogFilterOption(it.key, it.value) }
+
+    val categories = combinedScopeChannels
+      .filter { matchesTab(it) && matchesCountry(it) && it.category.isNotBlank() }
+      .groupingBy { it.category }
+      .eachCount()
+      .entries
+      .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+      .map { CatalogFilterOption(it.key, it.value) }
+
     val heroes = allPriorityChannels
-      .filter { it.isHeroPriority && matchesQuery(it) && matchesTab(it) }
+      .filter {
+        it.isHeroPriority && matchesQuery(it) && matchesTab(it) &&
+          matchesCountry(it) && matchesCategory(it)
+      }
 
     val secondary = allPriorityChannels
-      .filter { !it.isHeroPriority && matchesQuery(it) && matchesTab(it) }
+      .filter {
+        !it.isHeroPriority && matchesQuery(it) && matchesTab(it) &&
+          matchesCountry(it) && matchesCategory(it)
+      }
 
     val catalog = if (f.tab == ChannelFilterTab.PRIORITY) {
       emptyList()
     } else {
-      f.spa.filter { matchesQuery(it) && matchesTab(it) }
+      f.spa.filter {
+        matchesQuery(it) && matchesTab(it) && matchesCountry(it) && matchesCategory(it)
+      }
     }
 
     HomeUiState(
@@ -172,6 +221,10 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
       favoriteIds = f.favs,
       searchQuery = f.query,
       selectedTab = f.tab,
+      selectedCountry = f.selectedCountry,
+      selectedCategory = f.selectedCategory,
+      availableCountries = countries,
+      availableCategories = categories,
       isRefreshing = m.isRefreshing,
       catalogError = m.catalogError,
       activeChannel = m.activeChannel,
@@ -236,6 +289,19 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onSelectTab(tab: ChannelFilterTab) {
     _selectedTab.value = tab
+  }
+
+  fun onSelectCountry(country: String?) {
+    _selectedCountry.value = country
+  }
+
+  fun onSelectCategory(category: String?) {
+    _selectedCategory.value = category
+  }
+
+  fun clearCountryCategoryFilters() {
+    _selectedCountry.value = null
+    _selectedCategory.value = null
   }
 
   fun toggleFavorite(channelId: String) {
@@ -404,6 +470,8 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     val favs: Set<String>,
     val query: String,
     val tab: ChannelFilterTab,
+    val selectedCountry: String?,
+    val selectedCategory: String?,
   )
 
   private data class PlaybackModeSnapshot(

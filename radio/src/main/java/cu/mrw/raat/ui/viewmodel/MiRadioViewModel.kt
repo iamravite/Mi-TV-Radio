@@ -7,8 +7,10 @@ import coil.ImageLoader
 import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import cu.mrw.raat.data.model.RadioFilterOption
 import cu.mrw.raat.data.model.RadioStation
 import cu.mrw.raat.data.model.StationFilterTab
+import cu.mrw.raat.data.repository.RadioCatalogClassifier
 import cu.mrw.raat.data.repository.RadioRepository
 import cu.mrw.raat.notifications.DeepLinkCommand
 import cu.mrw.raat.player.MiRadioPlayerManager
@@ -28,6 +30,10 @@ data class RadioHomeUiState(
   val favoriteIds: Set<String> = emptySet(),
   val searchQuery: String = "",
   val selectedTab: StationFilterTab = StationFilterTab.ALL,
+  val selectedCountry: String? = null,
+  val selectedCategory: String? = null,
+  val availableCountries: List<RadioFilterOption> = emptyList(),
+  val availableCategories: List<RadioFilterOption> = emptyList(),
   val isInitialLoading: Boolean = true,
   val isLoadingMore: Boolean = false,
   val hasMorePages: Boolean = true,
@@ -83,13 +89,16 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
   private val allPriorityStations: List<RadioStation> = repository.getPriorityStations()
   private var nextPage = 0
   private var pendingDeepLinkStationKey: String? = null
+  private val fetchedCountryCodes = HashSet<String>()
 
   private val _uiState = MutableStateFlow(
-    RadioHomeUiState(
-      priorityStations = allPriorityStations,
-      favoriteIds = repository.loadFavoriteIds(),
-      isInitialLoading = true,
-    )
+    applyFilters(
+      RadioHomeUiState(
+        priorityStations = allPriorityStations,
+        favoriteIds = repository.loadFavoriteIds(),
+        isInitialLoading = true,
+      ),
+    ),
   )
   val uiState: StateFlow<RadioHomeUiState> = _uiState.asStateFlow()
   val playerState: StateFlow<RadioPlayerUiState> = playerManager.state
@@ -169,6 +178,48 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
   fun onSelectTab(tab: StationFilterTab) {
     _uiState.update { state ->
       applyFilters(state.copy(selectedTab = tab))
+    }
+  }
+
+  fun onSelectCountry(country: String?) {
+    _uiState.update { state ->
+      applyFilters(state.copy(selectedCountry = country))
+    }
+    if (country != null) {
+      val code = RadioCatalogClassifier.countryCodeForSpanishName(country)
+      if (code != null && fetchedCountryCodes.add(code)) {
+        viewModelScope.launch {
+          _uiState.update { it.copy(isLoadingMore = true) }
+          runCatching { repository.fetchStationsByCountry(code) }
+            .onSuccess { fetched ->
+              _uiState.update { state ->
+                val existingUrls = state.allStations.mapTo(HashSet()) { it.url.lowercase() }
+                val appended = fetched.filter { existingUrls.add(it.url.lowercase()) }
+                val next = state.copy(
+                  allStations = state.allStations + appended,
+                  isLoadingMore = false,
+                )
+                applyFilters(next)
+              }
+            }
+            .onFailure {
+              fetchedCountryCodes.remove(code)
+              _uiState.update { it.copy(isLoadingMore = false) }
+            }
+        }
+      }
+    }
+  }
+
+  fun onSelectCategory(category: String?) {
+    _uiState.update { state ->
+      applyFilters(state.copy(selectedCategory = category))
+    }
+  }
+
+  fun clearCountryCategoryFilters() {
+    _uiState.update { state ->
+      applyFilters(state.copy(selectedCountry = null, selectedCategory = null))
     }
   }
 
@@ -311,33 +362,72 @@ class MiRadioViewModel(application: Application) : AndroidViewModel(application)
       if (q.isEmpty()) return true
       return station.name.lowercase().contains(q) ||
         station.country.lowercase().contains(q) ||
-        station.category.lowercase().contains(q)
+        station.category.lowercase().contains(q) ||
+        station.tags.lowercase().contains(q) ||
+        RadioCatalogClassifier.primaryCategory(station).lowercase().contains(q)
     }
 
-    val filteredPriority = allPriorityStations.filter { station ->
-      val matchesTab = when (state.selectedTab) {
-        StationFilterTab.ALL, StationFilterTab.PRIORITY -> true
-        StationFilterTab.FAVORITES -> state.favoriteIds.contains(station.id)
+    fun matchesCountry(station: RadioStation): Boolean =
+      state.selectedCountry == null || station.country.equals(state.selectedCountry, ignoreCase = true)
+
+    fun matchesCategory(station: RadioStation): Boolean =
+      state.selectedCategory == null ||
+        RadioCatalogClassifier.primaryCategory(station).equals(state.selectedCategory, ignoreCase = true)
+
+    fun matchesTab(station: RadioStation): Boolean = when (state.selectedTab) {
+      StationFilterTab.ALL -> true
+      StationFilterTab.PRIORITY -> station.isPriority
+      StationFilterTab.FAVORITES -> state.favoriteIds.contains(station.id)
+    }
+
+    val scopeStations = if (state.selectedTab == StationFilterTab.PRIORITY) {
+      allPriorityStations
+    } else {
+      allPriorityStations + state.allStations
+    }
+
+    val loadedCountryCounts = scopeStations
+      .filter { matchesTab(it) && matchesCategory(it) && it.country.isNotBlank() }
+      .groupingBy { it.country }
+      .eachCount()
+
+    val countryMap = LinkedHashMap<String, Int>(loadedCountryCounts.size + RadioCatalogClassifier.FEATURED_COUNTRIES.size)
+    loadedCountryCounts.entries
+      .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+      .forEach { (k, v) -> countryMap[k] = v }
+
+    if (state.selectedTab != StationFilterTab.FAVORITES && state.selectedTab != StationFilterTab.PRIORITY) {
+      RadioCatalogClassifier.FEATURED_COUNTRIES.forEach { featured ->
+        countryMap.putIfAbsent(featured, 0)
       }
-      matchesTab && matchesSearch(station)
+    }
+    val countries = countryMap.entries.map { RadioFilterOption(it.key, it.value) }
+
+    val categories = scopeStations
+      .filter { matchesTab(it) && matchesCountry(it) }
+      .groupingBy { RadioCatalogClassifier.primaryCategory(it) }
+      .eachCount()
+      .entries
+      .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+      .map { RadioFilterOption(it.key, it.value) }
+
+    val filteredPriority = allPriorityStations.filter { station ->
+      matchesTab(station) && matchesSearch(station) && matchesCountry(station) && matchesCategory(station)
     }
 
     val filteredCatalog = if (state.selectedTab == StationFilterTab.PRIORITY) {
       emptyList()
     } else {
       state.allStations.filter { station ->
-        val matchesTab = when (state.selectedTab) {
-          StationFilterTab.ALL -> true
-          StationFilterTab.PRIORITY -> station.isPriority
-          StationFilterTab.FAVORITES -> state.favoriteIds.contains(station.id)
-        }
-        matchesTab && matchesSearch(station)
+        matchesTab(station) && matchesSearch(station) && matchesCountry(station) && matchesCategory(station)
       }
     }
 
     return state.copy(
       priorityStations = filteredPriority,
       visibleStations = filteredCatalog,
+      availableCountries = countries,
+      availableCategories = categories,
     )
   }
 

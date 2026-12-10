@@ -75,4 +75,14 @@
     <string name="pip_mute">Silenciar o activar audio</string>
     <string name="pip_prev">Canal anterior</string>
     <string name="pip_next">Siguiente canal</string>
+    <string name="filter_country_label">País</string>
+    <string name="filter_category_label">Categoría</string>
+    <string name="filter_country_all">País: Todos</string>
+    <string name="filter_category_all">Categoría: Todas</string>
+    <string name="filter_all_countries">Todos los países</string>
+    <string name="filter_all_categories">Todas las categorías</string>
+    <string name="filter_country_title">Filtrar por país</string>
+    <string name="filter_category_title">Filtrar por categoría</string>
+    <string name="filter_search_country_hint">Buscar país…</string>
+    <string name="filter_clear">Limpiar</string>
 </resources>

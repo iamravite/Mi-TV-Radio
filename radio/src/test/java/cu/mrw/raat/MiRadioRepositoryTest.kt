@@ -100,7 +100,8 @@ class MiRadioRepositoryTest {
     assertEquals(1, stations.size)
     assertEquals("Cadena SER", stations[0].name)
     assertEquals("https://example.com/ser.mp3", stations[0].url)
-    assertEquals("Spain", stations[0].country)
+    assertEquals("España", stations[0].country)
+    assertEquals("Noticias", stations[0].category)
   }
 
   @Test
@@ -192,5 +193,33 @@ class MiRadioRepositoryTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     assertEquals("Populares", context.getString(R.string.priority_section_title))
     assertEquals("Populares", cu.mrw.raat.data.model.StationFilterTab.PRIORITY.label)
+  }
+
+  @Test
+  fun `radio catalog classifier normalizes countries, categories, and iso codes`() {
+    val classifier = cu.mrw.raat.data.repository.RadioCatalogClassifier
+    assertEquals("Colombia", classifier.normalizeCountry("Colombia", "co"))
+    assertEquals("España", classifier.normalizeCountry("Spain", ""))
+    assertEquals("Estados Unidos", classifier.normalizeCountry("The United States Of America", "US"))
+    assertEquals("Internacional", classifier.normalizeCountry("", ""))
+
+    assertEquals("CO", classifier.countryCodeForSpanishName("Colombia"))
+    assertEquals("ES", classifier.countryCodeForSpanishName("España"))
+    assertEquals(null, classifier.countryCodeForSpanishName("Desconocido"))
+
+    assertEquals("Noticias", classifier.normalizeCategoryFromTags("news,talk,actualidad"))
+    assertEquals("Deportes", classifier.normalizeCategoryFromTags("deportes,futbol"))
+    assertEquals("Música", classifier.normalizeCategoryFromTags("salsa,tropical,latin"))
+    assertEquals("General", classifier.normalizeCategoryFromTags(""))
+
+    val sampleStation = cu.mrw.raat.data.model.RadioStation(
+      id = "cmbf",
+      name = "CMBF",
+      url = "https://example.com/cmbf",
+      country = "Cuba",
+      tags = "clasica,instrumental",
+      category = "Cultura • Música Clásica",
+    )
+    assertEquals("Clásica", classifier.primaryCategory(sampleStation))
   }
 }

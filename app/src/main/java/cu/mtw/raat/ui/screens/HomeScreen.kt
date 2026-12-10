@@ -76,6 +76,7 @@ import cu.mtw.raat.R
 import cu.mtw.raat.data.model.ChannelFilterTab
 import cu.mtw.raat.data.model.TvChannel
 import cu.mtw.raat.player.PlayerUiState
+import cu.mtw.raat.ui.components.CountryCategoryFilterBar
 import cu.mtw.raat.ui.components.LivePulseBadge
 import cu.mtw.raat.ui.components.MiTvBrandIcon
 import cu.mtw.raat.ui.theme.CrimsonBorder
@@ -100,6 +101,9 @@ fun HomeScreen(
   imageLoader: ImageLoader,
   onSearchChange: (String) -> Unit,
   onSelectTab: (ChannelFilterTab) -> Unit,
+  onSelectCountry: (String?) -> Unit,
+  onSelectCategory: (String?) -> Unit,
+  onClearFilters: () -> Unit,
   onChannelClick: (TvChannel) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onExpandPlayer: () -> Unit,
@@ -143,9 +147,16 @@ fun HomeScreen(
     SearchAndFilterBar(
       searchQuery = uiState.searchQuery,
       selectedTab = uiState.selectedTab,
+      selectedCountry = uiState.selectedCountry,
+      selectedCategory = uiState.selectedCategory,
+      availableCountries = uiState.availableCountries,
+      availableCategories = uiState.availableCategories,
       favoriteCount = uiState.favoriteIds.size,
       onSearchChange = onSearchChange,
       onSelectTab = onSelectTab,
+      onSelectCountry = onSelectCountry,
+      onSelectCategory = onSelectCategory,
+      onClearFilters = onClearFilters,
     )
 
     LazyVerticalGrid(
@@ -217,6 +228,10 @@ fun HomeScreen(
 
       if (uiState.selectedTab != ChannelFilterTab.PRIORITY) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "catalog_header") {
+          val sectionTitle = listOfNotNull(
+            uiState.selectedCountry,
+            uiState.selectedCategory,
+          ).joinToString(" • ").ifBlank { stringResource(R.string.catalog_section_title) }
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -225,7 +240,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
           ) {
             SectionHeader(
-              title = stringResource(R.string.catalog_section_title),
+              title = sectionTitle,
               subtitle = null,
               showStar = false,
             )
@@ -272,7 +287,8 @@ fun HomeScreen(
         item(span = { GridItemSpan(maxLineSpan) }, key = "empty_state") {
           EmptyCatalogState(
             message = when {
-              uiState.searchQuery.isNotBlank() -> stringResource(R.string.empty_search)
+              uiState.searchQuery.isNotBlank() || uiState.selectedCountry != null || uiState.selectedCategory != null ->
+                stringResource(R.string.empty_search)
               uiState.catalogError != null -> uiState.catalogError
               else -> stringResource(R.string.empty_catalog)
             },
@@ -474,9 +490,16 @@ private fun HomeHeader(
 private fun SearchAndFilterBar(
   searchQuery: String,
   selectedTab: ChannelFilterTab,
+  selectedCountry: String?,
+  selectedCategory: String?,
+  availableCountries: List<cu.mtw.raat.data.model.CatalogFilterOption>,
+  availableCategories: List<cu.mtw.raat.data.model.CatalogFilterOption>,
   favoriteCount: Int,
   onSearchChange: (String) -> Unit,
   onSelectTab: (ChannelFilterTab) -> Unit,
+  onSelectCountry: (String?) -> Unit,
+  onSelectCategory: (String?) -> Unit,
+  onClearFilters: () -> Unit,
 ) {
   Column(
     modifier = Modifier
@@ -585,6 +608,16 @@ private fun SearchAndFilterBar(
         }
       }
     }
+
+    CountryCategoryFilterBar(
+      selectedCountry = selectedCountry,
+      selectedCategory = selectedCategory,
+      availableCountries = availableCountries,
+      availableCategories = availableCategories,
+      onSelectCountry = onSelectCountry,
+      onSelectCategory = onSelectCategory,
+      onClearFilters = onClearFilters,
+    )
   }
 }
 
@@ -704,10 +737,16 @@ private fun PriorityHeroCard(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
+        val heroMeta = listOf(channel.country, channel.category)
+          .filter { it.isNotBlank() }
+          .joinToString(" • ")
+          .ifBlank { "Popular" }
         Text(
-          text = channel.category.ifBlank { "Popular" },
+          text = heroMeta,
           style = MaterialTheme.typography.labelSmall,
           color = RoseTextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
         )
       }
       Box(
@@ -925,6 +964,21 @@ private fun CatalogChannelCard(
       lineHeight = 14.sp,
       modifier = Modifier.height(29.dp),
     )
+
+    val cardMeta = listOf(channel.country, channel.category)
+      .filter { it.isNotBlank() }
+      .joinToString(" • ")
+    if (cardMeta.isNotBlank()) {
+      Text(
+        text = cardMeta,
+        style = MaterialTheme.typography.labelSmall,
+        color = RoseTextSecondary,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        fontSize = 10.sp,
+      )
+    }
   }
 }
 

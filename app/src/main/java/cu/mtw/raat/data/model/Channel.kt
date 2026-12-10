@@ -9,12 +9,19 @@ data class TvChannel(
   val url: String,
   val logoUrl: String = "",
   val fallbackLogoUrl: String = "",
+  val country: String = "",
   val category: String = "",
   val isPriority: Boolean = false,
   val isHeroPriority: Boolean = false,
   val isWebEmbed: Boolean = false,
   val parentId: String? = null,
   val subChannels: List<TvChannel> = emptyList(),
+)
+
+@Immutable
+data class CatalogFilterOption(
+  val name: String,
+  val count: Int,
 )
 
 @Immutable
