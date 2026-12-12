@@ -665,7 +665,8 @@ fun XuperTVApp(
                             onToggleMyList = { viewModel.toggleMyList(it) },
                             onTogglePlaybackMode = { mode -> viewModel.setPerTitlePlaybackMode(item.id, mode) },
                             onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
-                                viewModel.updatePlaybackSettings(
+                                viewModel.setPerTitleAudioAndSubtitles(
+                                    mediaId = item.id,
                                     audioLanguage = audio,
                                     subtitleEnabled = subEnabled,
                                     subtitleLanguage = subLang,
@@ -871,14 +872,27 @@ fun XuperTVApp(
                     viewModel.setPerChannelResolution(channelId, height)
                 },
                 onUpdateAudioAndSubs = { audio, subEnabled, subLang, subSize, subColor, subBg ->
-                    viewModel.updatePlaybackSettings(
-                        audioLanguage = audio,
-                        subtitleEnabled = subEnabled,
-                        subtitleLanguage = subLang,
-                        subtitleSize = subSize,
-                        subtitleColor = subColor,
-                        subtitleBackground = subBg
-                    )
+                    val vodTarget = target as? PlayerTarget.Vod
+                    if (vodTarget != null) {
+                        viewModel.setPerTitleAudioAndSubtitles(
+                            mediaId = vodTarget.item.id,
+                            audioLanguage = audio,
+                            subtitleEnabled = subEnabled,
+                            subtitleLanguage = subLang,
+                            subtitleSize = subSize,
+                            subtitleColor = subColor,
+                            subtitleBackground = subBg
+                        )
+                    } else {
+                        viewModel.updatePlaybackSettings(
+                            audioLanguage = audio,
+                            subtitleEnabled = subEnabled,
+                            subtitleLanguage = subLang,
+                            subtitleSize = subSize,
+                            subtitleColor = subColor,
+                            subtitleBackground = subBg
+                        )
+                    }
                 },
                 onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
                     viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)

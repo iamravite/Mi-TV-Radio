@@ -163,8 +163,8 @@ data class MediaItem(
     val backdropUrl: String,
     val streamUrl: String,
     val qualityVariants: List<StreamQualityVariant> = emptyList(),
-    val audioTracks: List<String> = listOf("Español Latino", "Original"),
-    val subtitleLanguages: List<String> = listOf("Español", "Inglés", "Desactivado"),
+    val audioTracks: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList(),
     val seasons: List<SeasonInfo> = emptyList(),
     val is2026Release: Boolean = false,
     val isAdultContent: Boolean = false,
@@ -256,6 +256,12 @@ data class NetworkCheckResult(
     val isHealthy: Boolean
 )
 
+data class VodTitleAudioSubOverride(
+    val audioLanguage: String? = null,
+    val subtitleEnabled: Boolean? = null,
+    val subtitleLanguage: String? = null
+)
+
 data class UserPreferencesState(
     val favoriteChannelIds: Set<String> = emptySet(),
     val seededDefaultFavoriteKeys: Set<String> = emptySet(),
@@ -265,6 +271,7 @@ data class UserPreferencesState(
     val lastWatchedChannelId: String = "",
     val recentLiveChannels: List<LiveChannel> = emptyList(),
     val perTitlePlaybackMode: Map<String, PlaybackMode> = emptyMap(),
+    val perTitleAudioSubOverrides: Map<String, VodTitleAudioSubOverride> = emptyMap(),
     val perChannelResolutionHeight: Map<String, Int> = emptyMap(),
     val defaultPlaybackMode: PlaybackMode = PlaybackMode.NORMAL,
     val preferredResolutionHeight: Int = 720, // Default 720p HD (avoids 1080p Full HD by default)
@@ -276,7 +283,16 @@ data class UserPreferencesState(
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val installedM3uSources: List<M3uAddonSource> = emptyList()
-)
+) {
+    fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {
+        val ov = perTitleAudioSubOverrides[mediaId] ?: return this
+        return copy(
+            audioLanguage = ov.audioLanguage ?: audioLanguage,
+            subtitleEnabled = ov.subtitleEnabled ?: subtitleEnabled,
+            subtitleLanguage = ov.subtitleLanguage ?: subtitleLanguage
+        )
+    }
+}
 
 sealed interface CatalogLoadState {
     data object Loading : CatalogLoadState

@@ -7,14 +7,34 @@ import android.view.View
 import androidx.annotation.OptIn
 import androidx.compose.ui.graphics.toArgb
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+import cu.mitvplus.raat.data.model.DetectedAudioTrack
+import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -23,22 +43,33 @@ import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
 import cu.mitvplus.raat.ui.theme.SubtitleLime
 import cu.mitvplus.raat.ui.theme.SubtitleYellow
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import okhttp3.OkHttpClient
 
 @OptIn(UnstableApi::class)
 internal object VodSubtitleSupport {
 
-    fun isClosedCaptionMimeOrLabel(mime: String?, label: String?): Boolean {
+    fun isClosedCaptionMimeOrLabel(
+        mime: String?,
+        label: String?,
+        codecs: String? = null
+    ): Boolean {
         val m = mime.orEmpty().lowercase()
+        val c = codecs.orEmpty().lowercase()
         val l = label.orEmpty().lowercase().trim()
-        return "cea-608" in m || "cea-708" in m || "cea608" in m || "cea708" in m ||
-            "eia-608" in m || "scte" in m ||
+        val hasCcFormat = listOf(m, c).any { f ->
+            "cea-608" in f || "cea-708" in f || "cea608" in f || "cea708" in f ||
+                "eia-608" in f || "scte" in f
+        }
+        return hasCcFormat ||
             l == "cc" || l.startsWith("cc ") || l.contains("closed caption")
     }
 
     fun normalizeLanguageCode(rawLang: String): String {
         val low = rawLang.trim().lowercase()
         return when {
-            low.isEmpty() || low == "und" -> "es"
+            low.isEmpty() || low == "und" -> ""
             low == "es" || low == "spa" || low == "esp" ||
                 low.startsWith("es-") || low.startsWith("es_") ||
                 "español" in low || "espanol" in low || "spanish" in low ||
@@ -53,12 +84,15 @@ internal object VodSubtitleSupport {
                 low.startsWith("fr-") || low.startsWith("fr_") ||
                 "francés" in low || "frances" in low || "french" in low -> "fr"
             low == "de" || low == "deu" || low == "ger" ||
+                low.startsWith("de-") || low.startsWith("de_") ||
                 "alemán" in low || "aleman" in low || "german" in low -> "de"
             low == "it" || low == "ita" ||
+                low.startsWith("it-") || low.startsWith("it_") ||
                 "italiano" in low || "italian" in low -> "it"
             low == "ja" || low == "jpn" ||
+                low.startsWith("ja-") || low.startsWith("ja_") ||
                 "japonés" in low || "japones" in low || "japanese" in low -> "ja"
-            else -> low.substringBefore('-').substringBefore('_').ifBlank { "es" }
+            else -> low.substringBefore('-').substringBefore('_')
         }
     }
 
@@ -78,6 +112,7 @@ internal object VodSubtitleSupport {
                 low.startsWith("pt-") || low.startsWith("pt_") ||
                 "portugués" in low || "portugues" in low || "portuguese" in low -> "Portugués"
             low == "fr" || low == "fra" || low == "fre" ||
+                low.startsWith("fr-") || low.startsWith("fr_") ||
                 "francés" in low || "frances" in low || "french" in low -> "Francés"
             low == "de" || low == "deu" || low == "ger" || "german" in low || "alemán" in low -> "Alemán"
             low == "it" || low == "ita" || "italian" in low || "italiano" in low -> "Italiano"
@@ -87,7 +122,7 @@ internal object VodSubtitleSupport {
     }
 
     fun preferredTextLanguagesFor(preferenceLanguage: String): List<String> {
-        val code = normalizeLanguageCode(preferenceLanguage)
+        val code = normalizeLanguageCode(preferenceLanguage).ifEmpty { "es" }
         return when (code) {
             "es" -> listOf("es", "spa", "es-419", "es-ES", "es-MX", "Español", "Latino")
             "en" -> listOf("en", "eng", "en-US", "en-GB", "Inglés", "English")
@@ -109,13 +144,25 @@ internal object VodSubtitleSupport {
         }
     }
 
+    fun shouldForwardStreamHeaders(requestUri: Uri?, targetStreamUrl: String): Boolean {
+        val reqHost = requestUri?.host?.trim()?.lowercase().orEmpty()
+        if (reqHost.isEmpty()) return false
+        val targetHost = runCatching { Uri.parse(targetStreamUrl).host?.trim()?.lowercase().orEmpty() }
+            .getOrDefault("")
+        if (targetHost.isEmpty()) return false
+        if (reqHost == targetHost) return true
+        val reqDomain = reqHost.split('.').takeLast(2).joinToString(".")
+        val targetDomain = targetHost.split('.').takeLast(2).joinToString(".")
+        return reqDomain.isNotEmpty() && reqDomain == targetDomain
+    }
+
     fun buildVodSubtitleConfigurations(
         subtitles: List<SubtitleTrackInfo>,
         subtitleEnabled: Boolean,
         preferredLanguage: String
     ): List<Media3Item.SubtitleConfiguration> {
         if (subtitles.isEmpty()) return emptyList()
-        val prefCode = normalizeLanguageCode(preferredLanguage)
+        val prefCode = normalizeLanguageCode(preferredLanguage).ifEmpty { "es" }
         val allowDefault = subtitleEnabled && !preferredLanguage.equals("Desactivado", ignoreCase = true)
         val matchingIndex = subtitles.indexOfFirst { sub ->
             normalizeLanguageCode(sub.language) == prefCode
@@ -124,10 +171,11 @@ internal object VodSubtitleSupport {
         return subtitles.mapIndexedNotNull { idx, sub ->
             val cleanUrl = sub.url.trim()
             if (cleanUrl.isEmpty()) return@mapIndexedNotNull null
-            val isoLang = normalizeLanguageCode(sub.language)
+            val isoLang = normalizeLanguageCode(sub.language).ifEmpty { "es" }
             val label = displayLanguageLabel(sub.language)
             val mime = resolveSubtitleMimeType(sub.format, cleanUrl)
             Media3Item.SubtitleConfiguration.Builder(Uri.parse(cleanUrl))
+                .setId("vod_sub_$idx")
                 .setMimeType(mime)
                 .setLanguage(isoLang)
                 .setLabel(label)
@@ -176,21 +224,37 @@ internal object VodSubtitleSupport {
         subtitleLanguage: String,
         subtitleSize: SubtitleSize,
         subtitleColor: SubtitleColor,
-        subtitleBackground: SubtitleBackground
+        subtitleBackground: SubtitleBackground,
+        player: Player? = null
     ) {
         val sv = subtitleView ?: return
         val shouldShow = isVod &&
             subtitleEnabled &&
             !subtitleLanguage.equals("Desactivado", ignoreCase = true)
         val desiredVisibility = if (shouldShow) View.VISIBLE else View.GONE
-        if (sv.visibility != desiredVisibility) {
+        val changedVisibility = sv.visibility != desiredVisibility
+        if (changedVisibility) {
             sv.visibility = desiredVisibility
         }
         if (isVod) {
             sv.setApplyEmbeddedStyles(false)
             sv.setApplyEmbeddedFontSizes(false)
+            sv.setBottomPaddingFraction(0.08f)
             sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.fontSizeSp)
             sv.setStyle(buildCaptionStyle(subtitleColor, subtitleBackground))
+            if (changedVisibility) {
+                if (desiredVisibility == View.VISIBLE) {
+                    player?.currentCues?.cues?.let { cues ->
+                        sv.setCues(cues)
+                    }
+                    sv.requestLayout()
+                    sv.invalidate()
+                } else {
+                    sv.setCues(emptyList())
+                }
+            }
+        } else if (changedVisibility) {
+            sv.setCues(emptyList())
         }
     }
 
@@ -243,19 +307,21 @@ internal object VodSubtitleSupport {
         for (group in textGroups) {
             for (tIdx in 0 until group.length) {
                 val fmt = group.getTrackFormat(tIdx)
-                if (isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label)) continue
+                if (isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label, fmt.codecs)) continue
                 val support = group.getTrackSupport(tIdx)
                 if (support == C.FORMAT_UNSUPPORTED_TYPE || support == C.FORMAT_UNSUPPORTED_SUBTYPE) continue
 
                 val langCode = fmt.language?.takeIf { it.isNotBlank() && !it.equals("und", true) }
-                    ?.let(::normalizeLanguageCode)
+                    ?.let(::normalizeLanguageCode)?.takeIf { it.isNotEmpty() }
                 val labelCode = fmt.label?.takeIf { it.isNotBlank() }
-                    ?.let(::normalizeLanguageCode)
-                val matchesLang = langCode == preferredCode || labelCode == preferredCode
+                    ?.let(::normalizeLanguageCode)?.takeIf { it.isNotEmpty() }
+                val matchesLang = preferredCode.isNotEmpty() &&
+                    (langCode == preferredCode || labelCode == preferredCode)
 
                 var score = 0
                 if (matchesLang) score += 100
                 if (support == C.FORMAT_HANDLED) score += 20
+                if (langCode != null || labelCode != null) score += 5
                 if (group.isTrackSelected(tIdx)) score += 2
                 candidates += Candidate(group, tIdx, score)
             }
@@ -284,6 +350,10 @@ internal object VodSubtitleSupport {
         }
     }
 
+    /**
+     * Merges ONLY real available subtitle languages for a specific VOD.
+     * Returns emptyList() when the VOD has no subtitles available (no fake "Español"/"Inglés").
+     */
     fun mergeSubtitleLanguageOptions(
         itemLanguages: List<String>,
         streamSubtitles: List<SubtitleTrackInfo>,
@@ -298,17 +368,305 @@ internal object VodSubtitleSupport {
         tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.forEach { group ->
             for (tIdx in 0 until group.length) {
                 val fmt = group.getTrackFormat(tIdx)
-                if (isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label)) continue
+                if (isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label, fmt.codecs)) continue
                 val support = group.getTrackSupport(tIdx)
                 if (support == C.FORMAT_UNSUPPORTED_TYPE || support == C.FORMAT_UNSUPPORTED_SUBTYPE) continue
                 val raw = fmt.label?.takeIf { it.isNotBlank() }
                     ?: fmt.language?.takeIf { it.isNotBlank() && !it.equals("und", true) }
-                    ?: "Español"
+                    ?: "Subtítulo ${detected.size + 1}"
                 detected += displayLanguageLabel(raw)
             }
         }
-        val baseWithoutOff = itemLanguages.filterNot { it.equals("Desactivado", ignoreCase = true) }
+        val baseWithoutOff = itemLanguages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("Desactivado", ignoreCase = true) }
         val merged = (detected + baseWithoutOff).distinct()
-        return merged + "Desactivado"
+        return if (merged.isEmpty()) emptyList() else merged + "Desactivado"
+    }
+
+    fun formatAudioOptionLabel(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        val low = clean.lowercase()
+        return when {
+            "latino" in low || "latam" in low || "419" in low -> "Español Latino"
+            low == "es" || low == "spa" || low == "esp" || "español" in low || "espanol" in low || "spanish" in low -> "Español"
+            low == "en" || low == "eng" || "english" in low || "inglés" in low || "ingles" in low -> "Inglés"
+            "subtitul" in low -> "Subtitulado"
+            else -> clean.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+    }
+
+    fun mergeAudioLanguageOptions(
+        itemAudioTracks: List<String>,
+        qualityVariants: List<StreamQualityVariant>,
+        detectedAudioTracks: List<DetectedAudioTrack>
+    ): List<String> {
+        val out = linkedSetOf<String>()
+        detectedAudioTracks.forEach { tr ->
+            val label = formatAudioOptionLabel(tr.label)
+            if (label.isNotEmpty()) out += label
+        }
+        qualityVariants.forEach { v ->
+            val label = formatAudioOptionLabel(v.audioInfo)
+            if (label.isNotEmpty()) out += label
+        }
+        if (out.isEmpty()) {
+            itemAudioTracks.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotEmpty()) out += clean
+            }
+        }
+        return out.toList()
+    }
+
+    internal fun normalizeSubtitlePayload(rawBytes: ByteArray, expectedMimeType: String?): ByteArray {
+        val rawStr = rawBytes.toString(StandardCharsets.UTF_8)
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        val trimmedStart = rawStr.trimStart()
+        val lowStart = trimmedStart.take(64).lowercase()
+        val isHtmlError = lowStart.startsWith("<!doctype") || lowStart.startsWith("<html")
+        if (trimmedStart.isBlank() || isHtmlError) {
+            return if (expectedMimeType == MimeTypes.TEXT_VTT) {
+                "WEBVTT\n\n".toByteArray(StandardCharsets.UTF_8)
+            } else {
+                ByteArray(0)
+            }
+        }
+        if (expectedMimeType == MimeTypes.TEXT_VTT) {
+            if (trimmedStart.startsWith("WEBVTT", ignoreCase = true)) {
+                return rawStr.toByteArray(StandardCharsets.UTF_8)
+            }
+            if ("-->" in trimmedStart) {
+                return convertSrtBodyToWebVtt(trimmedStart).toByteArray(StandardCharsets.UTF_8)
+            }
+            return "WEBVTT\n\n".toByteArray(StandardCharsets.UTF_8)
+        }
+        if (expectedMimeType == MimeTypes.APPLICATION_SUBRIP &&
+            trimmedStart.startsWith("WEBVTT", ignoreCase = true)
+        ) {
+            return convertWebVttToSrt(trimmedStart).toByteArray(StandardCharsets.UTF_8)
+        }
+        return rawStr.toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun convertSrtBodyToWebVtt(srtText: String): String {
+        val lines = srtText.lines()
+        val out = StringBuilder("WEBVTT\n\n")
+        val timeRegex = Regex("""(\d{1,2}:\d{2}:\d{2}),(\d{3})""")
+        for (line in lines) {
+            out.append(
+                if ("-->" in line) timeRegex.replace(line, "$1.$2") else line
+            ).append('\n')
+        }
+        return out.toString()
+    }
+
+    private fun convertWebVttToSrt(vttText: String): String {
+        val blocks = vttText.split(Regex("""\n{2,}"""))
+        val out = StringBuilder()
+        var index = 1
+        val fullTimeRegex = Regex("""(\d{2}:\d{2}:\d{2})\.(\d{3})""")
+        val shortTimeRegex = Regex("""(?<!\d:)(\d{2}:\d{2})\.(\d{3})""")
+        for (block in blocks) {
+            val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            val first = lines.first().trim()
+            if (first.startsWith("WEBVTT", ignoreCase = true) ||
+                first.startsWith("NOTE", ignoreCase = true) ||
+                first.startsWith("STYLE", ignoreCase = true) ||
+                first.startsWith("REGION", ignoreCase = true)
+            ) {
+                continue
+            }
+            val cueTimeIdx = lines.indexOfFirst { "-->" in it }
+            if (cueTimeIdx < 0) continue
+            out.append(index++).append('\n')
+            val rawTiming = lines[cueTimeIdx]
+                .substringBefore(" align:")
+                .substringBefore(" position:")
+                .substringBefore(" line:")
+                .substringBefore(" size:")
+                .trim()
+            val fixedTiming = shortTimeRegex.replace(
+                fullTimeRegex.replace(rawTiming, "$1,$2"),
+                "00:$1,$2"
+            )
+            out.append(fixedTiming).append('\n')
+            for (i in (cueTimeIdx + 1) until lines.size) {
+                out.append(lines[i]).append('\n')
+            }
+            out.append('\n')
+        }
+        return out.toString()
+    }
+
+    fun buildVodMediaSource(
+        baseMediaItem: Media3Item,
+        targetUrl: String,
+        targetHeaders: Map<String, String>,
+        userAgent: String,
+        isHls: Boolean,
+        tsFlags: Int,
+        httpClient: OkHttpClient,
+        dataSourceFactory: DataSource.Factory,
+        loadErrorHandlingPolicy: LoadErrorHandlingPolicy,
+        subConfigs: List<Media3Item.SubtitleConfiguration>
+    ): MediaSource {
+        val subtitleParserFactory = DefaultSubtitleParserFactory()
+        val mainSource: MediaSource = if (isHls) {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setExtractorFactory(DefaultHlsExtractorFactory(tsFlags, false))
+                .setSubtitleParserFactory(subtitleParserFactory)
+                .experimentalParseSubtitlesDuringExtraction(true)
+                .setAllowChunklessPreparation(false)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                .createMediaSource(baseMediaItem)
+        } else {
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setTsExtractorFlags(tsFlags)
+                .setTextTrackTranscodingEnabled(true)
+                .setSubtitleParserFactory(subtitleParserFactory)
+            DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                .createMediaSource(baseMediaItem)
+        }
+        if (subConfigs.isEmpty()) return mainSource
+
+        val subSources = subConfigs.map { subCfg ->
+            val subMime = subCfg.mimeType ?: MimeTypes.APPLICATION_SUBRIP
+            val subFormat = Format.Builder()
+                .setSampleMimeType(subMime)
+                .setLanguage(subCfg.language)
+                .setSelectionFlags(subCfg.selectionFlags)
+                .setRoleFlags(subCfg.roleFlags)
+                .setLabel(subCfg.label)
+                .setId(subCfg.id)
+                .build()
+            val subDataFactory = ResilientSubtitleDataSourceFactory(
+                httpClient = httpClient,
+                userAgent = userAgent,
+                targetStreamUrl = targetUrl,
+                streamHeaders = targetHeaders,
+                expectedMimeType = subMime
+            )
+            if (subtitleParserFactory.supportsFormat(subFormat)) {
+                val subExtractorsFactory = ExtractorsFactory {
+                    arrayOf(SubtitleExtractor(subtitleParserFactory.create(subFormat), subFormat))
+                }
+                ProgressiveMediaSource.Factory(subDataFactory, subExtractorsFactory)
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
+                    .createMediaSource(Media3Item.fromUri(subCfg.uri))
+            } else {
+                SingleSampleMediaSource.Factory(subDataFactory)
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
+                    .setTreatLoadErrorsAsEndOfStream(true)
+                    .createMediaSource(subCfg, C.TIME_UNSET)
+            }
+        }
+        return MergingMediaSource(mainSource, *subSources.toTypedArray())
+    }
+
+    private class ResilientSubtitleDataSourceFactory(
+        private val httpClient: OkHttpClient,
+        private val userAgent: String,
+        private val targetStreamUrl: String,
+        private val streamHeaders: Map<String, String>,
+        private val expectedMimeType: String?
+    ) : DataSource.Factory {
+        override fun createDataSource(): DataSource {
+            return ResilientSubtitleDataSource(
+                httpClient = httpClient,
+                userAgent = userAgent,
+                targetStreamUrl = targetStreamUrl,
+                streamHeaders = streamHeaders,
+                expectedMimeType = expectedMimeType
+            )
+        }
+    }
+
+    private class ResilientSubtitleDataSource(
+        httpClient: OkHttpClient,
+        userAgent: String,
+        private val targetStreamUrl: String,
+        private val streamHeaders: Map<String, String>,
+        private val expectedMimeType: String?
+    ) : BaseDataSource(/* isNetwork = */ true) {
+
+        private val plainFactory = OkHttpDataSource.Factory(httpClient).apply {
+            setUserAgent(userAgent)
+        }
+        private val headeredFactory = OkHttpDataSource.Factory(httpClient).apply {
+            setUserAgent(userAgent)
+            if (streamHeaders.isNotEmpty()) {
+                setDefaultRequestProperties(streamHeaders)
+            }
+        }
+
+        private var activeUri: Uri? = null
+        private var payload: ByteArray = ByteArray(0)
+        private var readPos: Int = 0
+        private var opened: Boolean = false
+
+        override fun open(dataSpec: DataSpec): Long {
+            transferInitializing(dataSpec)
+            activeUri = dataSpec.uri
+            val useStreamHeaders = shouldForwardStreamHeaders(dataSpec.uri, targetStreamUrl) &&
+                streamHeaders.isNotEmpty()
+            val upstream = if (useStreamHeaders) {
+                headeredFactory.createDataSource()
+            } else {
+                plainFactory.createDataSource()
+            }
+            val rawBytes = runCatching {
+                try {
+                    upstream.open(dataSpec.withUri(dataSpec.uri))
+                    val buffer = ByteArray(8192)
+                    val out = ByteArrayOutputStream()
+                    var total = 0
+                    val maxBytes = 4 * 1024 * 1024
+                    while (total < maxBytes) {
+                        val read = upstream.read(buffer, 0, buffer.size)
+                        if (read == C.RESULT_END_OF_INPUT || read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.toByteArray()
+                } finally {
+                    runCatching { upstream.close() }
+                }
+            }.getOrDefault(ByteArray(0))
+
+            val normalized = normalizeSubtitlePayload(rawBytes, expectedMimeType)
+            val startOffset = dataSpec.position.coerceAtLeast(0L).toInt().coerceAtMost(normalized.size)
+            payload = if (startOffset > 0) normalized.copyOfRange(startOffset, normalized.size) else normalized
+            readPos = 0
+            opened = true
+            transferStarted(dataSpec)
+            return payload.size.toLong()
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val remaining = payload.size - readPos
+            if (remaining <= 0) return C.RESULT_END_OF_INPUT
+            val toCopy = minOf(length, remaining)
+            System.arraycopy(payload, readPos, buffer, offset, toCopy)
+            readPos += toCopy
+            bytesTransferred(toCopy)
+            return toCopy
+        }
+
+        override fun getUri(): Uri? = activeUri
+
+        override fun close() {
+            activeUri = null
+            if (opened) {
+                opened = false
+                transferEnded()
+            }
+        }
     }
 }

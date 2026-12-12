@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val MY_LIST_IDS = stringSetPreferencesKey("my_list_ids")
         val WATCH_HISTORY_JSON = stringPreferencesKey("watch_history_json")
         val PER_TITLE_MODE_JSON = stringPreferencesKey("per_title_mode_json")
+        val PER_TITLE_AUDIO_SUB_JSON = stringPreferencesKey("per_title_audio_sub_json")
         val DEFAULT_PLAYBACK_MODE = stringPreferencesKey("default_playback_mode")
         val PREFERRED_RESOLUTION_HEIGHT = intPreferencesKey("preferred_resolution_height")
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
@@ -76,6 +77,7 @@ class PreferencesRepository(private val context: Context) {
             lastWatchedChannelId = prefs[Keys.LAST_WATCHED_CHANNEL_ID] ?: "",
             recentLiveChannels = parseRecentLiveChannels(prefs[Keys.RECENT_LIVE_CHANNELS_JSON]),
             perTitlePlaybackMode = parsePerTitleModes(prefs[Keys.PER_TITLE_MODE_JSON]),
+            perTitleAudioSubOverrides = parsePerTitleAudioSubs(prefs[Keys.PER_TITLE_AUDIO_SUB_JSON]),
             defaultPlaybackMode = enumOrDefault(prefs[Keys.DEFAULT_PLAYBACK_MODE], PlaybackMode.NORMAL),
             preferredResolutionHeight = prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] ?: 720,
             perChannelResolutionHeight = parsePerChannelResolutions(prefs[Keys.PER_CHANNEL_RESOLUTION_JSON]),
@@ -197,6 +199,47 @@ class PreferencesRepository(private val context: Context) {
             val obj = JSONObject()
             map.forEach { (k, v) -> obj.put(k, v.name) }
             prefs[Keys.PER_TITLE_MODE_JSON] = obj.toString()
+        }
+    }
+
+    suspend fun setPerTitleAudioAndSubtitles(
+        mediaId: String,
+        audioLanguage: String? = null,
+        subtitleEnabled: Boolean? = null,
+        subtitleLanguage: String? = null,
+        subtitleSize: SubtitleSize? = null,
+        subtitleColor: SubtitleColor? = null,
+        subtitleBackground: SubtitleBackground? = null
+    ) {
+        if (mediaId.isBlank()) return
+        context.xuperDataStore.edit { prefs ->
+            if (audioLanguage != null || subtitleEnabled != null || subtitleLanguage != null) {
+                val map = parsePerTitleAudioSubs(prefs[Keys.PER_TITLE_AUDIO_SUB_JSON]).toMutableMap()
+                val existing = map.remove(mediaId) ?: VodTitleAudioSubOverride()
+                map[mediaId] = VodTitleAudioSubOverride(
+                    audioLanguage = audioLanguage ?: existing.audioLanguage,
+                    subtitleEnabled = subtitleEnabled ?: existing.subtitleEnabled,
+                    subtitleLanguage = subtitleLanguage ?: existing.subtitleLanguage
+                )
+                val trimmed = if (map.size > 300) {
+                    map.entries.toList().takeLast(300).associate { it.key to it.value }
+                } else {
+                    map
+                }
+                val obj = JSONObject()
+                trimmed.forEach { (k, v) ->
+                    val entry = JSONObject()
+                    v.audioLanguage?.let { entry.put("audioLanguage", it) }
+                    v.subtitleEnabled?.let { entry.put("subtitleEnabled", it) }
+                    v.subtitleLanguage?.let { entry.put("subtitleLanguage", it) }
+                    obj.put(k, entry)
+                }
+                prefs[Keys.PER_TITLE_AUDIO_SUB_JSON] = obj.toString()
+            }
+            // Subtitle visual styling (size/color/bg) applies cleanly without touching global on/off/language or audio defaults
+            subtitleSize?.let { prefs[Keys.SUBTITLE_SIZE] = it.name }
+            subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
+            subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
         }
     }
 
@@ -432,6 +475,30 @@ class PreferencesRepository(private val context: Context) {
             while (keys.hasNext()) {
                 val key = keys.next()
                 map[key] = enumOrDefault(obj.optString(key), PlaybackMode.NORMAL)
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun parsePerTitleAudioSubs(raw: String?): Map<String, VodTitleAudioSubOverride> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = linkedMapOf<String, VodTitleAudioSubOverride>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val entry = obj.optJSONObject(key) ?: continue
+                val audio = if (entry.has("audioLanguage")) entry.optString("audioLanguage").takeIf { it.isNotBlank() } else null
+                val subEnabled = if (entry.has("subtitleEnabled")) entry.optBoolean("subtitleEnabled") else null
+                val subLang = if (entry.has("subtitleLanguage")) entry.optString("subtitleLanguage").takeIf { it.isNotBlank() } else null
+                if (audio != null || subEnabled != null || subLang != null) {
+                    map[key] = VodTitleAudioSubOverride(
+                        audioLanguage = audio,
+                        subtitleEnabled = subEnabled,
+                        subtitleLanguage = subLang
+                    )
+                }
             }
             map
         }.getOrDefault(emptyMap())

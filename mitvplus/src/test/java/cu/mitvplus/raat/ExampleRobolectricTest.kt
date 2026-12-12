@@ -2919,6 +2919,181 @@ class ExampleRobolectricTest {
     queue.cancel(recPause.id)
     java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
   }
+
+  @Test
+  fun `vodWithNoSubtitlesShowsUnavailableAndNeverFakeDefaults`() {
+    val itemNoSubs = MediaItem(
+      id = "m_no_subs",
+      title = "Película Sin Subtítulos",
+      year = 2026,
+      rating = 8.1,
+      durationMinutes = 98,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Estrenos",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/movie.m3u8"
+    )
+
+    assertTrue(itemNoSubs.subtitleLanguages.isEmpty())
+    assertTrue(itemNoSubs.audioTracks.isEmpty())
+    assertTrue(
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.mergeSubtitleLanguageOptions(
+        itemLanguages = itemNoSubs.subtitleLanguages,
+        streamSubtitles = emptyList(),
+        tracks = androidx.media3.common.Tracks.EMPTY
+      ).isEmpty()
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        AudioAndSubtitlesOverlay(
+          item = itemNoSubs,
+          preferences = UserPreferencesState(subtitleEnabled = true, subtitleLanguage = "Español"),
+          onUpdate = { _, _, _, _, _, _ -> },
+          onClose = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("audio_subs_unavailable").assertExists()
+    composeTestRule.onNodeWithText("No hay subtítulos disponibles para este título").assertExists()
+    composeTestRule.onNodeWithText("Audio original del título").assertExists()
+    composeTestRule.onNodeWithTag("audio_subs_toggle").assertDoesNotExist()
+  }
+
+  @Test
+  fun `vodWithSpecificSubtitleLanguageShowsOnlyAvailableSubtitleLanguages`() {
+    val merged = cu.mitvplus.raat.ui.screens.VodSubtitleSupport.mergeSubtitleLanguageOptions(
+      itemLanguages = emptyList(),
+      streamSubtitles = listOf(
+        cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+          language = "en",
+          url = "https://subcdn.example.net/sub_en.vtt",
+          format = "vtt"
+        )
+      ),
+      tracks = androidx.media3.common.Tracks.EMPTY
+    )
+    assertEquals(listOf("Inglés", "Desactivado"), merged)
+
+    val itemEnSub = MediaItem(
+      id = "m_en_sub_only",
+      title = "Solo Inglés",
+      year = 2026,
+      rating = 8.4,
+      durationMinutes = 110,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Estrenos",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/en_only.m3u8",
+      audioTracks = listOf("Inglés"),
+      subtitleLanguages = merged
+    )
+
+    var lastEnabled: Boolean? = null
+    var lastLang: String? = null
+    composeTestRule.setContent {
+      XuperTVTheme {
+        AudioAndSubtitlesOverlay(
+          item = itemEnSub,
+          preferences = UserPreferencesState(subtitleEnabled = false, subtitleLanguage = "Español"),
+          onUpdate = { _, enabled, lang, _, _, _ ->
+            lastEnabled = enabled
+            lastLang = lang
+          },
+          onClose = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("audio_subs_toggle").assertExists()
+    composeTestRule.onNodeWithTag("audio_subs_unavailable").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("opt_${"Idioma Sub".hashCode()}_${"Inglés".hashCode()}").assertExists()
+    composeTestRule.onNodeWithTag("opt_${"Idioma Sub".hashCode()}_${"Español".hashCode()}").assertDoesNotExist()
+
+    composeTestRule.onNodeWithTag("audio_subs_toggle").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(true, lastEnabled)
+    assertEquals("Inglés", lastLang)
+  }
+
+  @androidx.media3.common.util.UnstableApi
+  @Test
+  fun `vodSubtitleSupportMergesHlsSubtitlesNormalizesVttSrtAndGuardsHeaders`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val support = cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+
+    // Closed Captions must still be detected when Media3 wraps them as application/x-media3-cues with codec metadata
+    assertTrue(support.isClosedCaptionMimeOrLabel("application/x-media3-cues", null, "application/cea-608"))
+    assertFalse(support.isClosedCaptionMimeOrLabel("application/x-media3-cues", "Español", "text/vtt"))
+
+    // Headers are forwarded only to matching stream domain, never leaked to unrelated subtitle CDNs
+    assertTrue(support.shouldForwardStreamHeaders(android.net.Uri.parse("https://cdn1.streamhost.tv/sub/es.vtt"), "https://media.streamhost.tv/vod/123.m3u8"))
+    assertFalse(support.shouldForwardStreamHeaders(android.net.Uri.parse("https://subs.otherhost.org/en.vtt"), "https://media.streamhost.tv/vod/123.m3u8"))
+
+    // HTML error pages fall back safely so MergingMediaSource never breaks playback
+    val htmlFallback = support.normalizeSubtitlePayload(
+      "<!DOCTYPE html><html>404</html>".toByteArray(),
+      androidx.media3.common.MimeTypes.TEXT_VTT
+    ).decodeToString()
+    assertTrue(htmlFallback.startsWith("WEBVTT"))
+
+    // SRT payload delivered on a .vtt endpoint gets normalized to valid WEBVTT
+    val srtToVtt = support.normalizeSubtitlePayload(
+      "\uFEFF1\r\n00:00:01,500 --> 00:00:03,250\r\nHola FireTV\r\n".toByteArray(),
+      androidx.media3.common.MimeTypes.TEXT_VTT
+    ).decodeToString()
+    assertTrue(srtToVtt.startsWith("WEBVTT"))
+    assertTrue("00:00:01.500 --> 00:00:03.250" in srtToVtt)
+
+    // External subtitle tracks on HLS .m3u8 VOD must be attached via MergingMediaSource (not dropped by HlsMediaSource)
+    val subConfigs = support.buildVodSubtitleConfigurations(
+      subtitles = listOf(
+        cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+          language = "es",
+          url = "https://subs.otherhost.org/es.vtt",
+          format = "vtt"
+        )
+      ),
+      subtitleEnabled = true,
+      preferredLanguage = "Español"
+    )
+    val client = okhttp3.OkHttpClient()
+    val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(
+      context,
+      androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client)
+    )
+    val hlsVodSource = support.buildVodMediaSource(
+      baseMediaItem = androidx.media3.common.MediaItem.Builder()
+        .setUri("https://media.streamhost.tv/vod/movie.m3u8")
+        .setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
+        .build(),
+      targetUrl = "https://media.streamhost.tv/vod/movie.m3u8",
+      targetHeaders = mapOf("Referer" to "https://streamhost.tv/"),
+      userAgent = "MiTVPlus-TV/test",
+      isHls = true,
+      tsFlags = androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES,
+      httpClient = client,
+      dataSourceFactory = dataSourceFactory,
+      loadErrorHandlingPolicy = androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(2),
+      subConfigs = subConfigs
+    )
+    assertTrue(hlsVodSource is androidx.media3.exoplayer.source.MergingMediaSource)
+  }
 }
 
 

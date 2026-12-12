@@ -1371,6 +1371,28 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setPerTitlePlaybackMode(mediaId, mode) }
     }
 
+    fun setPerTitleAudioAndSubtitles(
+        mediaId: String,
+        audioLanguage: String? = null,
+        subtitleEnabled: Boolean? = null,
+        subtitleLanguage: String? = null,
+        subtitleSize: SubtitleSize? = null,
+        subtitleColor: SubtitleColor? = null,
+        subtitleBackground: SubtitleBackground? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.setPerTitleAudioAndSubtitles(
+                mediaId = mediaId,
+                audioLanguage = audioLanguage,
+                subtitleEnabled = subtitleEnabled,
+                subtitleLanguage = subtitleLanguage,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBackground = subtitleBackground
+            )
+        }
+    }
+
     fun updatePlaybackSettings(
         defaultMode: PlaybackMode? = null,
         preferredResolutionHeight: Int? = null,

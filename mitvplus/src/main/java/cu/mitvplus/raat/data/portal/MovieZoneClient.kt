@@ -142,6 +142,7 @@ class MovieZoneClient(
 
     private val homeCache = ConcurrentHashMap<String, CacheEntry<List<MediaItem>>>()
     private val searchCache = ConcurrentHashMap<String, CacheEntry<List<MediaItem>>>()
+    private val resolveCache = ConcurrentHashMap<String, CacheEntry<ResolvedStream>>()
     private val searchClient: OkHttpClient by lazy {
         client.newBuilder()
             .connectTimeout(3500L, TimeUnit.MILLISECONDS)
@@ -313,6 +314,10 @@ class MovieZoneClient(
                     postId
                 }
 
+                val cacheKey = "$targetId:${seriesContentId.orEmpty()}"
+                val now = System.currentTimeMillis()
+                resolveCache[cacheKey]?.takeIf { now - it.atMs < 180_000L }?.let { return@runCatching it.value }
+
                 val playerJson = fetchJson("$BASE_API/player?postId=${URLEncoder.encode(actualPostId, "UTF-8")}&demo=0")
                 val embedsArr = playerJson.optJSONObject("data")?.optJSONArray("embeds")
                     ?: error("Sin servidores disponibles")
@@ -341,7 +346,10 @@ class MovieZoneClient(
                         embedUrl.contains("vimeos.net") -> handleVimeos(embedUrl)
                         else -> null
                     }
-                    if (resolved != null) return@runCatching resolved
+                    if (resolved != null) {
+                        resolveCache[cacheKey] = CacheEntry(now, resolved)
+                        return@runCatching resolved
+                    }
                 }
 
                 error("No se pudo extraer stream compatible")
@@ -371,7 +379,7 @@ class MovieZoneClient(
             if (pCode in 200..399 && pBody.isNotBlank()) {
                 val grant = extractPlaybackGrant(pBody)
                 if (grant != null) {
-                    val grantSubs = extractSubtitleTracksFromScript(pBody)
+                    val grantSubs = extractSubtitleTracksFromScript(pBody, vUrl)
                     return ResolvedStream(
                         url = grant.first,
                         headers = mapOf(
@@ -390,7 +398,7 @@ class MovieZoneClient(
         val unpacked = unpackDeanEdwards(html) ?: return null
         val m3u8 = Regex("""file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
             ?: return null
-        val subs = extractSubtitleTracksFromScript(unpacked)
+        val subs = extractSubtitleTracksFromScript(unpacked, vUrl)
         return ResolvedStream(
             url = m3u8,
             headers = mapOf("Referer" to "https://vimeos.net/", "User-Agent" to USER_AGENT),
@@ -400,21 +408,75 @@ class MovieZoneClient(
         )
     }
 
-    private fun extractSubtitleTracksFromScript(script: String): List<SubtitleTrackInfo> {
+    private fun extractSubtitleTracksFromScript(script: String, baseUrl: String): List<SubtitleTrackInfo> {
         val subs = mutableListOf<SubtitleTrackInfo>()
-        val subRe = Regex("""file:\s*["'](https?://[^"']+\.(?:vtt|srt|ass|ssa|ttml)[^"']*)["'][^}]*label:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        for (m in subRe.findAll(script)) {
-            val url = m.groupValues[1].trim()
-            val label = m.groupValues[2].trim()
-            val lang = when {
-                label.contains("span", true) || label.contains("español", true) || label.contains("espanol", true) || label.equals("es", true) -> "Español"
-                label.contains("eng", true) || label.contains("ingl", true) || label.equals("en", true) -> "Inglés"
+        val normalizedScript = decodeEntities(script.replace("""\/""", "/"))
+
+        fun resolveUrl(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return runCatching { URI(baseUrl).resolve(trimmed).toString() }.getOrElse { trimmed }
+        }
+
+        fun mapLanguageLabel(rawLabel: String): String {
+            val label = rawLabel.trim()
+            return when {
+                label.contains("span", true) || label.contains("español", true) ||
+                    label.contains("espanol", true) || label.equals("es", true) ||
+                    label.startsWith("es-", true) || label.contains("latino", true) -> "Español"
+                label.contains("eng", true) || label.contains("ingl", true) ||
+                    label.equals("en", true) || label.startsWith("en-", true) -> "Inglés"
+                label.contains("port", true) || label.equals("pt", true) -> "Portugués"
+                label.contains("fren", true) || label.contains("franc", true) || label.equals("fr", true) -> "Francés"
                 label.isNotEmpty() -> label
                 else -> "Español"
             }
-            val fmt = url.substringBefore('?').substringAfterLast('.', "vtt").lowercase()
-            subs += SubtitleTrackInfo(language = lang, url = url, format = fmt)
         }
+
+        val urlPattern = Regex(
+            """["']?(?:file|src|url)["']?\s*:\s*["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        val labelPattern = Regex(
+            """["']?(?:label|srclang|lang|language|title)["']?\s*:\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        val kindPattern = Regex(
+            """["']?kind["']?\s*:\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+
+        // 1. Parse JS/JSON track object literals regardless of key order
+        val blockRe = Regex("""\{[^{}]{10,700}\}""")
+        for (blockMatch in blockRe.findAll(normalizedScript)) {
+            val block = blockMatch.value
+            val kind = kindPattern.find(block)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
+            if (kind == "thumbnails" || kind == "chapters" || kind == "metadata") continue
+            val rawUrl = urlPattern.find(block)?.groupValues?.getOrNull(1) ?: continue
+            val url = resolveUrl(rawUrl)
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+            val rawLabel = labelPattern.find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val fmt = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "vtt").lowercase()
+            subs += SubtitleTrackInfo(language = mapLanguageLabel(rawLabel), url = url, format = fmt)
+        }
+
+        // 2. Parse HTML <track ...> elements
+        val trackTagRe = Regex("""<track\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        val srcAttrRe = Regex("""\bsrc=["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
+        val labelAttrRe = Regex("""\b(?:label|srclang)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val kindAttrRe = Regex("""\bkind=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        for (tagMatch in trackTagRe.findAll(normalizedScript)) {
+            val attrs = tagMatch.groupValues[1]
+            val kind = kindAttrRe.find(attrs)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
+            if (kind == "thumbnails" || kind == "chapters" || kind == "metadata") continue
+            val rawUrl = srcAttrRe.find(attrs)?.groupValues?.getOrNull(1) ?: continue
+            val url = resolveUrl(rawUrl)
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+            val rawLabel = labelAttrRe.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+            val fmt = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "vtt").lowercase()
+            subs += SubtitleTrackInfo(language = mapLanguageLabel(rawLabel), url = url, format = fmt)
+        }
+
         return subs.distinctBy { it.url }.take(10)
     }
 

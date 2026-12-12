@@ -1336,7 +1336,14 @@ class MagisPortalClient(
                 }
             }
 
-            val subtitles = parseSubtitleList(episode)
+            val playRoot = playData.optJSONObject("play")
+            val cdnBases = cdns.flatMap { it.bases }
+            val subtitles = parseSubtitleList(
+                episode = episode,
+                playRoot = playRoot,
+                track = chosenTrack,
+                cdnBases = cdnBases
+            )
             ResolvedStream(
                 url = selectedVariant.streamUrl,
                 headers = selectedVariant.headers,
@@ -2010,35 +2017,86 @@ class MagisPortalClient(
         return tracks.sortedBy { score(it) }
     }
 
-    private fun parseSubtitleList(episode: JSONObject): List<SubtitleTrackInfo> {
+    private fun parseSubtitleList(
+        episode: JSONObject,
+        playRoot: JSONObject? = null,
+        track: JSONObject? = null,
+        cdnBases: List<String> = emptyList()
+    ): List<SubtitleTrackInfo> {
         val out = mutableListOf<SubtitleTrackInfo>()
-        val subs = episode.optJSONArray("subtitleList") ?: return out
-        for (i in 0 until subs.length().coerceAtMost(30)) {
-            val s = subs.optJSONObject(i) ?: continue
-            val fileObj = s.optJSONArray("file")?.optJSONObject(0) ?: s.optJSONObject("file")
-            val url = (fileObj?.optString("url") ?: s.optString("url"))
-                .ifBlank { s.optString("fileUrl") }
-                .trim()
-            if (url.isNotEmpty()) {
-                val rawLang = s.optString("language")
-                    .ifBlank { s.optString("lang") }
-                    .ifBlank { s.optString("name") }
-                    .ifBlank { s.optString("label") }
-                    .trim()
-                    .ifEmpty { "Español" }
-                val rawFormat = (fileObj?.optString("fileType") ?: s.optString("fileType"))
-                    .ifBlank { s.optString("format") }
-                    .ifBlank { url.substringBefore('?').substringAfterLast('.', "srt") }
-                    .trim()
-                    .ifEmpty { "srt" }
-                out += SubtitleTrackInfo(
-                    language = rawLang,
-                    url = url,
-                    format = rawFormat
-                )
+        val candidateArrays = buildList {
+            for (container in listOfNotNull(track, episode, playRoot)) {
+                for (key in listOf("subtitleList", "subtitles", "subList", "subtitle")) {
+                    container.optJSONArray(key)?.let { add(it) }
+                }
             }
         }
-        return out
+        val primaryCdnBase = cdnBases.firstOrNull { it.isNotBlank() }?.trimEnd('/').orEmpty()
+
+        fun resolveSubUrl(raw: String): String {
+            val clean = raw.trim()
+            if (clean.isEmpty()) return ""
+            return when {
+                clean.startsWith("http://", ignoreCase = true) ||
+                    clean.startsWith("https://", ignoreCase = true) -> clean
+                clean.startsWith("//") -> "https:$clean"
+                primaryCdnBase.isNotEmpty() && clean.startsWith("/") -> "$primaryCdnBase$clean"
+                primaryCdnBase.isNotEmpty() -> "$primaryCdnBase/$clean"
+                else -> clean
+            }
+        }
+
+        for (subs in candidateArrays) {
+            for (i in 0 until subs.length().coerceAtMost(30)) {
+                val s = subs.optJSONObject(i) ?: continue
+                val fileArr = s.optJSONArray("file")
+                val fileObj = fileArr?.optJSONObject(0) ?: s.optJSONObject("file")
+                val fileString = if (fileObj == null && fileArr == null) {
+                    s.optString("file", "").takeIf { it.isNotBlank() && !it.startsWith("{") && !it.startsWith("[") }
+                } else {
+                    null
+                }
+                val rawUrl = listOf(
+                    fileObj?.optString("url").orEmpty(),
+                    fileObj?.optString("fileUrl").orEmpty(),
+                    fileString.orEmpty(),
+                    s.optString("url"),
+                    s.optString("fileUrl"),
+                    s.optString("subtitleUrl"),
+                    s.optString("subUrl"),
+                    s.optString("src"),
+                    s.optString("path"),
+                    s.optString("trackUrl")
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
+                val url = resolveSubUrl(rawUrl)
+                if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                    val rawLang = listOf(
+                        s.optString("languageName"),
+                        s.optString("language"),
+                        s.optString("subLanguage"),
+                        s.optString("lang"),
+                        s.optString("languageCode"),
+                        s.optString("langCode"),
+                        s.optString("name"),
+                        s.optString("label"),
+                        s.optString("title")
+                    ).firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { "Español" }
+                    val rawFormat = listOf(
+                        fileObj?.optString("fileType").orEmpty(),
+                        s.optString("fileType"),
+                        s.optString("format"),
+                        s.optString("ext"),
+                        url.substringBefore('?').substringBefore('#').substringAfterLast('.', "srt")
+                    ).firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifEmpty { "srt" }
+                    out += SubtitleTrackInfo(
+                        language = rawLang,
+                        url = url,
+                        format = rawFormat
+                    )
+                }
+            }
+        }
+        return out.distinctBy { it.url }
     }
 
     private fun parseSimplePrograms(

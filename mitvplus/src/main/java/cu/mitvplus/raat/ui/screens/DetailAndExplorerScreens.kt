@@ -171,6 +171,9 @@ fun VodDetailScreen(
     val isMobile = BuildConfig.IS_MOBILE
     var showAudioSubsModal by remember { mutableStateOf(false) }
     var selectedSeasonIndex by remember(item.id) { mutableIntStateOf(0) }
+    var resolvedModalStream by remember(item.id) { mutableStateOf<ResolvedStream?>(null) }
+    var resolvedModalStreamKey by remember(item.id) { mutableStateOf<String?>(null) }
+    var isResolvingModalTracks by remember(item.id) { mutableStateOf(false) }
     val sidePad = when {
         isMobile -> 16.dp
         isCompactScale -> 40.dp
@@ -332,6 +335,18 @@ fun VodDetailScreen(
         val epWord = if (epCount == 1) "episodio" else "episodios"
         if (epCount > 0) "${season.title} · $epCount $epWord" else season.title
     }
+    val previewEpisode = when {
+        currentSeason != null && resumeEpisode != null && resumeEpisode.seasonNumber == currentSeason.seasonNumber -> resumeEpisode
+        currentSeason != null -> currentSeason.episodes.firstOrNull()
+        else -> resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
+    }
+    val previewStartMs = if (hasResumeProgress && historyEntry != null &&
+        (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
+    ) {
+        historyEntry.positionMs
+    } else {
+        0L
+    }
 
     BackHandler {
         if (showAudioSubsModal) {
@@ -385,19 +400,6 @@ fun VodDetailScreen(
             verticalArrangement = Arrangement.spacedBy(if (isMobile) 16.dp else 20.dp)
         ) {
             // Header + Poster Preview Card
-            val previewEpisode = when {
-                currentSeason != null && resumeEpisode != null && resumeEpisode.seasonNumber == currentSeason.seasonNumber -> resumeEpisode
-                currentSeason != null -> currentSeason.episodes.firstOrNull()
-                else -> resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
-            }
-            val previewStartMs = if (hasResumeProgress && historyEntry != null &&
-                (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
-            ) {
-                historyEntry.positionMs
-            } else {
-                0L
-            }
-
             item {
                 val formattedDuration = remember(displayDuration) {
                     M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
@@ -959,9 +961,47 @@ fun VodDetailScreen(
         }
 
         if (showAudioSubsModal) {
+            val trackTargetKey = "${displayMediaItem.id}:${previewEpisode?.id.orEmpty()}"
+            LaunchedEffect(showAudioSubsModal, trackTargetKey) {
+                val hasExplicitMetadata = item.subtitleLanguages.isNotEmpty() && item.audioTracks.isNotEmpty()
+                if (!hasExplicitMetadata && resolvedModalStreamKey != trackTargetKey) {
+                    isResolvingModalTracks = true
+                    val res = runCatching {
+                        onResolvePreview(
+                            displayMediaItem,
+                            previewEpisode,
+                            preferences.preferredResolutionHeight
+                        )
+                    }.getOrNull()
+                    resolvedModalStream = res?.getOrNull()
+                    resolvedModalStreamKey = trackTargetKey
+                    isResolvingModalTracks = false
+                }
+            }
+            val effectiveAudioTracks = remember(item.audioTracks, resolvedModalStream?.qualityVariants) {
+                VodSubtitleSupport.mergeAudioLanguageOptions(
+                    itemAudioTracks = item.audioTracks,
+                    qualityVariants = resolvedModalStream?.qualityVariants.orEmpty(),
+                    detectedAudioTracks = emptyList()
+                )
+            }
+            val effectiveSubLanguages = remember(item.subtitleLanguages, resolvedModalStream?.subtitles) {
+                VodSubtitleSupport.mergeSubtitleLanguageOptions(
+                    itemLanguages = item.subtitleLanguages,
+                    streamSubtitles = resolvedModalStream?.subtitles.orEmpty(),
+                    tracks = androidx.media3.common.Tracks.EMPTY
+                )
+            }
+            val effectiveDialogPreferences = remember(preferences, item.id) {
+                preferences.effectivePreferencesForVod(item.id)
+            }
             AudioAndSubtitlesDialog(
-                item = item,
-                preferences = preferences,
+                item = displayMediaItem.copy(
+                    audioTracks = effectiveAudioTracks,
+                    subtitleLanguages = effectiveSubLanguages
+                ),
+                preferences = effectiveDialogPreferences,
+                isLoadingTracks = isResolvingModalTracks,
                 onUpdate = onUpdateAudioAndSubtitles,
                 onClose = { showAudioSubsModal = false }
             )
@@ -1104,6 +1144,7 @@ private fun EpisodeCard(
 fun AudioAndSubtitlesDialog(
     item: MediaItem,
     preferences: UserPreferencesState,
+    isLoadingTracks: Boolean = false,
     onUpdate: (
         audioLang: String?,
         subEnabled: Boolean?,
@@ -1124,6 +1165,7 @@ fun AudioAndSubtitlesDialog(
         AudioAndSubtitlesOverlay(
             item = item,
             preferences = preferences,
+            isLoadingTracks = isLoadingTracks,
             onUpdate = onUpdate,
             onClose = onClose,
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
@@ -1145,6 +1187,7 @@ fun AudioAndSubtitlesOverlay(
     ) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    isLoadingTracks: Boolean = false,
     onUserInteraction: () -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
@@ -1239,86 +1282,160 @@ fun AudioAndSubtitlesOverlay(
                     .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 12.dp)
             ) {
-                OptionRow(
-                    label = "Audio",
-                    options = item.audioTracks,
-                    selected = preferences.audioLanguage,
-                    onSelect = { onUpdate(it, null, null, null, null, null) }
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        text = "Subtítulos",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextSecondary,
-                        modifier = Modifier.width(if (isMobile) 100.dp else 120.dp)
+                if (item.audioTracks.isNotEmpty()) {
+                    val selectedAudio = item.audioTracks.firstOrNull {
+                        it.equals(preferences.audioLanguage, ignoreCase = true)
+                    } ?: item.audioTracks.firstOrNull { opt ->
+                        val pCode = VodSubtitleSupport.normalizeLanguageCode(preferences.audioLanguage)
+                        pCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(opt) == pCode
+                    } ?: preferences.audioLanguage
+                    OptionRow(
+                        label = "Audio",
+                        options = item.audioTracks,
+                        selected = selectedAudio,
+                        onSelect = { onUpdate(it, null, null, null, null, null) }
                     )
-                    XuperTvPillButton(
-                        text = if (preferences.subtitleEnabled) "Activado" else "Desactivado",
-                        isSelected = preferences.subtitleEnabled,
-                        onClick = {
-                            val nextEnabled = !preferences.subtitleEnabled
-                            val nextLang = if (nextEnabled && preferences.subtitleLanguage.equals("Desactivado", ignoreCase = true)) {
-                                item.subtitleLanguages.firstOrNull { !it.equals("Desactivado", ignoreCase = true) } ?: "Español"
-                            } else {
-                                null
-                            }
-                            onUpdate(null, nextEnabled, nextLang, null, null, null)
-                        },
-                        testTag = "audio_subs_toggle"
-                    )
-                }
-                val selectedSubLangOption = if (!preferences.subtitleEnabled &&
-                    item.subtitleLanguages.any { it.equals("Desactivado", ignoreCase = true) }
-                ) {
-                    "Desactivado"
                 } else {
-                    preferences.subtitleLanguage
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Text(
+                            text = "Audio",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.width(if (isMobile) 100.dp else 116.dp)
+                        )
+                        Text(
+                            text = if (isLoadingTracks) "Comprobando pistas disponibles…" else "Audio original del título",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
                 }
-                OptionRow(
-                    label = "Idioma Sub",
-                    options = item.subtitleLanguages,
-                    selected = selectedSubLangOption,
-                    onSelect = { chosen ->
-                        if (chosen.equals("Desactivado", ignoreCase = true)) {
-                            onUpdate(null, false, null, null, null, null)
+
+                val realSubLanguages = remember(item.subtitleLanguages) {
+                    item.subtitleLanguages
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.equals("Desactivado", ignoreCase = true) }
+                }
+                if (realSubLanguages.isEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.testTag("audio_subs_unavailable")
+                    ) {
+                        Text(
+                            text = "Subtítulos",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.width(if (isMobile) 100.dp else 116.dp)
+                        )
+                        Text(
+                            text = if (isLoadingTracks) {
+                                "Comprobando subtítulos disponibles…"
+                            } else {
+                                "No hay subtítulos disponibles para este título"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                } else {
+                    val subOptionsWithOff = remember(realSubLanguages, item.subtitleLanguages) {
+                        if (item.subtitleLanguages.any { it.equals("Desactivado", ignoreCase = true) }) {
+                            realSubLanguages + "Desactivado"
                         } else {
-                            onUpdate(null, true, chosen, null, null, null)
+                            realSubLanguages + "Desactivado"
                         }
                     }
-                )
-                OptionRow(
-                    label = "Tamaño",
-                    options = SubtitleSize.entries.map { it.label },
-                    selected = preferences.subtitleSize.label,
-                    onSelect = { label ->
-                        SubtitleSize.entries.find { it.label == label }?.let {
-                            onUpdate(null, null, null, it, null, null)
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Text(
+                            text = "Subtítulos",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.width(if (isMobile) 100.dp else 116.dp)
+                        )
+                        XuperTvPillButton(
+                            text = if (preferences.subtitleEnabled) "Activado" else "Desactivado",
+                            isSelected = preferences.subtitleEnabled,
+                            onClick = {
+                                val nextEnabled = !preferences.subtitleEnabled
+                                val prefCode = VodSubtitleSupport.normalizeLanguageCode(preferences.subtitleLanguage)
+                                val matchingRealLang = realSubLanguages.firstOrNull {
+                                    it.equals(preferences.subtitleLanguage, ignoreCase = true)
+                                } ?: realSubLanguages.firstOrNull {
+                                    prefCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(it) == prefCode
+                                }
+                                val nextLang = if (nextEnabled &&
+                                    (preferences.subtitleLanguage.equals("Desactivado", ignoreCase = true) ||
+                                        matchingRealLang == null)
+                                ) {
+                                    matchingRealLang ?: realSubLanguages.first()
+                                } else {
+                                    null
+                                }
+                                onUpdate(null, nextEnabled, nextLang, null, null, null)
+                            },
+                            testTag = "audio_subs_toggle"
+                        )
                     }
-                )
-                OptionRow(
-                    label = "Color",
-                    options = SubtitleColor.entries.map { it.label },
-                    selected = preferences.subtitleColor.label,
-                    onSelect = { label ->
-                        SubtitleColor.entries.find { it.label == label }?.let {
-                            onUpdate(null, null, null, null, it, null)
-                        }
+                    val selectedSubLangOption = if (!preferences.subtitleEnabled) {
+                        "Desactivado"
+                    } else {
+                        val prefCode = VodSubtitleSupport.normalizeLanguageCode(preferences.subtitleLanguage)
+                        realSubLanguages.firstOrNull {
+                            it.equals(preferences.subtitleLanguage, ignoreCase = true)
+                        } ?: realSubLanguages.firstOrNull {
+                            prefCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(it) == prefCode
+                        } ?: realSubLanguages.first()
                     }
-                )
-                OptionRow(
-                    label = "Fondo",
-                    options = SubtitleBackground.entries.map { it.label },
-                    selected = preferences.subtitleBackground.label,
-                    onSelect = { label ->
-                        SubtitleBackground.entries.find { it.label == label }?.let {
-                            onUpdate(null, null, null, null, null, it)
+                    OptionRow(
+                        label = "Idioma Sub",
+                        options = subOptionsWithOff,
+                        selected = selectedSubLangOption,
+                        onSelect = { chosen ->
+                            if (chosen.equals("Desactivado", ignoreCase = true)) {
+                                onUpdate(null, false, null, null, null, null)
+                            } else {
+                                onUpdate(null, true, chosen, null, null, null)
+                            }
                         }
-                    }
-                )
+                    )
+                    OptionRow(
+                        label = "Tamaño",
+                        options = SubtitleSize.entries.map { it.label },
+                        selected = preferences.subtitleSize.label,
+                        onSelect = { label ->
+                            SubtitleSize.entries.find { it.label == label }?.let {
+                                onUpdate(null, null, null, it, null, null)
+                            }
+                        }
+                    )
+                    OptionRow(
+                        label = "Color",
+                        options = SubtitleColor.entries.map { it.label },
+                        selected = preferences.subtitleColor.label,
+                        onSelect = { label ->
+                            SubtitleColor.entries.find { it.label == label }?.let {
+                                onUpdate(null, null, null, null, it, null)
+                            }
+                        }
+                    )
+                    OptionRow(
+                        label = "Fondo",
+                        options = SubtitleBackground.entries.map { it.label },
+                        selected = preferences.subtitleBackground.label,
+                        onSelect = { label ->
+                            SubtitleBackground.entries.find { it.label == label }?.let {
+                                onUpdate(null, null, null, null, null, it)
+                            }
+                        }
+                    )
+                }
             }
         }
     }
