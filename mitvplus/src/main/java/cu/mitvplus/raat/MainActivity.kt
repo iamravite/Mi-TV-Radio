@@ -800,6 +800,8 @@ fun XuperTVApp(
                     DownloadManagerScreen(
                         tasks = downloadTasks,
                         onBack = { viewModel.navigateBack() },
+                        onPauseTask = { viewModel.pauseDownloadTask(it) },
+                        onResumeTask = { viewModel.resumeDownloadTask(it) },
                         onCancelTask = { viewModel.cancelDownloadTask(it) },
                         onRetryTask = { viewModel.retryDownloadTask(it) },
                         onRetryAllFailed = { viewModel.retryAllFailedDownloads() },

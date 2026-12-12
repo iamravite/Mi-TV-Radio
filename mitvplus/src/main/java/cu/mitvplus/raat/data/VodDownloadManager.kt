@@ -334,6 +334,49 @@ object VodDownloadManager {
         onProgress = onProgress
     ).map { it.relativePath }
 
+    private const val STAGING_ROOT_DIR = "vod_dl_staging"
+
+    private class RangeRejectedException(message: String) : IllegalStateException(message)
+
+    fun stagingDirForTask(context: Context, taskId: String): File {
+        val safeKey = sanitizeSegment(taskId).ifBlank { "task_${taskId.hashCode()}" }
+        return File(File(context.filesDir, STAGING_ROOT_DIR), safeKey)
+    }
+
+    fun clearTaskStaging(context: Context, taskId: String) {
+        runCatching { stagingDirForTask(context, taskId).deleteRecursively() }
+    }
+
+    fun inspectTaskCheckpoint(context: Context, taskId: String): Pair<Long, Long>? {
+        val dir = stagingDirForTask(context, taskId)
+        if (!dir.exists() || !dir.isDirectory) return null
+        val hlsFile = File(dir, "hls_stream.ts.part")
+        val hlsCkpt = File(dir, "hls_ckpt.txt")
+        if (hlsFile.exists() && hlsCkpt.exists()) {
+            val lines = runCatching { hlsCkpt.readLines() }.getOrNull().orEmpty()
+            val nextIdx = lines.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+            val bytes = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: hlsFile.length()
+            val estTotal = lines.getOrNull(3)?.trim()?.toLongOrNull() ?: 0L
+            if (nextIdx > 0 && bytes > 0L) {
+                return bytes to estTotal.coerceAtLeast(0L)
+            }
+        }
+        val metaTotal = runCatching {
+            File(dir, "total.meta").takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()
+        }.getOrNull() ?: 0L
+        val fragParts = dir.listFiles { f -> f.isFile && f.name.startsWith("frag_") && f.name.endsWith(".part") }
+            ?.toList().orEmpty()
+        if (fragParts.isNotEmpty()) {
+            val sum = fragParts.sumOf { it.length().coerceAtLeast(0L) }
+            if (sum > 0L) return sum to metaTotal
+        }
+        val seqPart = File(dir, "seq.part")
+        if (seqPart.exists() && seqPart.length() > 0L) {
+            return seqPart.length() to metaTotal
+        }
+        return null
+    }
+
     suspend fun downloadVodToTarget(
         context: Context,
         client: OkHttpClient,
@@ -362,6 +405,34 @@ object VodDownloadManager {
                 ext = ext
             )
 
+            val stagingKey = taskTag?.takeIf { it.isNotBlank() }
+                ?: "${item.id}_${episode?.id ?: "movie"}_${option.heightPx}_${option.label.hashCode()}"
+            val stagingDir = stagingDirForTask(context, stagingKey).apply { mkdirs() }
+
+            val stagedParts = if (option.isHls) {
+                downloadHlsPlaylistStaged(
+                    stagingDir = stagingDir,
+                    client = client,
+                    playlistUrl = option.url,
+                    headers = option.headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress
+                )
+            } else {
+                downloadDirectStaged(
+                    stagingDir = stagingDir,
+                    client = client,
+                    url = option.url,
+                    headers = option.headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress
+                )
+            }
+
             val sink = createDownloadSink(
                 context = context,
                 subfolder = subfolder,
@@ -370,33 +441,24 @@ object VodDownloadManager {
             )
 
             try {
+                val copyBuf = ByteArray(128 * 1024)
                 sink.outputStream.use { out ->
-                    if (option.isHls) {
-                        downloadHlsPlaylist(
-                            client = client,
-                            playlistUrl = option.url,
-                            headers = option.headers,
-                            identity = identity,
-                            taskTag = taskTag,
-                            outputStream = out,
-                            isCancelled = isCancelled,
-                            onProgress = onProgress
-                        )
-                    } else {
-                        downloadDirectStream(
-                            cacheDir = context.cacheDir,
-                            client = client,
-                            url = option.url,
-                            headers = option.headers,
-                            identity = identity,
-                            taskTag = taskTag,
-                            outputStream = out,
-                            isCancelled = isCancelled,
-                            onProgress = onProgress
-                        )
+                    for (part in stagedParts) {
+                        if (!part.exists()) continue
+                        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                        part.inputStream().use { input ->
+                            while (true) {
+                                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                                val r = input.read(copyBuf)
+                                if (r <= 0) break
+                                out.write(copyBuf, 0, r)
+                            }
+                        }
                     }
+                    out.flush()
                 }
                 sink.finalizeSuccess(context)
+                runCatching { stagingDir.deleteRecursively() }
                 VodDownloadCompleted(
                     relativePath = "${sink.displayBase}/$subfolder/$fileName",
                     localUri = sink.playableUriString()
@@ -812,16 +874,442 @@ object VodDownloadManager {
         throw (lastError ?: IllegalStateException("No se pudo descargar el archivo en este momento"))
     }
 
-    private suspend fun downloadHlsPlaylist(
+    internal suspend fun downloadDirectStaged(
+        stagingDir: File,
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ): List<File> {
+        val probe = probeDirectStream(client, url, headers, identity, taskTag)
+        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+
+        val totalMeta = File(stagingDir, "total.meta")
+        val recordedTotal = runCatching {
+            totalMeta.takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()
+        }.getOrNull() ?: -1L
+
+        if (probe.totalBytes > 0L) {
+            if (recordedTotal > 0L && recordedTotal != probe.totalBytes) {
+                stagingDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+            }
+            runCatching { totalMeta.writeText(probe.totalBytes.toString()) }
+        }
+        val effectiveTotal = if (probe.totalBytes > 0L) probe.totalBytes else recordedTotal
+
+        if (probe.supportsRange && effectiveTotal >= MIN_RANGE_SPLIT_BYTES) {
+            File(stagingDir, "seq.part").takeIf { it.exists() }?.delete()
+            val multiResult = runCatching {
+                downloadDirectMultiFragmentStaged(
+                    stagingDir = stagingDir,
+                    client = client,
+                    url = url,
+                    headers = headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    preferOriginalUa = probe.preferOriginalUa,
+                    totalBytes = effectiveTotal,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress
+                )
+            }
+            if (multiResult.isSuccess) return multiResult.getOrThrow()
+            val err = multiResult.exceptionOrNull()
+            if (err !is RangeRejectedException) {
+                throw (err ?: IllegalStateException("Error al descargar el archivo"))
+            }
+            stagingDir.listFiles { f -> f.isFile && f.name.startsWith("frag_") }?.forEach { it.delete() }
+        }
+
+        return downloadDirectSequentialStaged(
+            stagingDir = stagingDir,
+            client = client,
+            url = url,
+            headers = headers,
+            identity = identity,
+            taskTag = taskTag,
+            preferOriginalUa = probe.preferOriginalUa,
+            knownTotalBytes = effectiveTotal,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun downloadDirectMultiFragmentStaged(
+        stagingDir: File,
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        totalBytes: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ): List<File> = coroutineScope {
+        val fragmentCount = DIRECT_FRAGMENTS.coerceIn(1, MAX_FRAGMENTS_PER_FILE)
+        val chunkSize = (totalBytes + fragmentCount - 1) / fragmentCount
+        val partFiles = List(fragmentCount) { idx ->
+            File(stagingDir, "frag_${idx}_$fragmentCount.part")
+        }
+
+        var initialExistingBytes = 0L
+        for (idx in 0 until fragmentCount) {
+            val startByte = idx * chunkSize
+            val endByte = ((idx + 1) * chunkSize - 1).coerceAtMost(totalBytes - 1)
+            if (startByte > endByte) continue
+            val expectedLen = (endByte - startByte) + 1L
+            val partFile = partFiles[idx]
+            val existing = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+            if (existing > expectedLen) {
+                partFile.delete()
+            } else {
+                initialExistingBytes += existing
+            }
+        }
+
+        val downloadedAtomic = AtomicLong(initialExistingBytes)
+        val progressLock = Any()
+        var lastEmitMs = System.currentTimeMillis()
+        var lastBytes = initialExistingBytes
+        var smoothedSpeed = 0L
+
+        fun maybeEmitProgress(force: Boolean = false) {
+            synchronized(progressLock) {
+                val now = System.currentTimeMillis()
+                val dt = now - lastEmitMs
+                if (!force && dt < 300L) return
+                val cur = downloadedAtomic.get().coerceAtMost(totalBytes)
+                val deltaBytes = (cur - lastBytes).coerceAtLeast(0L)
+                val instantSpeed = if (dt > 0L) (deltaBytes * 1000L) / dt else 0L
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                lastEmitMs = now
+                lastBytes = cur
+                val frac = (cur.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                val eta = if (totalBytes > cur && smoothedSpeed > 0L) (totalBytes - cur) / smoothedSpeed else -1L
+                onProgress(
+                    VodDownloadProgress(
+                        downloadedBytes = cur,
+                        totalBytes = totalBytes,
+                        fraction = frac,
+                        speedBytesPerSec = smoothedSpeed,
+                        etaSeconds = eta
+                    )
+                )
+            }
+        }
+
+        if (initialExistingBytes > 0L) {
+            maybeEmitProgress(force = true)
+        }
+
+        val jobs = (0 until fragmentCount).map { idx ->
+            async(Dispatchers.IO) {
+                val startByte = idx * chunkSize
+                val endByte = ((idx + 1) * chunkSize - 1).coerceAtMost(totalBytes - 1)
+                if (startByte > endByte) return@async
+                val expectedLen = (endByte - startByte) + 1L
+                val partFile = partFiles[idx]
+
+                if (partFile.exists() && partFile.length() == expectedLen) {
+                    return@async
+                }
+
+                var lastPartErr: Throwable? = null
+                var attempt = 0
+                while (attempt < 3) {
+                    if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                    val currentLen = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+                    if (currentLen == expectedLen) {
+                        lastPartErr = null
+                        break
+                    }
+                    if (currentLen > expectedLen) {
+                        partFile.delete()
+                    }
+                    val resumeOffset = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+                    val reqStart = startByte + resumeOffset
+                    try {
+                        val req = buildDownloadRequest(
+                            url = url,
+                            baseHeaders = headers,
+                            identity = identity,
+                            taskTag = taskTag,
+                            preferOriginalUa = preferOriginalUa,
+                            extraHeaders = mapOf("Range" to "bytes=$reqStart-$endByte")
+                        )
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.code != 206) {
+                                throw RangeRejectedException("El servidor no aceptó descarga por fragmentos")
+                            }
+                            val body = resp.body ?: throw IllegalStateException("Fragmento vacío")
+                            FileOutputStream(partFile, resumeOffset > 0L).use { out ->
+                                val buf = ByteArray(BUFFER_SIZE)
+                                body.byteStream().use { input ->
+                                    while (true) {
+                                        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                                        val r = input.read(buf)
+                                        if (r <= 0) break
+                                        out.write(buf, 0, r)
+                                        downloadedAtomic.addAndGet(r.toLong())
+                                        maybeEmitProgress()
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+                        if (partFile.length() == expectedLen) {
+                            lastPartErr = null
+                            break
+                        }
+                        throw IllegalStateException("Fragmento incompleto")
+                    } catch (t: Throwable) {
+                        if (t is InterruptedException || t is CancellationException || t is RangeRejectedException || isCancelled()) {
+                            throw t
+                        }
+                        lastPartErr = t
+                        attempt++
+                        if (attempt < 3) delay(350L * attempt)
+                    }
+                }
+                if (lastPartErr != null) throw lastPartErr
+            }
+        }
+        jobs.awaitAll()
+
+        onProgress(
+            VodDownloadProgress(
+                downloadedBytes = totalBytes,
+                totalBytes = totalBytes,
+                fraction = 1f,
+                speedBytesPerSec = smoothedSpeed,
+                etaSeconds = 0L
+            )
+        )
+        partFiles
+    }
+
+    private suspend fun downloadDirectSequentialStaged(
+        stagingDir: File,
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        knownTotalBytes: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ): List<File> {
+        val seqFile = File(stagingDir, "seq.part")
+        val totalMeta = File(stagingDir, "total.meta")
+        var effectivePreferOriginalUa = preferOriginalUa
+        var uaFallbackUsed = false
+        var downloaded = if (seqFile.exists()) seqFile.length().coerceAtLeast(0L) else 0L
+        var expectedTotal = knownTotalBytes
+        if (expectedTotal > 0L && downloaded > expectedTotal) {
+            seqFile.delete()
+            downloaded = 0L
+        }
+        if (expectedTotal > 0L && downloaded == expectedTotal) {
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = downloaded,
+                    totalBytes = expectedTotal,
+                    fraction = 1f,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L
+                )
+            )
+            return listOf(seqFile)
+        }
+        if (downloaded > 0L) {
+            val totalForUi = expectedTotal.coerceAtLeast(0L)
+            val frac = if (totalForUi > 0L) (downloaded.toFloat() / totalForUi.toFloat()).coerceIn(0f, 0.99f) else 0f
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = downloaded,
+                    totalBytes = totalForUi,
+                    fraction = frac
+                )
+            )
+        }
+
+        var lastEmitMs = System.currentTimeMillis()
+        var lastBytes = downloaded
+        var smoothedSpeed = 0L
+        var attempt = 0
+        var lastError: Throwable? = null
+
+        while (attempt < 3) {
+            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            if (attempt > 0) {
+                delay(450L * attempt)
+                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            }
+            try {
+                val extraHeaders = if (downloaded > 0L) mapOf("Range" to "bytes=$downloaded-") else emptyMap()
+                val req = buildDownloadRequest(
+                    url = url,
+                    baseHeaders = headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    preferOriginalUa = effectivePreferOriginalUa,
+                    extraHeaders = extraHeaders
+                )
+                var retryWithOriginalUa = false
+                var alreadySatisfied = false
+                client.newCall(req).execute().use { resp ->
+                    if ((resp.code == 401 || resp.code == 403) &&
+                        !effectivePreferOriginalUa &&
+                        !uaFallbackUsed &&
+                        headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
+                    ) {
+                        effectivePreferOriginalUa = true
+                        uaFallbackUsed = true
+                        retryWithOriginalUa = true
+                        return@use
+                    }
+                    if (downloaded > 0L && resp.code == 416 && expectedTotal > 0L && downloaded >= expectedTotal) {
+                        alreadySatisfied = true
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("No se pudo descargar el archivo en este momento (${resp.code})")
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Respuesta vacía al descargar")
+                    val appendMode: Boolean
+                    if (downloaded > 0L && resp.code == 206) {
+                        appendMode = true
+                        val rangeTotal = resp.header("Content-Range")
+                            .orEmpty()
+                            .substringAfter('/', "")
+                            .trim()
+                            .toLongOrNull()
+                        if (rangeTotal != null && rangeTotal > 0L) {
+                            expectedTotal = rangeTotal
+                        } else if (expectedTotal <= 0L) {
+                            val len = body.contentLength()
+                            if (len > 0L) expectedTotal = downloaded + len
+                        }
+                    } else {
+                        appendMode = false
+                        downloaded = 0L
+                        lastBytes = 0L
+                        val len = body.contentLength()
+                        if (len > 0L) expectedTotal = len
+                    }
+                    if (expectedTotal > 0L) {
+                        runCatching { totalMeta.writeText(expectedTotal.toString()) }
+                    }
+
+                    FileOutputStream(seqFile, appendMode).use { out ->
+                        val buf = ByteArray(BUFFER_SIZE)
+                        body.byteStream().use { input ->
+                            while (true) {
+                                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                val dt = now - lastEmitMs
+                                if (dt >= 350L) {
+                                    val deltaBytes = (downloaded - lastBytes).coerceAtLeast(0L)
+                                    val instantSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                                    smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                                    lastEmitMs = now
+                                    lastBytes = downloaded
+                                    val totalForUi = expectedTotal.coerceAtLeast(0L)
+                                    val frac = if (totalForUi > 0L) (downloaded.toFloat() / totalForUi.toFloat()).coerceIn(0f, 0.99f) else 0f
+                                    val eta = if (totalForUi > downloaded && smoothedSpeed > 0L) (totalForUi - downloaded) / smoothedSpeed else -1L
+                                    onProgress(
+                                        VodDownloadProgress(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalForUi,
+                                            fraction = frac,
+                                            speedBytesPerSec = smoothedSpeed,
+                                            etaSeconds = eta
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                if (retryWithOriginalUa) continue
+                if (alreadySatisfied) {
+                    onProgress(
+                        VodDownloadProgress(
+                            downloadedBytes = downloaded,
+                            totalBytes = expectedTotal.coerceAtLeast(downloaded),
+                            fraction = 1f,
+                            speedBytesPerSec = smoothedSpeed,
+                            etaSeconds = 0L
+                        )
+                    )
+                    return listOf(seqFile)
+                }
+                if (expectedTotal > 0L && downloaded < expectedTotal) {
+                    throw java.io.IOException("Descarga incompleta ($downloaded / $expectedTotal)")
+                }
+                onProgress(
+                    VodDownloadProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
+                        fraction = 1f,
+                        speedBytesPerSec = smoothedSpeed,
+                        etaSeconds = 0L
+                    )
+                )
+                return listOf(seqFile)
+            } catch (t: Throwable) {
+                if (t is InterruptedException || t is CancellationException || isCancelled()) throw t
+                lastError = t
+                attempt++
+            }
+        }
+        throw (lastError ?: IllegalStateException("No se pudo descargar el archivo en este momento"))
+    }
+
+    internal suspend fun downloadHlsPlaylistStaged(
+        stagingDir: File,
         client: OkHttpClient,
         playlistUrl: String,
         headers: Map<String, String>,
         identity: DownloadIdentity,
         taskTag: String?,
-        outputStream: OutputStream,
         isCancelled: () -> Boolean,
         onProgress: (VodDownloadProgress) -> Unit
-    ) = coroutineScope {
+    ): List<File> = coroutineScope {
+        val hlsFile = File(stagingDir, "hls_stream.ts.part")
+        val ckptFile = File(stagingDir, "hls_ckpt.txt")
+        var resumeIndex = 0
+        var resumeBytes = 0L
+        if (ckptFile.exists() && hlsFile.exists()) {
+            val lines = runCatching { ckptFile.readLines() }.getOrNull().orEmpty()
+            val savedIdx = lines.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
+            val savedBytes = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
+            if (savedIdx > 0 && savedBytes > 0L && hlsFile.length() >= savedBytes) {
+                if (hlsFile.length() > savedBytes) {
+                    runCatching {
+                        FileOutputStream(hlsFile, true).use { fos ->
+                            fos.channel.truncate(savedBytes)
+                        }
+                    }
+                }
+                resumeIndex = savedIdx
+                resumeBytes = savedBytes
+            } else {
+                hlsFile.delete()
+                ckptFile.delete()
+            }
+        }
+
         var preferOrigUa = false
         var resolvedPlaylistUrl = playlistUrl
         var manifest = fetchTextWithRetry(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
@@ -903,16 +1391,34 @@ object VodDownloadManager {
             throw IllegalStateException("No se encontraron fragmentos descargables")
         }
 
-        var downloadedBytes = 0L
-        if (!mapUrl.isNullOrBlank()) {
-            val initData = fetchBytesWithRetry(client, mapUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
-            if (initData != null && initData.isNotEmpty()) {
-                outputStream.write(initData)
-                downloadedBytes += initData.size
-            }
+        val totalCount = segments.size
+        val startIndex = resumeIndex.coerceIn(0, totalCount)
+        if (startIndex >= totalCount && hlsFile.exists() && hlsFile.length() > 0L) {
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = hlsFile.length(),
+                    totalBytes = hlsFile.length(),
+                    fraction = 1f,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = 0L
+                )
+            )
+            return@coroutineScope listOf(hlsFile)
         }
 
-        val totalCount = segments.size
+        var downloadedBytes = if (startIndex > 0) resumeBytes else 0L
+        if (startIndex > 0) {
+            val frac0 = startIndex.toFloat() / totalCount.toFloat()
+            val estTotal0 = if (frac0 > 0.05f) (downloadedBytes / frac0).toLong() else 0L
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = estTotal0,
+                    fraction = frac0.coerceIn(0f, 0.99f)
+                )
+            )
+        }
+
         val workerSem = Semaphore(HLS_PARALLEL_WORKERS)
         val lookaheadWindow = HLS_PARALLEL_WORKERS * 2
         val deferreds = arrayOfNulls<CompletableDeferred<ByteArray>>(totalCount)
@@ -951,61 +1457,79 @@ object VodDownloadManager {
             }
         }
 
-        for (i in 0 until minOf(lookaheadWindow, totalCount)) {
-            launchSegmentFetch(i)
-        }
-
-        val startTimeMs = System.currentTimeMillis()
-        var lastWindowMs = startTimeMs
-        var lastWindowBytes = 0L
-        var smoothedSpeed = 0L
-
-        for (index in 0 until totalCount) {
-            if (isCancelled()) throw InterruptedException("Descarga cancelada")
-            launchSegmentFetch(index + lookaheadWindow)
-
-            val bytesToWrite = deferreds[index]!!.await()
-            deferreds[index] = null
-            outputStream.write(bytesToWrite)
-            downloadedBytes += bytesToWrite.size
-
-            val now = System.currentTimeMillis()
-            val dt = now - lastWindowMs
-            if (dt >= 350L || index == 0) {
-                val instantSpeed = if (dt > 0L) ((downloadedBytes - lastWindowBytes) * 1000L) / dt else 0L
-                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
-                lastWindowMs = now
-                lastWindowBytes = downloadedBytes
+        FileOutputStream(hlsFile, startIndex > 0).use { stagedOut ->
+            if (startIndex == 0 && !mapUrl.isNullOrBlank()) {
+                val initData = fetchBytesWithRetry(client, mapUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
+                if (initData != null && initData.isNotEmpty()) {
+                    stagedOut.write(initData)
+                    stagedOut.flush()
+                    downloadedBytes += initData.size
+                }
             }
-            val frac = (index + 1).toFloat() / totalCount.toFloat()
-            val estTotal = if (frac > 0.05f) (downloadedBytes / frac).toLong() else 0L
-            val elapsedSec = ((now - startTimeMs) / 1000L).coerceAtLeast(1L)
-            val eta = if (frac > 0.03f && frac < 1f) {
-                ((elapsedSec / frac) - elapsedSec).toLong().coerceAtLeast(0L)
-            } else {
-                -1L
+
+            for (i in startIndex until minOf(startIndex + lookaheadWindow, totalCount)) {
+                launchSegmentFetch(i)
             }
-            onProgress(
-                VodDownloadProgress(
-                    downloadedBytes = downloadedBytes,
-                    totalBytes = estTotal,
-                    fraction = frac.coerceIn(0f, 1f),
-                    speedBytesPerSec = smoothedSpeed,
-                    etaSeconds = eta
+
+            val startTimeMs = System.currentTimeMillis()
+            var lastWindowMs = startTimeMs
+            var lastWindowBytes = downloadedBytes
+            var smoothedSpeed = 0L
+
+            for (index in startIndex until totalCount) {
+                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                launchSegmentFetch(index + lookaheadWindow)
+
+                val bytesToWrite = deferreds[index]!!.await()
+                deferreds[index] = null
+                stagedOut.write(bytesToWrite)
+                stagedOut.flush()
+                downloadedBytes += bytesToWrite.size
+
+                val frac = (index + 1).toFloat() / totalCount.toFloat()
+                val estTotal = if (frac > 0.05f) (downloadedBytes / frac).toLong() else 0L
+                runCatching {
+                    ckptFile.writeText("${index + 1}\n$downloadedBytes\n$totalCount\n$estTotal")
+                }
+
+                val now = System.currentTimeMillis()
+                val dt = now - lastWindowMs
+                if (dt >= 350L || index == startIndex) {
+                    val instantSpeed = if (dt > 0L) ((downloadedBytes - lastWindowBytes) * 1000L) / dt else 0L
+                    smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                    lastWindowMs = now
+                    lastWindowBytes = downloadedBytes
+                }
+                val elapsedSec = ((now - startTimeMs) / 1000L).coerceAtLeast(1L)
+                val progressFractionSinceResume = ((index + 1 - startIndex).toFloat() / (totalCount - startIndex).coerceAtLeast(1).toFloat())
+                val eta = if (progressFractionSinceResume > 0.03f && index + 1 < totalCount) {
+                    ((elapsedSec / progressFractionSinceResume) - elapsedSec).toLong().coerceAtLeast(0L)
+                } else {
+                    -1L
+                }
+                onProgress(
+                    VodDownloadProgress(
+                        downloadedBytes = downloadedBytes,
+                        totalBytes = estTotal,
+                        fraction = frac.coerceIn(0f, 1f),
+                        speedBytesPerSec = smoothedSpeed,
+                        etaSeconds = eta
+                    )
                 )
-            )
+            }
+            stagedOut.flush()
         }
 
-        outputStream.flush()
         onProgress(
             VodDownloadProgress(
                 downloadedBytes = downloadedBytes,
                 totalBytes = downloadedBytes,
                 fraction = 1f,
-                speedBytesPerSec = smoothedSpeed,
+                speedBytesPerSec = 0L,
                 etaSeconds = 0L
             )
         )
+        listOf(hlsFile)
     }
 
     private data class HlsSegment(

@@ -47,6 +47,7 @@ import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
 import cu.mitvplus.raat.ui.theme.XuperTVTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -2061,7 +2062,345 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_drawer")).fetchSemanticsNodes().isEmpty()
     }
   }
+
+  @Test
+  fun `downloadDirectStagedResumesFromCheckpointAfterPauseOrDrop`(): Unit = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val taskId = "staged_direct_resume_test"
+    cu.mitvplus.raat.data.VodDownloadManager.clearTaskStaging(context, taskId)
+    val stagingDir = cu.mitvplus.raat.data.VodDownloadManager.stagingDirForTask(context, taskId).apply { mkdirs() }
+
+    val payload = ByteArray(1024) { idx -> ((idx * 37) and 0xFF).toByte() }
+    val seenRanges = mutableListOf<String>()
+
+    var cancelFirstRun = false
+    val pauseClient = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val req = chain.request()
+        val range = req.header("Range").orEmpty()
+        seenRanges += range
+        if (range == "bytes=0-0") {
+          okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(206)
+            .message("Partial")
+            .header("Content-Range", "bytes 0-0/${payload.size}")
+            .body(okhttp3.ResponseBody.create(null, byteArrayOf(payload[0])))
+            .build()
+        } else {
+          // Deliver first 400 bytes, then mark cancelled on the follow-up read before EOF
+          val chunk = payload.sliceArray(0 until 400)
+          okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Length", payload.size.toString())
+            .body(object : okhttp3.ResponseBody() {
+              override fun contentType() = null
+              override fun contentLength() = payload.size.toLong()
+              override fun source(): okio.BufferedSource {
+                val base = okio.Buffer().write(chunk)
+                return object : okio.ForwardingSource(base) {
+                  override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                    val read = super.read(sink, byteCount)
+                    if (read <= 0L) {
+                      cancelFirstRun = true
+                    }
+                    return read
+                  }
+                }.buffer()
+              }
+            })
+            .build()
+        }
+      }
+      .build()
+
+    val parts1 = runCatching {
+      cu.mitvplus.raat.data.VodDownloadManager.downloadDirectStaged(
+        stagingDir = stagingDir,
+        client = pauseClient,
+        url = "https://cdn.example.com/resumable.mp4",
+        headers = emptyMap(),
+        identity = cu.mitvplus.raat.data.VodDownloadManager.generateUniqueIdentity(),
+        taskTag = taskId,
+        isCancelled = { cancelFirstRun },
+        onProgress = {}
+      )
+    }
+    assertTrue(parts1.isFailure)
+
+    val ckpt = cu.mitvplus.raat.data.VodDownloadManager.inspectTaskCheckpoint(context, taskId)
+    assertNotNull(ckpt)
+    assertEquals(400L, ckpt!!.first)
+    assertEquals(payload.size.toLong(), ckpt.second)
+
+    // Second pass must resume via Range: bytes=400- without starting over at byte 0
+    seenRanges.clear()
+    val resumeClient = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val req = chain.request()
+        val rangeHeader = req.header("Range").orEmpty()
+        seenRanges += rangeHeader
+        when {
+          rangeHeader == "bytes=0-0" -> {
+            okhttp3.Response.Builder()
+              .request(req)
+              .protocol(okhttp3.Protocol.HTTP_1_1)
+              .code(206)
+              .message("Partial")
+              .header("Content-Range", "bytes 0-0/${payload.size}")
+              .body(okhttp3.ResponseBody.create(null, byteArrayOf(payload[0])))
+              .build()
+          }
+          rangeHeader.startsWith("bytes=") -> {
+            val start = rangeHeader.removePrefix("bytes=").substringBefore("-").toInt()
+            val slice = payload.sliceArray(start until payload.size)
+            okhttp3.Response.Builder()
+              .request(req)
+              .protocol(okhttp3.Protocol.HTTP_1_1)
+              .code(206)
+              .message("Partial Content")
+              .header("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+              .header("Content-Length", slice.size.toString())
+              .body(okhttp3.ResponseBody.create(null, slice))
+              .build()
+          }
+          else -> error("Unexpected range: $rangeHeader")
+        }
+      }
+      .build()
+
+    val parts2 = cu.mitvplus.raat.data.VodDownloadManager.downloadDirectStaged(
+      stagingDir = stagingDir,
+      client = resumeClient,
+      url = "https://cdn.example.com/resumable.mp4",
+      headers = emptyMap(),
+      identity = cu.mitvplus.raat.data.VodDownloadManager.generateUniqueIdentity(),
+      taskTag = taskId,
+      isCancelled = { false },
+      onProgress = {}
+    )
+    assertTrue(seenRanges.contains("bytes=400-"))
+    assertTrue(seenRanges.none { it.isEmpty() })
+    val combined = parts2.flatMap { it.readBytes().toList() }.toByteArray()
+    assertTrue(payload.contentEquals(combined))
+    cu.mitvplus.raat.data.VodDownloadManager.clearTaskStaging(context, taskId)
+  }
+
+  @Test
+  fun `vodDownloadQueuePauseResumeCrashRecoveryAndScheduledRetryPreserveProgress`(): Unit = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+
+    val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context).apply {
+      retryBackoffMs = 25L
+      scheduledRetryIntervalMs = 80L
+    }
+
+    val media = MediaItem(
+      id = "m_pause_sched",
+      title = "Película Reanudable",
+      year = 2026,
+      rating = 8.9,
+      durationMinutes = 110,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/movie.mp4"
+    )
+    val opt = cu.mitvplus.raat.data.VodDownloadOption("1080p", 1080, "https://cdn.example.com/movie.mp4")
+
+    var pass = 0
+    var resumeObservedBytes = -1L
+    queue.downloadRunner = { task, _, isCancelled, onProgress ->
+      pass++
+      when (pass) {
+        1 -> {
+          // Emit 45% progress then pause externally
+          onProgress(cu.mitvplus.raat.data.VodDownloadProgress(450_000L, 1_000_000L, 0.45f, 100_000L, 5L))
+          val waitUntil = System.currentTimeMillis() + 2_000L
+          while (!isCancelled() && System.currentTimeMillis() < waitUntil) {
+            kotlinx.coroutines.delay(15L)
+          }
+          Result.failure(InterruptedException("Pausada"))
+        }
+        2, 3, 4 -> {
+          // Initial attempt + MAX_AUTO_RETRIES (2) fail transiently, preserving 45% checkpoint
+          resumeObservedBytes = task.downloadedBytes
+          Result.failure(java.io.IOException("Red intermitente"))
+        }
+        else -> {
+          // Scheduled auto-retry triggers pass 5 and completes from 450_000L!
+          resumeObservedBytes = task.downloadedBytes
+          onProgress(cu.mitvplus.raat.data.VodDownloadProgress(1_000_000L, 1_000_000L, 1f, 200_000L, 0L))
+          Result.success(cu.mitvplus.raat.data.VodDownloadCompleted("Descargas/movie.mp4", "file:///movie.mp4"))
+        }
+      }
+    }
+
+    val record = queue.enqueue(media, null, opt)
+    val waitProgress = System.currentTimeMillis() + 3_000L
+    while (System.currentTimeMillis() < waitProgress) {
+      val cur = queue.tasksFlow.value.firstOrNull { it.id == record.id }
+      if (cur != null && cur.downloadedBytes >= 450_000L) break
+      kotlinx.coroutines.delay(15L)
+    }
+
+    // Pause while downloading: must keep 45% & transition to PAUSED
+    queue.pause(record.id)
+    val waitPaused = System.currentTimeMillis() + 3_000L
+    while (System.currentTimeMillis() < waitPaused) {
+      if (queue.tasksFlow.value.firstOrNull { it.id == record.id }?.status == cu.mitvplus.raat.data.DownloadStatus.PAUSED) break
+      kotlinx.coroutines.delay(15L)
+    }
+    val pausedState = queue.tasksFlow.value.first { it.id == record.id }
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.PAUSED, pausedState.status)
+    assertEquals(450_000L, pausedState.downloadedBytes)
+    assertTrue(pausedState.progressFraction >= 0.44f)
+
+    // Resume from pause -> hits transient failures -> enters scheduled auto-retry -> recovers automatically!
+    queue.resume(record.id)
+    val waitCompleted = System.currentTimeMillis() + 6_000L
+    while (System.currentTimeMillis() < waitCompleted) {
+      if (queue.tasksFlow.value.firstOrNull { it.id == record.id }?.status == cu.mitvplus.raat.data.DownloadStatus.COMPLETED) break
+      kotlinx.coroutines.delay(25L)
+    }
+    val finalState = queue.tasksFlow.value.first { it.id == record.id }
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.COMPLETED, finalState.status)
+    assertEquals(450_000L, resumeObservedBytes)
+    assertTrue(finalState.scheduledRetryCount >= 1)
+
+    // Verify crash/restart recovery keeps interrupted DOWNLOADING task QUEUED at saved %
+    val crashTask = cu.mitvplus.raat.data.DownloadTaskRecord(
+      id = "crash_task_1",
+      mediaId = "m_crash",
+      title = "Interrumpida por cierre",
+      resolutionLabel = "720p",
+      heightPx = 720,
+      streamUrl = "https://cdn.example.com/crash.mp4",
+      status = cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING,
+      progressFraction = 0.62f,
+      downloadedBytes = 620_000L,
+      totalBytes = 1_000_000L
+    )
+    val jsonArr = org.json.JSONArray().put(
+      org.json.JSONObject().apply {
+        put("id", crashTask.id)
+        put("mediaId", crashTask.mediaId)
+        put("title", crashTask.title)
+        put("resolutionLabel", crashTask.resolutionLabel)
+        put("heightPx", crashTask.heightPx)
+        put("streamUrl", crashTask.streamUrl)
+        put("status", cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING.name)
+        put("progressFraction", 0.62)
+        put("downloadedBytes", 620_000L)
+        put("totalBytes", 1_000_000L)
+      }
+    )
+    java.io.File(context.filesDir, "vod_downloads_queue.json").writeText(jsonArr.toString())
+    val restartedQueue = cu.mitvplus.raat.data.VodDownloadQueueManager(context).apply {
+      downloadRunner = { _, _, _, _ ->
+        kotlinx.coroutines.delay(2_000L)
+        Result.failure(InterruptedException("stop"))
+      }
+    }
+    restartedQueue.restorePersistedQueueOnStartup()
+    val recovered = restartedQueue.tasksFlow.value.first { it.id == crashTask.id }
+    assertTrue(
+      recovered.status == cu.mitvplus.raat.data.DownloadStatus.QUEUED ||
+        recovered.status == cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING
+    )
+    assertEquals(620_000L, recovered.downloadedBytes)
+    assertTrue(recovered.progressFraction >= 0.61f)
+    restartedQueue.cancel(crashTask.id)
+    queue.clearFinished()
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+  }
+
+  @Test
+  fun `downloadManagerShowsPauseResumeControlsAndScheduledAutoRetryCountdown`() {
+    var pausedId: String? = null
+    var resumedId: String? = null
+    val tasks = listOf(
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_active",
+        mediaId = "m_act",
+        title = "Descarga En Curso",
+        resolutionLabel = "720p HD",
+        heightPx = 720,
+        streamUrl = "https://example.com/a.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING,
+        progressFraction = 0.35f,
+        downloadedBytes = 35L * 1024L * 1024L,
+        totalBytes = 100L * 1024L * 1024L
+      ),
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_paused",
+        mediaId = "m_pau",
+        title = "Descarga Pausada",
+        resolutionLabel = "1080p",
+        heightPx = 1080,
+        streamUrl = "https://example.com/b.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.PAUSED,
+        progressFraction = 0.50f,
+        downloadedBytes = 50L * 1024L * 1024L,
+        totalBytes = 100L * 1024L * 1024L
+      ),
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_sched",
+        mediaId = "m_sch",
+        title = "Descarga Con Reintento",
+        resolutionLabel = "720p",
+        heightPx = 720,
+        streamUrl = "https://example.com/c.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.FAILED,
+        progressFraction = 0.40f,
+        downloadedBytes = 40L * 1024L * 1024L,
+        totalBytes = 100L * 1024L * 1024L,
+        nextAutoRetryAtMs = System.currentTimeMillis() + 12_000L,
+        errorMessage = "Sin conexión temporal"
+      )
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.DownloadManagerScreen(
+          tasks = tasks,
+          onBack = {},
+          onPauseTask = { pausedId = it },
+          onResumeTask = { resumedId = it },
+          onCancelTask = {},
+          onRetryTask = {},
+          onRetryAllFailed = {},
+          onRemoveTask = {},
+          onClearFinished = {},
+          onPlayCompleted = {}
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithTag("download_pause_dl_active").assertExists().performClick()
+    assertEquals("dl_active", pausedId)
+    composeTestRule.onNodeWithTag("downloads_task_list")
+      .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it.invoke(0f, 300f) }
+    composeTestRule.onNodeWithTag("download_resume_dl_paused").performScrollTo().performClick()
+    assertEquals("dl_paused", resumedId)
+    composeTestRule.onNodeWithTag("downloads_task_list")
+      .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) { it.invoke(0f, 500f) }
+    composeTestRule.onNodeWithText("40% · 40.0 MB / 100.0 MB guardado para reanudar", substring = true).performScrollTo().assertExists()
+    composeTestRule.onNodeWithTag("download_auto_retry_countdown_dl_sched").performScrollTo().assertExists()
+  }
 }
+
 
 
 

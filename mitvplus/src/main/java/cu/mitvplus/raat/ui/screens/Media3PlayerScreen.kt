@@ -1069,14 +1069,31 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize manual VOD seekbar commits with keyframe alignment + muted pre-roll until frames advance cleanly
+    // Synchronize manual VOD seekbar commits with keyframe alignment + muted pre-roll until frames & clock advance in sync
     LaunchedEffect(isWaitingSeekSync, seekSyncNonce, activeTarget, exoPlayer) {
         if (!isWaitingSeekSync || activeTarget !is PlayerTarget.Vod) return@LaunchedEffect
 
+        // Allow ExoPlayer to post internal seek buffering/flush before checking decoder progress
+        delay(60L)
+        val readyWaitStartMs = System.currentTimeMillis()
+        while (isWaitingSeekSync && exoPlayer.playbackState != Player.STATE_READY) {
+            if (exoPlayer.playbackState == Player.STATE_ENDED || errorMessage != null) {
+                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                exoPlayer.volume = 1f
+                isWaitingSeekSync = false
+                return@LaunchedEffect
+            }
+            if (System.currentTimeMillis() - readyWaitStartMs > 6_000L) break
+            delay(35L)
+        }
+
+        val postReadyFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        val postReadyPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         val syncStartMs = System.currentTimeMillis()
         while (isWaitingSeekSync) {
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val framesAdvanced = renderedNow - vodBaselineRenderedFrames
+            val framesAdvanced = renderedNow - postReadyFrames
+            val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postReadyPosMs
             val ready = exoPlayer.playbackState == Player.STATE_READY
             val pausedSeekReady = !exoPlayer.playWhenReady &&
                 ready &&
@@ -1084,13 +1101,13 @@ fun Media3PlayerHost(
             val playingSeekReady = exoPlayer.playWhenReady &&
                 ready &&
                 exoPlayer.isPlaying &&
-                (framesAdvanced >= 3 || exoPlayer.videoFormat == null)
+                (exoPlayer.videoFormat == null || (framesAdvanced >= 3 && posAdvancedMs >= 90L))
             if (pausedSeekReady || playingSeekReady) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                System.currentTimeMillis() - syncStartMs > 1_600L
+                System.currentTimeMillis() - syncStartMs > 2_500L
             ) {
                 break
             }
@@ -1724,19 +1741,19 @@ fun Media3PlayerHost(
                                     return@onPreviewKeyEvent true
                                 }
                             }
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                if (errorMessage == null && activeTarget is PlayerTarget.Live && (!showOsd || stageIsFocused)) {
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                if (code == KeyEvent.KEYCODE_DPAD_LEFT && errorMessage == null && activeTarget is PlayerTarget.Live && (!showOsd || stageIsFocused)) {
                                     recallPreviousChannel()
                                     return@onPreviewKeyEvent true
-                                } else if (!showOsd && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+                                } else if ((code == KeyEvent.KEYCODE_MEDIA_REWIND || !showOsd) && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
                                     val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
                                     val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
                                     beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
                                     return@onPreviewKeyEvent true
                                 }
                             }
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                if (!showOsd && errorMessage == null) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !showOsd && errorMessage == null) {
                                     if (activeTarget is PlayerTarget.Live) {
                                         activePopupInteractionTick += 1L
                                         showChannelDrawer = true
@@ -1748,6 +1765,11 @@ fun Media3PlayerHost(
                                         pendingOsdFocusTarget = "settings"
                                         bumpOsd()
                                     }
+                                    return@onPreviewKeyEvent true
+                                } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+                                    val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                    val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                    beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
                                     return@onPreviewKeyEvent true
                                 }
                             }
@@ -1850,9 +1872,11 @@ fun Media3PlayerHost(
 
         // Real subtitle tracks (.vtt/.srt) are rendered natively by ExoPlayer PlayerView.
 
-        // Buffering / Resolving / Resume-Sync Loader (identical circular emblem without text for both Live & VOD)
+        // Buffering / Resolving / Resume-Sync / Seek-Sync Loader (identical circular emblem without text for both Live & VOD)
         if (isBuffering || isResolvingStream || isWaitingResumeSync || isWaitingSeekSync) {
-            if (activeTarget is PlayerTarget.Vod && (isWaitingResumeSync || isResolvingStream)) {
+            if (activeTarget is PlayerTarget.Vod &&
+                (isWaitingResumeSync || isResolvingStream || (isWaitingSeekSync && exoPlayer.playWhenReady))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -38,11 +39,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +96,8 @@ private enum class DownloadFilterTab(val label: String) {
 fun DownloadManagerScreen(
     tasks: List<DownloadTaskRecord>,
     onBack: () -> Unit,
+    onPauseTask: (String) -> Unit = {},
+    onResumeTask: (String) -> Unit = {},
     onCancelTask: (String) -> Unit,
     onRetryTask: (String) -> Unit,
     onRetryAllFailed: () -> Unit = {},
@@ -103,15 +109,27 @@ fun DownloadManagerScreen(
 
     var activeFilter by remember { mutableStateOf(DownloadFilterTab.ALL) }
 
-    val activeCount = remember(tasks) { tasks.count { it.isActive } }
+    val hasScheduledRetries = remember(tasks) {
+        tasks.any { it.status == DownloadStatus.FAILED && it.nextAutoRetryAtMs > 0L }
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(hasScheduledRetries) {
+        if (!hasScheduledRetries) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
+    val activeCount = remember(tasks) { tasks.count { it.isActive || it.status == DownloadStatus.PAUSED } }
     val completedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.COMPLETED } }
     val failedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.FAILED } }
-    val hasFinished = remember(tasks) { tasks.any { !it.isActive } }
+    val hasFinished = remember(tasks) { tasks.any { !it.isActive && it.status != DownloadStatus.PAUSED } }
 
     val filteredTasks = remember(tasks, activeFilter) {
         when (activeFilter) {
             DownloadFilterTab.ALL -> tasks
-            DownloadFilterTab.ACTIVE -> tasks.filter { it.isActive }
+            DownloadFilterTab.ACTIVE -> tasks.filter { it.isActive || it.status == DownloadStatus.PAUSED }
             DownloadFilterTab.COMPLETED -> tasks.filter { it.status == DownloadStatus.COMPLETED }
             DownloadFilterTab.ERRORS -> tasks.filter {
                 it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED
@@ -278,7 +296,10 @@ fun DownloadManagerScreen(
                 items(filteredTasks, key = { it.id }) { task ->
                     DownloadTaskCard(
                         task = task,
+                        nowMs = nowMs,
                         shouldLoadPoster = task.id in visibleTaskIds,
+                        onPause = { onPauseTask(task.id) },
+                        onResume = { onResumeTask(task.id) },
                         onCancel = { onCancelTask(task.id) },
                         onRetry = { onRetryTask(task.id) },
                         onRemove = { onRemoveTask(task.id) },
@@ -294,7 +315,10 @@ fun DownloadManagerScreen(
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTaskRecord,
+    nowMs: Long,
     shouldLoadPoster: Boolean = true,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onRemove: () -> Unit,
@@ -303,13 +327,14 @@ private fun DownloadTaskCard(
     val context = LocalContext.current
     val statusColor = when (task.status) {
         DownloadStatus.DOWNLOADING -> XuperGold
-        DownloadStatus.QUEUED -> StatusAmber
+        DownloadStatus.QUEUED, DownloadStatus.PAUSED -> StatusAmber
         DownloadStatus.COMPLETED -> LiveEmerald
         DownloadStatus.FAILED, DownloadStatus.CANCELLED -> XuperCrimsonBright
     }
     val statusLabel = when (task.status) {
         DownloadStatus.QUEUED -> "En cola"
         DownloadStatus.DOWNLOADING -> "Descargando"
+        DownloadStatus.PAUSED -> "En pausa"
         DownloadStatus.COMPLETED -> "Completada"
         DownloadStatus.FAILED -> "Error"
         DownloadStatus.CANCELLED -> "Cancelada"
@@ -454,18 +479,23 @@ private fun DownloadTaskCard(
         }
 
         // Progress details (percentage, MB, speed, ETA)
-        if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED) {
+        if (task.status == DownloadStatus.DOWNLOADING ||
+            task.status == DownloadStatus.QUEUED ||
+            task.status == DownloadStatus.PAUSED
+        ) {
             val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
             val downloaded = DownloadFormatting.formatSizeMb(task.downloadedBytes)
             val totalPart = if (task.totalBytes > 0L) " / ${DownloadFormatting.formatSizeMb(task.totalBytes)}" else ""
-            val speed = if (task.status == DownloadStatus.DOWNLOADING) {
-                if (!task.errorMessage.isNullOrBlank()) {
-                    task.errorMessage
-                } else {
-                    DownloadFormatting.formatSpeed(task.speedBytesPerSec)
+            val speed = when (task.status) {
+                DownloadStatus.PAUSED -> "En pausa — pulsa Reanudar"
+                DownloadStatus.DOWNLOADING -> {
+                    if (!task.errorMessage.isNullOrBlank()) {
+                        task.errorMessage
+                    } else {
+                        DownloadFormatting.formatSpeed(task.speedBytesPerSec)
+                    }
                 }
-            } else {
-                "Esperando turno…"
+                else -> if (task.downloadedBytes > 0L) "Reanudando en cola…" else "Esperando turno…"
             }
             val eta = if (task.status == DownloadStatus.DOWNLOADING && task.errorMessage.isNullOrBlank()) {
                 DownloadFormatting.formatEta(task.etaSeconds).takeIf { it.isNotEmpty() }?.let { " · Restante ~$it" }.orEmpty()
@@ -480,7 +510,7 @@ private fun DownloadTaskCard(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = XuperGold,
+                    color = if (task.status == DownloadStatus.PAUSED) StatusAmber else XuperGold,
                     trackColor = CinemaVoid
                 )
                 Row(
@@ -496,7 +526,7 @@ private fun DownloadTaskCard(
                     Text(
                         text = "$speed$eta",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (!task.errorMessage.isNullOrBlank()) StatusAmber else XuperGold,
+                        color = if (task.status == DownloadStatus.PAUSED || !task.errorMessage.isNullOrBlank()) StatusAmber else XuperGold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
@@ -532,17 +562,50 @@ private fun DownloadTaskCard(
                     modifier = Modifier.weight(1f)
                 )
             }
-        } else if (!task.errorMessage.isNullOrBlank()) {
-            val suffix = if (task.status == DownloadStatus.FAILED && task.autoRetryCount > 0) {
-                " (tras ${task.autoRetryCount} reintentos automáticos)"
-            } else {
-                ""
+        } else {
+            if (task.status == DownloadStatus.FAILED && (task.downloadedBytes > 0L || task.progressFraction > 0f)) {
+                val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
+                val downloaded = DownloadFormatting.formatSizeMb(task.downloadedBytes)
+                val totalPart = if (task.totalBytes > 0L) " / ${DownloadFormatting.formatSizeMb(task.totalBytes)}" else ""
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { task.progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = StatusAmber,
+                        trackColor = CinemaVoid
+                    )
+                    Text(
+                        text = "$pct% · $downloaded$totalPart guardado para reanudar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
             }
-            Text(
-                text = "${task.errorMessage}$suffix",
-                style = MaterialTheme.typography.bodySmall,
-                color = XuperCrimsonBright
-            )
+            if (!task.errorMessage.isNullOrBlank()) {
+                val suffix = if (task.status == DownloadStatus.FAILED && task.autoRetryCount > 0) {
+                    " (tras ${task.autoRetryCount} reintentos)"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "${task.errorMessage}$suffix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = XuperCrimsonBright
+                )
+            }
+            if (task.status == DownloadStatus.FAILED && task.nextAutoRetryAtMs > 0L) {
+                val remainingSec = ((task.nextAutoRetryAtMs - nowMs).coerceAtLeast(0L) + 999L) / 1000L
+                Text(
+                    text = "Reintento automático en ${remainingSec}s",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StatusAmber,
+                    modifier = Modifier.testTag("download_auto_retry_countdown_${task.id}")
+                )
+            }
         }
 
         // Action row
@@ -552,6 +615,33 @@ private fun DownloadTaskCard(
         ) {
             when (task.status) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                    XuperTvPillButton(
+                        text = "Pausar",
+                        icon = Icons.Filled.Pause,
+                        onClick = onPause,
+                        testTag = "download_pause_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                    XuperTvPillButton(
+                        text = "Cancelar",
+                        icon = Icons.Filled.Close,
+                        onClick = onCancel,
+                        testTag = "download_cancel_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                DownloadStatus.PAUSED -> {
+                    XuperTvPillButton(
+                        text = "Reanudar",
+                        icon = Icons.Filled.PlayArrow,
+                        isSelected = true,
+                        onClick = onResume,
+                        testTag = "download_resume_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
                     XuperTvPillButton(
                         text = "Cancelar",
                         icon = Icons.Filled.Close,

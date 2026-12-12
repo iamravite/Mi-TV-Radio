@@ -2136,6 +2136,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun pauseDownloadTask(taskId: String) {
+        downloadQueue.pause(taskId)
+    }
+
+    fun resumeDownloadTask(taskId: String) {
+        downloadQueue.resume(taskId)
+    }
+
     fun cancelDownloadTask(taskId: String) {
         downloadQueue.cancel(taskId)
     }
