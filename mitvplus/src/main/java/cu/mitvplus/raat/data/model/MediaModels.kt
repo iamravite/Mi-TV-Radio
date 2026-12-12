@@ -133,7 +133,17 @@ data class EpisodeItem(
 data class SeasonInfo(
     val seasonNumber: Int,
     val title: String,
-    val episodes: List<EpisodeItem>
+    val episodes: List<EpisodeItem>,
+    val synopsis: String = "",
+    val year: Int = 0,
+    val rating: Double = 0.0,
+    val durationMinutes: Int = 0,
+    val genres: List<String> = emptyList(),
+    val director: String = "",
+    val cast: List<String> = emptyList(),
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val displayTitle: String = ""
 )
 
 data class MediaItem(

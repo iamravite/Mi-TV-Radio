@@ -276,8 +276,20 @@ class MovieZoneClient(
                     seriesId = contentId
                 )
             }
+            val seasonOverview = data.optString("overview", "").trim()
+            val seasonYear = data.optString("release_date", "").take(4).toIntOrNull()?.takeIf { it in 1900..2100 } ?: 0
+            val seasonDuration = episodes.firstOrNull { it.durationMinutes > 0 }?.durationMinutes ?: 0
             if (episodes.isEmpty()) emptyList()
-            else listOf(SeasonInfo(1, "Temporada 1", episodes))
+            else listOf(
+                SeasonInfo(
+                    seasonNumber = 1,
+                    title = "Temporada 1",
+                    episodes = episodes,
+                    synopsis = seasonOverview,
+                    year = seasonYear,
+                    durationMinutes = seasonDuration
+                )
+            )
         }.also { res ->
             if (res.exceptionOrNull() is CancellationException) throw res.exceptionOrNull()!!
         }
@@ -359,6 +371,7 @@ class MovieZoneClient(
             if (pCode in 200..399 && pBody.isNotBlank()) {
                 val grant = extractPlaybackGrant(pBody)
                 if (grant != null) {
+                    val grantSubs = extractSubtitleTracksFromScript(pBody)
                     return ResolvedStream(
                         url = grant.first,
                         headers = mapOf(
@@ -367,6 +380,7 @@ class MovieZoneClient(
                             "X-XVS-Playback" to grant.second
                         ),
                         mimeType = "application/x-mpegurl",
+                        subtitles = grantSubs,
                         sourceLabel = "HD"
                     )
                 }
@@ -376,20 +390,32 @@ class MovieZoneClient(
         val unpacked = unpackDeanEdwards(html) ?: return null
         val m3u8 = Regex("""file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
             ?: return null
-        val subs = mutableListOf<SubtitleTrackInfo>()
-        val subRe = Regex("""file:\s*["'](https?://[^"']+\.vtt[^"']*)["'][^}]*label:\s*["']([^"']+)["']""")
-        for (m in subRe.findAll(unpacked)) {
-            val label = m.groupValues[2]
-            val lang = if (label.contains("span", true) || label.contains("es", true)) "es" else "en"
-            subs += SubtitleTrackInfo(language = lang, url = m.groupValues[1], format = "vtt")
-        }
+        val subs = extractSubtitleTracksFromScript(unpacked)
         return ResolvedStream(
             url = m3u8,
             headers = mapOf("Referer" to "https://vimeos.net/", "User-Agent" to USER_AGENT),
             mimeType = "application/x-mpegurl",
-            subtitles = subs.take(10),
+            subtitles = subs,
             sourceLabel = "HD"
         )
+    }
+
+    private fun extractSubtitleTracksFromScript(script: String): List<SubtitleTrackInfo> {
+        val subs = mutableListOf<SubtitleTrackInfo>()
+        val subRe = Regex("""file:\s*["'](https?://[^"']+\.(?:vtt|srt|ass|ssa|ttml)[^"']*)["'][^}]*label:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        for (m in subRe.findAll(script)) {
+            val url = m.groupValues[1].trim()
+            val label = m.groupValues[2].trim()
+            val lang = when {
+                label.contains("span", true) || label.contains("español", true) || label.contains("espanol", true) || label.equals("es", true) -> "Español"
+                label.contains("eng", true) || label.contains("ingl", true) || label.equals("en", true) -> "Inglés"
+                label.isNotEmpty() -> label
+                else -> "Español"
+            }
+            val fmt = url.substringBefore('?').substringAfterLast('.', "vtt").lowercase()
+            subs += SubtitleTrackInfo(language = lang, url = url, format = fmt)
+        }
+        return subs.distinctBy { it.url }.take(10)
     }
 
     private fun parseId(rawId: String): Pair<String, String> {

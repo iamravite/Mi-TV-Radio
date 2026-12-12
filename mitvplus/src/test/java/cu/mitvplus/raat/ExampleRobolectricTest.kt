@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okio.buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1452,11 +1453,29 @@ class ExampleRobolectricTest {
     }
 
     composeTestRule.waitForIdle()
-    // Initial OSD is visible; press Back once to hide OSD controls
-    composeTestRule.onNodeWithTag("player_channels_drawer_button").assertExists()
+    // Initial OSD shows channel name & tech details, but Canales and Ajustes remain hidden until DPAD_RIGHT
+    composeTestRule.onNodeWithTag("player_live_tech_container").assertExists()
+    composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_settings_button").assertDoesNotExist()
+
+    // Pressing DPAD_RIGHT while the bottom info bar is on screen reveals Canales + Ajustes and focuses Canales
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_channels_drawer_button")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("player_settings_button").assertExists()
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      runCatching {
+        composeTestRule.onNodeWithTag("player_channels_drawer_button").assertIsFocused()
+        true
+      }.getOrDefault(false)
+    }
+
+    // Press Back once to hide OSD controls and buttons again
     composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_channels_drawer_button")).fetchSemanticsNodes().isEmpty()
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_channels_drawer_button")).fetchSemanticsNodes().isEmpty() &&
+        composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_live_tech_container")).fetchSemanticsNodes().isEmpty()
     }
 
     // DPAD_DOWN with hidden OSD must switch to Canal Dos WITHOUT revealing OSD buttons
@@ -1464,14 +1483,16 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     assertEquals("ch_live_2", (activeTarget as cu.mitvplus.raat.ui.PlayerTarget.Live).channel.id)
     composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_settings_button").assertDoesNotExist()
 
     // DPAD_UP with hidden OSD must switch back to Canal Uno WITHOUT revealing OSD buttons
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
     composeTestRule.waitForIdle()
     assertEquals("ch_live_1", (activeTarget as cu.mitvplus.raat.ui.PlayerTarget.Live).channel.id)
     composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_settings_button").assertDoesNotExist()
 
-    // DPAD_RIGHT opens the channel drawer, which must auto-close after 5s of no movement
+    // DPAD_RIGHT with OSD hidden opens the channel drawer, which must auto-close after 5s of no movement
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
       composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_drawer_ch_ch_live_1")).fetchSemanticsNodes().isNotEmpty()
@@ -1761,6 +1782,7 @@ class ExampleRobolectricTest {
   fun `vodDownloadQueueAutoRetriesTransientFailureAndBulkRetriesFailed`() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context).apply {
+      maxAutoRetries = cu.mitvplus.raat.data.VodDownloadQueueManager.MAX_AUTO_RETRIES
       retryBackoffMs = 30L
     }
     val attemptsPerMedia = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -1896,7 +1918,8 @@ class ExampleRobolectricTest {
       }
     }
 
-    composeTestRule.onNodeWithText("Reintento 1/2").assertExists()
+    val expectedBadge = if (BuildConfig.IS_MOBILE) "Reintento 1" else "Reintento 1/2"
+    composeTestRule.onNodeWithText(expectedBadge).assertExists()
     composeTestRule.onNodeWithTag("downloads_retry_all_failed_btn").assertExists().performClick()
     assertTrue(bulkRetryClicked)
   }
@@ -2277,7 +2300,11 @@ class ExampleRobolectricTest {
     val finalState = queue.tasksFlow.value.first { it.id == record.id }
     assertEquals(cu.mitvplus.raat.data.DownloadStatus.COMPLETED, finalState.status)
     assertEquals(450_000L, resumeObservedBytes)
-    assertTrue(finalState.scheduledRetryCount >= 1)
+    if (BuildConfig.IS_MOBILE) {
+      assertTrue(finalState.autoRetryCount >= 3)
+    } else {
+      assertTrue(finalState.scheduledRetryCount >= 1)
+    }
 
     // Verify crash/restart recovery keeps interrupted DOWNLOADING task QUEUED at saved %
     val crashTask = cu.mitvplus.raat.data.DownloadTaskRecord(
@@ -2399,7 +2426,501 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("40% · 40.0 MB / 100.0 MB guardado para reanudar", substring = true).performScrollTo().assertExists()
     composeTestRule.onNodeWithTag("download_auto_retry_countdown_dl_sched").performScrollTo().assertExists()
   }
+
+  @Test
+  fun `vodDetailPreviewShowsPosterWithoutAutoplayAndStartsPlaybackOnClick`() {
+    val ep1 = EpisodeItem(
+      id = "ep_preview_1",
+      episodeNumber = 1,
+      seasonNumber = 1,
+      title = "Piloto",
+      durationMinutes = 48,
+      thumbnailUrl = "",
+      streamUrl = "https://example.com/ep1.mp4",
+      synopsis = "Inicio"
+    )
+    val series = MediaItem(
+      id = "ser_preview_poster",
+      title = "Serie Poster",
+      year = 2025,
+      rating = 8.4,
+      durationMinutes = 48,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Directora Uno",
+      cast = listOf("Actor A"),
+      synopsis = "Sinopsis inicial",
+      posterUrl = "https://example.com/poster_t1.jpg",
+      backdropUrl = "https://example.com/backdrop_t1.jpg",
+      streamUrl = "",
+      seasons = listOf(
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 1,
+          title = "Temporada 1",
+          episodes = listOf(ep1)
+        )
+      )
+    )
+    var resolvePreviewCalls = 0
+    var playedItem: MediaItem? = null
+    var playedEpisode: EpisodeItem? = null
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.VodDetailScreen(
+          item = series,
+          relatedItems = emptyList(),
+          preferences = UserPreferencesState(),
+          effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          isCompactScale = false,
+          onBack = {},
+          onPlay = { item, ep ->
+            playedItem = item
+            playedEpisode = ep
+          },
+          onToggleMyList = {},
+          onTogglePlaybackMode = {},
+          onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
+          onSelectRelated = {},
+          onResolvePreview = { _, _, _ ->
+            resolvePreviewCalls += 1
+            Result.success(cu.mitvplus.raat.data.model.ResolvedStream(url = "https://example.com/preview.m3u8"))
+          }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.mainClock.advanceTimeBy(1_500L)
+    composeTestRule.waitForIdle()
+
+    // Must show poster box without resolving or autoplaying any preview stream
+    assertEquals(0, resolvePreviewCalls)
+    composeTestRule.onNodeWithTag("detail_preview_player_box").assertExists()
+    composeTestRule.onNodeWithTag("detail_preview_poster_image", useUnmergedTree = true).assertExists()
+
+    // Clicking the poster preview box must still trigger playback
+    composeTestRule.onNodeWithTag("detail_preview_player_box").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("ser_preview_poster", playedItem?.id)
+    assertEquals("ep_preview_1", playedEpisode?.id)
+  }
+
+  @Test
+  fun `vodDetailSwitchingSeasonsUpdatesSeasonSpecificMetadataAndEpisodes`() {
+    val s1Ep1 = EpisodeItem(
+      id = "s1_ep1",
+      episodeNumber = 1,
+      seasonNumber = 1,
+      title = "Arranque S1",
+      durationMinutes = 42,
+      thumbnailUrl = "",
+      streamUrl = "https://example.com/s1e1.mp4",
+      synopsis = "Sinopsis S1E1"
+    )
+    val s2Ep1 = EpisodeItem(
+      id = "s2_ep1",
+      episodeNumber = 1,
+      seasonNumber = 2,
+      title = "Regreso S2",
+      durationMinutes = 55,
+      thumbnailUrl = "",
+      streamUrl = "https://example.com/s2e1.mp4",
+      synopsis = "Sinopsis S2E1"
+    )
+    val s2Ep2 = EpisodeItem(
+      id = "s2_ep2",
+      episodeNumber = 2,
+      seasonNumber = 2,
+      title = "Desenlace S2",
+      durationMinutes = 58,
+      thumbnailUrl = "",
+      streamUrl = "https://example.com/s2e2.mp4",
+      synopsis = "Sinopsis S2E2"
+    )
+    val multiSeasonSeries = MediaItem(
+      id = "ser_multi_season",
+      title = "Crónicas",
+      year = 2022,
+      rating = 8.1,
+      durationMinutes = 42,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Director S1",
+      cast = listOf("Reparto Uno"),
+      synopsis = "Sinopsis exclusiva de la primera temporada.",
+      posterUrl = "https://example.com/s1_poster.jpg",
+      backdropUrl = "https://example.com/s1_back.jpg",
+      streamUrl = "",
+      seasons = listOf(
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 1,
+          title = "Temporada 1",
+          episodes = listOf(s1Ep1),
+          synopsis = "Sinopsis exclusiva de la primera temporada.",
+          year = 2022,
+          rating = 8.1,
+          durationMinutes = 42,
+          genres = listOf("Drama"),
+          director = "Director S1",
+          cast = listOf("Reparto Uno")
+        ),
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 2,
+          title = "Temporada 2",
+          episodes = listOf(s2Ep1, s2Ep2),
+          synopsis = "Sinopsis completamente nueva de la segunda temporada.",
+          year = 2025,
+          rating = 9.3,
+          durationMinutes = 55,
+          genres = listOf("Sci-Fi", "Thriller"),
+          director = "Directora S2",
+          cast = listOf("Reparto Dos")
+        )
+      )
+    )
+    var playedEpisode: EpisodeItem? = null
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.VodDetailScreen(
+          item = multiSeasonSeries,
+          relatedItems = emptyList(),
+          preferences = UserPreferencesState(),
+          effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          isCompactScale = false,
+          onBack = {},
+          onPlay = { _, ep -> playedEpisode = ep },
+          onToggleMyList = {},
+          onTogglePlaybackMode = {},
+          onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
+          onSelectRelated = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Sinopsis exclusiva de la primera temporada.").assertExists()
+    composeTestRule.onNodeWithText("Temporada 1 · 1 episodio").assertExists()
+    composeTestRule.onNodeWithText("2022 · 42 min · Dir. Director S1").assertExists()
+
+    // Scroll LazyColumn down to Season 2 pill and click it
+    composeTestRule.onNodeWithTag("detail_lazy_column")
+      .performSemanticsAction(SemanticsActions.ScrollToIndex) { it.invoke(2) }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("detail_season_1").performClick()
+    composeTestRule.waitForIdle()
+
+    // Scroll back to header metadata to verify Season 2 specific details updated
+    composeTestRule.onNodeWithTag("detail_lazy_column")
+      .performSemanticsAction(SemanticsActions.ScrollToIndex) { it.invoke(0) }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Sinopsis completamente nueva de la segunda temporada.").assertExists()
+    composeTestRule.onNodeWithText("Temporada 2 · 2 episodios").assertExists()
+    composeTestRule.onNodeWithText("2025 · 55 min · Dir. Directora S2").assertExists()
+    composeTestRule.onNodeWithText("Sci-Fi").assertExists()
+    composeTestRule.onNodeWithText("Reparto: Reparto Dos").assertExists()
+
+    // Scroll to Play button and verify Season 2 episode 1 is launched
+    composeTestRule.onNodeWithTag("detail_lazy_column")
+      .performSemanticsAction(SemanticsActions.ScrollToIndex) { it.invoke(1) }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("detail_play_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("s2_ep1", playedEpisode?.id)
+  }
+
+  @Test
+  fun `audioAndSubtitlesOverlaySelectsOffAndRecoversLanguageOnToggle`() {
+    val sampleItem = MediaItem(
+      id = "m_audio_sub_overlay",
+      title = "Película Subtítulos",
+      year = 2025,
+      rating = 8.0,
+      durationMinutes = 100,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/movie.mp4",
+      audioTracks = listOf("Español", "Inglés"),
+      subtitleLanguages = listOf("Español", "Inglés", "Desactivado")
+    )
+    var prefs by mutableStateOf(
+      UserPreferencesState(
+        subtitleEnabled = true,
+        subtitleLanguage = "Español"
+      )
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        AudioAndSubtitlesOverlay(
+          item = sampleItem,
+          preferences = prefs,
+          onUpdate = { audio, enabled, lang, size, color, bg ->
+            prefs = prefs.copy(
+              audioLanguage = audio ?: prefs.audioLanguage,
+              subtitleEnabled = enabled ?: prefs.subtitleEnabled,
+              subtitleLanguage = lang ?: prefs.subtitleLanguage,
+              subtitleSize = size ?: prefs.subtitleSize,
+              subtitleColor = color ?: prefs.subtitleColor,
+              subtitleBackground = bg ?: prefs.subtitleBackground
+            )
+          },
+          onClose = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    val offSubTag = "opt_${"Idioma Sub".hashCode()}_${"Desactivado".hashCode()}"
+    composeTestRule.onNodeWithTag(offSubTag).performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertFalse(prefs.subtitleEnabled)
+
+    // Toggle subtitles back ON -> recovers a real subtitle language instead of staying stuck on "Desactivado"
+    composeTestRule.onNodeWithTag("audio_subs_toggle").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(prefs.subtitleEnabled)
+    assertFalse(prefs.subtitleLanguage.equals("Desactivado", ignoreCase = true))
+  }
+
+  @androidx.media3.common.util.UnstableApi
+  @Test
+  fun `vodSubtitleSupportHandlesSubtitlesAndNeverEnablesLiveChannelCaptions`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val subs = listOf(
+      cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+        language = "English",
+        url = "https://cdn.example.com/en.vtt",
+        format = "vtt"
+      ),
+      cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+        language = "spa",
+        url = "https://cdn.example.com/es.srt?tok=1",
+        format = "srt"
+      ),
+      cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+        language = "fr",
+        url = "https://cdn.example.com/fr.ass",
+        format = "ass"
+      )
+    )
+
+    val configs = cu.mitvplus.raat.ui.screens.VodSubtitleSupport.buildVodSubtitleConfigurations(
+      subtitles = subs,
+      subtitleEnabled = true,
+      preferredLanguage = "Español"
+    )
+    assertEquals(3, configs.size)
+    assertEquals(androidx.media3.common.MimeTypes.TEXT_VTT, configs[0].mimeType)
+    assertEquals("en", configs[0].language)
+    assertEquals(0, configs[0].selectionFlags)
+
+    assertEquals(androidx.media3.common.MimeTypes.APPLICATION_SUBRIP, configs[1].mimeType)
+    assertEquals("es", configs[1].language)
+    assertEquals("Español", configs[1].label)
+    assertEquals(androidx.media3.common.C.SELECTION_FLAG_DEFAULT, configs[1].selectionFlags)
+
+    assertEquals(androidx.media3.common.MimeTypes.TEXT_SSA, configs[2].mimeType)
+    assertEquals("fr", configs[2].language)
+
+    val player = androidx.media3.exoplayer.ExoPlayer.Builder(context).build()
+    try {
+      val vodItem = MediaItem(
+        id = "m_sub_1",
+        title = "Película Sub",
+        year = 2025,
+        rating = 8.0,
+        durationMinutes = 100,
+        kind = MediaKind.MOVIE,
+        sections = setOf(HomeTab.MOVIES),
+        railName = "Películas",
+        genres = listOf("Drama"),
+        director = "Dir",
+        cast = emptyList(),
+        synopsis = "Sinopsis",
+        posterUrl = "",
+        backdropUrl = "",
+        streamUrl = "https://cdn.example.com/movie.mp4"
+      )
+      val liveChannel = cu.mitvplus.raat.data.model.LiveChannel(
+        id = "ch_sub_guard",
+        number = 10,
+        name = "Canal CC",
+        category = "TV",
+        logoUrl = "",
+        streamUrl = "https://cdn.example.com/live.m3u8",
+        nowPlaying = "Programa",
+        nextProgram = "Siguiente"
+      )
+
+      // 1. Live TV must keep text/CC tracks strictly disabled regardless of user VOD subtitle preference
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyTrackSelection(
+        player = player,
+        target = cu.mitvplus.raat.ui.PlayerTarget.Live(liveChannel),
+        subtitleEnabled = true,
+        subtitleLanguage = "Español"
+      )
+      assertTrue(androidx.media3.common.C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+      assertFalse(player.trackSelectionParameters.selectUndeterminedTextLanguage)
+      assertTrue(
+        (player.trackSelectionParameters.ignoredTextSelectionFlags and androidx.media3.common.C.SELECTION_FLAG_DEFAULT) != 0
+      )
+
+      // 2. VOD with subtitles enabled unlocks text tracks and sets preferred languages
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyTrackSelection(
+        player = player,
+        target = cu.mitvplus.raat.ui.PlayerTarget.Vod(vodItem),
+        subtitleEnabled = true,
+        subtitleLanguage = "Español"
+      )
+      assertFalse(androidx.media3.common.C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+      assertTrue(player.trackSelectionParameters.selectUndeterminedTextLanguage)
+      assertEquals(0, player.trackSelectionParameters.ignoredTextSelectionFlags)
+      assertTrue("es" in player.trackSelectionParameters.preferredTextLanguages)
+
+      // 3. VOD with subtitles disabled disables text tracks again
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyTrackSelection(
+        player = player,
+        target = cu.mitvplus.raat.ui.PlayerTarget.Vod(vodItem),
+        subtitleEnabled = false,
+        subtitleLanguage = "Español"
+      )
+      assertTrue(androidx.media3.common.C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+
+      // 4. SubtitleView visibility & styling respects VOD state vs Live TV
+      val subtitleView = androidx.media3.ui.SubtitleView(context)
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyStyleToSubtitleView(
+        subtitleView = subtitleView,
+        isVod = true,
+        subtitleEnabled = true,
+        subtitleLanguage = "Español",
+        subtitleSize = cu.mitvplus.raat.data.model.SubtitleSize.BIG,
+        subtitleColor = cu.mitvplus.raat.data.model.SubtitleColor.YELLOW,
+        subtitleBackground = cu.mitvplus.raat.data.model.SubtitleBackground.BOX
+      )
+      assertEquals(android.view.View.VISIBLE, subtitleView.visibility)
+
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyStyleToSubtitleView(
+        subtitleView = subtitleView,
+        isVod = false,
+        subtitleEnabled = true,
+        subtitleLanguage = "Español",
+        subtitleSize = cu.mitvplus.raat.data.model.SubtitleSize.BIG,
+        subtitleColor = cu.mitvplus.raat.data.model.SubtitleColor.YELLOW,
+        subtitleBackground = cu.mitvplus.raat.data.model.SubtitleBackground.BOX
+      )
+      assertEquals(android.view.View.GONE, subtitleView.visibility)
+    } finally {
+      player.release()
+    }
+  }
+
+  @Test
+  fun `mobileVodDownloadQueueRetriesIndefinitelyPastTwoFailuresAndPausesCleanly`() = runBlocking {
+    if (!BuildConfig.IS_MOBILE) return@runBlocking
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+
+    val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context).apply {
+      retryBackoffMs = 15L
+    }
+    assertNull(queue.maxAutoRetries)
+
+    val mediaRecover = MediaItem(
+      id = "m_indef_recover",
+      title = "Película Reintentos Infinitos",
+      year = 2026,
+      rating = 8.8,
+      durationMinutes = 105,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/indef.mp4"
+    )
+    val mediaPause = mediaRecover.copy(
+      id = "m_indef_pause",
+      title = "Película Pausa Reintentos",
+      streamUrl = "https://cdn.example.com/indef_pause.mp4"
+    )
+    val opt = cu.mitvplus.raat.data.VodDownloadOption("720p HD", 720, "https://cdn.example.com/v.mp4")
+
+    val attempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    val sawFailedStatusForRecover = java.util.concurrent.atomic.AtomicBoolean(false)
+    queue.downloadRunner = { task, _, _, _ ->
+      val count = attempts.merge(task.mediaId, 1, Int::plus) ?: 1
+      if (task.mediaId == "m_indef_recover") {
+        if (queue.tasksFlow.value.firstOrNull { it.id == task.id }?.status == cu.mitvplus.raat.data.DownloadStatus.FAILED) {
+          sawFailedStatusForRecover.set(true)
+        }
+        // Fail 6 consecutive times (well beyond old limit of 2), then succeed on attempt 7
+        if (count <= 6) {
+          Result.failure(java.io.IOException("Red móvil inestable #$count"))
+        } else {
+          Result.success(cu.mitvplus.raat.data.VodDownloadCompleted("Descargas/indef.mp4", "file:///indef.mp4"))
+        }
+      } else {
+        Result.failure(java.io.IOException("Sin cobertura"))
+      }
+    }
+
+    val recRecover = queue.enqueue(mediaRecover, null, opt)
+    val deadline1 = System.currentTimeMillis() + 6_000L
+    while (System.currentTimeMillis() < deadline1) {
+      if (queue.tasksFlow.value.firstOrNull { it.id == recRecover.id }?.status == cu.mitvplus.raat.data.DownloadStatus.COMPLETED) {
+        break
+      }
+      kotlinx.coroutines.delay(20L)
+    }
+
+    val doneState = queue.tasksFlow.value.first { it.id == recRecover.id }
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.COMPLETED, doneState.status)
+    assertEquals(6, doneState.autoRetryCount)
+    assertEquals(7, attempts["m_indef_recover"])
+    assertFalse(sawFailedStatusForRecover.get())
+
+    // Verify continuous failures keep retrying past 3 without becoming FAILED, and pause stops cleanly
+    val recPause = queue.enqueue(mediaPause, null, opt)
+    val deadline2 = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadline2) {
+      val st = queue.tasksFlow.value.firstOrNull { it.id == recPause.id }
+      if (st != null && st.autoRetryCount >= 4) break
+      kotlinx.coroutines.delay(20L)
+    }
+    val retryingState = queue.tasksFlow.value.first { it.id == recPause.id }
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING, retryingState.status)
+    assertTrue(retryingState.autoRetryCount >= 4)
+
+    queue.pause(recPause.id)
+    val pausedState = queue.tasksFlow.value.first { it.id == recPause.id }
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.PAUSED, pausedState.status)
+    val attemptsAtPause = attempts["m_indef_pause"] ?: 0
+    kotlinx.coroutines.delay(150L)
+    assertEquals(attemptsAtPause, attempts["m_indef_pause"])
+
+    queue.clearFinished()
+    queue.cancel(recPause.id)
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+  }
 }
+
 
 
 

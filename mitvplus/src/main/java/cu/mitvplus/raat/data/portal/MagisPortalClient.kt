@@ -1133,35 +1133,102 @@ class MagisPortalClient(
                     (!isExplicitMovie && currentEpisodes.isNotEmpty())
 
                 val seasonsList = mutableListOf<SeasonInfo>()
+                fun buildSeasonInfo(
+                    seasonNum: Int,
+                    seasonTitleOverride: String,
+                    episodes: List<EpisodeItem>,
+                    seasonAsset: JSONObject?,
+                    fallbackRowName: String
+                ): SeasonInfo {
+                    val parsedSeasonItem = seasonAsset?.let {
+                        itemFromAsset(it, rootKey = "series", rowName = fallbackRowName)
+                    }
+                    val rawDesc = seasonAsset?.let { s ->
+                        s.optString("description").ifBlank { s.optString("synopsis") }
+                    }?.trim().orEmpty()
+                    val cleanSynopsis = cu.mitvplus.raat.data.M3uAndCatalogParser.sanitizeProviderText(rawDesc, "")
+                    val rawDate = seasonAsset?.let { s ->
+                        s.optString("releaseTime").ifBlank { s.optString("releaseDate") }
+                    }?.trim().orEmpty()
+                    val explicitYear = rawDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 } ?: 0
+                    val explicitRating = seasonAsset?.optString("score", "")
+                        ?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+                    val rawDuration = seasonAsset?.optString("duration", "")?.trim().orEmpty()
+                    val explicitDuration = if (rawDuration.isNotEmpty()) {
+                        parseDurationMinutes(rawDuration)
+                    } else {
+                        episodes.firstOrNull { it.durationMinutes > 0 }?.durationMinutes ?: 0
+                    }
+                    val rawTags = seasonAsset?.optString("tags", "").orEmpty()
+                    val explicitGenres = rawTags.split(',')
+                        .map { cu.mitvplus.raat.data.M3uAndCatalogParser.sanitizeProviderText(it, "") }
+                        .filter { it.isNotEmpty() }
+                    val explicitDirector = cu.mitvplus.raat.data.M3uAndCatalogParser.sanitizeProviderText(
+                        seasonAsset?.optString("director", "").orEmpty(),
+                        ""
+                    )
+                    val explicitCast = seasonAsset?.let { s ->
+                        s.optString("actorDisplay").ifBlank { s.optString("actors") }
+                    }.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+                    val seasonLabel = seasonTitleOverride.trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?: "Temporada $seasonNum"
+
+                    return SeasonInfo(
+                        seasonNumber = seasonNum,
+                        title = seasonLabel,
+                        episodes = episodes,
+                        synopsis = cleanSynopsis,
+                        year = explicitYear,
+                        rating = explicitRating,
+                        durationMinutes = explicitDuration,
+                        genres = explicitGenres,
+                        director = explicitDirector,
+                        cast = explicitCast,
+                        posterUrl = parsedSeasonItem?.posterUrl.orEmpty(),
+                        backdropUrl = parsedSeasonItem?.backdropUrl.orEmpty(),
+                        displayTitle = parsedSeasonItem?.title.orEmpty()
+                    )
+                }
+
                 if (shouldTreatAsSeries && sameSeasons != null && sameSeasons.length() > 1) {
-                    for (idx in 0 until sameSeasons.length().coerceAtMost(6)) {
+                    for (idx in 0 until sameSeasons.length().coerceAtMost(12)) {
                         val sObj = sameSeasons.optJSONObject(idx) ?: continue
                         val sId = sObj.optString("contentId", "").trim()
-                        val sNum = sObj.optInt("seasonNumber", idx + 1)
+                        val sNum = sObj.optInt("seasonNumber", idx + 1).coerceAtLeast(1)
+                        val sTitleHint = sObj.optString("seasonTitle")
+                            .ifBlank { sObj.optString("title") }
+                            .ifBlank { "Temporada $sNum" }
                         if (sId == contentId || sId.isEmpty()) {
                             if (currentEpisodes.isNotEmpty()) {
-                                seasonsList += SeasonInfo(
-                                    seasonNumber = sNum,
-                                    title = "Temporada $sNum",
-                                    episodes = currentEpisodes.map { it.copy(seasonNumber = sNum) }
+                                seasonsList += buildSeasonInfo(
+                                    seasonNum = sNum,
+                                    seasonTitleOverride = "Temporada $sNum",
+                                    episodes = currentEpisodes.map { it.copy(seasonNumber = sNum) },
+                                    seasonAsset = asset,
+                                    fallbackRowName = baseItem.railName
                                 )
                             }
                         } else {
-                            val extraEps = runCatching {
-                                val extraRes = callGetItemData(sId, "0")
-                                val extraAsset = extraRes.optJSONObject("assetData")
-                                parseSimplePrograms(
-                                    extraAsset?.optJSONArray("simpleProgramList"),
-                                    seasonNumber = sNum,
-                                    seriesId = sId,
-                                    seriesTitle = baseItem.title
-                                )
-                            }.getOrDefault(emptyList())
+                            val extraAsset = runCatching {
+                                callGetItemData(sId, "0").optJSONObject("assetData")
+                            }.also { r ->
+                                if (r.exceptionOrNull() is CancellationException) throw r.exceptionOrNull()!!
+                            }.getOrNull()
+                            val extraEps = parseSimplePrograms(
+                                extraAsset?.optJSONArray("simpleProgramList"),
+                                seasonNumber = sNum,
+                                seriesId = sId,
+                                seriesTitle = baseItem.title
+                            )
                             if (extraEps.isNotEmpty()) {
-                                seasonsList += SeasonInfo(
-                                    seasonNumber = sNum,
-                                    title = "Temporada $sNum",
-                                    episodes = extraEps
+                                seasonsList += buildSeasonInfo(
+                                    seasonNum = sNum,
+                                    seasonTitleOverride = if (sTitleHint.contains("Temporada", true)) sTitleHint else "Temporada $sNum",
+                                    episodes = extraEps,
+                                    seasonAsset = extraAsset,
+                                    fallbackRowName = baseItem.railName
                                 )
                             }
                         }
@@ -1169,7 +1236,13 @@ class MagisPortalClient(
                 }
 
                 if (shouldTreatAsSeries && seasonsList.isEmpty() && currentEpisodes.isNotEmpty()) {
-                    seasonsList += SeasonInfo(1, "Temporada 1", currentEpisodes)
+                    seasonsList += buildSeasonInfo(
+                        seasonNum = 1,
+                        seasonTitleOverride = "Temporada 1",
+                        episodes = currentEpisodes,
+                        seasonAsset = asset,
+                        fallbackRowName = baseItem.railName
+                    )
                 }
 
                 cu.mitvplus.raat.data.M3uAndCatalogParser.ensureConsistentMediaClassification(
@@ -1942,13 +2015,26 @@ class MagisPortalClient(
         val subs = episode.optJSONArray("subtitleList") ?: return out
         for (i in 0 until subs.length().coerceAtMost(30)) {
             val s = subs.optJSONObject(i) ?: continue
-            val fileObj = s.optJSONArray("file")?.optJSONObject(0) ?: continue
-            val url = fileObj.optString("url", "").trim()
+            val fileObj = s.optJSONArray("file")?.optJSONObject(0) ?: s.optJSONObject("file")
+            val url = (fileObj?.optString("url") ?: s.optString("url"))
+                .ifBlank { s.optString("fileUrl") }
+                .trim()
             if (url.isNotEmpty()) {
+                val rawLang = s.optString("language")
+                    .ifBlank { s.optString("lang") }
+                    .ifBlank { s.optString("name") }
+                    .ifBlank { s.optString("label") }
+                    .trim()
+                    .ifEmpty { "Español" }
+                val rawFormat = (fileObj?.optString("fileType") ?: s.optString("fileType"))
+                    .ifBlank { s.optString("format") }
+                    .ifBlank { url.substringBefore('?').substringAfterLast('.', "srt") }
+                    .trim()
+                    .ifEmpty { "srt" }
                 out += SubtitleTrackInfo(
-                    language = s.optString("language", "Español").trim().ifEmpty { "Español" },
+                    language = rawLang,
                     url = url,
-                    format = fileObj.optString("fileType", "srt").trim().ifEmpty { "srt" }
+                    format = rawFormat
                 )
             }
         }

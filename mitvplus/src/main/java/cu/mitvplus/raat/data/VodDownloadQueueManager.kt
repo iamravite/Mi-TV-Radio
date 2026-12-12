@@ -20,6 +20,7 @@ import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +30,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
@@ -201,6 +204,7 @@ class VodDownloadQueueManager(private val context: Context) {
     private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val taskExecutionLocks = ConcurrentHashMap<String, Mutex>()
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val dispatchLock = Any()
     private val monitorLock = Any()
@@ -208,6 +212,8 @@ class VodDownloadQueueManager(private val context: Context) {
     private var lastNotificationUpdateMs = ConcurrentHashMap<String, Long>()
     private var lastPersistUpdateMs = ConcurrentHashMap<String, Long>()
 
+    internal var maxAutoRetries: Int? = if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) null else MAX_AUTO_RETRIES
+    internal var maxScheduledAutoRetries: Int? = if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) null else MAX_SCHEDULED_AUTO_RETRIES
     internal var retryBackoffMs: Long = 2_000L
     internal var scheduledRetryIntervalMs: Long = 15_000L
     internal var downloadRunner: suspend (
@@ -544,21 +550,26 @@ class VodDownloadQueueManager(private val context: Context) {
             val queued = _tasks.value.filter { it.status == DownloadStatus.QUEUED }
             for (candidate in queued.asReversed()) {
                 if (activeJobs.containsKey(candidate.id) || cancelledIds.contains(candidate.id) || pausedIds.contains(candidate.id)) continue
-                val job = scope.launch {
+                lateinit var job: Job
+                job = scope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        concurrencySemaphore.withPermit {
-                            val latest = _tasks.value.firstOrNull { it.id == candidate.id } ?: return@withPermit
-                            if (latest.status != DownloadStatus.QUEUED || cancelledIds.contains(candidate.id) || pausedIds.contains(candidate.id)) {
-                                return@withPermit
+                        val taskLock = taskExecutionLocks.computeIfAbsent(candidate.id) { Mutex() }
+                        taskLock.withLock {
+                            concurrencySemaphore.withPermit {
+                                val latest = _tasks.value.firstOrNull { it.id == candidate.id } ?: return@withPermit
+                                if (latest.status != DownloadStatus.QUEUED || cancelledIds.contains(candidate.id) || pausedIds.contains(candidate.id)) {
+                                    return@withPermit
+                                }
+                                executeTask(latest)
                             }
-                            executeTask(latest)
                         }
                     } finally {
-                        activeJobs.remove(candidate.id)
+                        activeJobs.remove(candidate.id, job)
                         dispatchQueuedTasks()
                     }
                 }
                 activeJobs[candidate.id] = job
+                job.start()
             }
         }
     }
@@ -721,7 +732,8 @@ class VodDownloadQueueManager(private val context: Context) {
                 err is InterruptedException ||
                 err is CancellationException
 
-            if (!cancelled && attempt < MAX_AUTO_RETRIES) {
+            val retryLimit = maxAutoRetries
+            if (!cancelled && (retryLimit == null || attempt < retryLimit)) {
                 attempt += 1
                 activeIdentity = VodDownloadManager.generateUniqueIdentity()
                 val ckpt = VodDownloadManager.inspectTaskCheckpoint(appContext, task.id)
@@ -737,7 +749,11 @@ class VodDownloadQueueManager(private val context: Context) {
                         speedBytesPerSec = 0L,
                         etaSeconds = -1L,
                         autoRetryCount = attempt,
-                        errorMessage = "Reintentando automáticamente ($attempt/$MAX_AUTO_RETRIES)…",
+                        errorMessage = if (retryLimit == null) {
+                            "Reintentando automáticamente (#$attempt)…"
+                        } else {
+                            "Reintentando automáticamente ($attempt/$retryLimit)…"
+                        },
                         deviceUserAgent = activeIdentity.userAgent,
                         deviceMacAddress = activeIdentity.macAddress,
                         updatedAtMs = System.currentTimeMillis()
@@ -745,7 +761,7 @@ class VodDownloadQueueManager(private val context: Context) {
                 }
                 _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
                 persistTasks()
-                delay(retryBackoffMs * attempt)
+                delay(retryBackoffMs * attempt.coerceAtMost(8))
                 continue
             }
 
@@ -755,9 +771,10 @@ class VodDownloadQueueManager(private val context: Context) {
             )
             val ckpt = VodDownloadManager.inspectTaskCheckpoint(appContext, task.id)
             val latestRecord = _tasks.value.firstOrNull { it.id == task.id } ?: snapshotTask
-            val canScheduleRetry = !cancelled && latestRecord.scheduledRetryCount < MAX_SCHEDULED_AUTO_RETRIES
+            val scheduledLimit = maxScheduledAutoRetries
+            val canScheduleRetry = !cancelled && (scheduledLimit == null || latestRecord.scheduledRetryCount < scheduledLimit)
             val nextScheduleAt = if (canScheduleRetry) {
-                System.currentTimeMillis() + scheduledRetryIntervalMs * (latestRecord.scheduledRetryCount + 1)
+                System.currentTimeMillis() + scheduledRetryIntervalMs * (latestRecord.scheduledRetryCount.coerceAtMost(4) + 1)
             } else {
                 0L
             }

@@ -465,8 +465,13 @@ private fun DownloadTaskCard(
                                 .border(1.dp, StatusAmber.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
+                            val retryBadgeText = if (BuildConfig.IS_MOBILE) {
+                                "Reintento ${task.autoRetryCount}"
+                            } else {
+                                "Reintento ${task.autoRetryCount}/${VodDownloadQueueManager.MAX_AUTO_RETRIES}"
+                            }
                             Text(
-                                text = "Reintento ${task.autoRetryCount}/${VodDownloadQueueManager.MAX_AUTO_RETRIES}",
+                                text = retryBadgeText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StatusAmber,
                                 fontWeight = FontWeight.Bold,

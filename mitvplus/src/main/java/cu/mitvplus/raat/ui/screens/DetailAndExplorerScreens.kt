@@ -283,6 +283,56 @@ fun VodDetailScreen(
         }
     }
 
+    val safeSeasonIndex = if (item.seasons.isNotEmpty()) {
+        selectedSeasonIndex.coerceIn(0, item.seasons.lastIndex)
+    } else {
+        -1
+    }
+    val currentSeason = if (safeSeasonIndex >= 0) item.seasons[safeSeasonIndex] else null
+    val displayTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() } ?: item.title
+    val displayYear = currentSeason?.year?.takeIf { it > 1900 } ?: item.year
+    val displayRating = currentSeason?.rating?.takeIf { it > 0.0 } ?: item.rating
+    val displayDuration = currentSeason?.durationMinutes?.takeIf { it > 0 }
+        ?: currentSeason?.episodes?.firstOrNull { it.durationMinutes > 0 }?.durationMinutes
+        ?: item.durationMinutes
+    val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: item.director
+    val displayGenres = currentSeason?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
+    val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: item.cast
+    val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
+    val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
+    val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
+    val displayMediaItem = remember(
+        item,
+        displayTitle,
+        displayYear,
+        displayRating,
+        displayDuration,
+        displayDirector,
+        displayGenres,
+        displayCast,
+        displaySynopsis,
+        displayPosterUrl,
+        displayBackdropUrl
+    ) {
+        item.copy(
+            title = displayTitle,
+            year = displayYear,
+            rating = displayRating,
+            durationMinutes = displayDuration,
+            director = displayDirector,
+            genres = displayGenres,
+            cast = displayCast,
+            synopsis = displaySynopsis,
+            posterUrl = displayPosterUrl,
+            backdropUrl = displayBackdropUrl
+        )
+    }
+    val seasonSummaryLabel = currentSeason?.let { season ->
+        val epCount = season.episodes.size
+        val epWord = if (epCount == 1) "episodio" else "episodios"
+        if (epCount > 0) "${season.title} · $epCount $epWord" else season.title
+    }
+
     BackHandler {
         if (showAudioSubsModal) {
             showAudioSubsModal = false
@@ -306,7 +356,7 @@ fun VodDetailScreen(
     ) {
         // Atmospheric backdrop
         ResilientMediaImage(
-            item = item,
+            item = displayMediaItem,
             preferBackdrop = true,
             contentDescription = null,
             contentScale = ContentScale.Crop,
@@ -329,12 +379,17 @@ fun VodDetailScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = sidePad),
+                .padding(horizontal = sidePad)
+                .testTag("detail_lazy_column"),
             contentPadding = PaddingValues(top = if (isMobile) 14.dp else 24.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(if (isMobile) 16.dp else 20.dp)
         ) {
-            // Header + Preview Card
-            val previewEpisode = resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
+            // Header + Poster Preview Card
+            val previewEpisode = when {
+                currentSeason != null && resumeEpisode != null && resumeEpisode.seasonNumber == currentSeason.seasonNumber -> resumeEpisode
+                currentSeason != null -> currentSeason.episodes.firstOrNull()
+                else -> resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
+            }
             val previewStartMs = if (hasResumeProgress && historyEntry != null &&
                 (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
             ) {
@@ -344,14 +399,14 @@ fun VodDetailScreen(
             }
 
             item {
-                val formattedDuration = remember(item.durationMinutes) {
-                    M3uAndCatalogParser.formatDurationHoursMinutes(item.durationMinutes)
+                val formattedDuration = remember(displayDuration) {
+                    M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
                 }
-                val metaLine = remember(item.year, formattedDuration, item.director) {
+                val metaLine = remember(displayYear, formattedDuration, displayDirector) {
                     listOfNotNull(
-                        item.year.takeIf { it > 0 }?.toString(),
+                        displayYear.takeIf { it > 0 }?.toString(),
                         formattedDuration.takeIf { it.isNotEmpty() },
-                        item.director.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
+                        displayDirector.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
                     ).joinToString(" · ")
                 }
 
@@ -369,7 +424,7 @@ fun VodDetailScreen(
                         )
 
                         VodPreviewPlayerBox(
-                            item = item,
+                            item = displayMediaItem,
                             previewEpisode = previewEpisode,
                             startPositionMs = previewStartMs,
                             preferredResolutionHeight = preferences.preferredResolutionHeight,
@@ -385,7 +440,7 @@ fun VodDetailScreen(
                         )
 
                         Text(
-                            text = item.title,
+                            text = displayTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             color = TextPrimary,
                             maxLines = 2,
@@ -405,7 +460,7 @@ fun VodDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = String.format("%.1f", item.rating),
+                                    text = String.format("%.1f", displayRating),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = XuperGold
                                 )
@@ -421,11 +476,29 @@ fun VodDetailScreen(
                             }
                         }
 
+                        if (!seasonSummaryLabel.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(CinemaSurfaceElevated)
+                                    .border(1.dp, XuperGold.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("detail_season_info_badge")
+                            ) {
+                                Text(
+                                    text = seasonSummaryLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = XuperGold,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            item.genres.take(4).forEach { genre ->
+                            displayGenres.take(4).forEach { genre ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
@@ -443,14 +516,15 @@ fun VodDetailScreen(
                         }
 
                         Text(
-                            text = item.synopsis,
+                            text = displaySynopsis,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            modifier = Modifier.testTag("detail_synopsis_text")
                         )
 
-                        if (item.cast.isNotEmpty()) {
+                        if (displayCast.isNotEmpty()) {
                             Text(
-                                text = "Reparto: ${item.cast.joinToString(", ")}",
+                                text = "Reparto: ${displayCast.joinToString(", ")}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 maxLines = 2,
@@ -494,7 +568,7 @@ fun VodDetailScreen(
                             Spacer(modifier = Modifier.height(14.dp))
 
                             Text(
-                                text = item.title,
+                                text = displayTitle,
                                 style = MaterialTheme.typography.displaySmall,
                                 color = TextPrimary,
                                 maxLines = 2,
@@ -516,7 +590,7 @@ fun VodDetailScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = String.format("%.1f", item.rating),
+                                        text = String.format("%.1f", displayRating),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = XuperGold
                                     )
@@ -530,10 +604,29 @@ fun VodDetailScreen(
                                 }
                             }
 
+                            if (!seasonSummaryLabel.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CinemaSurfaceElevated)
+                                        .border(1.dp, XuperGold.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .testTag("detail_season_info_badge")
+                                ) {
+                                    Text(
+                                        text = seasonSummaryLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = XuperGold,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item.genres.take(4).forEach { genre ->
+                                displayGenres.take(4).forEach { genre ->
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(20.dp))
@@ -553,17 +646,18 @@ fun VodDetailScreen(
                             Spacer(modifier = Modifier.height(12.dp))
 
                             Text(
-                                text = item.synopsis,
+                                text = displaySynopsis,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = TextPrimary,
                                 maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("detail_synopsis_text")
                             )
 
-                            if (item.cast.isNotEmpty()) {
+                            if (displayCast.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Reparto: ${item.cast.joinToString(", ")}",
+                                    text = "Reparto: ${displayCast.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -572,9 +666,9 @@ fun VodDetailScreen(
                             }
                         }
 
-                        // Right Playable Audio + Video Preview Box (D-pad focusable & selectable)
+                        // Right Playable Poster Card (D-pad focusable & selectable, zero autoplay)
                         VodPreviewPlayerBox(
-                            item = item,
+                            item = displayMediaItem,
                             previewEpisode = previewEpisode,
                             startPositionMs = previewStartMs,
                             preferredResolutionHeight = preferences.preferredResolutionHeight,
@@ -655,6 +749,11 @@ fun VodDetailScreen(
 
             // Primary Action Buttons
             item {
+                val targetEpisodeForPlay = if (hasResumeProgress) {
+                    resumeEpisode
+                } else {
+                    currentSeason?.episodes?.firstOrNull() ?: resumeEpisode
+                }
                 val playButtonText = when {
                     hasResumeProgress && resumeEpisode != null && resumeLabel.isNotEmpty() ->
                         "${stringResource(R.string.action_resume)} T${resumeEpisode.seasonNumber}·E${resumeEpisode.episodeNumber} ($resumeLabel)"
@@ -672,7 +771,7 @@ fun VodDetailScreen(
                         text = playButtonText,
                         icon = Icons.Filled.PlayArrow,
                         isSelected = true,
-                        onClick = { onPlay(item, resumeEpisode) },
+                        onClick = { onPlay(item, targetEpisodeForPlay) },
                         testTag = "detail_play_button",
                         fontSize = 13.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -758,9 +857,8 @@ fun VodDetailScreen(
             }
 
             // Series / Novela Seasons & Episodes Browser
-            if (item.seasons.isNotEmpty()) {
-                val safeIndex = selectedSeasonIndex.coerceIn(0, item.seasons.lastIndex)
-                val currentSeason = item.seasons[safeIndex]
+            if (item.seasons.isNotEmpty() && currentSeason != null) {
+                val safeIndex = safeSeasonIndex
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -793,7 +891,7 @@ fun VodDetailScreen(
                                 val epDlKey = "${item.id}_${ep.id}"
                                 EpisodeCard(
                                     episode = ep,
-                                    seriesTitle = item.title,
+                                    seriesTitle = displayTitle,
                                     isLastWatched = historyEntry?.episodeId == ep.id,
                                     showDownloadAction = isMobile,
                                     isDownloading = epDlKey in activeDownloadKeys,
@@ -1160,15 +1258,36 @@ fun AudioAndSubtitlesOverlay(
                     XuperTvPillButton(
                         text = if (preferences.subtitleEnabled) "Activado" else "Desactivado",
                         isSelected = preferences.subtitleEnabled,
-                        onClick = { onUpdate(null, !preferences.subtitleEnabled, null, null, null, null) },
+                        onClick = {
+                            val nextEnabled = !preferences.subtitleEnabled
+                            val nextLang = if (nextEnabled && preferences.subtitleLanguage.equals("Desactivado", ignoreCase = true)) {
+                                item.subtitleLanguages.firstOrNull { !it.equals("Desactivado", ignoreCase = true) } ?: "Español"
+                            } else {
+                                null
+                            }
+                            onUpdate(null, nextEnabled, nextLang, null, null, null)
+                        },
                         testTag = "audio_subs_toggle"
                     )
+                }
+                val selectedSubLangOption = if (!preferences.subtitleEnabled &&
+                    item.subtitleLanguages.any { it.equals("Desactivado", ignoreCase = true) }
+                ) {
+                    "Desactivado"
+                } else {
+                    preferences.subtitleLanguage
                 }
                 OptionRow(
                     label = "Idioma Sub",
                     options = item.subtitleLanguages,
-                    selected = preferences.subtitleLanguage,
-                    onSelect = { onUpdate(null, true, it, null, null, null) }
+                    selected = selectedSubLangOption,
+                    onSelect = { chosen ->
+                        if (chosen.equals("Desactivado", ignoreCase = true)) {
+                            onUpdate(null, false, null, null, null, null)
+                        } else {
+                            onUpdate(null, true, chosen, null, null, null)
+                        }
+                    }
                 )
                 OptionRow(
                     label = "Tamaño",

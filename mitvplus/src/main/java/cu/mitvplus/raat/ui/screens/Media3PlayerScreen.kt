@@ -305,6 +305,7 @@ fun Media3PlayerHost(
     var userExplicitVideoOverride by remember(activeTarget) { mutableStateOf(false) }
 
     var showOsd by remember { mutableStateOf(true) }
+    var showLiveBottomActions by remember(activeTarget) { mutableStateOf(false) }
     var osdInteractionTick by remember { mutableLongStateOf(0L) }
     var hideAfterSeekCommit by remember(activeTarget) { mutableStateOf(false) }
     var showChannelDrawer by remember { mutableStateOf(false) }
@@ -434,13 +435,21 @@ fun Media3PlayerHost(
             .apply {
                 videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
                 playWhenReady = true
-                val allowText = externalTarget is PlayerTarget.Vod && preferences.subtitleEnabled
+                val allowVodText = externalTarget is PlayerTarget.Vod &&
+                    preferences.subtitleEnabled &&
+                    !preferences.subtitleLanguage.equals("Desactivado", ignoreCase = true)
                 val paramsBuilder = trackSelectionParameters.buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !allowText)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !allowVodText)
                     .setIgnoredTextSelectionFlags(
-                        C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+                        if (allowVodText) 0
+                        else C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
                     )
-                    .setSelectUndeterminedTextLanguage(false)
+                    .setSelectUndeterminedTextLanguage(allowVodText)
+                if (allowVodText) {
+                    paramsBuilder.setPreferredTextLanguages(
+                        *VodSubtitleSupport.preferredTextLanguagesFor(preferences.subtitleLanguage).toTypedArray()
+                    )
+                }
                 if (effectiveResolutionHeight > 0) {
                     paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
                 }
@@ -538,19 +547,14 @@ fun Media3PlayerHost(
         }
     }
 
-    // Disable closed captions across all streams; only allow non-CC subtitles on VOD when explicitly enabled
-    LaunchedEffect(activeTarget, preferences.subtitleEnabled, exoPlayer) {
-        val allowText = activeTarget is PlayerTarget.Vod && preferences.subtitleEnabled
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !allowText)
-            .setIgnoredTextSelectionFlags(
-                C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
-            )
-            .setSelectUndeterminedTextLanguage(false)
-        if (!allowText) {
-            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
-        }
-        exoPlayer.trackSelectionParameters = builder.build()
+    // Keep Closed Captions disabled on Live TV; apply user subtitle language & track selection on VOD
+    LaunchedEffect(activeTarget, preferences.subtitleEnabled, preferences.subtitleLanguage, resolvedStream, exoPlayer) {
+        VodSubtitleSupport.applyTrackSelection(
+            player = exoPlayer,
+            target = activeTarget,
+            subtitleEnabled = preferences.subtitleEnabled,
+            subtitleLanguage = preferences.subtitleLanguage
+        )
     }
 
     // Step 1: Dynamically resolve portal / TvPlus / MovieZone / direct URL & headers
@@ -661,20 +665,15 @@ fun Media3PlayerHost(
                     .build()
             )
         }
-        if (stream.subtitles.isNotEmpty()) {
-            val subConfigs = stream.subtitles.mapIndexed { idx, sub ->
-                val subMime = when {
-                    sub.format.contains("vtt", true) || sub.url.contains(".vtt", true) -> MimeTypes.TEXT_VTT
-                    else -> MimeTypes.APPLICATION_SUBRIP
-                }
-                Media3Item.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-                    .setMimeType(subMime)
-                    .setLanguage(sub.language)
-                    .setLabel(sub.language)
-                    .setSelectionFlags(if (idx == 0 && preferences.subtitleEnabled) C.SELECTION_FLAG_DEFAULT else 0)
-                    .build()
+        if (activeTarget is PlayerTarget.Vod && stream.subtitles.isNotEmpty()) {
+            val subConfigs = VodSubtitleSupport.buildVodSubtitleConfigurations(
+                subtitles = stream.subtitles,
+                subtitleEnabled = preferences.subtitleEnabled,
+                preferredLanguage = preferences.subtitleLanguage
+            )
+            if (subConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subConfigs)
             }
-            mediaItemBuilder.setSubtitleConfigurations(subConfigs)
         }
 
         val isLiveTarget = activeTarget is PlayerTarget.Live
@@ -843,46 +842,15 @@ fun Media3PlayerHost(
                     }
                 }
 
-                // Actively disable Closed Captions (CEA-608 / CEA-708 / SCTE) across ALL streams
-                val textGroups = tracks.groups.withIndex().filter { it.value.type == C.TRACK_TYPE_TEXT }
-                if (textGroups.isNotEmpty()) {
-                    val allowVodSubs = latestTargetState is PlayerTarget.Vod && latestPreferences.subtitleEnabled
-                    if (!allowVodSubs) {
-                        if (!exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                .build()
-                        }
-                    } else {
-                        var hasSelectedCc = false
-                        var firstNonCcPair: Pair<androidx.media3.common.TrackGroup, Int>? = null
-                        for ((_, group) in textGroups) {
-                            for (tIdx in 0 until group.length) {
-                                val fmt = group.getTrackFormat(tIdx)
-                                val isCc = isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label)
-                                if (group.isTrackSelected(tIdx) && isCc) {
-                                    hasSelectedCc = true
-                                }
-                                if (!isCc && firstNonCcPair == null &&
-                                    group.getTrackSupport(tIdx) == C.FORMAT_HANDLED
-                                ) {
-                                    firstNonCcPair = group.mediaTrackGroup to tIdx
-                                }
-                            }
-                        }
-                        if (hasSelectedCc) {
-                            val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                            if (firstNonCcPair != null) {
-                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                    .addOverride(TrackSelectionOverride(firstNonCcPair.first, firstNonCcPair.second))
-                            } else {
-                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            }
-                            exoPlayer.trackSelectionParameters = builder.build()
-                        }
-                    }
+                // Keep Closed Captions disabled on Live TV; enforce non-CC preferred subtitle selection on VOD
+                val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                if (textGroups.isNotEmpty() || latestTargetState is PlayerTarget.Vod) {
+                    VodSubtitleSupport.applyTrackSelection(
+                        player = exoPlayer,
+                        target = latestTargetState,
+                        subtitleEnabled = latestPreferences.subtitleEnabled,
+                        subtitleLanguage = latestPreferences.subtitleLanguage
+                    )
                 }
 
                 if (extractedAudio.isNotEmpty() && extractedAudio.none { it.isSelected }) {
@@ -1336,6 +1304,7 @@ fun Media3PlayerHost(
         if (!showOsd) {
             isSeekbarFocused = false
             hideAfterSeekCommit = false
+            showLiveBottomActions = false
         }
     }
 
@@ -1416,27 +1385,32 @@ fun Media3PlayerHost(
     }
 
     // Deterministic Fire TV D-pad focus handoff
-    LaunchedEffect(showOsd, anyModalOpenNow, errorMessage, activeTarget) {
+    LaunchedEffect(showOsd, showLiveBottomActions, anyModalOpenNow, errorMessage, activeTarget) {
         if (isMobile || anyModalOpenNow) return@LaunchedEffect
         if (errorMessage != null) {
             errorRetryFocusRequester.requestFocusReliable()
         } else if (showOsd) {
             val targetMode = pendingOsdFocusTarget
             pendingOsdFocusTarget = "primary"
+            val liveActionsAvailable = isMobile || showLiveBottomActions
             when (targetMode) {
                 "none" -> stageFocusRequester.requestFocusReliable()
                 "episodes" -> if (!episodesButtonFocusRequester.requestFocusReliable()) {
                     vodPlayPauseFocusRequester.requestFocusReliable()
                 }
                 "settings" -> if (!settingsButtonFocusRequester.requestFocusReliable()) {
-                    val fallback = if (activeTarget is PlayerTarget.Vod) vodPlayPauseFocusRequester else livePrimaryFocusRequester
+                    val fallback = when {
+                        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
+                        liveActionsAvailable -> livePrimaryFocusRequester
+                        else -> stageFocusRequester
+                    }
                     fallback.requestFocusReliable()
                 }
                 else -> {
-                    val targetRequester = if (activeTarget is PlayerTarget.Vod) {
-                        vodPlayPauseFocusRequester
-                    } else {
-                        livePrimaryFocusRequester
+                    val targetRequester = when {
+                        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
+                        liveActionsAvailable -> livePrimaryFocusRequester
+                        else -> stageFocusRequester
                     }
                     targetRequester.requestFocusReliable()
                 }
@@ -1540,6 +1514,7 @@ fun Media3PlayerHost(
         userExplicitVideoOverride = false
         detectedVideoTracks = emptyList()
         detectedVideoHeight = 0
+        showLiveBottomActions = false
         val nextTarget = PlayerTarget.Live(nextChannel)
         activeTarget = nextTarget
         onTargetChanged(nextTarget)
@@ -1647,10 +1622,12 @@ fun Media3PlayerHost(
         handlePlayerBackPress()
     }
 
+    val renderLiveBottomActions = isMobile || showLiveBottomActions
     val topDownTarget = when {
         activeTarget is PlayerTarget.Vod && durationMs > 0L -> vodSeekbarFocusRequester
         activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
-        else -> livePrimaryFocusRequester
+        renderLiveBottomActions -> livePrimaryFocusRequester
+        else -> stageFocusRequester
     }
     val bottomUpTarget = if (activeTarget is PlayerTarget.Vod && durationMs > 0L) {
         vodSeekbarFocusRequester
@@ -1753,7 +1730,18 @@ fun Media3PlayerHost(
                                 }
                             }
                             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                                if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !showOsd && errorMessage == null) {
+                                if (code == KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                    !isMobile &&
+                                    activeTarget is PlayerTarget.Live &&
+                                    showOsd &&
+                                    !showLiveBottomActions &&
+                                    errorMessage == null
+                                ) {
+                                    pendingOsdFocusTarget = "primary"
+                                    showLiveBottomActions = true
+                                    bumpOsd()
+                                    return@onPreviewKeyEvent true
+                                } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !showOsd && errorMessage == null) {
                                     if (activeTarget is PlayerTarget.Live) {
                                         activePopupInteractionTick += 1L
                                         showChannelDrawer = true
@@ -1793,9 +1781,11 @@ fun Media3PlayerHost(
                     .focusProperties {
                         if (showOsd) {
                             up = topPrimaryFocusRequester
-                            down = topDownTarget
-                            left = topDownTarget
-                            right = settingsButtonFocusRequester
+                            if (activeTarget is PlayerTarget.Vod || renderLiveBottomActions) {
+                                down = topDownTarget
+                                left = topDownTarget
+                                right = settingsButtonFocusRequester
+                            }
                         }
                     }
                     .focusable()
@@ -1857,14 +1847,15 @@ fun Media3PlayerHost(
                 update = { view ->
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
-                    val desiredSubVis = if (activeTarget is PlayerTarget.Vod && preferences.subtitleEnabled) {
-                        android.view.View.VISIBLE
-                    } else {
-                        android.view.View.GONE
-                    }
-                    view.subtitleView?.let { sv ->
-                        if (sv.visibility != desiredSubVis) sv.visibility = desiredSubVis
-                    }
+                    VodSubtitleSupport.applyStyleToSubtitleView(
+                        subtitleView = view.subtitleView,
+                        isVod = activeTarget is PlayerTarget.Vod,
+                        subtitleEnabled = preferences.subtitleEnabled,
+                        subtitleLanguage = preferences.subtitleLanguage,
+                        subtitleSize = preferences.subtitleSize,
+                        subtitleColor = preferences.subtitleColor,
+                        subtitleBackground = preferences.subtitleBackground
+                    )
                 },
                 modifier = videoModifier
             )
@@ -2471,7 +2462,9 @@ fun Media3PlayerHost(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 LiveBottomInfoRow(modifier = Modifier.fillMaxWidth())
-                                LiveBottomActions()
+                                if (renderLiveBottomActions) {
+                                    LiveBottomActions()
+                                }
                             }
                         } else {
                             Row(
@@ -2480,7 +2473,9 @@ fun Media3PlayerHost(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 LiveBottomInfoRow(modifier = Modifier.weight(1f))
-                                LiveBottomActions()
+                                if (renderLiveBottomActions) {
+                                    LiveBottomActions()
+                                }
                             }
                         }
                     }
@@ -3335,8 +3330,20 @@ fun Media3PlayerHost(
         }
 
         if (showSubtitleConfigModal && activeTarget is PlayerTarget.Vod) {
+            val baseVodOverlayItem = (activeTarget as PlayerTarget.Vod).item
+            val mergedSubLangs = remember(
+                baseVodOverlayItem.subtitleLanguages,
+                resolvedStream?.subtitles,
+                exoPlayer.currentTracks
+            ) {
+                VodSubtitleSupport.mergeSubtitleLanguageOptions(
+                    itemLanguages = baseVodOverlayItem.subtitleLanguages,
+                    streamSubtitles = resolvedStream?.subtitles.orEmpty(),
+                    tracks = exoPlayer.currentTracks
+                )
+            }
             AudioAndSubtitlesOverlay(
-                item = (activeTarget as PlayerTarget.Vod).item,
+                item = baseVodOverlayItem.copy(subtitleLanguages = mergedSubLangs),
                 preferences = preferences,
                 onUpdate = { audioLang, subEnabled, subLang, subSize, subColor, subBg ->
                     activePopupInteractionTick += 1L
@@ -3490,14 +3497,6 @@ private fun PlayerTopClockBadge() {
 }
 
 private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()
-
-private fun isClosedCaptionMimeOrLabel(mime: String?, label: String?): Boolean {
-    val m = mime.orEmpty().lowercase()
-    val l = label.orEmpty().lowercase().trim()
-    return "cea-608" in m || "cea-708" in m || "cea608" in m || "cea708" in m ||
-        "eia-608" in m || "scte" in m ||
-        l == "cc" || l.startsWith("cc ") || l.contains("closed caption")
-}
 
 private fun readableVideoCodec(mime: String?): String {
     val m = mime.orEmpty().lowercase()
