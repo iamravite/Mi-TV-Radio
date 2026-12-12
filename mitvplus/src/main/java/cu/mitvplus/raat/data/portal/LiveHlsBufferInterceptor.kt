@@ -1,0 +1,523 @@
+package cu.mitvplus.raat.data.portal
+
+import cu.mitvplus.raat.BuildConfig
+import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Stabilizes Live HLS playback across multi-origin IPTV/CDN edges (Starlink / Magis):
+ * 1. Normalizes #EXT-X-MEDIA-SEQUENCE monotonically per segment URI so CDN replica offsets
+ *    (-43 / +47 jumps) never freeze video or loop audio at 10-20 seconds.
+ * 2. Injects a safe #EXT-X-START offset when missing on sliding live windows so playback starts
+ *    inside a pre-buffered cushion instead of starving at the live edge.
+ * 3. Maintains an in-memory 28 MB segment ring buffer + background prefetcher so the next live TS
+ *    segments are already cached in RAM before ExoPlayer requests them.
+ */
+object LiveHlsBufferInterceptor : Interceptor {
+
+    private val MAX_CACHE_BYTES: Int
+        get() = if (BuildConfig.IS_MOBILE) 24 * 1024 * 1024 else 8 * 1024 * 1024
+    private val MAX_SINGLE_SEGMENT_BYTES: Int
+        get() = if (BuildConfig.IS_MOBILE) 10 * 1024 * 1024 else 4 * 1024 * 1024
+    private const val CACHE_TTL_MS = 120_000L
+
+    private data class CachedSegment(
+        val bytes: ByteArray,
+        val mediaType: MediaType?,
+        val cachedAtMs: Long
+    )
+
+    private class PlaylistSeqState {
+        val lock = Any()
+        val seqBySegmentKey = LinkedHashMap<String, Long>()
+        var nextSeq: Long = 0L
+        var lastFirstSeq: Long = -1L
+        var initialized: Boolean = false
+    }
+
+    private val cacheLock = Any()
+    private val segmentCacheMap = LinkedHashMap<String, CachedSegment>(32, 0.75f, true)
+    private var currentCacheBytes: Int = 0
+
+    private fun getCachedSegment(key: String): CachedSegment? = synchronized(cacheLock) {
+        segmentCacheMap[key]
+    }
+
+    private fun putCachedSegment(key: String, value: CachedSegment) = synchronized(cacheLock) {
+        val removedOld = segmentCacheMap.remove(key)
+        if (removedOld != null) {
+            currentCacheBytes = (currentCacheBytes - removedOld.bytes.size).coerceAtLeast(0)
+        }
+        segmentCacheMap[key] = value
+        currentCacheBytes += value.bytes.size
+        val cap = MAX_CACHE_BYTES
+        while (currentCacheBytes > cap && segmentCacheMap.size > 1) {
+            val eldest = segmentCacheMap.entries.iterator().next()
+            currentCacheBytes = (currentCacheBytes - eldest.value.bytes.size).coerceAtLeast(0)
+            segmentCacheMap.remove(eldest.key)
+        }
+    }
+
+    private val seqStates = ConcurrentHashMap<String, PlaylistSeqState>()
+    private val knownHlsSegmentUrls = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val inFlightPrefetches = ConcurrentHashMap<String, CompletableFuture<CachedSegment?>>()
+    private val scopeLock = Any()
+    @Volatile
+    private var prefetchParentJob: CompletableJob = SupervisorJob()
+    @Volatile
+    private var prefetchScope: CoroutineScope = CoroutineScope(prefetchParentJob + Dispatchers.IO)
+    private val sessionGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var rawClientProvider: (() -> OkHttpClient)? = null
+
+    fun registerRawClientProvider(provider: () -> OkHttpClient) {
+        rawClientProvider = provider
+    }
+
+    fun resetSession(cancelConnections: Boolean = true) {
+        sessionGeneration.incrementAndGet()
+        synchronized(scopeLock) {
+            prefetchParentJob.cancel()
+            val nextJob = SupervisorJob()
+            prefetchParentJob = nextJob
+            prefetchScope = CoroutineScope(nextJob + Dispatchers.IO)
+        }
+        seqStates.clear()
+        knownHlsSegmentUrls.clear()
+        synchronized(cacheLock) {
+            segmentCacheMap.clear()
+            currentCacheBytes = 0
+        }
+        val keys = inFlightPrefetches.keys.toList()
+        keys.forEach { k ->
+            inFlightPrefetches.remove(k)?.complete(null)
+        }
+        if (cancelConnections) {
+            DnsXResolver.cancelPlayerStreamCalls()
+        }
+    }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (!request.method.equals("GET", ignoreCase = true)) {
+            return chain.proceed(request)
+        }
+
+        val urlStr = request.url.toString()
+        val lowerPath = request.url.encodedPath.lowercase(Locale.US)
+        val gen = sessionGeneration.get()
+
+        if (isLiveSegmentRequest(lowerPath, request)) {
+            val cacheKey = urlStr
+            val cached = getCachedSegment(cacheKey)
+            if (cached != null && System.currentTimeMillis() - cached.cachedAtMs < CACHE_TTL_MS) {
+                return buildCachedResponse(request, cached)
+            }
+
+            val existingFuture = inFlightPrefetches[cacheKey]
+            if (existingFuture != null) {
+                val prefetched = runCatching { existingFuture.get(3, TimeUnit.SECONDS) }.getOrNull()
+                if (prefetched != null) {
+                    return buildCachedResponse(request, prefetched)
+                }
+            }
+
+            val response = chain.proceed(request)
+            if (sessionGeneration.get() != gen) {
+                response.close()
+                throw IOException("Playback session cancelled")
+            }
+            if (!response.isSuccessful) return response
+
+            val contentLength = response.body?.contentLength() ?: -1L
+            val isKnownPlaylistSeg = knownHlsSegmentUrls.contains(cacheKey)
+            val maxSeg = MAX_SINGLE_SEGMENT_BYTES
+            val isBoundedSize = contentLength in 1L..maxSeg.toLong()
+            // Never read an unbounded continuous live MPEG-TS stream (no manifest + unknown length) into RAM
+            if (!isBoundedSize && (!isKnownPlaylistSeg || contentLength > maxSeg)) {
+                return response
+            }
+            val bodyBytes = readBoundedBytes(response.body, maxSeg, contentLength) ?: return response
+            val mediaType = response.body?.contentType()
+            if (sessionGeneration.get() != gen) {
+                response.close()
+                throw IOException("Playback session cancelled")
+            }
+            if (bodyBytes.isNotEmpty() && bodyBytes.size <= maxSeg) {
+                putCachedSegment(cacheKey, CachedSegment(bodyBytes, mediaType, System.currentTimeMillis()))
+            }
+            return response.newBuilder()
+                .body(bodyBytes.toResponseBody(mediaType))
+                .build()
+        }
+
+        if (sessionGeneration.get() != gen) {
+            throw IOException("Playback session cancelled")
+        }
+        val response = chain.proceed(request)
+        if (sessionGeneration.get() != gen) {
+            response.close()
+            throw IOException("Playback session cancelled")
+        }
+        if (!response.isSuccessful) return response
+
+        val contentType = response.header("Content-Type")?.lowercase(Locale.US).orEmpty()
+        val isM3u8 = lowerPath.endsWith(".m3u8") ||
+            contentType.contains("mpegurl") ||
+            urlStr.contains(".m3u8", ignoreCase = true)
+        if (!isM3u8) {
+            return response
+        }
+
+        val rawText = response.body?.string() ?: return response
+        val streamKey = "${request.url.host}${request.url.encodedPath}"
+        val processed = normalizeLiveManifest(
+            rawManifest = rawText,
+            streamKey = streamKey,
+            baseUrl = request.url
+        )
+
+        if (sessionGeneration.get() == gen && processed.prefetchTargets.isNotEmpty()) {
+            schedulePrefetch(processed.prefetchTargets, request.headers)
+        }
+
+        val mediaType = response.body?.contentType()
+            ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull()
+        val outBytes = processed.manifestText.toByteArray(Charsets.UTF_8)
+        return response.newBuilder()
+            .removeHeader("Content-Length")
+            .header("Content-Length", outBytes.size.toString())
+            .body(outBytes.toResponseBody(mediaType))
+            .build()
+    }
+
+    data class ProcessedManifest(
+        val manifestText: String,
+        val prefetchTargets: List<String>
+    )
+
+    fun normalizeLiveManifest(
+        rawManifest: String,
+        streamKey: String,
+        baseUrl: HttpUrl?
+    ): ProcessedManifest {
+        val cleaned = rawManifest.removePrefix("\uFEFF")
+        val lines = cleaned.split(Regex("""\r?\n""")).toMutableList()
+
+        var isFinite = false
+        var isMaster = false
+        var targetDuration = 5.0
+        var hasStartTag = false
+        var headerInsertIdx = 0
+        var mediaSequenceIdx = -1
+        var originalMediaSequence = 0L
+
+        val rawSegIndices = mutableListOf<Int>()
+        val rawSegDurations = mutableListOf<Double>()
+        var lastExtinfDuration = 0.0
+        val keyUrls = mutableListOf<String>()
+
+        for (i in lines.indices) {
+            val line = lines[i].trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#")) {
+                when {
+                    line.startsWith("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-ENDLIST", ignoreCase = true) -> {
+                        isFinite = true
+                    }
+                    line.contains("-STREAM-INF", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-MEDIA:", ignoreCase = true) -> {
+                        isMaster = true
+                    }
+                    line.startsWith("#EXT-X-TARGETDURATION:", ignoreCase = true) -> {
+                        targetDuration = line.substringAfter(':').trim().toDoubleOrNull() ?: 5.0
+                        headerInsertIdx = i
+                    }
+                    line.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
+                        mediaSequenceIdx = i
+                        originalMediaSequence = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                        headerInsertIdx = i
+                    }
+                    line.startsWith("#EXT-X-VERSION:", ignoreCase = true) ||
+                        line.startsWith("#EXTM3U", ignoreCase = true) -> {
+                        headerInsertIdx = maxOf(headerInsertIdx, i)
+                    }
+                    line.startsWith("#EXT-X-START:", ignoreCase = true) -> {
+                        hasStartTag = true
+                    }
+                    line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                        lastExtinfDuration = line.substringAfter(':')
+                            .substringBefore(',')
+                            .trim()
+                            .toDoubleOrNull() ?: targetDuration
+                    }
+                    line.startsWith("#EXT-X-KEY:", ignoreCase = true) && baseUrl != null -> {
+                        val uriMatch = Regex("""URI=("|')([^"']+)\1""").find(line)
+                        val rawKeyUri = uriMatch?.groupValues?.getOrNull(2).orEmpty()
+                        if (rawKeyUri.isNotBlank() && !rawKeyUri.startsWith("data:", ignoreCase = true)) {
+                            baseUrl.resolve(rawKeyUri)?.toString()?.let { keyUrls += it }
+                        }
+                    }
+                }
+            } else {
+                rawSegIndices += i
+                rawSegDurations += if (lastExtinfDuration > 0.0) lastExtinfDuration else targetDuration
+                lastExtinfDuration = 0.0
+            }
+        }
+
+        if (isFinite || isMaster || rawSegIndices.isEmpty()) {
+            return ProcessedManifest(rawManifest, emptyList())
+        }
+
+        // 1. Monotonic #EXT-X-MEDIA-SEQUENCE normalization per segment URI
+        val occ = HashMap<String, Int>()
+        val segKeys = ArrayList<String>(rawSegIndices.size)
+        for (idx in rawSegIndices) {
+            val uri = lines[idx].trim()
+            val canonical = uri.substringBefore('?')
+            val count = (occ[canonical] ?: 0) + 1
+            occ[canonical] = count
+            segKeys += if (count > 1) "$canonical#$count" else canonical
+        }
+
+        val seqState = seqStates.getOrPut(streamKey) { PlaylistSeqState() }
+        val newMediaSequence = synchronized(seqState.lock) {
+            if (!seqState.initialized) {
+                seqState.initialized = true
+                seqState.nextSeq = originalMediaSequence
+            }
+            for (k in segKeys) {
+                if (!seqState.seqBySegmentKey.containsKey(k)) {
+                    seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                }
+            }
+            var firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: originalMediaSequence
+            if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
+                for (k in segKeys) {
+                    seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                }
+                firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: seqState.lastFirstSeq
+            }
+            seqState.lastFirstSeq = firstSeq
+            while (seqState.seqBySegmentKey.size > 120) {
+                val oldestKey = seqState.seqBySegmentKey.keys.firstOrNull() ?: break
+                seqState.seqBySegmentKey.remove(oldestKey)
+            }
+            firstSeq
+        }
+
+        if (mediaSequenceIdx >= 0) {
+            lines[mediaSequenceIdx] = "#EXT-X-MEDIA-SEQUENCE:$newMediaSequence"
+        } else {
+            val insertPos = (headerInsertIdx + 1).coerceIn(0, lines.size)
+            lines.add(insertPos, "#EXT-X-MEDIA-SEQUENCE:$newMediaSequence")
+            if (headerInsertIdx >= insertPos - 1) headerInsertIdx = insertPos
+        }
+
+        // 2. Inject safe #EXT-X-START offset on sliding windows >= 4 segments when absent
+        if (!hasStartTag && rawSegIndices.size >= 4) {
+            val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
+            val safeOffset = (totalWindowSec * 0.45).coerceIn(6.0, (totalWindowSec - targetDuration).coerceAtLeast(6.0))
+                .coerceAtMost(12.0)
+            val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
+            val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
+            lines.add(insertAt, startLine)
+        }
+
+        // 3. Collect tail segments & encryption keys to prefetch into RAM buffer
+        val prefetchUrls = mutableListOf<String>()
+        if (baseUrl != null) {
+            for (kUrl in keyUrls) {
+                knownHlsSegmentUrls.add(kUrl)
+                prefetchUrls += kUrl
+            }
+            for (idx in rawSegIndices) {
+                val segLine = lines[idx].trim()
+                if (segLine.isNotEmpty() && !segLine.startsWith("#")) {
+                    baseUrl.resolve(segLine)?.toString()?.let { resolved ->
+                        knownHlsSegmentUrls.add(resolved)
+                    }
+                }
+            }
+            if (knownHlsSegmentUrls.size > 600) {
+                val trimIt = knownHlsSegmentUrls.iterator()
+                repeat(200) {
+                    if (trimIt.hasNext()) {
+                        trimIt.next()
+                        trimIt.remove()
+                    }
+                }
+            }
+            val tailSegIndices = if (rawSegIndices.size >= 3) {
+                rawSegIndices.takeLast(3)
+            } else {
+                rawSegIndices
+            }
+            for (idx in tailSegIndices) {
+                val segLine = lines[idx].trim()
+                if (segLine.isNotEmpty() && !segLine.startsWith("#")) {
+                    baseUrl.resolve(segLine)?.toString()?.let { prefetchUrls += it }
+                }
+            }
+        }
+
+        return ProcessedManifest(
+            manifestText = lines.joinToString("\n"),
+            prefetchTargets = prefetchUrls.distinct()
+        )
+    }
+
+    private fun schedulePrefetch(urls: List<String>, headers: Headers) {
+        val client = rawClientProvider?.invoke() ?: return
+        val gen = sessionGeneration.get()
+        // On FireTV, prefetch at most 1 newest uncached segment to avoid Wi-Fi/CPU contention with ExoPlayer
+        val maxPrefetch = if (BuildConfig.IS_MOBILE) 2 else 1
+        val uncached = urls.filter { url ->
+            val cached = getCachedSegment(url)
+            cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
+        }.takeLast(maxPrefetch)
+        if (uncached.isEmpty()) return
+
+        val activeScope = synchronized(scopeLock) { prefetchScope }
+        for (targetUrl in uncached) {
+            if (inFlightPrefetches.containsKey(targetUrl)) continue
+            val future = CompletableFuture<CachedSegment?>()
+            if (inFlightPrefetches.putIfAbsent(targetUrl, future) != null) continue
+
+            activeScope.launch {
+                try {
+                    if (sessionGeneration.get() != gen) {
+                        future.complete(null)
+                        return@launch
+                    }
+                    val reqBuilder = Request.Builder().url(targetUrl).get()
+                    for (i in 0 until headers.size) {
+                        val name = headers.name(i)
+                        if (!name.equals("Range", ignoreCase = true) &&
+                            !name.equals("Accept-Encoding", ignoreCase = true)
+                        ) {
+                            reqBuilder.header(name, headers.value(i))
+                        }
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful || sessionGeneration.get() != gen) {
+                            future.complete(null)
+                            return@launch
+                        }
+                        val maxSeg = MAX_SINGLE_SEGMENT_BYTES
+                        val len = resp.body?.contentLength() ?: -1L
+                        if (len > maxSeg) {
+                            future.complete(null)
+                            return@launch
+                        }
+                        val bytes = readBoundedBytes(resp.body, maxSeg, len)
+                        if (bytes != null && bytes.isNotEmpty() && bytes.size <= maxSeg && sessionGeneration.get() == gen) {
+                            val cached = CachedSegment(bytes, resp.body?.contentType(), System.currentTimeMillis())
+                            putCachedSegment(targetUrl, cached)
+                            future.complete(cached)
+                        } else {
+                            future.complete(null)
+                        }
+                    }
+                } catch (_: Exception) {
+                    future.complete(null)
+                } finally {
+                    inFlightPrefetches.remove(targetUrl, future)
+                }
+            }
+        }
+    }
+
+    private fun readBoundedBytes(
+        body: okhttp3.ResponseBody?,
+        maxBytes: Int,
+        expectedLength: Long = -1L
+    ): ByteArray? {
+        body ?: return null
+        return runCatching {
+            body.byteStream().use { input ->
+                if (expectedLength in 1L..maxBytes.toLong()) {
+                    val expected = expectedLength.toInt()
+                    val exact = ByteArray(expected)
+                    var offset = 0
+                    while (offset < expected) {
+                        val r = input.read(exact, offset, expected - offset)
+                        if (r <= 0) break
+                        offset += r
+                    }
+                    if (offset == expected && input.read() == -1) {
+                        return@runCatching exact
+                    }
+                    val out = java.io.ByteArrayOutputStream((offset + 32 * 1024).coerceAtMost(maxBytes))
+                    out.write(exact, 0, offset)
+                    val buf = ByteArray(16 * 1024)
+                    var total = offset
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        total += r
+                        if (total > maxBytes) return@runCatching null
+                        out.write(buf, 0, r)
+                    }
+                    return@runCatching out.toByteArray()
+                }
+                val initialCapacity = if (BuildConfig.IS_MOBILE) 256 * 1024 else 128 * 1024
+                val out = java.io.ByteArrayOutputStream(initialCapacity)
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    total += r
+                    if (total > maxBytes) {
+                        return@runCatching null
+                    }
+                    out.write(buf, 0, r)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+    }
+
+    private fun buildCachedResponse(request: Request, cached: CachedSegment): Response {
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK (Memory Buffer)")
+            .header("Content-Length", cached.bytes.size.toString())
+            .body(cached.bytes.toResponseBody(cached.mediaType))
+            .build()
+    }
+
+    private fun isLiveSegmentRequest(lowerPath: String, request: Request): Boolean {
+        if (request.header("Range") != null) return false
+        return lowerPath.endsWith(".ts") ||
+            lowerPath.endsWith(".m4s") ||
+            lowerPath.endsWith(".aac") ||
+            lowerPath.endsWith(".key")
+    }
+}

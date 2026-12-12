@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.XuperTV" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/mitvplus_bg</item>
+        <item name="android:colorBackground">@color/mitvplus_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,465 @@
+package cu.mitvplus.raat.data.portal
+
+import cu.mitvplus.raat.BuildConfig
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HttpsURLConnection
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * DNS-over-HTTPS multi-resolver ported from dnsx.js.
+ * Bypasses ISP DNS poisoning/blocking on Fire TV networks by querying Cloudflare,
+ * Google, AdGuard, AliDNS, DNS.SB, NextDNS, and DNS0 via IPv4 literals first,
+ * falling back to static portal bootstrap IPs or system DNS.
+ */
+object DnsXResolver : Dns {
+
+    data class DohProvider(val ip: String, val sni: String, val path: String)
+
+    private data class CacheEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long,
+        val source: String
+    )
+
+    private const val CACHE_TTL_MS = 600_000L
+    private const val STATIC_TTL_MS = 90_000L
+    private const val SYSTEM_TTL_MS = 60_000L
+    private const val PROVIDER_COOLDOWN_MS = 45_000L
+    const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
+
+    class PlaybackResolveTag : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<PlaybackResolveTag>
+    }
+
+    val providers: List<DohProvider> = listOf(
+        DohProvider("1.1.1.1", "cloudflare-dns.com", "/dns-query"),
+        DohProvider("1.0.0.1", "cloudflare-dns.com", "/dns-query"),
+        DohProvider("8.8.8.8", "dns.google", "/resolve"),
+        DohProvider("8.8.4.4", "dns.google", "/resolve"),
+        DohProvider("94.140.14.14", "dns.adguard-dns.com", "/resolve"),
+        DohProvider("94.140.15.15", "dns.adguard-dns.com", "/resolve"),
+        DohProvider("223.5.5.5", "dns.alidns.com", "/resolve"),
+        DohProvider("185.222.222.222", "doh.dns.sb", "/dns-query"),
+        DohProvider("45.90.28.0", "dns.nextdns.io", "/dns-query"),
+        DohProvider("193.110.81.0", "dns0.eu", "/dns-query")
+    )
+
+    val staticBootstrap: Map<String, List<String>> = mapOf(
+        "mptec.dhkrxuzcy.com" to listOf("104.21.83.57", "172.67.214.241"),
+        "ftmrmy.jdfey0cd.com" to listOf("104.21.77.97", "172.67.206.119"),
+        "fuxok.nguvmqhpk.com" to listOf("104.21.1.145", "172.67.129.108"),
+        "eajmnp.hcgv1dt8.com" to listOf("172.67.215.237", "104.21.16.208"),
+        "hinumz.a878kkoyc.com" to listOf("172.67.140.134", "104.21.94.218"),
+        "krdwvd.swcaw7qx.com" to listOf("172.67.139.240", "104.21.65.29"),
+        "osuhk.m3x8o50te.com" to listOf("172.67.164.28", "104.21.65.148"),
+        "oogoy.f30c96w8.com" to listOf("104.21.36.120", "172.67.193.253")
+    )
+
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val lookupLocks = ConcurrentHashMap<String, Any>()
+    private val providerDownUntil = ConcurrentHashMap<String, Long>()
+    private val ipv4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+    private val sharedClientInit = AtomicBoolean(false)
+    private val portalClientInit = AtomicBoolean(false)
+    private val imageClientInit = AtomicBoolean(false)
+    private val rawPlayerClientInit = AtomicBoolean(false)
+    private val playerClientInit = AtomicBoolean(false)
+    private val downloadClientInit = AtomicBoolean(false)
+    private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
+
+    private fun buildBoundedDispatcher(maxTotal: Int, maxPerHost: Int): Dispatcher =
+        Dispatcher().apply {
+            maxRequests = maxTotal
+            maxRequestsPerHost = maxPerHost
+        }
+
+    private val dohClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(Dns.SYSTEM)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 4, maxPerHost = 2))
+            .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(4000, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    fun isIpv4(host: String): Boolean = ipv4Regex.matches(host.trim())
+
+    fun clearCache(host: String? = null) {
+        if (host.isNullOrBlank()) {
+            cache.clear()
+        } else {
+            cache.remove(host.trim().lowercase())
+        }
+    }
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val clean = hostname.trim().lowercase()
+        if (clean.isEmpty()) throw UnknownHostException("Empty hostname")
+        if (isIpv4(clean)) return listOf(InetAddress.getByName(clean))
+
+        val now = System.currentTimeMillis()
+        val cached = cache[clean]
+        if (cached != null && now < cached.expiresAtMs && cached.addresses.isNotEmpty()) {
+            return cached.addresses
+        }
+
+        // Deduplicate concurrent DNS/DoH lookups for the same host (prevents NAT/DoH floods on Starlink Mini)
+        val lock = lookupLocks.computeIfAbsent(clean) { Any() }
+        synchronized(lock) {
+            val freshNow = System.currentTimeMillis()
+            val freshCached = cache[clean]
+            if (freshCached != null && freshNow < freshCached.expiresAtMs && freshCached.addresses.isNotEmpty()) {
+                return freshCached.addresses
+            }
+
+            // Try DoH first to avoid ISP DNS blocks
+            val dohAddresses = queryDohSynchronously(clean)
+            if (dohAddresses.isNotEmpty()) {
+                cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                return dohAddresses
+            }
+
+            // Fall back to static bootstrap IPs for known portal hosts
+            val bootstrapIps = staticBootstrap[clean]
+            if (!bootstrapIps.isNullOrEmpty()) {
+                val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+                if (addrs.isNotEmpty()) {
+                    cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
+                    return addrs
+                }
+            }
+
+            // Finally fall back to system DNS
+            val systemAddrs = Dns.SYSTEM.lookup(hostname)
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
+            if (systemAddrs.isNotEmpty()) {
+                cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                return systemAddrs
+            }
+
+            throw UnknownHostException("DoH and system DNS failed for $hostname")
+        }
+    }
+
+    fun parseDohJsonAddresses(jsonText: String): List<InetAddress> {
+        val out = mutableListOf<InetAddress>()
+        val root = JSONObject(jsonText)
+        val answers = root.optJSONArray("Answer") ?: return out
+        for (i in 0 until answers.length()) {
+            val ans = answers.optJSONObject(i) ?: continue
+            if (ans.optInt("type", -1) == 1) {
+                val ip = ans.optString("data", "").trim()
+                if (isIpv4(ip)) {
+                    runCatching { InetAddress.getByName(ip) }.getOrNull()?.let { out.add(it) }
+                }
+            }
+        }
+        return out.distinctBy { it.hostAddress }
+    }
+
+    private fun queryDohSynchronously(host: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        val ready = providers.filter { now >= (providerDownUntil[it.ip] ?: 0L) }
+        val pool = ready.ifEmpty { providers.take(2) }
+
+        for (provider in pool.take(2)) {
+            try {
+                val url = "https://${provider.ip}${provider.path}?name=$host&type=A"
+                val client = dohClient.newBuilder()
+                    .hostnameVerifier { _, session ->
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.sni, session) ||
+                            HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.ip, session)
+                    }
+                    .build()
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Host", provider.sni)
+                    .header("Accept", "application/dns-json")
+                    .header("User-Agent", "MiTVPlus-TV/1.0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        val ips = parseDohJsonAddresses(body)
+                        if (ips.isNotEmpty()) {
+                            providerDownUntil.remove(provider.ip)
+                            return ips
+                        }
+                        if (runCatching { JSONObject(body).optInt("Status", 0) }.getOrDefault(0) == 3) {
+                            providerDownUntil.remove(provider.ip)
+                            return emptyList()
+                        }
+                    } else if (resp.code == 429 || resp.code >= 500) {
+                        providerDownUntil[provider.ip] = now + PROVIDER_COOLDOWN_MS
+                    }
+                }
+            } catch (_: Exception) {
+                providerDownUntil[provider.ip] = now + PROVIDER_COOLDOWN_MS
+            }
+        }
+        return emptyList()
+    }
+
+    fun sharedOkHttpClient(): OkHttpClient = sharedClient
+
+    fun portalOkHttpClient(): OkHttpClient = portalClient
+
+    fun playerStreamOkHttpClient(): OkHttpClient = playerStreamClient
+
+    fun downloadOkHttpClient(): OkHttpClient = downloadClient
+
+    fun imageOkHttpClient(): OkHttpClient = imageClient
+
+    /**
+     * Immediately cancels all in-flight playback/prefetch HTTP calls and evicts pooled
+     * stream sockets so exiting a channel or switching channels leaves zero background connections.
+     */
+    fun cancelPlayerStreamCalls() {
+        val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
+        val wrapped = if (playerClientInit.get()) playerStreamClient else null
+        raw?.dispatcher?.cancelAll()
+        wrapped?.dispatcher?.cancelAll()
+        if (raw != null || wrapped != null) {
+            runCatching {
+                socketTeardownExecutor.execute {
+                    runCatching { raw?.connectionPool?.evictAll() }
+                    runCatching { wrapped?.connectionPool?.evictAll() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Immediately cancels all in-flight playback stream-resolution API calls (portal/tvplus/moviezone),
+     * active stream/prefetch HTTP calls, and evicts idle pooled sockets.
+     */
+    fun cancelPlaybackResolutionCalls() {
+        if (portalClientInit.get()) {
+            val d = portalClient.dispatcher
+            d.queuedCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
+            d.runningCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
+        }
+        if (sharedClientInit.get()) {
+            val d = sharedClient.dispatcher
+            d.queuedCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
+            d.runningCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
+        }
+        cancelPlayerStreamCalls()
+        evictIdleConnections()
+    }
+
+    fun cancelDownloadTaskCalls(taskId: String) {
+        if (!downloadClientInit.get()) return
+        val dispatcher = downloadClient.dispatcher
+        for (call in dispatcher.queuedCalls()) {
+            if (call.request().tag() == taskId) {
+                call.cancel()
+            }
+        }
+        for (call in dispatcher.runningCalls()) {
+            if (call.request().tag() == taskId) {
+                call.cancel()
+            }
+        }
+    }
+
+    fun evictIdleConnections() {
+        runCatching {
+            socketTeardownExecutor.execute {
+                if (sharedClientInit.get()) runCatching { sharedClient.connectionPool.evictAll() }
+                if (portalClientInit.get()) runCatching { portalClient.connectionPool.evictAll() }
+                if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
+                if (rawPlayerClientInit.get()) runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
+                if (playerClientInit.get()) runCatching { playerStreamClient.connectionPool.evictAll() }
+            }
+        }
+    }
+
+    private val sharedClient: OkHttpClient by lazy {
+        sharedClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 4, maxPerHost = 2))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 2, 20, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val trustAllManagers: Array<javax.net.ssl.TrustManager> by lazy {
+        arrayOf(
+            object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(
+                    chain: Array<java.security.cert.X509Certificate>,
+                    authType: String
+                ) = Unit
+
+                override fun checkServerTrusted(
+                    chain: Array<java.security.cert.X509Certificate>,
+                    authType: String
+                ) = Unit
+
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> =
+                    emptyArray()
+            }
+        )
+    }
+
+    private val trustAllSslSocketFactory: javax.net.ssl.SSLSocketFactory by lazy {
+        javax.net.ssl.SSLContext.getInstance("TLS").apply {
+            init(null, trustAllManagers, java.security.SecureRandom())
+        }.socketFactory
+    }
+
+    /**
+     * OkHttpClient matching the repo's rejectUnauthorized: false + DoH IP pinning
+     * for Magis portal hosts, edge CDNs, TvPlus, and MovieZone APIs.
+     */
+    private val portalClient: OkHttpClient by lazy {
+        portalClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 4, maxPerHost = 2))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 2, 20, TimeUnit.SECONDS))
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Raw OkHttpClient used internally by LiveHlsBufferInterceptor to prefetch HLS segments
+     * without re-entering the interceptor.
+     */
+    private val rawPlayerStreamClient: OkHttpClient by lazy {
+        rawPlayerClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 16 else 8, maxPerHost = if (BuildConfig.IS_MOBILE) 6 else 4))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 3, 12, TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Dedicated ExoPlayer media client so HLS playlists, keys, and TS segments never queue
+     * behind poster image fetches or background live guide/probe calls.
+     * Uses HTTP/1.1 + LiveHlsBufferInterceptor for monotonic live sequences and RAM buffering.
+     */
+    private val playerStreamClient: OkHttpClient by lazy {
+        playerClientInit.set(true)
+        LiveHlsBufferInterceptor.registerRawClientProvider { rawPlayerStreamClient }
+        rawPlayerStreamClient.newBuilder()
+            .addInterceptor(LiveHlsBufferInterceptor)
+            .build()
+    }
+
+    /**
+     * Dedicated high-concurrency OkHttpClient for mobile multi-file + multi-fragment VOD downloads.
+     */
+    private val downloadClient: OkHttpClient by lazy {
+        downloadClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 72, maxPerHost = 60))
+            .connectionPool(ConnectionPool(52, 25, TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Dedicated lightweight client for poster/logo thumbnails on low-RAM Fire TVs.
+     */
+    private val imageClient: OkHttpClient by lazy {
+        imageClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 6 else 3, maxPerHost = 2))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 3 else 2, 15, TimeUnit.SECONDS))
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    suspend fun executeCancellable(httpClient: OkHttpClient, request: Request): Response {
+        val taggedRequest = if (
+            currentCoroutineContext()[PlaybackResolveTag] != null &&
+            request.tag() == null
+        ) {
+            request.newBuilder().tag(PLAYBACK_RESOLVE_TAG).build()
+        } else {
+            request
+        }
+        return suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(taggedRequest)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+    }
+}

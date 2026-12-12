@@ -1,0 +1,503 @@
+package cu.mitvplus.raat.data
+
+import android.content.Context
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.LiveCategoryInfo
+import cu.mitvplus.raat.data.model.LiveChannel
+import cu.mitvplus.raat.data.model.M3uAddonSource
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.NetworkCheckResult
+import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.MagisPortalClient
+import cu.mitvplus.raat.data.portal.MovieZoneClient
+import cu.mitvplus.raat.data.portal.TvPlusResolver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+class NetworkRepository(
+    context: Context? = null,
+    private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
+) {
+
+    val portalClient = MagisPortalClient(context, client)
+    val tvPlusResolver = TvPlusResolver(client)
+    val movieZoneClient = MovieZoneClient(client)
+
+    suspend fun fetchPortalCatalogForTab(tab: HomeTab): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
+        if (tab == HomeTab.LIVE) return@withContext Result.success(emptyList())
+        val roots = when (tab) {
+            HomeTab.FEATURED -> listOf("featured")
+            HomeTab.MOVIES -> listOf("movies", "free")
+            HomeTab.SERIES -> listOf("series")
+            HomeTab.ANIME -> listOf("anime")
+            HomeTab.KIDS -> listOf("kids")
+            HomeTab.NOVELAS -> listOf("series")
+            HomeTab.LIVE -> emptyList()
+        }
+        val mzRoot = when (tab) {
+            HomeTab.FEATURED -> "featured"
+            HomeTab.MOVIES -> "movies"
+            HomeTab.SERIES, HomeTab.NOVELAS -> "series"
+            HomeTab.ANIME -> "anime"
+            HomeTab.KIDS -> "kids"
+            HomeTab.LIVE -> "movies"
+        }
+        runCatching {
+            currentCoroutineContext().ensureActive()
+            val sessionReady = portalClient.ensureSession()
+            if (sessionReady) {
+                val sem = Semaphore(2)
+                val batches = coroutineScope {
+                    roots.map { root ->
+                        async {
+                            sem.withPermit {
+                                val res = portalClient.fetchHome(rootKey = root, pageNum = 1).getOrDefault(emptyList())
+                                if (roots.size > 1) delay(60L)
+                                res
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val combined = batches.flatten()
+                if (combined.isNotEmpty()) {
+                    return@runCatching M3uAndCatalogParser.normalizeCatalogItems(combined)
+                }
+            }
+
+            // Backup provider: MovieZone scoped strictly to the opened tab
+            val mzItems = movieZoneClient.fetchHome(mzRoot, 1).getOrDefault(emptyList())
+            if (mzItems.isNotEmpty()) {
+                return@runCatching M3uAndCatalogParser.normalizeCatalogItems(mzItems)
+            }
+
+            val rawErr = portalClient.status().lastError
+            error(M3uAndCatalogParser.sanitizeUserErrorMessage(rawErr, "No se pudo sincronizar el catálogo en línea"))
+        }.also {
+            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+        }
+    }
+
+    suspend fun fetchPortalCatalogBundle(): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sessionReady = portalClient.ensureSession()
+            if (sessionReady) {
+                val roots = listOf("featured", "movies", "series", "anime", "kids", "free")
+                val sem = Semaphore(2)
+                val batches = coroutineScope {
+                    roots.map { root ->
+                        async {
+                            sem.withPermit {
+                                val res = portalClient.fetchHome(rootKey = root, pageNum = 1).getOrDefault(emptyList())
+                                delay(60L)
+                                res
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val combined = batches.flatten()
+                if (combined.isNotEmpty()) {
+                    return@runCatching M3uAndCatalogParser.normalizeCatalogItems(combined)
+                }
+            }
+
+            // Backup provider: MovieZone
+            val mzMovies = movieZoneClient.fetchHome("movies", 1).getOrDefault(emptyList())
+            val mzSeries = movieZoneClient.fetchHome("series", 1).getOrDefault(emptyList())
+            val mzCombined = mzMovies + mzSeries
+            if (mzCombined.isNotEmpty()) {
+                return@runCatching M3uAndCatalogParser.normalizeCatalogItems(mzCombined)
+            }
+
+            val rawErr = portalClient.status().lastError
+            error(M3uAndCatalogParser.sanitizeUserErrorMessage(rawErr, "No se pudo sincronizar el catálogo en línea"))
+        }.also {
+            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+        }
+    }
+
+    suspend fun searchRemote(query: String): List<MediaItem> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        coroutineScope {
+            val portalDeferred = async {
+                withTimeoutOrNull(4500L) {
+                    portalClient.search(clean, 1).getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val mzDeferred = async {
+                withTimeoutOrNull(4500L) {
+                    movieZoneClient.search(clean).getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val portalResults = portalDeferred.await()
+            val mzResults = mzDeferred.await()
+            M3uAndCatalogParser.normalizeCatalogItems(portalResults + mzResults)
+        }
+    }
+
+    suspend fun fetchMediaDetail(item: MediaItem): MediaItem = withContext(Dispatchers.IO) {
+        if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
+            if (item.seasons.isNotEmpty() || !item.isSeriesLike) {
+                return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(item)
+            }
+            val seasons = movieZoneClient.fetchSeasons(item.id, item.title).getOrDefault(emptyList())
+            val enrichedMz = if (seasons.isNotEmpty()) item.copy(seasons = seasons, portalType = "teleplay") else item
+            return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(enrichedMz)
+        }
+
+        if (!item.isPortal) return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(item)
+
+        val detailed = portalClient.fetchDetail(item.id, item.isSeriesLike).getOrNull()
+            ?: return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(item)
+        M3uAndCatalogParser.ensureConsistentMediaClassification(
+            item.copy(
+                year = if (detailed.year > 1900) detailed.year else item.year,
+                rating = if (detailed.rating > 0.0) detailed.rating else item.rating,
+                durationMinutes = if (detailed.durationMinutes > 0) detailed.durationMinutes else item.durationMinutes,
+                kind = detailed.kind,
+                sections = (item.sections + detailed.sections),
+                genres = detailed.genres.ifEmpty { item.genres },
+                director = detailed.director.ifBlank { item.director },
+                cast = detailed.cast.ifEmpty { item.cast },
+                synopsis = detailed.synopsis.ifBlank { item.synopsis },
+                posterUrl = detailed.posterUrl.ifBlank { item.posterUrl },
+                backdropUrl = detailed.backdropUrl.ifBlank { item.backdropUrl },
+                seasons = detailed.seasons.ifEmpty { item.seasons },
+                portalType = detailed.portalType.ifBlank { item.portalType },
+                alias = detailed.alias.ifBlank { item.alias }
+            )
+        )
+    }
+
+    suspend fun resolveVodStream(
+        item: MediaItem,
+        episode: EpisodeItem?,
+        preferredHeight: Int,
+        trackIndex: Int? = null
+    ): Result<ResolvedStream> = withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
+        val directUrl = (episode?.streamUrl ?: item.streamUrl).trim()
+        if (directUrl.startsWith("http://", ignoreCase = true) ||
+            directUrl.startsWith("https://", ignoreCase = true) ||
+            directUrl.startsWith("content://", ignoreCase = true) ||
+            directUrl.startsWith("file://", ignoreCase = true)
+        ) {
+            val variants = episode?.qualityVariants?.takeIf { it.isNotEmpty() } ?: item.qualityVariants
+            if (variants.isNotEmpty()) {
+                val chosenIdx = M3uAndCatalogParser.selectBestVariantIndex(variants, preferredHeight)
+                val chosen = variants[chosenIdx]
+                return@withContext Result.success(
+                    ResolvedStream(
+                        url = chosen.streamUrl,
+                        headers = chosen.headers,
+                        qualityVariants = variants,
+                        selectedTrackIndex = chosenIdx,
+                        sourceLabel = "Directo HD"
+                    )
+                )
+            }
+            return@withContext Result.success(
+                ResolvedStream(
+                    url = directUrl,
+                    qualityVariants = variants,
+                    sourceLabel = "Directo HD"
+                )
+            )
+        }
+
+        if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
+            val targetId = episode?.id ?: item.id
+            val seriesId = if (episode != null) item.id else null
+            return@withContext movieZoneClient.resolve(targetId, seriesId)
+        }
+
+        val targetId = episode?.id ?: item.id
+        val seriesId = if (episode != null) episode.seriesId.ifBlank { item.id } else null
+        val portalResult = portalClient.resolveVod(
+            contentId = targetId,
+            seriesContentId = seriesId,
+            preferredHeight = preferredHeight,
+            trackIndex = trackIndex
+        )
+        if (portalResult.isSuccess) return@withContext portalResult
+
+        // Rescue via MovieZone when Magis fails for a movie/episode
+        val rescueResult = rescueVodViaMovieZone(item, episode)
+        if (rescueResult != null) {
+            return@withContext Result.success(rescueResult.copy(sourceLabel = "Respaldo HD"))
+        }
+
+        portalResult
+    }
+
+    private suspend fun rescueVodViaMovieZone(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
+        val cleanTitle = item.title
+            .replace(Regex("""\s*\(\d{4}\)$"""), "")
+            .replace(Regex("""\s*\[.*?\]$"""), "")
+            .trim()
+        if (cleanTitle.length < 2) return null
+        val hits = movieZoneClient.search(cleanTitle).getOrDefault(emptyList())
+        val match = hits.firstOrNull { candidate ->
+            candidate.title.contains(cleanTitle, ignoreCase = true) ||
+                cleanTitle.contains(candidate.title, ignoreCase = true)
+        } ?: hits.firstOrNull() ?: return null
+
+        if (episode != null) {
+            val seasons = movieZoneClient.fetchSeasons(match.id).getOrDefault(emptyList())
+            val season = seasons.firstOrNull { it.seasonNumber == episode.seasonNumber } ?: seasons.firstOrNull()
+            val epMatch = season?.episodes?.firstOrNull { it.episodeNumber == episode.episodeNumber }
+                ?: season?.episodes?.firstOrNull()
+            if (epMatch != null) {
+                return movieZoneClient.resolve(epMatch.id, match.id).getOrNull()
+            }
+        }
+        return movieZoneClient.resolve(match.id, null).getOrNull()
+    }
+
+    fun portalStatus(): MagisPortalClient.PortalStatus = portalClient.status()
+
+    suspend fun fetchLiveCategories(): List<LiveCategoryInfo> = withContext(Dispatchers.IO) {
+        val portalCats = portalClient.getLiveCategories().getOrDefault(emptyList())
+        if (portalCats.isNotEmpty()) portalCats else SampleCatalogProvider.defaultLiveCategories
+    }
+
+    suspend fun fetchLiveChannelsForCategory(
+        category: LiveCategoryInfo,
+        maxPages: Int = 60,
+        pageSize: Int = 100,
+        shouldPause: () -> Boolean = { false },
+        onPageLoaded: suspend (List<LiveChannel>) -> Unit = {}
+    ): Result<List<LiveChannel>> = withContext(Dispatchers.IO) {
+        if (category.isDirectvEspn || category.id == "directv_espn_live") {
+            val curated = SampleCatalogProvider.curatedDirectvEspnChannels
+            onPageLoaded(curated)
+            return@withContext Result.success(curated)
+        }
+        if (category.isAddon) {
+            return@withContext Result.success(emptyList())
+        }
+        runCatching {
+            val collected = mutableListOf<LiveChannel>()
+            val seenCodes = HashSet<String>()
+            var pageNum = 1
+            while (pageNum <= maxPages) {
+                while (shouldPause()) {
+                    delay(450L)
+                }
+                var pageResult: Result<MagisPortalClient.LiveChannelsPage>? = null
+                val maxAttempts = if (pageNum == 1) 1 else 3
+                for (attempt in 1..maxAttempts) {
+                    val res = portalClient.getLiveChannelsPage(
+                        columnId = category.id,
+                        categoryLabel = category.name,
+                        pageNum = pageNum,
+                        pageSize = pageSize
+                    )
+                    pageResult = res
+                    if (res.isSuccess) break
+                    if (attempt < maxAttempts) delay(600L)
+                }
+
+                val page = pageResult?.getOrElse { err ->
+                    // If page 1 already delivered channels and a later page fails after retries,
+                    // preserve everything collected so far instead of discarding hundreds of channels.
+                    if (collected.isNotEmpty()) break
+                    throw err
+                } ?: break
+
+                if (page.rawCount <= 0 || page.channels.isEmpty()) break
+
+                var addedOnPage = 0
+                for (ch in page.channels) {
+                    val key = ch.channelCode.ifBlank { ch.id }
+                    if (seenCodes.add(key)) {
+                        collected += ch
+                        addedOnPage++
+                    }
+                }
+                if (addedOnPage == 0) break
+
+                onPageLoaded(collected.toList())
+
+                if (!page.hasMore) break
+                if (page.totalCount > 0 && collected.size >= page.totalCount) break
+                pageNum++
+                delay(70L)
+            }
+            collected.toList()
+        }.also {
+            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+        }
+    }
+
+    suspend fun resolveLiveStream(
+        channel: LiveChannel,
+        preferredHeight: Int = 720,
+        trackIndex: Int? = null,
+        force: Boolean = false
+    ): Result<ResolvedStream> =
+        withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
+            if (channel.isTvPlus || channel.streamUrl.startsWith("tvplus:", ignoreCase = true)) {
+                val tvResult = tvPlusResolver.resolve(channel.streamUrl, force)
+                if (tvResult.isSuccess) return@withContext tvResult
+                if (channel.channelCode.isNotBlank()) {
+                    val fallback = portalClient.resolveLive(
+                        channelCode = channel.channelCode,
+                        force = force,
+                        preferredHeight = preferredHeight,
+                        trackIndex = trackIndex
+                    )
+                    if (fallback.isSuccess) return@withContext fallback
+                }
+                return@withContext tvResult
+            }
+
+            if (channel.isPortal ||
+                channel.streamUrl.startsWith("portal:", ignoreCase = true) ||
+                channel.channelCode.isNotBlank()
+            ) {
+                val code = channel.channelCode.ifBlank { channel.streamUrl }
+                return@withContext portalClient.resolveLive(
+                    channelCode = code,
+                    force = force,
+                    preferredHeight = preferredHeight,
+                    trackIndex = trackIndex
+                )
+            }
+
+            val variants = channel.qualityVariants
+            val chosenIdx = when {
+                trackIndex != null && trackIndex in variants.indices -> trackIndex
+                variants.isNotEmpty() -> M3uAndCatalogParser.selectBestVariantIndex(variants, preferredHeight)
+                else -> 0
+            }
+            val chosen = variants.getOrNull(chosenIdx)
+            Result.success(
+                ResolvedStream(
+                    url = chosen?.streamUrl ?: channel.streamUrl,
+                    headers = chosen?.headers?.takeIf { it.isNotEmpty() } ?: channel.httpHeaders,
+                    qualityVariants = variants,
+                    selectedTrackIndex = chosenIdx,
+                    sourceLabel = "M3U / Directo"
+                )
+            )
+        }
+
+    suspend fun fetchM3uChannels(
+        source: M3uAddonSource,
+        startingChannelNumber: Int
+    ): Result<List<LiveChannel>> = withContext(Dispatchers.IO) {
+        if (source.url == "curated://directv_espn" || source.id == "directv_espn") {
+            return@withContext Result.success(SampleCatalogProvider.curatedDirectvEspnChannels)
+        }
+        runCatching {
+            currentCoroutineContext().ensureActive()
+            val request = Request.Builder()
+                .url(source.url)
+                .header(
+                    "User-Agent",
+                    "${if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) "MiTVPlus-Movil" else "MiTVPlus-TV"}/${cu.mitvplus.raat.BuildConfig.VERSION_NAME}"
+                )
+                .build()
+            DnsXResolver.executeCancellable(client, request).use { response ->
+                if (!response.isSuccessful) {
+                    error("No se pudo descargar la lista seleccionada")
+                }
+                val body = response.body?.string().orEmpty()
+                val channels = M3uAndCatalogParser.parseM3uPlaylist(
+                    rawContent = body,
+                    sourceId = source.id,
+                    startingChannelNumber = startingChannelNumber
+                )
+                if (channels.isEmpty()) {
+                    error("La lista no contiene canales reproducibles")
+                }
+                channels
+            }
+        }.also {
+            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+        }
+    }
+
+    suspend fun runDiagnostics(): List<NetworkCheckResult> = withContext(Dispatchers.IO) {
+        val results = mutableListOf<NetworkCheckResult>()
+
+        // 1. Portal session check (never expose internal hostnames, IDs, or seeds)
+        val portalStart = System.currentTimeMillis()
+        val sessionOk = runCatching { portalClient.ensureSession() }.getOrDefault(false)
+        val portalStatus = portalClient.status()
+        val portalElapsed = System.currentTimeMillis() - portalStart
+        results += NetworkCheckResult(
+            label = "Servicio Principal (TV y VOD)",
+            endpoint = "Conexión del catálogo",
+            status = if (sessionOk) {
+                "En línea"
+            } else {
+                M3uAndCatalogParser.sanitizeUserErrorMessage(
+                    portalStatus.lastError,
+                    "Sin sesión activa (usando catálogo local)"
+                )
+            },
+            latencyMs = portalElapsed,
+            isHealthy = sessionOk
+        )
+
+        // 2. Network reachability checks (shows only neutral functional descriptions in UI)
+        val targets = listOf(
+            Triple("Resolución DNS segura", "Servicio de nombres", "https://cloudflare-dns.com/dns-query?name=lamovie.org&type=A"),
+            Triple("Resolución DNS de respaldo", "Servicio de respaldo", "https://dns.google/resolve?name=lamovie.org&type=A"),
+            Triple("Señal Deportiva HD", "Canales deportivos en línea", "https://www.tvplusgratis.org/espn-en-vivo.php"),
+            Triple("Catálogo VOD alternativo", "Biblioteca en línea", "https://lamovie.org/wp-api/v1/movies?page=1"),
+            Triple("Listas de canales", "Sincronización de listas", "https://iptv-org.github.io")
+        )
+        for ((label, displayEndpoint, url) in targets) {
+            val start = System.currentTimeMillis()
+            results += try {
+                val request = Request.Builder()
+                    .url(url)
+                    .head()
+                    .header(
+                        "User-Agent",
+                        "${if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) "MiTVPlus-Movil" else "MiTVPlus-TV"}/${cu.mitvplus.raat.BuildConfig.VERSION_NAME}"
+                    )
+                    .build()
+                DnsXResolver.executeCancellable(client, request).use { resp ->
+                    val elapsed = System.currentTimeMillis() - start
+                    val healthy = resp.code in 200..499
+                    NetworkCheckResult(
+                        label = label,
+                        endpoint = displayEndpoint,
+                        status = if (healthy) "Disponible" else "No disponible",
+                        latencyMs = elapsed,
+                        isHealthy = healthy
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                val elapsed = System.currentTimeMillis() - start
+                NetworkCheckResult(
+                    label = label,
+                    endpoint = displayEndpoint,
+                    status = "Sin conexión",
+                    latencyMs = elapsed,
+                    isHealthy = false
+                )
+            }
+        }
+        results
+    }
+}

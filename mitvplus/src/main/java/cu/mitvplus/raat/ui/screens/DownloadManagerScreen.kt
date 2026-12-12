@@ -1,0 +1,550 @@
+package cu.mitvplus.raat.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.R
+import cu.mitvplus.raat.data.DownloadFormatting
+import cu.mitvplus.raat.data.DownloadStatus
+import cu.mitvplus.raat.data.DownloadTaskRecord
+import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.tvHandleBackPress
+import cu.mitvplus.raat.ui.theme.CinemaBackground
+import cu.mitvplus.raat.ui.theme.CinemaBorder
+import cu.mitvplus.raat.ui.theme.CinemaSurface
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
+import cu.mitvplus.raat.ui.theme.CinemaVoid
+import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.StatusAmber
+import cu.mitvplus.raat.ui.theme.TextMuted
+import cu.mitvplus.raat.ui.theme.TextPrimary
+import cu.mitvplus.raat.ui.theme.TextSecondary
+import cu.mitvplus.raat.ui.theme.XuperCrimson
+import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
+import cu.mitvplus.raat.ui.theme.XuperGold
+
+private enum class DownloadFilterTab(val label: String) {
+    ALL("Todas"),
+    ACTIVE("En curso"),
+    COMPLETED("Completadas"),
+    ERRORS("Errores")
+}
+
+@Composable
+fun DownloadManagerScreen(
+    tasks: List<DownloadTaskRecord>,
+    onBack: () -> Unit,
+    onCancelTask: (String) -> Unit,
+    onRetryTask: (String) -> Unit,
+    onRemoveTask: (String) -> Unit,
+    onClearFinished: () -> Unit,
+    onPlayCompleted: (DownloadTaskRecord) -> Unit
+) {
+    BackHandler { onBack() }
+
+    var activeFilter by remember { mutableStateOf(DownloadFilterTab.ALL) }
+
+    val activeCount = remember(tasks) { tasks.count { it.isActive } }
+    val completedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.COMPLETED } }
+    val hasFinished = remember(tasks) { tasks.any { !it.isActive } }
+
+    val filteredTasks = remember(tasks, activeFilter) {
+        when (activeFilter) {
+            DownloadFilterTab.ALL -> tasks
+            DownloadFilterTab.ACTIVE -> tasks.filter { it.isActive }
+            DownloadFilterTab.COMPLETED -> tasks.filter { it.status == DownloadStatus.COMPLETED }
+            DownloadFilterTab.ERRORS -> tasks.filter {
+                it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(CinemaBackground, CinemaVoid)
+                )
+            )
+            .tvHandleBackPress(enabled = !BuildConfig.IS_MOBILE) { onBack() }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                XuperTvPillButton(
+                    text = stringResource(R.string.action_back),
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    onClick = onBack,
+                    testTag = "downloads_back_button",
+                    fontSize = 12.sp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.download_manager_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$activeCount en curso · $completedCount completadas",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (activeCount > 0) XuperGold else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (hasFinished) {
+                XuperTvPillButton(
+                    text = "Limpiar",
+                    icon = Icons.Filled.DeleteSweep,
+                    onClick = onClearFinished,
+                    testTag = "downloads_clear_finished_btn",
+                    fontSize = 12.sp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Filter row
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(DownloadFilterTab.entries) { tab ->
+                XuperTvPillButton(
+                    text = tab.label,
+                    isSelected = activeFilter == tab,
+                    onClick = { activeFilter = tab },
+                    testTag = "downloads_filter_${tab.name.lowercase()}",
+                    fontSize = 12.5.sp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        if (filteredTasks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CinemaSurfaceElevated.copy(alpha = 0.65f))
+                    .border(1.dp, CinemaBorder, RoundedCornerShape(18.dp))
+                    .padding(24.dp)
+                    .testTag("downloads_empty_state"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(XuperCrimson.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = null,
+                            tint = XuperGold,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.download_manager_empty),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = stringResource(R.string.download_manager_empty_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+            }
+        } else {
+            val listState = rememberLazyListState()
+            val visibleTaskIds by remember(listState) {
+                derivedStateOf {
+                    listState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+                }
+            }
+            val isListSettled by remember(listState) {
+                derivedStateOf { !listState.isScrollInProgress }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("downloads_task_list"),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                items(filteredTasks, key = { it.id }) { task ->
+                    DownloadTaskCard(
+                        task = task,
+                        shouldLoadPoster = task.id in visibleTaskIds,
+                        onCancel = { onCancelTask(task.id) },
+                        onRetry = { onRetryTask(task.id) },
+                        onRemove = { onRemoveTask(task.id) },
+                        onPlay = { onPlayCompleted(task) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadTaskCard(
+    task: DownloadTaskRecord,
+    shouldLoadPoster: Boolean = true,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onRemove: () -> Unit,
+    onPlay: () -> Unit
+) {
+    val context = LocalContext.current
+    val statusColor = when (task.status) {
+        DownloadStatus.DOWNLOADING -> XuperGold
+        DownloadStatus.QUEUED -> StatusAmber
+        DownloadStatus.COMPLETED -> LiveEmerald
+        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> XuperCrimsonBright
+    }
+    val statusLabel = when (task.status) {
+        DownloadStatus.QUEUED -> "En cola"
+        DownloadStatus.DOWNLOADING -> "Descargando"
+        DownloadStatus.COMPLETED -> "Completada"
+        DownloadStatus.FAILED -> "Error"
+        DownloadStatus.CANCELLED -> "Cancelada"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(CinemaSurfaceElevated.copy(alpha = 0.85f))
+            .border(
+                width = 1.dp,
+                color = if (task.status == DownloadStatus.DOWNLOADING) XuperGold.copy(alpha = 0.55f) else CinemaBorder,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .padding(14.dp)
+            .testTag("download_task_card_${task.id}"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .height(80.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CinemaVoid)
+                    .border(1.dp, CinemaBorder, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                val imgUrl = task.posterUrl.ifBlank { task.backdropUrl }
+                if (shouldLoadPoster && imgUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(imgUrl)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = task.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = XuperGold,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = task.displaySubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(statusColor.copy(alpha = 0.16f))
+                            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = when (task.status) {
+                                    DownloadStatus.COMPLETED -> Icons.Filled.CheckCircle
+                                    DownloadStatus.FAILED, DownloadStatus.CANCELLED -> Icons.Filled.ErrorOutline
+                                    else -> Icons.Filled.Download
+                                },
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CinemaVoid)
+                            .border(1.dp, CinemaBorder, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = task.resolutionLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = XuperGold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Progress details (percentage, MB, speed, ETA)
+        if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED) {
+            val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
+            val downloaded = DownloadFormatting.formatSizeMb(task.downloadedBytes)
+            val totalPart = if (task.totalBytes > 0L) " / ${DownloadFormatting.formatSizeMb(task.totalBytes)}" else ""
+            val speed = if (task.status == DownloadStatus.DOWNLOADING) {
+                DownloadFormatting.formatSpeed(task.speedBytesPerSec)
+            } else {
+                "Esperando turno…"
+            }
+            val eta = DownloadFormatting.formatEta(task.etaSeconds).takeIf { it.isNotEmpty() }?.let { " · Restante ~$it" }.orEmpty()
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { task.progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = XuperGold,
+                    trackColor = CinemaVoid
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$pct% · $downloaded$totalPart",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "$speed$eta",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = XuperGold
+                    )
+                }
+            }
+        } else if (task.status == DownloadStatus.COMPLETED) {
+            val sizeStr = DownloadFormatting.formatSizeMb(task.downloadedBytes)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CinemaVoid.copy(alpha = 0.7f))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = null,
+                    tint = LiveEmerald,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "${task.relativePath ?: "Descargas/Mi TV +"} · $sizeStr",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else if (!task.errorMessage.isNullOrBlank()) {
+            Text(
+                text = task.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = XuperCrimsonBright
+            )
+        }
+
+        // Action row
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (task.status) {
+                DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
+                    XuperTvPillButton(
+                        text = "Cancelar",
+                        icon = Icons.Filled.Close,
+                        onClick = onCancel,
+                        testTag = "download_cancel_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                DownloadStatus.COMPLETED -> {
+                    if (!task.localUri.isNullOrBlank()) {
+                        XuperTvPillButton(
+                            text = "Reproducir",
+                            icon = Icons.Filled.PlayArrow,
+                            isSelected = true,
+                            onClick = onPlay,
+                            testTag = "download_play_${task.id}",
+                            fontSize = 12.sp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                    XuperTvPillButton(
+                        text = "Quitar",
+                        icon = Icons.Filled.Close,
+                        onClick = onRemove,
+                        testTag = "download_remove_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                    XuperTvPillButton(
+                        text = "Reintentar",
+                        icon = Icons.Filled.Refresh,
+                        isSelected = true,
+                        onClick = onRetry,
+                        testTag = "download_retry_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                    XuperTvPillButton(
+                        text = "Quitar",
+                        icon = Icons.Filled.Close,
+                        onClick = onRemove,
+                        testTag = "download_remove_${task.id}",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}

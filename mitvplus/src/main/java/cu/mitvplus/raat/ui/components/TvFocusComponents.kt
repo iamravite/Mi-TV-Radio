@@ -1,0 +1,823 @@
+package cu.mitvplus.raat.ui.components
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.R
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.portal.PosterRescueResolver
+import cu.mitvplus.raat.ui.theme.CinemaBorder
+import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
+import cu.mitvplus.raat.ui.theme.CinemaSurface
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
+import cu.mitvplus.raat.ui.theme.FocusRingWhite
+import cu.mitvplus.raat.ui.theme.TextMuted
+import cu.mitvplus.raat.ui.theme.TextPrimary
+import cu.mitvplus.raat.ui.theme.TextSecondary
+import cu.mitvplus.raat.ui.theme.XuperCrimson
+import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
+import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.XuperGoldDeep
+import kotlinx.coroutines.delay
+
+/**
+ * Prevents KEYCODE_BACK ACTION_UP from leaking to an underlying screen/host after
+ * the active modal or overlay already handled ACTION_DOWN and unmounted, and prevents
+ * Compose FocusDirection.Exit inside focusGroup containers from eating the first Back press.
+ */
+object TvKeyBackGuard {
+    private var lastHandledBackDownMs: Long = -1L
+
+    fun markBackHandledNow() {
+        lastHandledBackDownMs = SystemClock.uptimeMillis()
+    }
+
+    fun shouldConsumeFollowUpKeyEvent(nativeEvent: KeyEvent): Boolean {
+        val code = nativeEvent.keyCode
+        if (code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
+            return false
+        }
+        if (nativeEvent.action == KeyEvent.ACTION_DOWN && nativeEvent.repeatCount > 0) {
+            return true
+        }
+        if (nativeEvent.action == KeyEvent.ACTION_UP && lastHandledBackDownMs >= 0L) {
+            val delta = SystemClock.uptimeMillis() - lastHandledBackDownMs
+            if (delta in 0L..800L) {
+                lastHandledBackDownMs = -1L
+                return true
+            }
+            lastHandledBackDownMs = -1L
+        }
+        return false
+    }
+}
+
+fun Modifier.tvHandleBackPress(
+    enabled: Boolean = true,
+    onBack: () -> Unit
+): Modifier = onPreviewKeyEvent { keyEvent ->
+    val native = keyEvent.nativeKeyEvent
+    val code = native.keyCode
+    if (code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
+        return@onPreviewKeyEvent false
+    }
+    if (TvKeyBackGuard.shouldConsumeFollowUpKeyEvent(native)) {
+        return@onPreviewKeyEvent true
+    }
+    if (!enabled) return@onPreviewKeyEvent false
+    if (native.action == KeyEvent.ACTION_DOWN) {
+        if (native.repeatCount == 0) {
+            TvKeyBackGuard.markBackHandledNow()
+            onBack()
+        }
+        return@onPreviewKeyEvent true
+    }
+    false
+}
+
+suspend fun FocusRequester.requestFocusReliable(maxAttempts: Int = 6): Boolean {
+    val waits = longArrayOf(0L, 16L, 35L, 60L, 100L, 160L)
+    for (i in 0 until maxAttempts.coerceAtMost(waits.size)) {
+        if (waits[i] > 0L) delay(waits[i])
+        withFrameNanos { }
+        val ok = runCatching {
+            requestFocus()
+            true
+        }.getOrDefault(false)
+        if (ok) return true
+    }
+    return false
+}
+
+fun Modifier.tvLeftEdgeBackTo(
+    enabled: Boolean = true,
+    initialIsLeftEdge: Boolean = false,
+    onLeftEdge: () -> Unit
+): Modifier = composed {
+    if (!enabled) return@composed this
+    var isLeftEdge by remember { mutableStateOf(initialIsLeftEdge) }
+    this
+        .onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                isLeftEdge = coords.positionInParent().x < 16f
+            }
+        }
+        .onPreviewKeyEvent { keyEvent ->
+            val native = keyEvent.nativeKeyEvent
+            if (native.action == KeyEvent.ACTION_DOWN &&
+                native.keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
+                isLeftEdge
+            ) {
+                onLeftEdge()
+                return@onPreviewKeyEvent true
+            }
+            false
+        }
+}
+
+/**
+ * Unified XuperTV TV Pill / Button:
+ * single consistent focus treatment (crimson gradient + luminous white focus ring + smooth scale),
+ * optimized for TV remote D-pad navigation and compact screen boundaries without clipping letters.
+ */
+@Composable
+fun XuperTvPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    icon: ImageVector? = null,
+    isSelected: Boolean = false,
+    isGoldAccent: Boolean = false,
+    fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Clip,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.Center,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    minHeight: Dp = 40.dp
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val isTv = !BuildConfig.IS_MOBILE
+    val targetBorderColor = when {
+        isFocused -> FocusRingWhite
+        isSelected -> XuperCrimsonBright
+        else -> CinemaBorder
+    }
+    val borderColor = if (isTv) {
+        targetBorderColor
+    } else {
+        val animated by animateColorAsState(
+            targetValue = targetBorderColor,
+            animationSpec = tween(90),
+            label = "pillBorder"
+        )
+        animated
+    }
+    val solidBgColor = when {
+        isFocused && isGoldAccent -> XuperGoldDeep
+        isFocused -> XuperCrimsonBright
+        isSelected -> XuperCrimsonDark
+        else -> CinemaSurfaceElevated
+    }
+    val bgModifier = if (isTv) {
+        Modifier.background(solidBgColor)
+    } else {
+        val bgBrush = when {
+            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep, XuperCrimsonDark))
+            isFocused -> Brush.horizontalGradient(listOf(XuperCrimsonBright, XuperCrimsonDark))
+            isSelected -> Brush.horizontalGradient(listOf(XuperCrimson.copy(alpha = 0.85f), XuperCrimsonDark.copy(alpha = 0.9f)))
+            else -> Brush.horizontalGradient(listOf(CinemaSurfaceElevated, CinemaSurface))
+        }
+        Modifier.background(bgBrush)
+    }
+
+    val baseStyle = MaterialTheme.typography.labelLarge
+    val textStyle = if (fontSize != androidx.compose.ui.unit.TextUnit.Unspecified) {
+        baseStyle.copy(fontSize = fontSize, lineHeight = (fontSize.value + 4f).sp)
+    } else {
+        baseStyle
+    }
+
+    Box(
+        modifier = modifier
+            .testTag(testTag)
+            .zIndex(if (isFocused) 2f else 0f)
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    val scale = if (isFocused) 1.04f else 1f
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                }
+            )
+            .defaultMinSize(minWidth = 36.dp, minHeight = minHeight)
+            .clip(RoundedCornerShape(10.dp))
+            .then(bgModifier)
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        contentAlignment = if (horizontalArrangement == Arrangement.Start) Alignment.CenterStart else Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = horizontalArrangement
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = when {
+                        isFocused || isSelected -> TextPrimary
+                        isGoldAccent -> XuperGold
+                        else -> TextSecondary
+                    },
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = text,
+                style = textStyle,
+                color = if (isFocused || isSelected) TextPrimary else TextSecondary,
+                maxLines = maxLines,
+                softWrap = false,
+                overflow = overflow
+            )
+        }
+    }
+}
+
+@Composable
+fun XuperIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    isSelected: Boolean = false,
+    isGoldAccent: Boolean = false
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val isTv = !BuildConfig.IS_MOBILE
+    val targetBorderColor = when {
+        isFocused -> FocusRingWhite
+        isSelected && isGoldAccent -> XuperGold
+        isSelected -> XuperCrimsonBright
+        else -> CinemaBorder
+    }
+    val borderColor = if (isTv) {
+        targetBorderColor
+    } else {
+        val animated by animateColorAsState(
+            targetValue = targetBorderColor,
+            animationSpec = tween(90),
+            label = "iconBtnBorder"
+        )
+        animated
+    }
+    val bgModifier = if (isTv) {
+        val solidColor = when {
+            isFocused && isGoldAccent -> XuperGoldDeep
+            isFocused -> XuperCrimsonBright
+            isSelected && isGoldAccent -> XuperGoldDeep
+            isSelected -> XuperCrimsonDark
+            else -> CinemaSurfaceElevated
+        }
+        Modifier.background(solidColor)
+    } else {
+        val bgBrush = when {
+            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep, XuperCrimsonDark))
+            isFocused -> Brush.horizontalGradient(listOf(XuperCrimsonBright, XuperCrimsonDark))
+            isSelected && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep.copy(alpha = 0.85f), CinemaSurfaceElevated))
+            isSelected -> Brush.horizontalGradient(listOf(XuperCrimson.copy(alpha = 0.85f), XuperCrimsonDark.copy(alpha = 0.9f)))
+            else -> Brush.horizontalGradient(listOf(CinemaSurfaceElevated, CinemaSurface))
+        }
+        Modifier.background(bgBrush)
+    }
+
+    Box(
+        modifier = modifier
+            .testTag(testTag)
+            .zIndex(if (isFocused) 2f else 0f)
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    val scale = if (isFocused) 1.07f else 1f
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                }
+            )
+            .size(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .then(bgModifier)
+            .border(
+                width = if (isFocused) 2.5.dp else if (isSelected && isGoldAccent) 1.5.dp else 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = when {
+                isSelected && isGoldAccent -> XuperGold
+                isFocused || isSelected -> TextPrimary
+                isGoldAccent -> XuperGold
+                else -> TextSecondary
+            },
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+/**
+ * Loads media artwork with automatic recovery when Magis/Xuper snapshot CDN hosts expire:
+ * immediately bypasses dead hosts, tries live Magis CDN host rewrites or alternate URLs,
+ * and falls back to PosterRescueResolver (IMDb / MovieZone artwork) seamlessly.
+ */
+@Composable
+fun ResilientMediaImage(
+    item: MediaItem,
+    preferBackdrop: Boolean,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    shouldLoadImage: Boolean = true,
+    isScrollSettled: Boolean = true,
+    onLoadSuccessStateChanged: (Boolean) -> Unit = {},
+    loading: @Composable () -> Unit = {},
+    fallback: @Composable () -> Unit = {}
+) {
+    val primaryUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop) {
+        if (preferBackdrop) {
+            item.backdropUrl.ifBlank { item.posterUrl }
+        } else {
+            item.posterUrl.ifBlank { item.backdropUrl }
+        }
+    }
+    val alternateUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop) {
+        if (preferBackdrop) item.posterUrl else item.backdropUrl
+    }
+
+    val initialCandidate = remember(item.id, primaryUrl, alternateUrl) {
+        when {
+            primaryUrl.isNotBlank() && !PosterRescueResolver.isKnownDeadUrl(primaryUrl) -> primaryUrl
+            else -> {
+                val rewritten = PosterRescueResolver.rewriteToActiveMagisOrigin(primaryUrl)
+                when {
+                    rewritten != null && !PosterRescueResolver.isKnownDeadUrl(rewritten) -> rewritten
+                    alternateUrl.isNotBlank() && !PosterRescueResolver.isKnownDeadUrl(alternateUrl) -> alternateUrl
+                    else -> PosterRescueResolver.peekCachedUrl(item)
+                }
+            }
+        }
+    }
+
+    var activeUrl by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(initialCandidate) }
+    var isRescuing by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(initialCandidate == null) }
+    var triedAlternate by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
+    var triedRescue by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
+    var rescueExhausted by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
+
+    LaunchedEffect(item.id, primaryUrl, isRescuing, shouldLoadImage, isScrollSettled) {
+        if (!shouldLoadImage || !isRescuing || triedRescue) return@LaunchedEffect
+        if (!isScrollSettled) {
+            delay(120L)
+        }
+        onLoadSuccessStateChanged(false)
+        val rescued = PosterRescueResolver.resolvePosterUrl(
+            item = item,
+            failedUrl = primaryUrl.ifBlank { alternateUrl },
+            preferWide = preferBackdrop
+        )
+        triedRescue = true
+        if (!rescued.isNullOrBlank()) {
+            activeUrl = rescued
+            isRescuing = false
+            rescueExhausted = false
+        } else {
+            isRescuing = false
+            rescueExhausted = true
+        }
+    }
+
+    val currentUrl = activeUrl
+    var imageStage by remember(item.id, currentUrl) { mutableIntStateOf(0) } // 0=loading, 1=ready, 2=error
+    if (!shouldLoadImage) {
+        Box(modifier = modifier) {
+            if (rescueExhausted) fallback() else loading()
+        }
+    } else if (currentUrl.isNullOrBlank()) {
+        Box(modifier = modifier) {
+            if (isRescuing) loading() else fallback()
+        }
+    } else {
+        val context = LocalContext.current
+        val isTv = !BuildConfig.IS_MOBILE
+        val request = remember(currentUrl, preferBackdrop, isTv) {
+            val reqWidth = when {
+                isTv && preferBackdrop -> 480
+                preferBackdrop -> 640
+                isTv -> 210
+                else -> 280
+            }
+            val reqHeight = when {
+                isTv && preferBackdrop -> 270
+                preferBackdrop -> 360
+                isTv -> 310
+                else -> 412
+            }
+            ImageRequest.Builder(context)
+                .data(currentUrl)
+                .size(reqWidth, reqHeight)
+                .scale(Scale.FILL)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .allowHardware(true)
+                .crossfade(false)
+                .build()
+        }
+        Box(modifier = modifier) {
+            if (imageStage != 1) {
+                if (rescueExhausted || imageStage == 2) fallback() else loading()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize(),
+                onLoading = { imageStage = 0 },
+                onSuccess = {
+                    imageStage = 1
+                    onLoadSuccessStateChanged(true)
+                },
+                onError = { errResult ->
+                    imageStage = 2
+                    onLoadSuccessStateChanged(false)
+                    PosterRescueResolver.markUrlFailed(currentUrl, errResult.result.throwable)
+                    if (!triedAlternate &&
+                        alternateUrl.isNotBlank() &&
+                        alternateUrl != currentUrl &&
+                        !PosterRescueResolver.isKnownDeadUrl(alternateUrl)
+                    ) {
+                        triedAlternate = true
+                        activeUrl = alternateUrl
+                    } else if (!triedRescue) {
+                        isRescuing = true
+                        activeUrl = null
+                    } else {
+                        rescueExhausted = true
+                    }
+                }
+            )
+        }
+    }
+}
+
+/**
+ * TV-focusable poster card with Coil image loading, automatic broken-CDN recovery,
+ * crisp focus zoom, unified focus border, rating + 2026 badge, and clean offline poster card.
+ */
+@Composable
+fun XuperPosterCard(
+    item: MediaItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Dp = 156.dp,
+    aspectRatio: Float = 0.68f,
+    isHeroTile: Boolean = false,
+    useGoldBorderOnFocus: Boolean = false,
+    progressFraction: Float? = null,
+    topLeftBadgeOverride: String? = null,
+    isVisibleInViewport: Boolean = true,
+    isScrollSettled: Boolean = true,
+    testTag: String
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    var hasLoadedPoster by remember(item.id) { mutableStateOf(false) }
+    val isTv = !BuildConfig.IS_MOBILE
+    val shouldLoadArtwork = isVisibleInViewport || hasLoadedPoster
+    val focusStrokeColor = if (useGoldBorderOnFocus) XuperGold else FocusRingWhite
+
+    Surface(
+        modifier = modifier
+            .testTag(testTag)
+            .zIndex(if (isFocused) 3f else 0f)
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    val scale = if (isFocused) 1.045f else 1f
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                }
+            )
+            .then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)
+            .aspectRatio(aspectRatio)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        shape = RoundedCornerShape(12.dp),
+        color = CinemaSurface,
+        border = BorderStroke(
+            width = if (isFocused) 3.dp else 1.dp,
+            color = if (isFocused) focusStrokeColor else CinemaBorder.copy(alpha = 0.55f)
+        ),
+        shadowElevation = 0.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ResilientMediaImage(
+                item = item,
+                preferBackdrop = isHeroTile,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                shouldLoadImage = shouldLoadArtwork,
+                isScrollSettled = isScrollSettled,
+                onLoadSuccessStateChanged = { hasLoadedPoster = it },
+                loading = {
+                    PosterLoadingPlaceholder(item = item)
+                },
+                fallback = {
+                    NoPosterFallback(item = item)
+                }
+            )
+
+            // Top badges (Rating + 2026)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                val topLeftLabel = topLeftBadgeOverride ?: if (item.is2026Release) "2026" else null
+                if (topLeftLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (topLeftBadgeOverride != null) CinemaScrimDeep else XuperCrimson)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = topLeftLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (topLeftBadgeOverride != null) XuperGold else TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(CinemaScrimDeep)
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = XuperGold,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    val ratingLabel = remember(item.rating) {
+                        String.format(java.util.Locale.US, "%.1f", item.rating)
+                    }
+                    Text(
+                        text = ratingLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = XuperGold
+                    )
+                }
+            }
+
+            // Bottom title gradient overlay (always legible on hero tiles or when focused)
+            val showOverlay = isHeroTile || isFocused
+            if (showOverlay) {
+                val overlayModifier = if (isTv) {
+                    Modifier.background(CinemaScrimDeep)
+                } else {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, CinemaScrimDeep)
+                        )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .then(overlayModifier)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Column {
+                        Text(
+                            text = item.title,
+                            style = if (isHeroTile) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isHeroTile || isFocused || !hasLoadedPoster) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isFocused) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = XuperCrimsonBright,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                Text(
+                                    text = "${item.year} · ${item.genres.take(2).joinToString(" · ")}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (progressFraction != null && progressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(CinemaScrimDeep)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
+                            .background(XuperCrimsonBright)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosterLoadingPlaceholder(item: MediaItem) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CinemaSurfaceHigh)
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = TextSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun NoPosterFallback(item: MediaItem) {
+    val bgModifier = if (!BuildConfig.IS_MOBILE) {
+        Modifier.background(CinemaSurfaceHigh)
+    } else {
+        Modifier.background(
+            Brush.linearGradient(
+                listOf(CinemaSurfaceHigh, XuperCrimsonDark.copy(alpha = 0.48f), CinemaSurface)
+            )
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(bgModifier)
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CinemaScrimDeep),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (item.isSeriesLike) Icons.Filled.Tv else Icons.Filled.Movie,
+                    contentDescription = null,
+                    tint = XuperGold,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = item.genres.firstOrNull() ?: stringResource(R.string.no_poster_available),
+                style = MaterialTheme.typography.labelMedium,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}

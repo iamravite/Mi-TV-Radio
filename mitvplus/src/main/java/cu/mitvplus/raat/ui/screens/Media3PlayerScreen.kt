@@ -1,0 +1,3085 @@
+package cu.mitvplus.raat.ui.screens
+
+import android.content.Context
+import android.net.Uri
+import android.view.KeyEvent
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.model.AspectRatioMode
+import cu.mitvplus.raat.data.model.DetectedAudioTrack
+import cu.mitvplus.raat.data.model.DetectedVideoTrack
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.FavoriteSortOrder
+import cu.mitvplus.raat.data.model.LiveChannel
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.PlaybackMode
+import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.data.model.SubtitleBackground
+import cu.mitvplus.raat.data.model.SubtitleColor
+import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
+import cu.mitvplus.raat.ui.PlayerTarget
+import cu.mitvplus.raat.ui.components.TvKeyBackGuard
+import cu.mitvplus.raat.ui.components.XuperIconButton
+import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.requestFocusReliable
+import cu.mitvplus.raat.ui.theme.CinemaBorder
+import cu.mitvplus.raat.ui.theme.CinemaScrimDark
+import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
+import cu.mitvplus.raat.ui.theme.CinemaSurface
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
+import cu.mitvplus.raat.ui.theme.CinemaVoid
+import cu.mitvplus.raat.ui.theme.FocusRingWhite
+import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.PureBlack
+import cu.mitvplus.raat.ui.theme.SubtitleCyan
+import cu.mitvplus.raat.ui.theme.SubtitleLime
+import cu.mitvplus.raat.ui.theme.SubtitleYellow
+import cu.mitvplus.raat.ui.theme.TextPrimary
+import cu.mitvplus.raat.ui.theme.TextSecondary
+import cu.mitvplus.raat.ui.theme.XuperCrimson
+import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
+import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.util.CubaTimeUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/**
+ * Fullscreen Media3 player host for Live TV & VOD playback.
+ */
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Media3PlayerHost(
+    externalTarget: PlayerTarget,
+    isCompactScale: Boolean,
+    hydratedVodItem: MediaItem? = null,
+    previousLiveChannel: LiveChannel? = null,
+    allLiveChannels: List<LiveChannel>,
+    isLiveFavoritesMode: Boolean,
+    favoriteSortOrder: FavoriteSortOrder,
+    preferences: UserPreferencesState,
+    effectiveVodPlaybackMode: PlaybackMode,
+    effectiveResolutionHeight: Int = preferences.preferredResolutionHeight,
+    isMobileLandscape: Boolean = false,
+    onToggleMobileOrientation: () -> Unit = {},
+    onTargetChanged: (PlayerTarget) -> Unit,
+    onClosePlayer: () -> Unit,
+    onSaveVodProgress: (item: MediaItem, episode: EpisodeItem?, positionMs: Long, durationMs: Long) -> Unit,
+    onSetPerTitlePlaybackMode: (mediaId: String, mode: PlaybackMode) -> Unit,
+    onToggleLiveFavoritesMode: () -> Unit,
+    onCycleFavoriteSortOrder: () -> Unit,
+    onUpdateAspectRatio: (AspectRatioMode) -> Unit,
+    onUpdatePreferredResolution: (Int) -> Unit,
+    onUpdateChannelResolution: (String, Int) -> Unit = { _, _ -> },
+    onUpdateAudioAndSubs: (String?, Boolean?, String?, cu.mitvplus.raat.data.model.SubtitleSize?, SubtitleColor?, SubtitleBackground?) -> Unit,
+    onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
+    onToggleChannelFavorite: (String) -> Unit,
+    onToggleMyList: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val isMobile = BuildConfig.IS_MOBILE
+
+    var activeTarget by remember { mutableStateOf(externalTarget) }
+    val currentEffectivePref = when (val t = activeTarget) {
+        is PlayerTarget.Live -> preferences.perChannelResolutionHeight[t.channel.id]
+            ?: preferences.preferredResolutionHeight
+        is PlayerTarget.Vod -> preferences.preferredResolutionHeight
+    }
+    var activeStreamOverrideUrl by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var activeVariantHeaders by remember(activeTarget) { mutableStateOf<Map<String, String>?>(null) }
+    var activeVariantLabel by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var selectedVariantIndex by remember(activeTarget) { mutableStateOf<Int?>(null) }
+    var variantSelectionNonce by remember(activeTarget) { mutableIntStateOf(0) }
+    var selectedVodTrackIndex by remember(activeTarget) { mutableStateOf<Int?>(null) }
+    var selectedLiveVariantTrackIndex by remember(activeTarget) { mutableStateOf<Int?>(null) }
+    var resolvedStream by remember(activeTarget) { mutableStateOf<ResolvedStream?>(null) }
+    var backupIndex by remember(activeTarget, selectedVodTrackIndex, selectedLiveVariantTrackIndex) { mutableIntStateOf(-1) }
+    var retryCounter by remember(activeTarget) { mutableIntStateOf(0) }
+    var isResolvingStream by remember(activeTarget) { mutableStateOf(true) }
+    var resumeSeekTargetMs by remember(activeTarget) {
+        mutableLongStateOf((activeTarget as? PlayerTarget.Vod)?.startPositionMs ?: 0L)
+    }
+    var resumeSeekAttempts by remember(activeTarget) { mutableIntStateOf(0) }
+
+    val effectiveVodItem = remember(activeTarget, hydratedVodItem) {
+        (activeTarget as? PlayerTarget.Vod)?.let { vod ->
+            val h = hydratedVodItem
+            if (h != null && h.id == vod.item.id) {
+                vod.item.copy(
+                    title = M3uAndCatalogParser.cleanVodProgramTitle(h.title.ifBlank { vod.item.title }),
+                    posterUrl = h.posterUrl.ifBlank { vod.item.posterUrl },
+                    backdropUrl = h.backdropUrl.ifBlank { vod.item.backdropUrl },
+                    seasons = if (vod.item.seasons.isEmpty()) h.seasons else vod.item.seasons,
+                    portalType = h.portalType.ifBlank { vod.item.portalType },
+                    synopsis = h.synopsis.ifBlank { vod.item.synopsis }
+                )
+            } else {
+                vod.item.copy(title = M3uAndCatalogParser.cleanVodProgramTitle(vod.item.title))
+            }
+        }
+    }
+
+    var isBuffering by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var currentPosMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+
+    // Smooth debounced VOD scrubbing state (audio pauses during scrub, seeks only on final position)
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var scrubTick by remember { mutableIntStateOf(0) }
+    var pausedForScrub by remember { mutableStateOf(false) }
+    var isSeekbarFocused by remember { mutableStateOf(false) }
+
+    var detectedVideoTracks by remember { mutableStateOf<List<DetectedVideoTrack>>(emptyList()) }
+    var detectedAudioTracks by remember { mutableStateOf<List<DetectedAudioTrack>>(emptyList()) }
+    var detectedVideoWidth by remember(activeTarget) { mutableIntStateOf(0) }
+    var detectedVideoHeight by remember(activeTarget) { mutableIntStateOf(0) }
+    var detectedVideoFps by remember(activeTarget) { mutableFloatStateOf(0f) }
+    var detectedVideoCodec by remember(activeTarget) { mutableStateOf("") }
+    var manualAutoSelected by remember(activeTarget) { mutableStateOf(currentEffectivePref == 0) }
+    var userExplicitVideoOverride by remember(activeTarget) { mutableStateOf(false) }
+
+    var showOsd by remember { mutableStateOf(true) }
+    var osdInteractionTick by remember { mutableLongStateOf(0L) }
+    var showChannelDrawer by remember { mutableStateOf(false) }
+    var showEpisodesDrawer by remember { mutableStateOf(false) }
+    var liveAutoRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
+    var showPlayerSettingsModal by remember { mutableStateOf(false) }
+    var showSubtitleConfigModal by remember { mutableStateOf(false) }
+    var stageIsFocused by remember { mutableStateOf(false) }
+    var suppressNextCenterActionUp by remember { mutableStateOf(false) }
+
+    // Dedicated FocusRequesters per mode (prevents referencing unattached FocusRequesters on Live vs VOD)
+    val stageFocusRequester = remember { FocusRequester() }
+    val topPrimaryFocusRequester = remember { FocusRequester() }
+    val vodPlayPauseFocusRequester = remember { FocusRequester() }
+    val livePrimaryFocusRequester = remember { FocusRequester() }
+    val vodSeekbarFocusRequester = remember { FocusRequester() }
+    val episodesButtonFocusRequester = remember { FocusRequester() }
+    val settingsButtonFocusRequester = remember { FocusRequester() }
+    val errorRetryFocusRequester = remember { FocusRequester() }
+    var pendingOsdFocusTarget by remember { mutableStateOf<String?>("primary") }
+
+    val baseQualityVariants: List<StreamQualityVariant> = when (val t = activeTarget) {
+        is PlayerTarget.Live -> t.channel.qualityVariants
+        is PlayerTarget.Vod -> t.episode?.qualityVariants?.takeIf { it.isNotEmpty() } ?: t.item.qualityVariants
+    }
+    val qualityVariants: List<StreamQualityVariant> =
+        resolvedStream?.qualityVariants?.takeIf { it.isNotEmpty() } ?: baseQualityVariants
+
+    val currentPlaybackMode = when (activeTarget) {
+        is PlayerTarget.Vod -> effectiveVodPlaybackMode
+        is PlayerTarget.Live -> preferences.defaultPlaybackMode
+    }
+
+    val isLiveSession = activeTarget is PlayerTarget.Live
+
+    // Build resilient ExoPlayer tuned for Android 9 FireTV:
+    // - Generous AudioTrack PCM buffer stabilizes FFmpeg software-audio clock so MediaCodecVideoRenderer never micro-stutters.
+    // - VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF prevents FireOS 7 panel VSYNC hiccups.
+    val exoPlayer = remember(currentPlaybackMode, isLiveSession) {
+        val loadControl = if (!isMobile) {
+            if (isLiveSession) {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(8_000, 20_000, 1_500, 2_500)
+                    .setTargetBufferBytes(18 * 1024 * 1024)
+                    .setBackBuffer(3_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build()
+            } else {
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
+                    .setTargetBufferBytes(18 * 1024 * 1024)
+                    .setBackBuffer(5_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build()
+            }
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
+                .setBackBuffer(15_000, true)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .setAudioTrackBufferSizeProvider(
+                        DefaultAudioTrackBufferSizeProvider.Builder()
+                            .setMinPcmBufferDurationUs(350_000)
+                            .setMaxPcmBufferDurationUs(1_000_000)
+                            .setPcmBufferMultiplicationFactor(4)
+                            .build()
+                    )
+                    .build()
+            }
+        }.apply {
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            setEnableAudioTrackPlaybackParams(false)
+            setEnableDecoderFallback(true)
+            setAllowedVideoJoiningTimeMs(5_000L)
+        }
+        val trackSelector = DefaultTrackSelector(context).apply {
+            setParameters(
+                buildUponParameters()
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedSampleRateAdaptiveness(true)
+                    .setAllowAudioMixedChannelCountAdaptiveness(true)
+                    .setAllowAudioMixedDecoderSupportAdaptiveness(true)
+                    .setExceedAudioConstraintsIfNecessary(true)
+                    .setExceedVideoConstraintsIfNecessary(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setTunnelingEnabled(false)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setIgnoredTextSelectionFlags(
+                        C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+                    )
+                    .setSelectUndeterminedTextLanguage(false)
+            )
+        }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+            .apply {
+                videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                playWhenReady = true
+                val allowText = externalTarget is PlayerTarget.Vod && preferences.subtitleEnabled
+                val paramsBuilder = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !allowText)
+                    .setIgnoredTextSelectionFlags(
+                        C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+                    )
+                    .setSelectUndeterminedTextLanguage(false)
+                if (effectiveResolutionHeight > 0) {
+                    paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
+                }
+                trackSelectionParameters = paramsBuilder.build()
+            }
+    }
+
+    val latestTargetState by rememberUpdatedState(activeTarget)
+    val latestEffectiveVodItem by rememberUpdatedState(effectiveVodItem)
+    val latestSaveVodProgress by rememberUpdatedState(onSaveVodProgress)
+    val latestPreferences by rememberUpdatedState(preferences)
+    val latestEffectivePrefHeight by rememberUpdatedState(currentEffectivePref)
+    val latestManualAutoSelected by rememberUpdatedState(manualAutoSelected)
+    val latestUserExplicitOverride by rememberUpdatedState(userExplicitVideoOverride)
+
+    fun saveVodProgressSnapshot(targetPosMs: Long = exoPlayer.currentPosition.coerceAtLeast(0L)) {
+        val vod = activeTarget as? PlayerTarget.Vod ?: return
+        if (resumeSeekTargetMs <= 1000L && targetPosMs > 2000L) {
+            onSaveVodProgress(
+                effectiveVodItem ?: vod.item,
+                vod.episode,
+                targetPosMs,
+                exoPlayer.duration.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    fun hardStopCurrentStream() {
+        runCatching {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+        DnsXResolver.cancelPlaybackResolutionCalls()
+    }
+
+    fun closePlayerCleanly() {
+        saveVodProgressSnapshot()
+        hardStopCurrentStream()
+        onClosePlayer()
+    }
+
+    LaunchedEffect(externalTarget) {
+        if (activeTarget != externalTarget) {
+            saveVodProgressSnapshot()
+            hardStopCurrentStream()
+            activeStreamOverrideUrl = null
+            activeVariantHeaders = null
+            activeVariantLabel = null
+            selectedVariantIndex = null
+            variantSelectionNonce = 0
+            selectedVodTrackIndex = null
+            selectedLiveVariantTrackIndex = null
+            userExplicitVideoOverride = false
+            isScrubbing = false
+            pausedForScrub = false
+            showChannelDrawer = false
+            showEpisodesDrawer = false
+            showPlayerSettingsModal = false
+            showSubtitleConfigModal = false
+            activeTarget = externalTarget
+        }
+    }
+
+    LaunchedEffect(activeTarget, currentEffectivePref, manualAutoSelected, exoPlayer) {
+        val pref = currentEffectivePref
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        if (manualAutoSelected || pref <= 0) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+            exoPlayer.trackSelectionParameters = builder.build()
+        } else if (!userExplicitVideoOverride) {
+            val currentTracks = exoPlayer.currentTracks
+            val extracted = extractVideoTracks(currentTracks)
+            val preferredTrack = if (extracted.size > 1) {
+                pickPreferredAdaptiveTrack(extracted, pref)
+            } else null
+            if (preferredTrack != null && preferredTrack.groupIndex in currentTracks.groups.indices) {
+                val mediaGroup = currentTracks.groups[preferredTrack.groupIndex].mediaTrackGroup
+                builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .addOverride(TrackSelectionOverride(mediaGroup, preferredTrack.trackIndex))
+                exoPlayer.trackSelectionParameters = builder.build()
+                detectedVideoTracks = extracted.map {
+                    it.copy(isSelected = it.groupIndex == preferredTrack.groupIndex && it.trackIndex == preferredTrack.trackIndex)
+                }
+            } else {
+                builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, pref + 40)
+                exoPlayer.trackSelectionParameters = builder.build()
+            }
+        }
+    }
+
+    // Disable closed captions across all streams; only allow non-CC subtitles on VOD when explicitly enabled
+    LaunchedEffect(activeTarget, preferences.subtitleEnabled, exoPlayer) {
+        val allowText = activeTarget is PlayerTarget.Vod && preferences.subtitleEnabled
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !allowText)
+            .setIgnoredTextSelectionFlags(
+                C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+            )
+            .setSelectUndeterminedTextLanguage(false)
+        if (!allowText) {
+            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    // Step 1: Dynamically resolve portal / TvPlus / MovieZone / direct URL & headers
+    LaunchedEffect(activeTarget, selectedVodTrackIndex, retryCounter) {
+        if (activeTarget is PlayerTarget.Live || retryCounter > 0) {
+            LiveHlsBufferInterceptor.resetSession()
+        }
+        errorMessage = null
+        isResolvingStream = true
+        isBuffering = true
+        resolvedStream = null
+        backupIndex = -1
+        detectedVideoTracks = emptyList()
+
+        val resolvePrefHeight = currentEffectivePref
+        val requestedTrackIdx = when (activeTarget) {
+            is PlayerTarget.Vod -> selectedVodTrackIndex
+            is PlayerTarget.Live -> if (retryCounter > 0) selectedLiveVariantTrackIndex else null
+        }
+        val result = onResolvePlayback(
+            activeTarget,
+            resolvePrefHeight,
+            requestedTrackIdx,
+            retryCounter > 0
+        )
+        result.fold(
+            onSuccess = { stream ->
+                resolvedStream = stream
+                isResolvingStream = false
+                if (stream.qualityVariants.isNotEmpty()) {
+                    val chosenIdx = stream.selectedTrackIndex.takeIf { it in stream.qualityVariants.indices } ?: 0
+                    if (selectedVariantIndex == null || activeStreamOverrideUrl == null) {
+                        selectedVariantIndex = chosenIdx
+                    }
+                    if (activeVariantLabel == null) {
+                        activeVariantLabel = stream.qualityVariants[chosenIdx].label
+                    }
+                }
+            },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                isResolvingStream = false
+                isBuffering = false
+                errorMessage = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                    err.message,
+                    "No se pudo conectar con la señal. Verifica tu internet e inténtalo de nuevo."
+                )
+                showOsd = true
+            }
+        )
+    }
+
+    // Step 2: Prepare MediaSource using dedicated OkHttpDataSource + LiveHlsBufferInterceptor
+    LaunchedEffect(resolvedStream, activeStreamOverrideUrl, variantSelectionNonce, backupIndex, exoPlayer) {
+        val stream = resolvedStream ?: return@LaunchedEffect
+        val chosenBackup = if (backupIndex >= 0) stream.backupUrls.getOrNull(backupIndex) else null
+        val targetUrl = activeStreamOverrideUrl ?: chosenBackup?.url ?: stream.url
+        val targetHeaders = activeVariantHeaders ?: chosenBackup?.headers ?: stream.headers
+        if (targetUrl.isBlank()) return@LaunchedEffect
+
+        if (activeTarget is PlayerTarget.Live) {
+            LiveHlsBufferInterceptor.resetSession()
+        }
+        errorMessage = null
+        isBuffering = true
+        detectedVideoTracks = emptyList()
+        detectedAudioTracks = emptyList()
+        if (!userExplicitVideoOverride) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .setMaxVideoSize(
+                    Int.MAX_VALUE,
+                    if (manualAutoSelected || currentEffectivePref <= 0) Int.MAX_VALUE else currentEffectivePref + 40
+                )
+                .build()
+        }
+
+        val httpDataSourceFactory = OkHttpDataSource.Factory(DnsXResolver.playerStreamOkHttpClient()).apply {
+            val ua = targetHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                ?: if (isMobile) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
+            setUserAgent(ua)
+            if (targetHeaders.isNotEmpty()) {
+                setDefaultRequestProperties(targetHeaders)
+            }
+        }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        val mediaItemBuilder = Media3Item.Builder().setUri(targetUrl)
+        val inferredMime = when {
+            targetUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            stream.mimeType?.contains("mpegurl", ignoreCase = true) == true -> MimeTypes.APPLICATION_M3U8
+            else -> null
+        }
+        if (inferredMime != null) {
+            mediaItemBuilder.setMimeType(inferredMime)
+        }
+        if (activeTarget is PlayerTarget.Live) {
+            // Fixed 1.0x speed prevents hardware decoder A/V clock drift / video frame jumps
+            mediaItemBuilder.setLiveConfiguration(
+                Media3Item.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(if (isMobile) 12_000L else 8_000L)
+                    .setMinOffsetMs(if (isMobile) 6_000L else 4_000L)
+                    .setMaxOffsetMs(if (isMobile) 45_000L else 25_000L)
+                    .setMinPlaybackSpeed(1.0f)
+                    .setMaxPlaybackSpeed(1.0f)
+                    .build()
+            )
+        }
+        if (stream.subtitles.isNotEmpty()) {
+            val subConfigs = stream.subtitles.mapIndexed { idx, sub ->
+                val subMime = when {
+                    sub.format.contains("vtt", true) || sub.url.contains(".vtt", true) -> MimeTypes.TEXT_VTT
+                    else -> MimeTypes.APPLICATION_SUBRIP
+                }
+                Media3Item.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setMimeType(subMime)
+                    .setLanguage(sub.language)
+                    .setLabel(sub.language)
+                    .setSelectionFlags(if (idx == 0 && preferences.subtitleEnabled) C.SELECTION_FLAG_DEFAULT else 0)
+                    .build()
+            }
+            mediaItemBuilder.setSubtitleConfigurations(subConfigs)
+        }
+
+        val isLiveTarget = activeTarget is PlayerTarget.Live
+        val resilientLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(6) {
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 6
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                if (loadErrorInfo.errorCount > 6) return C.TIME_UNSET
+                if (!isLiveTarget) {
+                    val baseDelay = super.getRetryDelayMsFor(loadErrorInfo)
+                    if (baseDelay != C.TIME_UNSET) return baseDelay
+                }
+                return when {
+                    loadErrorInfo.errorCount <= 1 -> 900L
+                    loadErrorInfo.errorCount <= 3 -> 1_600L
+                    else -> 2_500L
+                }
+            }
+        }
+        val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+        val builtMediaItem = mediaItemBuilder.build()
+        val mediaSource = if (inferredMime == MimeTypes.APPLICATION_M3U8 || targetUrl.contains(".m3u8", ignoreCase = true)) {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setExtractorFactory(DefaultHlsExtractorFactory(tsFlags, false))
+                .setAllowChunklessPreparation(false)
+                .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
+                .createMediaSource(builtMediaItem)
+        } else {
+            val tsExtractorsFactory = DefaultExtractorsFactory()
+                .setTsExtractorFlags(tsFlags)
+            DefaultMediaSourceFactory(dataSourceFactory, tsExtractorsFactory)
+                .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
+                .createMediaSource(builtMediaItem)
+        }
+        val initialSeekMs = if (resumeSeekTargetMs > 1000L && activeTarget is PlayerTarget.Vod) resumeSeekTargetMs else 0L
+        if (initialSeekMs > 0L) {
+            exoPlayer.setMediaSource(mediaSource, initialSeekMs)
+        } else {
+            exoPlayer.setMediaSource(mediaSource)
+        }
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    // Track state & video/audio tracks
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    detectedVideoWidth = videoSize.width
+                    detectedVideoHeight = videoSize.height
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = isResolvingStream || playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    errorMessage = null
+                    val readyDur = exoPlayer.duration.coerceAtLeast(0L)
+                    durationMs = readyDur
+                    val readyTracks = exoPlayer.currentTracks
+                    val readyVideo = extractVideoTracks(readyTracks)
+                    if (readyVideo.isNotEmpty()) detectedVideoTracks = readyVideo
+                    val readyAudio = extractAudioTracks(readyTracks)
+                    if (readyAudio.isNotEmpty()) detectedAudioTracks = readyAudio
+                    exoPlayer.videoFormat?.let { vf ->
+                        if (vf.width > 0) detectedVideoWidth = vf.width
+                        if (vf.height > 0) detectedVideoHeight = vf.height
+                        if (vf.frameRate > 0f) detectedVideoFps = vf.frameRate
+                        readableVideoCodec(vf.sampleMimeType).takeIf { it.isNotBlank() }?.let {
+                            detectedVideoCodec = it
+                        }
+                    }
+                    if (resumeSeekTargetMs > 1000L && latestTargetState is PlayerTarget.Vod) {
+                        val clamped = if (readyDur > 2000L) {
+                            resumeSeekTargetMs.coerceAtMost(readyDur - 2000L)
+                        } else {
+                            resumeSeekTargetMs
+                        }
+                        val delta = kotlin.math.abs(exoPlayer.currentPosition - clamped)
+                        if (delta <= 10_000L || resumeSeekAttempts >= 2) {
+                            currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            resumeSeekTargetMs = 0L
+                        } else {
+                            resumeSeekAttempts += 1
+                            exoPlayer.seekTo(clamped)
+                            currentPosMs = clamped
+                        }
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val extracted = extractVideoTracks(tracks)
+                detectedVideoTracks = extracted
+                val extractedAudio = extractAudioTracks(tracks)
+                detectedAudioTracks = extractedAudio
+                exoPlayer.videoFormat?.let { vf ->
+                    if (vf.width > 0) detectedVideoWidth = vf.width
+                    if (vf.height > 0) detectedVideoHeight = vf.height
+                    if (vf.frameRate > 0f) detectedVideoFps = vf.frameRate
+                    readableVideoCodec(vf.sampleMimeType).takeIf { it.isNotBlank() }?.let {
+                        detectedVideoCodec = it
+                    }
+                }
+
+                // Actively disable Closed Captions (CEA-608 / CEA-708 / SCTE) across ALL streams
+                val textGroups = tracks.groups.withIndex().filter { it.value.type == C.TRACK_TYPE_TEXT }
+                if (textGroups.isNotEmpty()) {
+                    val allowVodSubs = latestTargetState is PlayerTarget.Vod && latestPreferences.subtitleEnabled
+                    if (!allowVodSubs) {
+                        if (!exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .build()
+                        }
+                    } else {
+                        var hasSelectedCc = false
+                        var firstNonCcPair: Pair<androidx.media3.common.TrackGroup, Int>? = null
+                        for ((_, group) in textGroups) {
+                            for (tIdx in 0 until group.length) {
+                                val fmt = group.getTrackFormat(tIdx)
+                                val isCc = isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label)
+                                if (group.isTrackSelected(tIdx) && isCc) {
+                                    hasSelectedCc = true
+                                }
+                                if (!isCc && firstNonCcPair == null &&
+                                    group.getTrackSupport(tIdx) == C.FORMAT_HANDLED
+                                ) {
+                                    firstNonCcPair = group.mediaTrackGroup to tIdx
+                                }
+                            }
+                        }
+                        if (hasSelectedCc) {
+                            val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            if (firstNonCcPair != null) {
+                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .addOverride(TrackSelectionOverride(firstNonCcPair.first, firstNonCcPair.second))
+                            } else {
+                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            }
+                            exoPlayer.trackSelectionParameters = builder.build()
+                        }
+                    }
+                }
+
+                if (extractedAudio.isNotEmpty() && extractedAudio.none { it.isSelected }) {
+                    val firstSupported = extractedAudio.first()
+                    val groups = tracks.groups
+                    if (firstSupported.groupIndex in groups.indices) {
+                        val mediaGroup = groups[firstSupported.groupIndex].mediaTrackGroup
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .addOverride(TrackSelectionOverride(mediaGroup, firstSupported.trackIndex))
+                            .build()
+                    }
+                }
+
+                val pref = latestEffectivePrefHeight
+                if (!latestManualAutoSelected && !latestUserExplicitOverride && pref > 0 && extracted.size > 1) {
+                    val preferredTrack = pickPreferredAdaptiveTrack(extracted, pref)
+                    if (preferredTrack != null && !preferredTrack.isSelected) {
+                        val groups = tracks.groups
+                        if (preferredTrack.groupIndex in groups.indices) {
+                            val mediaGroup = groups[preferredTrack.groupIndex].mediaTrackGroup
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                                .addOverride(TrackSelectionOverride(mediaGroup, preferredTrack.trackIndex))
+                                .build()
+                            detectedVideoTracks = extracted.map {
+                                it.copy(
+                                    isSelected = it.groupIndex == preferredTrack.groupIndex &&
+                                        it.trackIndex == preferredTrack.trackIndex
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val activeHost = runCatching {
+                    val u = activeStreamOverrideUrl ?: resolvedStream?.url ?: ""
+                    Uri.parse(u).host
+                }.getOrNull()
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                    latestTargetState is PlayerTarget.Live
+                ) {
+                    LiveHlsBufferInterceptor.resetSession()
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                    return
+                }
+                val backups = resolvedStream?.backupUrls.orEmpty()
+                if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                    DnsXResolver.clearCache(activeHost)
+                    backupIndex += 1
+                    return
+                }
+                if (latestTargetState is PlayerTarget.Live && liveAutoRecoveryCount < 4) {
+                    liveAutoRecoveryCount += 1
+                    DnsXResolver.clearCache(activeHost)
+                    activeStreamOverrideUrl = null
+                    activeVariantHeaders = null
+                    retryCounter += 1
+                    return
+                }
+                if (latestTargetState is PlayerTarget.Vod && liveAutoRecoveryCount < 2) {
+                    liveAutoRecoveryCount += 1
+                    resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(resumeSeekTargetMs)
+                    activeStreamOverrideUrl = null
+                    activeVariantHeaders = null
+                    retryCounter += 1
+                    return
+                }
+                isBuffering = false
+                errorMessage = "No se pudo reproducir el video. Puedes reintentar o ajustar la calidad."
+                showOsd = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            val currentVod = latestTargetState as? PlayerTarget.Vod
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (currentVod != null && resumeSeekTargetMs <= 1000L && pos > 2000L) {
+                val itemToSave = latestEffectiveVodItem ?: currentVod.item
+                latestSaveVodProgress(
+                    itemToSave,
+                    currentVod.episode,
+                    pos,
+                    exoPlayer.duration.coerceAtLeast(0L)
+                )
+            }
+            exoPlayer.removeListener(listener)
+            hardStopCurrentStream()
+            exoPlayer.release()
+        }
+    }
+
+    // Periodic progress & throttled watch-history saver (writes to DataStore every 10s instead of 1s,
+    // and avoids mutating Compose position state every second while fullscreen OSD is hidden)
+    LaunchedEffect(exoPlayer, activeTarget) {
+        var lastPersistedAtMs = 0L
+        while (true) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (showOsd || isScrubbing || durationMs == 0L) {
+                if (durationMs != dur) durationMs = dur
+            }
+            if (resumeSeekTargetMs > 1000L) {
+                if (!isResolvingStream && !isBuffering && isPlaying &&
+                    kotlin.math.abs(pos - resumeSeekTargetMs) <= 15_000L
+                ) {
+                    if (showOsd || isScrubbing) currentPosMs = pos
+                    resumeSeekTargetMs = 0L
+                } else if (showOsd || isScrubbing) {
+                    currentPosMs = if (dur > 2000L) resumeSeekTargetMs.coerceAtMost(dur - 2000L) else resumeSeekTargetMs
+                }
+            } else if (showOsd || isScrubbing) {
+                currentPosMs = pos
+            }
+            val currentVod = activeTarget as? PlayerTarget.Vod
+            val nowMs = System.currentTimeMillis()
+            if (currentVod != null &&
+                resumeSeekTargetMs <= 1000L &&
+                !isResolvingStream &&
+                !isBuffering &&
+                isPlaying &&
+                !isScrubbing &&
+                pos > 3000L &&
+                nowMs - lastPersistedAtMs >= 10_000L
+            ) {
+                lastPersistedAtMs = nowMs
+                val itemToSave = effectiveVodItem ?: currentVod.item
+                onSaveVodProgress(itemToSave, currentVod.episode, pos, dur)
+            }
+            delay(1000L)
+        }
+    }
+
+    // Enhanced Buffering + Video-Freeze Watchdog:
+    // Detects BOTH timeline stalls AND frozen video decoders where audio continues playing.
+    LaunchedEffect(activeTarget, resolvedStream, backupIndex, isResolvingStream, errorMessage) {
+        if (resolvedStream == null || isResolvingStream || errorMessage != null) return@LaunchedEffect
+        var lastObservedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        var lastRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: -1
+        var stalledSeconds = 0
+        var videoFreezeSeconds = 0
+        var steadyAdvanceMs = 0L
+        var liveEdgeSnapCount = 0
+
+        while (true) {
+            delay(1000L)
+            val state = exoPlayer.playbackState
+            val playing = exoPlayer.isPlaying
+            val wantPlay = exoPlayer.playWhenReady
+            val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+
+            if ((!wantPlay && !playing && state == Player.STATE_READY) || isScrubbing) {
+                stalledSeconds = 0
+                videoFreezeSeconds = 0
+                lastObservedPos = nowPos
+                lastRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: -1
+                continue
+            }
+
+            val delta = nowPos - lastObservedPos
+            val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: -1
+            val hasVideoTrack = exoPlayer.videoFormat != null
+
+            if (activeTarget is PlayerTarget.Live &&
+                state == Player.STATE_READY &&
+                playing &&
+                delta > 150L &&
+                hasVideoTrack &&
+                renderedNow >= 0
+            ) {
+                if (renderedNow == lastRenderedFrames) {
+                    videoFreezeSeconds += 1
+                } else {
+                    videoFreezeSeconds = 0
+                }
+            } else {
+                videoFreezeSeconds = 0
+            }
+
+            if (videoFreezeSeconds >= 6) {
+                videoFreezeSeconds = 0
+                stalledSeconds = 0
+                LiveHlsBufferInterceptor.resetSession()
+                DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
+                val backups = resolvedStream?.backupUrls.orEmpty()
+                if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                    backupIndex += 1
+                } else if (liveAutoRecoveryCount < 4) {
+                    liveAutoRecoveryCount += 1
+                    activeStreamOverrideUrl = null
+                    activeVariantHeaders = null
+                    retryCounter += 1
+                } else {
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                }
+                lastObservedPos = nowPos
+                lastRenderedFrames = renderedNow
+                continue
+            }
+
+            if (state == Player.STATE_READY && playing && delta > 150L) {
+                stalledSeconds = 0
+                steadyAdvanceMs += delta.coerceAtMost(2_000L)
+                if (steadyAdvanceMs >= 10_000L) {
+                    liveAutoRecoveryCount = 0
+                    liveEdgeSnapCount = 0
+                }
+            } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
+                stalledSeconds += 1
+                steadyAdvanceMs = 0L
+                val snapThreshold = if (activeTarget is PlayerTarget.Live) 7 else 14
+                val switchThreshold = if (activeTarget is PlayerTarget.Live) 13 else 22
+
+                if (stalledSeconds == snapThreshold && liveEdgeSnapCount == 0 && activeTarget is PlayerTarget.Live) {
+                    liveEdgeSnapCount = 1
+                    LiveHlsBufferInterceptor.resetSession()
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                } else if (stalledSeconds >= switchThreshold) {
+                    stalledSeconds = 0
+                    LiveHlsBufferInterceptor.resetSession()
+                    if (activeTarget is PlayerTarget.Live) {
+                        DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
+                    }
+                    val backups = resolvedStream?.backupUrls.orEmpty()
+                    if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                        backupIndex += 1
+                    } else if (liveAutoRecoveryCount < 4) {
+                        liveAutoRecoveryCount += 1
+                        if (activeTarget is PlayerTarget.Vod) {
+                            resumeSeekTargetMs = nowPos.coerceAtLeast(resumeSeekTargetMs)
+                        }
+                        activeStreamOverrideUrl = null
+                        activeVariantHeaders = null
+                        retryCounter += 1
+                    } else {
+                        isBuffering = false
+                        errorMessage = "La señal se detuvo. Pulsa Reintentar o cambia de canal."
+                        showOsd = true
+                    }
+                }
+            }
+            lastObservedPos = nowPos
+            lastRenderedFrames = renderedNow
+        }
+    }
+
+    fun bumpOsd() {
+        showOsd = true
+        osdInteractionTick++
+    }
+
+    fun beginOrStepScrub(newFraction: Float) {
+        if (durationMs <= 0L) return
+        if (!isScrubbing) {
+            pausedForScrub = exoPlayer.isPlaying
+            if (exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        }
+        isScrubbing = true
+        scrubFraction = newFraction.coerceIn(0f, 1f)
+        scrubTick += 1
+        bumpOsd()
+    }
+
+    fun commitScrubSeek() {
+        if (durationMs > 0L) {
+            val targetMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
+            resumeSeekTargetMs = 0L
+            exoPlayer.seekTo(targetMs)
+            currentPosMs = targetMs
+            saveVodProgressSnapshot(targetMs)
+        }
+        isScrubbing = false
+        if (pausedForScrub) {
+            exoPlayer.play()
+            pausedForScrub = false
+        }
+        bumpOsd()
+    }
+
+    // Commit VOD seek only after D-pad/drag stops moving (zero audio lag while scrubbing!)
+    LaunchedEffect(isScrubbing, scrubTick) {
+        if (isScrubbing) {
+            delay(750L)
+            commitScrubSeek()
+        }
+    }
+
+    // Auto-hide OSD after 5s of inactivity if no modals open or scrubbing
+    LaunchedEffect(
+        showOsd,
+        osdInteractionTick,
+        showChannelDrawer,
+        showEpisodesDrawer,
+        showPlayerSettingsModal,
+        showSubtitleConfigModal,
+        isScrubbing,
+        isSeekbarFocused,
+        errorMessage
+    ) {
+        if (showOsd &&
+            errorMessage == null &&
+            !showChannelDrawer &&
+            !showEpisodesDrawer &&
+            !showPlayerSettingsModal &&
+            !showSubtitleConfigModal &&
+            !isScrubbing &&
+            !isSeekbarFocused
+        ) {
+            delay(5000L)
+            showOsd = false
+        }
+    }
+
+    val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+
+    // Deterministic Fire TV D-pad focus handoff
+    LaunchedEffect(showOsd, anyModalOpenNow, errorMessage, activeTarget) {
+        if (isMobile || anyModalOpenNow) return@LaunchedEffect
+        if (errorMessage != null) {
+            errorRetryFocusRequester.requestFocusReliable()
+        } else if (showOsd) {
+            val targetMode = pendingOsdFocusTarget
+            pendingOsdFocusTarget = "primary"
+            when (targetMode) {
+                "none" -> stageFocusRequester.requestFocusReliable()
+                "episodes" -> if (!episodesButtonFocusRequester.requestFocusReliable()) {
+                    vodPlayPauseFocusRequester.requestFocusReliable()
+                }
+                "settings" -> if (!settingsButtonFocusRequester.requestFocusReliable()) {
+                    val fallback = if (activeTarget is PlayerTarget.Vod) vodPlayPauseFocusRequester else livePrimaryFocusRequester
+                    fallback.requestFocusReliable()
+                }
+                else -> {
+                    val targetRequester = if (activeTarget is PlayerTarget.Vod) {
+                        vodPlayPauseFocusRequester
+                    } else {
+                        livePrimaryFocusRequester
+                    }
+                    targetRequester.requestFocusReliable()
+                }
+            }
+        } else {
+            stageFocusRequester.requestFocusReliable()
+        }
+    }
+
+    fun selectHlsTrack(track: DetectedVideoTrack?) {
+        val currentLive = activeTarget as? PlayerTarget.Live
+        if (track == null) {
+            manualAutoSelected = true
+            userExplicitVideoOverride = false
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .build()
+            detectedVideoTracks = detectedVideoTracks.map { it.copy(isSelected = false) }
+            if (currentLive != null) {
+                onUpdateChannelResolution(currentLive.channel.id, 0)
+            } else {
+                onUpdatePreferredResolution(0)
+            }
+        } else {
+            val groups = exoPlayer.currentTracks.groups
+            if (track.groupIndex in groups.indices &&
+                track.trackIndex in 0 until groups[track.groupIndex].length
+            ) {
+                val mediaGroup = groups[track.groupIndex].mediaTrackGroup
+                manualAutoSelected = false
+                userExplicitVideoOverride = true
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .addOverride(TrackSelectionOverride(mediaGroup, track.trackIndex))
+                    .build()
+                detectedVideoTracks = detectedVideoTracks.map {
+                    it.copy(isSelected = it.groupIndex == track.groupIndex && it.trackIndex == track.trackIndex)
+                }
+                if (track.heightPx > 0) {
+                    if (currentLive != null) {
+                        onUpdateChannelResolution(currentLive.channel.id, track.heightPx)
+                    } else {
+                        onUpdatePreferredResolution(track.heightPx)
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectAudioTrack(track: DetectedAudioTrack) {
+        val groups = exoPlayer.currentTracks.groups
+        if (track.groupIndex in groups.indices) {
+            val mediaGroup = groups[track.groupIndex].mediaTrackGroup
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .addOverride(TrackSelectionOverride(mediaGroup, track.trackIndex))
+                .build()
+            detectedAudioTracks = detectedAudioTracks.map {
+                it.copy(isSelected = it.groupIndex == track.groupIndex && it.trackIndex == track.trackIndex)
+            }
+        }
+    }
+
+    fun selectStreamVariant(variant: StreamQualityVariant, variantIdx: Int) {
+        val currentLive = activeTarget as? PlayerTarget.Live
+        resumeSeekTargetMs = if (activeTarget is PlayerTarget.Vod) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
+        activeVariantLabel = variant.label
+        selectedVariantIndex = variantIdx
+        manualAutoSelected = false
+        userExplicitVideoOverride = false
+        if (activeTarget is PlayerTarget.Vod && variant.trackIndex >= 0) {
+            activeStreamOverrideUrl = null
+            activeVariantHeaders = null
+            selectedVodTrackIndex = variant.trackIndex
+        } else {
+            activeVariantHeaders = variant.headers.takeIf { it.isNotEmpty() }
+            activeStreamOverrideUrl = variant.streamUrl
+            selectedLiveVariantTrackIndex = variant.trackIndex.takeIf { it >= 0 }
+            variantSelectionNonce += 1
+        }
+        if (variant.heightPx > 0) {
+            if (currentLive != null) {
+                onUpdateChannelResolution(currentLive.channel.id, variant.heightPx)
+            } else {
+                onUpdatePreferredResolution(variant.heightPx)
+            }
+        }
+    }
+
+    fun switchLiveTarget(nextChannel: LiveChannel) {
+        hardStopCurrentStream()
+        activeStreamOverrideUrl = null
+        activeVariantHeaders = null
+        activeVariantLabel = null
+        selectedVariantIndex = null
+        variantSelectionNonce = 0
+        selectedVodTrackIndex = null
+        selectedLiveVariantTrackIndex = null
+        userExplicitVideoOverride = false
+        detectedVideoTracks = emptyList()
+        detectedVideoHeight = 0
+        val nextTarget = PlayerTarget.Live(nextChannel)
+        activeTarget = nextTarget
+        onTargetChanged(nextTarget)
+        bumpOsd()
+    }
+
+    fun switchChannel(offset: Int) {
+        val currentLive = activeTarget as? PlayerTarget.Live ?: return
+        if (allLiveChannels.isEmpty()) return
+        val idx = allLiveChannels.indexOfFirst { it.id == currentLive.channel.id }.takeIf { it >= 0 } ?: 0
+        val next = allLiveChannels[(idx + offset + allLiveChannels.size) % allLiveChannels.size]
+        switchLiveTarget(next)
+    }
+
+    fun recallPreviousChannel() {
+        val currentLive = activeTarget as? PlayerTarget.Live ?: return
+        val targetPrev = previousLiveChannel?.takeIf { it.id != currentLive.channel.id }
+            ?: preferences.recentLiveChannels.firstOrNull { it.id != currentLive.channel.id }
+        if (targetPrev != null) {
+            switchLiveTarget(targetPrev)
+        } else {
+            showChannelDrawer = true
+        }
+    }
+
+    fun playNextEpisode() {
+        val vod = activeTarget as? PlayerTarget.Vod ?: return
+        val baseItem = effectiveVodItem ?: vod.item
+        val allEps = baseItem.seasons.flatMap { it.episodes }
+        if (allEps.isEmpty()) return
+        val idx = allEps.indexOfFirst { it.id == vod.episode?.id }
+        val next = allEps.getOrNull(idx + 1) ?: return
+        saveVodProgressSnapshot()
+        hardStopCurrentStream()
+        activeStreamOverrideUrl = null
+        activeVariantHeaders = null
+        activeVariantLabel = null
+        selectedVariantIndex = null
+        variantSelectionNonce = 0
+        userExplicitVideoOverride = false
+        resumeSeekTargetMs = 0L
+        val nextTarget = PlayerTarget.Vod(baseItem, next, 0L)
+        activeTarget = nextTarget
+        onTargetChanged(nextTarget)
+        bumpOsd()
+    }
+
+    val resizeMode = when (preferences.aspectRatioMode) {
+        AspectRatioMode.FULLSCREEN -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        AspectRatioMode.CONTAIN -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        AspectRatioMode.RATIO_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        AspectRatioMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    }
+
+    val activeResolutionBadge = remember(
+        detectedVideoTracks,
+        detectedVideoHeight,
+        activeVariantLabel,
+        currentEffectivePref,
+        manualAutoSelected
+    ) {
+        val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
+        val liveH = (selectedTrack?.heightPx ?: 0).takeIf { it > 0 } ?: detectedVideoHeight
+        when {
+            manualAutoSelected && liveH > 0 -> "Auto (${liveH}p)"
+            manualAutoSelected -> "Automático"
+            selectedTrack != null && selectedTrack.heightPx > 0 -> "${selectedTrack.heightPx}p"
+            detectedVideoHeight > 0 -> "${detectedVideoHeight}p"
+            activeVariantLabel != null -> activeVariantLabel!!
+            currentEffectivePref > 0 -> "${currentEffectivePref}p"
+            else -> "Automático"
+        }
+    }
+
+    fun handlePlayerBackPress() {
+        when {
+            showSubtitleConfigModal -> {
+                showSubtitleConfigModal = false
+                pendingOsdFocusTarget = "settings"
+            }
+            showPlayerSettingsModal -> {
+                showPlayerSettingsModal = false
+                pendingOsdFocusTarget = "settings"
+            }
+            showEpisodesDrawer -> {
+                showEpisodesDrawer = false
+                pendingOsdFocusTarget = "episodes"
+            }
+            showChannelDrawer -> {
+                showChannelDrawer = false
+                pendingOsdFocusTarget = "primary"
+            }
+            showOsd -> showOsd = false
+            else -> closePlayerCleanly()
+        }
+    }
+
+    // Back closes any open modal first, then hides OSD, then exits playback cleanly
+    BackHandler {
+        handlePlayerBackPress()
+    }
+
+    val topDownTarget = when {
+        activeTarget is PlayerTarget.Vod && durationMs > 0L -> vodSeekbarFocusRequester
+        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
+        else -> livePrimaryFocusRequester
+    }
+    val bottomUpTarget = if (activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+        vodSeekbarFocusRequester
+    } else {
+        topPrimaryFocusRequester
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(PureBlack)
+            .zIndex(30f)
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                val action = native.action
+                val code = native.keyCode
+                if (TvKeyBackGuard.shouldConsumeFollowUpKeyEvent(native)) {
+                    return@onPreviewKeyEvent true
+                }
+                if (!isMobile && (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE)) {
+                    if (action == KeyEvent.ACTION_DOWN) {
+                        if (native.repeatCount == 0) {
+                            TvKeyBackGuard.markBackHandledNow()
+                            handlePlayerBackPress()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                if (action == KeyEvent.ACTION_UP &&
+                    (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) &&
+                    suppressNextCenterActionUp
+                ) {
+                    suppressNextCenterActionUp = false
+                    return@onPreviewKeyEvent true
+                }
+                if (action == KeyEvent.ACTION_DOWN) {
+                    val anyModalOpen = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+                    if (!anyModalOpen) {
+                        if (showOsd && errorMessage == null && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_MENU) {
+                            bumpOsd()
+                        }
+                        when (code) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                // Live TV cannot be paused
+                                if (activeTarget !is PlayerTarget.Live) {
+                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                } else {
+                                    exoPlayer.playWhenReady = true
+                                }
+                                bumpOsd()
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                if (!showOsd && errorMessage == null) {
+                                    // Consume matching ACTION_UP so Play/Pause button isn't triggered immediately on OSD reveal
+                                    suppressNextCenterActionUp = true
+                                    pendingOsdFocusTarget = if (activeTarget is PlayerTarget.Live) "none" else "primary"
+                                    bumpOsd()
+                                    return@onPreviewKeyEvent true
+                                } else if (showOsd && stageIsFocused && errorMessage == null) {
+                                    suppressNextCenterActionUp = true
+                                    showOsd = false
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                                if (!showOsd && errorMessage == null) {
+                                    if (activeTarget is PlayerTarget.Live) {
+                                        switchChannel(-1)
+                                    } else {
+                                        pendingOsdFocusTarget = "primary"
+                                        bumpOsd()
+                                    }
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                                if (!showOsd && errorMessage == null) {
+                                    if (activeTarget is PlayerTarget.Live) {
+                                        switchChannel(+1)
+                                    } else {
+                                        pendingOsdFocusTarget = "primary"
+                                        bumpOsd()
+                                    }
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (errorMessage == null && activeTarget is PlayerTarget.Live && (!showOsd || stageIsFocused)) {
+                                    recallPreviousChannel()
+                                    return@onPreviewKeyEvent true
+                                } else if (!showOsd && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+                                    val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                    val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                    beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (!showOsd && errorMessage == null) {
+                                    if (activeTarget is PlayerTarget.Live) {
+                                        showChannelDrawer = true
+                                    } else if (activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+                                        val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                        val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                        beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                    } else {
+                                        pendingOsdFocusTarget = "settings"
+                                        bumpOsd()
+                                    }
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_MENU -> {
+                                showPlayerSettingsModal = true
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                    }
+                }
+                false
+            }
+    ) {
+        if (!anyModalOpenNow && errorMessage == null) {
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .focusRequester(stageFocusRequester)
+                    .onFocusChanged { stageIsFocused = it.isFocused }
+                    .focusProperties {
+                        if (showOsd) {
+                            up = topPrimaryFocusRequester
+                            down = topDownTarget
+                            left = topDownTarget
+                            right = settingsButtonFocusRequester
+                        }
+                    }
+                    .focusable()
+            )
+        }
+
+        // Media3 Video Surface enforcing true aspect ratios (tap anywhere on mobile to toggle OSD)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isMobile) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (!anyModalOpenNow && errorMessage == null) {
+                                if (showOsd) showOsd = false else bumpOsd()
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+            val videoModifier = when (preferences.aspectRatioMode) {
+                AspectRatioMode.RATIO_16_9 -> {
+                    val targetRatio = 16f / 9f
+                    if (containerRatio > targetRatio) {
+                        Modifier.fillMaxHeight().aspectRatio(targetRatio, matchHeightConstraintsFirst = true)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(targetRatio, matchHeightConstraintsFirst = false)
+                    }
+                }
+                AspectRatioMode.RATIO_4_3 -> {
+                    val targetRatio = 4f / 3f
+                    if (containerRatio > targetRatio) {
+                        Modifier.fillMaxHeight().aspectRatio(targetRatio, matchHeightConstraintsFirst = true)
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(targetRatio, matchHeightConstraintsFirst = false)
+                    }
+                }
+                AspectRatioMode.FULLSCREEN, AspectRatioMode.CONTAIN -> Modifier.fillMaxSize()
+            }
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        keepScreenOn = true
+                        subtitleView?.visibility = android.view.View.GONE
+                        player = exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) view.player = exoPlayer
+                    if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
+                    val desiredSubVis = if (activeTarget is PlayerTarget.Vod && preferences.subtitleEnabled) {
+                        android.view.View.VISIBLE
+                    } else {
+                        android.view.View.GONE
+                    }
+                    view.subtitleView?.let { sv ->
+                        if (sv.visibility != desiredSubVis) sv.visibility = desiredSubVis
+                    }
+                },
+                modifier = videoModifier
+            )
+        }
+
+        // Real subtitle tracks (.vtt/.srt) are rendered natively by ExoPlayer PlayerView.
+
+        // Buffering / Resolving Loader
+        if (isBuffering || isResolvingStream) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(CinemaScrimDeep.copy(alpha = 0.72f))
+                    .padding(16.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = XuperCrimsonBright,
+                    strokeWidth = 3.5.dp,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+        }
+
+        if (errorMessage != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CinemaScrimDeep)
+                    .border(1.dp, XuperCrimsonBright, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(errorMessage ?: "", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    XuperTvPillButton(
+                        text = "Reintentar",
+                        isSelected = true,
+                        onClick = {
+                            errorMessage = null
+                            retryCounter += 1
+                        },
+                        testTag = "player_error_retry",
+                        modifier = Modifier.focusRequester(errorRetryFocusRequester)
+                    )
+                    XuperTvPillButton(
+                        text = "Ajustes",
+                        onClick = { showPlayerSettingsModal = true },
+                        testTag = "player_error_quality"
+                    )
+                }
+            }
+        }
+
+        // Top & Bottom TV OSD Controls
+        AnimatedVisibility(
+            visible = showOsd,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+            ) {
+                // Top Info Bar (Mobile includes Back + Rotate buttons; TV keeps Star primary focus)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(CinemaScrimDeep, Color.Transparent)))
+                        .padding(
+                            horizontal = if (isMobile) 14.dp else 28.dp,
+                            vertical = if (isMobile) 12.dp else 20.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(if (isMobile) 10.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isMobile) {
+                        XuperIconButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Salir del reproductor",
+                            onClick = { closePlayerCleanly() },
+                            testTag = "player_mobile_back_button"
+                        )
+                    }
+                    val isFav = when (val t = activeTarget) {
+                        is PlayerTarget.Live -> t.channel.id in preferences.favoriteChannelIds
+                        is PlayerTarget.Vod -> t.item.id in preferences.myListIds
+                    }
+                    XuperIconButton(
+                        icon = if (isFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isFav) "Quitar de favoritos" else "Agregar a favoritos",
+                        isSelected = isFav,
+                        isGoldAccent = true,
+                        onClick = {
+                            when (val t = activeTarget) {
+                                is PlayerTarget.Live -> onToggleChannelFavorite(t.channel.id)
+                                is PlayerTarget.Vod -> onToggleMyList(t.item.id)
+                            }
+                            bumpOsd()
+                        },
+                        testTag = "player_fav_button",
+                        modifier = Modifier
+                            .focusRequester(topPrimaryFocusRequester)
+                            .focusProperties { down = topDownTarget }
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    if (isMobile) {
+                        XuperIconButton(
+                            icon = if (isMobileLandscape) Icons.Filled.FullscreenExit else Icons.Filled.ScreenRotation,
+                            contentDescription = if (isMobileLandscape) "Modo vertical" else "Girar a horizontal",
+                            isSelected = isMobileLandscape,
+                            onClick = {
+                                onToggleMobileOrientation()
+                                bumpOsd()
+                            },
+                            testTag = "player_mobile_rotate_button"
+                        )
+                    }
+
+                    PlayerTopClockBadge()
+                }
+
+                // Bottom Control Bar
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
+                        .padding(
+                            horizontal = if (isMobile) 14.dp else 28.dp,
+                            vertical = if (isMobile) 12.dp else 16.dp
+                        )
+                ) {
+                    val isNarrowPortrait = maxWidth < 600.dp
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                    if (activeTarget is PlayerTarget.Vod) {
+                        val vodTarget = activeTarget as PlayerTarget.Vod
+                        val vodInfoItem = effectiveVodItem ?: vodTarget.item
+                        val cleanVodTitle = M3uAndCatalogParser.cleanVodProgramTitle(vodInfoItem.title)
+                        val displayProgress = if (isScrubbing) {
+                            scrubFraction.coerceIn(0f, 1f)
+                        } else if (durationMs > 0L) {
+                            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val displayPosMs = if (isScrubbing && durationMs > 0L) {
+                            (displayProgress * durationMs).toLong()
+                        } else {
+                            currentPosMs
+                        }
+
+                        val epThumb = vodTarget.episode?.thumbnailUrl?.trim().orEmpty()
+                        val vodPhotoUrl = when {
+                            epThumb.isNotEmpty() -> epThumb
+                            vodInfoItem.posterUrl.isNotBlank() -> vodInfoItem.posterUrl
+                            else -> vodInfoItem.backdropUrl
+                        }
+                        val isLandscapePhoto = epThumb.isNotEmpty() || vodInfoItem.posterUrl.isBlank()
+
+                        @Composable
+                        fun VodBottomPhoto() {
+                            Box(
+                                modifier = Modifier
+                                    .size(
+                                        width = if (isLandscapePhoto) 78.dp else 46.dp,
+                                        height = if (isLandscapePhoto) 50.dp else 64.dp
+                                    )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(CinemaSurfaceElevated)
+                                    .border(1.5.dp, CinemaBorder, RoundedCornerShape(10.dp))
+                                    .testTag("player_bottom_vod_photo"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (vodPhotoUrl.isNotBlank()) {
+                                    val photoReq = remember(vodPhotoUrl) {
+                                        ImageRequest.Builder(context)
+                                            .data(vodPhotoUrl)
+                                            .size(180, 180)
+                                            .crossfade(false)
+                                            .build()
+                                    }
+                                    AsyncImage(
+                                        model = photoReq,
+                                        contentDescription = cleanVodTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Movie,
+                                        contentDescription = cleanVodTitle,
+                                        tint = XuperGold,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        @Composable
+                        fun VodTitleAndSeekbar(modifier: Modifier = Modifier) {
+                            Column(
+                                modifier = modifier,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                val cleanedEpisodeSub = vodTarget.episode?.let { ep ->
+                                    val epClean = M3uAndCatalogParser.cleanEpisodeTitle(
+                                        rawEpisodeTitle = ep.title,
+                                        seriesTitle = cleanVodTitle,
+                                        episodeNumber = ep.episodeNumber
+                                    )
+                                    when {
+                                        epClean.isBlank() -> "Ep. ${ep.episodeNumber}"
+                                        epClean.equals(cleanVodTitle, ignoreCase = true) -> "Ep. ${ep.episodeNumber}"
+                                        epClean.equals("Episodio ${ep.episodeNumber}", ignoreCase = true) -> "Ep. ${ep.episodeNumber}"
+                                        else -> "Ep. ${ep.episodeNumber} · $epClean"
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = cleanVodTitle,
+                                        style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (!cleanedEpisodeSub.isNullOrBlank()) {
+                                        Text(
+                                            text = "· $cleanedEpisodeSub",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = XuperGold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (activeResolutionBadge.isNotBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(CinemaSurfaceElevated)
+                                                .border(1.dp, CinemaBorder, RoundedCornerShape(5.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = activeResolutionBadge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = XuperGold
+                                            )
+                                        }
+                                    }
+                                    if (isScrubbing && durationMs > 0L) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(CinemaSurfaceElevated)
+                                                .border(1.dp, XuperGold, RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Ir a ${formatDuration(displayPosMs)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = XuperGold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = formatDuration(displayPosMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isScrubbing) XuperGold else TextPrimary
+                                    )
+                                    Slider(
+                                        value = displayProgress,
+                                        onValueChange = { frac -> beginOrStepScrub(frac) },
+                                        onValueChangeFinished = { commitScrubSeek() },
+                                        enabled = durationMs > 0L,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = if (isSeekbarFocused) FocusRingWhite else XuperGold,
+                                            activeTrackColor = XuperCrimsonBright,
+                                            inactiveTrackColor = CinemaBorder,
+                                            disabledThumbColor = CinemaBorder,
+                                            disabledActiveTrackColor = CinemaBorder
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(28.dp)
+                                            .testTag("vod_seekbar")
+                                            .focusRequester(vodSeekbarFocusRequester)
+                                            .focusProperties {
+                                                up = topPrimaryFocusRequester
+                                                down = vodPlayPauseFocusRequester
+                                                right = vodPlayPauseFocusRequester
+                                            }
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .border(
+                                                width = if (isSeekbarFocused) 2.dp else 0.dp,
+                                                color = if (isSeekbarFocused) FocusRingWhite else Color.Transparent,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .padding(horizontal = 2.dp)
+                                            .onFocusChanged { isSeekbarFocused = it.isFocused }
+                                            .onPreviewKeyEvent { keyEvent ->
+                                                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && durationMs > 0L) {
+                                                    when (keyEvent.nativeKeyEvent.keyCode) {
+                                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                            val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                                            val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                                            beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
+                                                            return@onPreviewKeyEvent true
+                                                        }
+                                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                            val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                                            val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                                            beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                                            return@onPreviewKeyEvent true
+                                                        }
+                                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                                            if (isScrubbing) {
+                                                                commitScrubSeek()
+                                                                return@onPreviewKeyEvent true
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                false
+                                            }
+                                    )
+                                    Text(
+                                        text = formatDuration(durationMs),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        @Composable
+                        fun VodActionButtons() {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                XuperTvPillButton(
+                                    text = if (isPlaying) "Pausa" else "Play",
+                                    icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    isSelected = true,
+                                    onClick = {
+                                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                        bumpOsd()
+                                    },
+                                    testTag = "player_play_pause_button",
+                                    modifier = Modifier
+                                        .focusRequester(vodPlayPauseFocusRequester)
+                                        .focusProperties { up = bottomUpTarget },
+                                    fontSize = 12.sp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                                if (vodInfoItem.seasons.isNotEmpty()) {
+                                    XuperTvPillButton(
+                                        text = "Sig.",
+                                        icon = Icons.Filled.SkipNext,
+                                        onClick = { playNextEpisode() },
+                                        testTag = "player_next_episode_button",
+                                        modifier = Modifier.focusProperties { up = bottomUpTarget },
+                                        fontSize = 12.sp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                    XuperTvPillButton(
+                                        text = "Episodios",
+                                        icon = Icons.AutoMirrored.Filled.List,
+                                        onClick = {
+                                            pendingOsdFocusTarget = "episodes"
+                                            showEpisodesDrawer = true
+                                        },
+                                        testTag = "player_episodes_button",
+                                        modifier = Modifier
+                                            .focusRequester(episodesButtonFocusRequester)
+                                            .focusProperties { up = bottomUpTarget },
+                                        fontSize = 12.sp,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                                XuperTvPillButton(
+                                    text = "Ajustes",
+                                    icon = Icons.Filled.Settings,
+                                    onClick = {
+                                        pendingOsdFocusTarget = "settings"
+                                        showPlayerSettingsModal = true
+                                    },
+                                    testTag = "player_settings_button",
+                                    modifier = Modifier
+                                        .focusRequester(settingsButtonFocusRequester)
+                                        .focusProperties { up = bottomUpTarget },
+                                    fontSize = 12.sp,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        if (isNarrowPortrait) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    VodBottomPhoto()
+                                    VodTitleAndSeekbar(modifier = Modifier.weight(1f))
+                                }
+                                VodActionButtons()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                VodBottomPhoto()
+                                VodTitleAndSeekbar(modifier = Modifier.weight(1f))
+                                VodActionButtons()
+                            }
+                        }
+                    } else {
+                        val liveChannel = (activeTarget as PlayerTarget.Live).channel
+
+                        @Composable
+                        fun LiveBottomInfoRow(modifier: Modifier = Modifier) {
+                            Row(
+                                modifier = modifier,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isNarrowPortrait) 52.dp else 62.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(CinemaSurfaceElevated)
+                                        .border(1.5.dp, CinemaBorder, RoundedCornerShape(12.dp))
+                                        .testTag("player_bottom_channel_logo"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (liveChannel.logoUrl.isNotBlank()) {
+                                        val logoReq = remember(liveChannel.logoUrl) {
+                                            ImageRequest.Builder(context)
+                                                .data(liveChannel.logoUrl)
+                                                .size(124, 124)
+                                                .crossfade(false)
+                                                .build()
+                                        }
+                                        AsyncImage(
+                                            model = logoReq,
+                                            contentDescription = liveChannel.name,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(5.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.LiveTv,
+                                            contentDescription = liveChannel.name,
+                                            tint = XuperGold,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("player_live_tech_container"),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = liveChannel.name,
+                                        style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
+                                    val techH = detectedVideoHeight.takeIf { it > 0 } ?: selectedTrack?.heightPx ?: 0
+                                    val qualityTier = when {
+                                        techH >= 2160 -> "4K UHD"
+                                        techH >= 1080 -> "FHD"
+                                        techH >= 720 -> "HD"
+                                        techH > 0 -> "SD"
+                                        else -> ""
+                                    }
+
+                                    if (techH > 0 && qualityTier.isNotEmpty()) {
+                                        Text(
+                                            text = "${techH}p · $qualityTier",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = XuperGold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "${liveChannel.category} · En vivo",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        @Composable
+                        fun LiveBottomActions() {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                XuperTvPillButton(
+                                    text = "Canales (${allLiveChannels.size})",
+                                    icon = Icons.AutoMirrored.Filled.List,
+                                    onClick = { showChannelDrawer = true },
+                                    testTag = "player_channels_drawer_button",
+                                    modifier = Modifier
+                                        .focusRequester(livePrimaryFocusRequester)
+                                        .focusProperties { up = bottomUpTarget },
+                                    fontSize = 12.5.sp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                                XuperTvPillButton(
+                                    text = "Ajustes",
+                                    icon = Icons.Filled.Settings,
+                                    onClick = {
+                                        pendingOsdFocusTarget = "settings"
+                                        showPlayerSettingsModal = true
+                                    },
+                                    testTag = "player_settings_button",
+                                    modifier = Modifier
+                                        .focusRequester(settingsButtonFocusRequester)
+                                        .focusProperties { up = bottomUpTarget },
+                                    fontSize = 12.5.sp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
+                        if (isNarrowPortrait) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                LiveBottomInfoRow(modifier = Modifier.fillMaxWidth())
+                                LiveBottomActions()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                LiveBottomInfoRow(modifier = Modifier.weight(1f))
+                                LiveBottomActions()
+                            }
+                        }
+                    }
+                    }
+                }
+            }
+        }
+
+        // Live Channel Visual Icon Grid Drawer (auto-centered & focused on active channel, NO Cerrar button)
+        if (showChannelDrawer && activeTarget is PlayerTarget.Live) {
+            val currentChannelId = (activeTarget as PlayerTarget.Live).channel.id
+            val currentChannelIdx = remember(allLiveChannels, currentChannelId) {
+                allLiveChannels.indexOfFirst { it.id == currentChannelId }.coerceAtLeast(0)
+            }
+            val drawerGridState = rememberLazyGridState()
+            val currentChannelFocus = remember(currentChannelId) { FocusRequester() }
+            LaunchedEffect(showChannelDrawer, currentChannelIdx, allLiveChannels.size) {
+                if (allLiveChannels.isNotEmpty()) {
+                    runCatching {
+                        val preRowIdx = (currentChannelIdx - 3).coerceAtLeast(0)
+                        drawerGridState.scrollToItem(preRowIdx)
+                    }
+                    delay(45L)
+                    runCatching {
+                        val layoutInfo = drawerGridState.layoutInfo
+                        val viewportH = layoutInfo.viewportSize.height
+                        val tileH = layoutInfo.visibleItemsInfo.firstOrNull()?.size?.height ?: 140
+                        if (viewportH > tileH) {
+                            val centerOffset = -((viewportH - tileH) / 2)
+                            drawerGridState.scrollToItem(currentChannelIdx, centerOffset)
+                        } else {
+                            drawerGridState.scrollToItem(currentChannelIdx)
+                        }
+                    }
+                    if (!isMobile) {
+                        currentChannelFocus.requestFocusReliable()
+                    }
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(60f)
+                    .background(CinemaScrimDark)
+                    .pointerInput(Unit) {
+                        detectTapGestures { showChannelDrawer = false }
+                    }
+                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+                    .padding(
+                        horizontal = if (isMobile) 12.dp else 24.dp,
+                        vertical = if (isMobile) 8.dp else 24.dp
+                    ),
+                contentAlignment = if (isMobile) Alignment.Center else Alignment.CenterStart
+            ) {
+                val isLandscapeCompact = isMobile && maxHeight < 480.dp
+                val drawerCols = when {
+                    maxWidth < 520.dp -> 2
+                    isLandscapeCompact -> 4
+                    else -> 3
+                }
+                val cardMaxHeight = when {
+                    isLandscapeCompact -> (maxHeight - 8.dp).coerceAtLeast(220.dp)
+                    isMobile -> maxHeight * 0.90f
+                    else -> maxHeight
+                }
+                Column(
+                    modifier = Modifier
+                        .then(
+                            if (isMobile) Modifier.widthIn(max = 680.dp).fillMaxWidth() else Modifier.width(560.dp)
+                        )
+                        .heightIn(max = cardMaxHeight)
+                        .fillMaxHeight(if (isMobile) 0.94f else 1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CinemaSurfaceElevated)
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .focusGroup()
+                        .padding(if (isLandscapeCompact) 12.dp else if (isMobile) 14.dp else 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 8.dp else 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Canales (${allLiveChannels.size})",
+                            style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isMobile) {
+                            XuperTvPillButton(
+                                text = "Cerrar",
+                                icon = Icons.Filled.Close,
+                                onClick = { showChannelDrawer = false },
+                                testTag = "player_drawer_close",
+                                fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                                contentPadding = PaddingValues(
+                                    horizontal = 12.dp,
+                                    vertical = if (isLandscapeCompact) 6.dp else 8.dp
+                                )
+                            )
+                        }
+                    }
+
+                        if (allLiveChannels.isEmpty()) {
+                            Text(
+                                text = "No hay canales disponibles.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        } else {
+                            val visibleDrawerChannelIds by remember(drawerGridState) {
+                                derivedStateOf {
+                                    drawerGridState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+                                }
+                            }
+                            val isDrawerGridSettled by remember(drawerGridState) {
+                                derivedStateOf { !drawerGridState.isScrollInProgress }
+                            }
+                            LazyVerticalGrid(
+                                state = drawerGridState,
+                                columns = GridCells.Fixed(drawerCols),
+                                contentPadding = PaddingValues(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                gridItems(allLiveChannels.indices.toList(), key = { idx -> allLiveChannels[idx].id }) { idx ->
+                                    val ch = allLiveChannels[idx]
+                                    var tileFocused by remember { mutableStateOf(false) }
+                                    val isCurrent = ch.id == currentChannelId
+                                    val isVisibleInDrawer = ch.id in visibleDrawerChannelIds
+                                    val shouldLoadDrawerLogo = isVisibleInDrawer
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (idx == currentChannelIdx) {
+                                                    Modifier.focusRequester(currentChannelFocus)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .testTag("player_drawer_ch_${ch.id}")
+                                            .onFocusChanged { tileFocused = it.isFocused }
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = {
+                                                    showChannelDrawer = false
+                                                    switchLiveTarget(ch)
+                                                }
+                                            ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = when {
+                                            tileFocused -> XuperCrimsonDark.copy(alpha = 0.72f)
+                                            isCurrent -> XuperCrimson.copy(alpha = 0.35f)
+                                            else -> CinemaSurface
+                                        },
+                                        border = BorderStroke(
+                                            width = if (tileFocused) 2.5.dp else 1.dp,
+                                            color = when {
+                                                tileFocused -> FocusRingWhite
+                                                isCurrent -> XuperGold
+                                                else -> CinemaBorder
+                                            }
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(56.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(CinemaVoid),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (shouldLoadDrawerLogo && ch.logoUrl.isNotBlank()) {
+                                                    val logoReq = remember(ch.logoUrl) {
+                                                        ImageRequest.Builder(context)
+                                                            .data(ch.logoUrl)
+                                                            .size(112, 112)
+                                                            .crossfade(false)
+                                                            .build()
+                                                    }
+                                                    AsyncImage(
+                                                        model = logoReq,
+                                                        contentDescription = ch.name,
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .padding(4.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.LiveTv,
+                                                        contentDescription = ch.name,
+                                                        tint = XuperGold,
+                                                        modifier = Modifier.size(26.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = ch.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+        }
+
+        // Series Episodes Drawer: Current Season ONLY in a Visual Icon/Thumbnail Grid
+        if (showEpisodesDrawer && activeTarget is PlayerTarget.Vod) {
+            val vod = activeTarget as PlayerTarget.Vod
+            val baseVodItem = effectiveVodItem ?: vod.item
+            val currentSeasonNumber = vod.episode?.seasonNumber
+                ?: baseVodItem.seasons.firstOrNull()?.seasonNumber
+                ?: 1
+            val currentSeason = baseVodItem.seasons.firstOrNull { it.seasonNumber == currentSeasonNumber }
+                ?: baseVodItem.seasons.firstOrNull()
+            val seasonEpisodes = currentSeason?.episodes ?: emptyList()
+            val currentEpIdx = remember(seasonEpisodes, vod.episode?.id) {
+                seasonEpisodes.indexOfFirst { it.id == vod.episode?.id }.coerceAtLeast(0)
+            }
+            val episodesGridState = rememberLazyGridState()
+            val currentEpFocus = remember(vod.episode?.id, currentSeasonNumber) { FocusRequester() }
+            LaunchedEffect(showEpisodesDrawer, currentEpIdx, seasonEpisodes.size) {
+                if (seasonEpisodes.isNotEmpty()) {
+                    runCatching {
+                        episodesGridState.scrollToItem((currentEpIdx - 3).coerceAtLeast(0))
+                    }
+                    if (!isMobile) {
+                        currentEpFocus.requestFocusReliable()
+                    }
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(60f)
+                    .background(CinemaScrimDeep)
+                    .pointerInput(Unit) {
+                        detectTapGestures { showEpisodesDrawer = false }
+                    }
+                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+                    .padding(
+                        horizontal = if (isMobile) 12.dp else 28.dp,
+                        vertical = if (isMobile) 8.dp else 24.dp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val isLandscapeCompact = isMobile && maxHeight < 480.dp
+                val episodeCols = if (maxWidth < 520.dp) 1 else 3
+                val cardMaxWidth = if (isMobile) {
+                    (maxWidth - 16.dp).coerceAtMost(760.dp)
+                } else {
+                    maxWidth * 0.82f
+                }
+                val cardMaxHeight = when {
+                    isLandscapeCompact -> (maxHeight - 8.dp).coerceAtLeast(220.dp)
+                    isMobile -> maxHeight * 0.88f
+                    else -> maxHeight * 0.86f
+                }
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = cardMaxWidth)
+                        .fillMaxWidth()
+                        .heightIn(max = cardMaxHeight)
+                        .fillMaxHeight(if (isLandscapeCompact) 0.96f else if (isMobile) 0.88f else 0.86f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CinemaSurfaceElevated)
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .focusGroup()
+                        .padding(if (isLandscapeCompact) 12.dp else if (isMobile) 16.dp else 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 8.dp else 14.dp)
+                ) {
+                    val cleanSeriesDrawerTitle = M3uAndCatalogParser.cleanVodProgramTitle(baseVodItem.title)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Temporada $currentSeasonNumber · $cleanSeriesDrawerTitle",
+                            style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                        if (isMobile) {
+                            XuperTvPillButton(
+                                text = "Cerrar",
+                                icon = Icons.Filled.Close,
+                                onClick = { showEpisodesDrawer = false },
+                                testTag = "player_episodes_close",
+                                fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                                contentPadding = PaddingValues(
+                                    horizontal = 12.dp,
+                                    vertical = if (isLandscapeCompact) 6.dp else 8.dp
+                                )
+                            )
+                        }
+                    }
+
+                        if (seasonEpisodes.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No hay episodios en esta temporada.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                            }
+                        } else {
+                            val visibleEpisodeIds by remember(episodesGridState) {
+                                derivedStateOf {
+                                    episodesGridState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+                                }
+                            }
+                            val isEpisodesGridSettled by remember(episodesGridState) {
+                                derivedStateOf { !episodesGridState.isScrollInProgress }
+                            }
+                            LazyVerticalGrid(
+                                state = episodesGridState,
+                                columns = GridCells.Fixed(episodeCols),
+                                contentPadding = PaddingValues(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                gridItems(seasonEpisodes.indices.toList(), key = { idx -> seasonEpisodes[idx].id }) { idx ->
+                                    val ep = seasonEpisodes[idx]
+                                    var epFocused by remember { mutableStateOf(false) }
+                                    val isCurrentEp = ep.id == vod.episode?.id
+                                    val isEpVisible = ep.id in visibleEpisodeIds
+                                    val shouldLoadEpThumb = isEpVisible
+                                    val thumbUrl = ep.thumbnailUrl
+                                        .ifBlank { baseVodItem.backdropUrl }
+                                        .ifBlank { baseVodItem.posterUrl }
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (idx == currentEpIdx) {
+                                                    Modifier.focusRequester(currentEpFocus)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .testTag("player_ep_pick_${ep.id}")
+                                            .onFocusChanged { epFocused = it.isFocused }
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClick = {
+                                                    saveVodProgressSnapshot()
+                                                    hardStopCurrentStream()
+                                                    activeStreamOverrideUrl = null
+                                                    activeVariantHeaders = null
+                                                    activeVariantLabel = null
+                                                    selectedVariantIndex = null
+                                                    variantSelectionNonce = 0
+                                                    selectedVodTrackIndex = null
+                                                    userExplicitVideoOverride = false
+                                                    resumeSeekTargetMs = 0L
+                                                    val nextTarget = PlayerTarget.Vod(baseVodItem, ep, 0L)
+                                                    activeTarget = nextTarget
+                                                    onTargetChanged(nextTarget)
+                                                    showEpisodesDrawer = false
+                                                    bumpOsd()
+                                                }
+                                            ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = when {
+                                            epFocused -> XuperCrimsonDark.copy(alpha = 0.78f)
+                                            isCurrentEp -> XuperCrimson.copy(alpha = 0.36f)
+                                            else -> CinemaSurface
+                                        },
+                                        border = BorderStroke(
+                                            width = if (epFocused) 2.5.dp else 1.dp,
+                                            color = when {
+                                                epFocused -> FocusRingWhite
+                                                isCurrentEp -> XuperGold
+                                                else -> CinemaBorder
+                                            }
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 9f)
+                                                    .background(CinemaVoid),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (shouldLoadEpThumb && thumbUrl.isNotBlank()) {
+                                                    val epImgReq = remember(thumbUrl) {
+                                                        ImageRequest.Builder(context)
+                                                            .data(thumbUrl)
+                                                            .size(320, 180)
+                                                            .crossfade(false)
+                                                            .build()
+                                                    }
+                                                    AsyncImage(
+                                                        model = epImgReq,
+                                                        contentDescription = ep.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(CinemaVoid.copy(alpha = 0.35f))
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayCircle,
+                                                    contentDescription = null,
+                                                    tint = if (epFocused || isCurrentEp) XuperGold else TextPrimary.copy(alpha = 0.9f),
+                                                    modifier = Modifier.size(34.dp)
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopStart)
+                                                        .padding(8.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(CinemaScrimDeep.copy(alpha = 0.85f))
+                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "E${ep.episodeNumber}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = XuperGold,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                if (ep.durationMinutes > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(8.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(CinemaScrimDeep.copy(alpha = 0.85f))
+                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = M3uAndCatalogParser.formatDurationHoursMinutes(ep.durationMinutes),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = TextPrimary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                val cleanEpDrawerTitle = M3uAndCatalogParser.cleanEpisodeTitle(
+                                                    rawEpisodeTitle = ep.title,
+                                                    seriesTitle = baseVodItem.title,
+                                                    episodeNumber = ep.episodeNumber
+                                                )
+                                                Text(
+                                                    text = cleanEpDrawerTitle,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = TextPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
+        }
+
+        // Unified Scrollable Playback Options Modal (Quality, Audio, Aspect Ratio, Mode, Subtitles)
+        if (showPlayerSettingsModal) {
+            val settingsCloseFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                val freshTracks = exoPlayer.currentTracks
+                val freshVideo = extractVideoTracks(freshTracks)
+                if (freshVideo.isNotEmpty()) detectedVideoTracks = freshVideo
+                val freshAudio = extractAudioTracks(freshTracks)
+                if (freshAudio.isNotEmpty()) detectedAudioTracks = freshAudio
+                if (!isMobile) settingsCloseFocus.requestFocusReliable()
+            }
+            val activeVariantIdx = selectedVariantIndex
+                ?.takeIf { it in qualityVariants.indices }
+                ?: resolvedStream?.selectedTrackIndex?.takeIf { it in qualityVariants.indices }
+                ?: if (activeStreamOverrideUrl != null) {
+                    qualityVariants.indexOfFirst { it.streamUrl == activeStreamOverrideUrl }
+                } else {
+                    -1
+                }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(60f)
+                    .background(CinemaScrimDeep)
+                    .pointerInput(Unit) {
+                        detectTapGestures { showPlayerSettingsModal = false }
+                    }
+                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+                    .padding(
+                        horizontal = if (isMobile) 12.dp else 24.dp,
+                        vertical = if (isMobile) 8.dp else 18.dp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val isLandscapeCompact = isMobile && maxHeight < 480.dp
+                val cardMaxWidth = if (isMobile) {
+                    (maxWidth - 16.dp).coerceAtMost(640.dp)
+                } else {
+                    (maxWidth * 0.84f).coerceAtMost(860.dp)
+                }
+                val cardMaxHeight = if (isLandscapeCompact) {
+                    (maxHeight - 8.dp).coerceAtLeast(220.dp)
+                } else {
+                    maxHeight * 0.88f
+                }
+
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = cardMaxWidth)
+                        .fillMaxWidth()
+                        .heightIn(max = cardMaxHeight)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CinemaSurfaceElevated)
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .focusGroup()
+                        .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Opciones de Reproducción",
+                            style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                        XuperTvPillButton(
+                            text = "Cerrar",
+                            icon = Icons.Filled.Close,
+                            onClick = { showPlayerSettingsModal = false },
+                            testTag = "player_settings_close",
+                            fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                            contentPadding = PaddingValues(
+                                horizontal = 12.dp,
+                                vertical = if (isLandscapeCompact) 6.dp else 8.dp
+                            ),
+                            modifier = Modifier.focusRequester(settingsCloseFocus)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 12.dp else 16.dp)
+                    ) {
+                        val showHlsTracks = detectedVideoTracks.size > 1
+                        val showStreamVariants = qualityVariants.size > 1
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Calidad ($activeResolutionBadge)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = XuperGold
+                                )
+                                if (detectedVideoTracks.isEmpty() && !showStreamVariants && (isResolvingStream || isBuffering)) {
+                                    CircularProgressIndicator(
+                                        color = XuperCrimsonBright,
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                } else if (!showHlsTracks && !showStreamVariants) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        XuperTvPillButton(
+                                            text = "Única disponible: $activeResolutionBadge",
+                                            icon = Icons.Filled.Hd,
+                                            isSelected = true,
+                                            onClick = {},
+                                            testTag = "quality_single_info",
+                                            fontSize = 12.5.sp,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                } else {
+                                    if (showStreamVariants) {
+                                        if (showHlsTracks) {
+                                            Text(
+                                                text = "Señal del canal",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            qualityVariants.forEachIndexed { idx, variant ->
+                                                XuperTvPillButton(
+                                                    text = variant.label,
+                                                    isSelected = idx == activeVariantIdx,
+                                                    onClick = { selectStreamVariant(variant, idx) },
+                                                    testTag = "quality_variant_${variant.heightPx}_$idx",
+                                                    fontSize = 12.5.sp,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (showHlsTracks) {
+                                        if (showStreamVariants) {
+                                            Text(
+                                                text = "Resolución de video",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextSecondary,
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            XuperTvPillButton(
+                                                text = "Automático",
+                                                icon = Icons.Filled.Hd,
+                                                isSelected = manualAutoSelected,
+                                                isGoldAccent = true,
+                                                onClick = { selectHlsTrack(null) },
+                                                testTag = "quality_track_auto",
+                                                fontSize = 12.5.sp,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                            detectedVideoTracks.forEach { track ->
+                                                val hasDupHeight = detectedVideoTracks.count { it.heightPx == track.heightPx } > 1
+                                                val mbps = if (track.bitrateBps > 0 && (hasDupHeight || track.heightPx <= 0)) {
+                                                    String.format(java.util.Locale.US, " · %.1f Mbps", track.bitrateBps / 1_000_000f)
+                                                } else if (track.bitrateBps > 0) {
+                                                    String.format(java.util.Locale.US, " · %.1f Mbps", track.bitrateBps / 1_000_000f)
+                                                } else {
+                                                    ""
+                                                }
+                                                XuperTvPillButton(
+                                                    text = "${track.label}$mbps",
+                                                    isSelected = !manualAutoSelected && track.isSelected,
+                                                    onClick = { selectHlsTrack(track) },
+                                                    testTag = "quality_track_${track.heightPx}_${track.trackIndex}",
+                                                    fontSize = 12.5.sp,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+
+                        if (detectedAudioTracks.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Pista de Audio",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextSecondary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        detectedAudioTracks.forEach { audio ->
+                                            XuperTvPillButton(
+                                                text = if (audio.codecLabel.isNotEmpty()) "${audio.label} (${audio.codecLabel})" else audio.label,
+                                                icon = Icons.Filled.Audiotrack,
+                                                isSelected = audio.isSelected,
+                                                onClick = { selectAudioTrack(audio) },
+                                                testTag = "player_audio_${audio.groupIndex}_${audio.trackIndex}",
+                                                fontSize = 12.5.sp,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Relación de Aspecto (Pantalla)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AspectRatioMode.entries.forEach { ratio ->
+                                        XuperTvPillButton(
+                                            text = ratio.label,
+                                            icon = Icons.Filled.AspectRatio,
+                                            isSelected = preferences.aspectRatioMode == ratio,
+                                            onClick = { onUpdateAspectRatio(ratio) },
+                                            testTag = "player_aspect_${ratio.name.lowercase()}",
+                                            fontSize = 12.5.sp,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                        if (activeTarget is PlayerTarget.Vod) {
+                            val itemId = (activeTarget as PlayerTarget.Vod).item.id
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Modo de Reproducción",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextSecondary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        PlaybackMode.entries.forEach { mode ->
+                                            XuperTvPillButton(
+                                                text = mode.label,
+                                                isSelected = currentPlaybackMode == mode,
+                                                onClick = {
+                                                    resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                    onSetPerTitlePlaybackMode(itemId, mode)
+                                                },
+                                                testTag = "player_mode_${mode.name.lowercase()}",
+                                                fontSize = 12.5.sp,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                    }
+                            }
+
+                            XuperTvPillButton(
+                                text = "Audio y Subtítulos",
+                                onClick = {
+                                    showPlayerSettingsModal = false
+                                    showSubtitleConfigModal = true
+                                },
+                                testTag = "player_open_audio_subs",
+                                fontSize = 13.sp,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                }
+            }
+        }
+
+        if (showSubtitleConfigModal && activeTarget is PlayerTarget.Vod) {
+            AudioAndSubtitlesOverlay(
+                item = (activeTarget as PlayerTarget.Vod).item,
+                preferences = preferences,
+                onUpdate = onUpdateAudioAndSubs,
+                onClose = { showSubtitleConfigModal = false },
+                modifier = Modifier.zIndex(60f)
+            )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun extractVideoTracks(tracks: Tracks): List<DetectedVideoTrack> {
+    val result = mutableListOf<DetectedVideoTrack>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type == C.TRACK_TYPE_VIDEO) {
+            for (trackIdx in 0 until group.length) {
+                val support = group.getTrackSupport(trackIdx)
+                if (support == C.FORMAT_UNSUPPORTED_TYPE || support == C.FORMAT_UNSUPPORTED_SUBTYPE) {
+                    continue
+                }
+                val format = group.getTrackFormat(trackIdx)
+                val inferredHeight = M3uAndCatalogParser.parseResolutionHeight(
+                    rawText = format.label.orEmpty(),
+                    heightPx = format.height.coerceAtLeast(0),
+                    widthPx = format.width.coerceAtLeast(0),
+                    bitrateBps = format.bitrate.coerceAtLeast(0).toLong()
+                )
+                if (format.height > 0 || format.width > 0 || format.bitrate > 0 || group.length > 1) {
+                    val label = when {
+                        format.height > 0 -> "${format.height}p"
+                        inferredHeight > 0 -> "${inferredHeight}p"
+                        !format.label.isNullOrBlank() -> format.label!!
+                        else -> "Calidad ${trackIdx + 1}"
+                    }
+                    result += DetectedVideoTrack(
+                        id = "${groupIdx}_${trackIdx}_${inferredHeight}",
+                        label = label,
+                        heightPx = inferredHeight,
+                        widthPx = format.width.coerceAtLeast(1),
+                        bitrateBps = format.bitrate.coerceAtLeast(0),
+                        groupIndex = groupIdx,
+                        trackIndex = trackIdx,
+                        isSelected = group.isTrackSelected(trackIdx)
+                    )
+                }
+            }
+        }
+    }
+    return result
+        .sortedWith(
+            compareByDescending<DetectedVideoTrack> { it.isSelected }
+                .thenByDescending { it.heightPx }
+                .thenByDescending { it.bitrateBps }
+        )
+        .distinctBy { "${it.heightPx}_${it.bitrateBps}_${it.label}" }
+        .sortedWith(compareByDescending<DetectedVideoTrack> { it.heightPx }.thenByDescending { it.bitrateBps })
+}
+
+@OptIn(UnstableApi::class)
+private fun extractAudioTracks(tracks: Tracks): List<DetectedAudioTrack> {
+    val result = mutableListOf<DetectedAudioTrack>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type == C.TRACK_TYPE_AUDIO) {
+            for (trackIdx in 0 until group.length) {
+                val support = group.getTrackSupport(trackIdx)
+                if (support == C.FORMAT_UNSUPPORTED_TYPE || support == C.FORMAT_UNSUPPORTED_SUBTYPE) {
+                    continue
+                }
+                val format = group.getTrackFormat(trackIdx)
+                val lang = format.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                val label = format.label?.takeIf { it.isNotBlank() }
+                    ?: lang
+                    ?: "Audio ${result.size + 1}"
+                val mime = format.sampleMimeType.orEmpty().lowercase()
+                val codec = when {
+                    "eac3" in mime -> "E-AC3"
+                    "ac3" in mime -> "AC3"
+                    "mp4a" in mime -> "AAC"
+                    "mpeg-l2" in mime -> "MP2"
+                    "mpeg" in mime -> "MP3"
+                    "dts" in mime -> "DTS"
+                    "opus" in mime -> "Opus"
+                    else -> ""
+                }
+                val chLabel = if (format.channelCount > 2) " ${format.channelCount}.0" else ""
+                result += DetectedAudioTrack(
+                    id = "${groupIdx}_${trackIdx}",
+                    label = "$label$chLabel".trim(),
+                    codecLabel = codec,
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    isSelected = group.isTrackSelected(trackIdx)
+                )
+            }
+        }
+    }
+    return result
+}
+
+private fun pickPreferredAdaptiveTrack(
+    tracks: List<DetectedVideoTrack>,
+    preferredHeight: Int
+): DetectedVideoTrack? {
+    if (tracks.isEmpty() || preferredHeight <= 0) return null
+    val idx = M3uAndCatalogParser.selectBestHeightIndex(tracks.map { it.heightPx }, preferredHeight)
+    return tracks.getOrNull(idx)
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0) String.format("%02d:%02d:%02d", h, m, s)
+    else String.format("%02d:%02d", m, s)
+}
+
+@Composable
+private fun PlayerTopClockBadge() {
+    var clockStr by remember { mutableStateOf(getCubaClockTime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockStr = getCubaClockTime()
+            delay(10_000L)
+        }
+    }
+    Text(
+        text = clockStr,
+        style = MaterialTheme.typography.titleMedium,
+        color = XuperGold,
+        modifier = Modifier.testTag("player_top_clock")
+    )
+}
+
+private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()
+
+private fun isClosedCaptionMimeOrLabel(mime: String?, label: String?): Boolean {
+    val m = mime.orEmpty().lowercase()
+    val l = label.orEmpty().lowercase().trim()
+    return "cea-608" in m || "cea-708" in m || "cea608" in m || "cea708" in m ||
+        "eia-608" in m || "scte" in m ||
+        l == "cc" || l.startsWith("cc ") || l.contains("closed caption")
+}
+
+private fun readableVideoCodec(mime: String?): String {
+    val m = mime.orEmpty().lowercase()
+    return when {
+        "hevc" in m || "hvc1" in m || "hev1" in m -> "H.265"
+        "avc" in m -> "H.264"
+        "av01" in m || "av1" in m -> "AV1"
+        "vp9" in m -> "VP9"
+        "mpeg2" in m -> "MPEG-2"
+        else -> ""
+    }
+}

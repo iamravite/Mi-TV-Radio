@@ -1,0 +1,1042 @@
+package cu.mitvplus.raat
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import cu.mitvplus.raat.data.GitHubUpdateManager
+import cu.mitvplus.raat.data.PreferencesRepository
+import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.MediaKind
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.pressKey
+import cu.mitvplus.raat.data.AppUpdateUiState
+import cu.mitvplus.raat.data.model.CatalogLoadState
+import cu.mitvplus.raat.data.model.CatalogRail
+import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.ui.SettingsPanel
+import cu.mitvplus.raat.ui.screens.AudioAndSubtitlesOverlay
+import cu.mitvplus.raat.ui.screens.HomeTvFocusBridge
+import cu.mitvplus.raat.ui.screens.SearchScreen
+import cu.mitvplus.raat.ui.screens.SettingsScreen
+import cu.mitvplus.raat.ui.screens.TvOnScreenUrlKeyboardDialog
+import cu.mitvplus.raat.ui.screens.VodCategoryHomeContent
+import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import cu.mitvplus.raat.ui.theme.XuperTVTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
+
+  @Test
+  fun `read string from context`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appName = context.getString(R.string.app_name)
+    assertEquals("Mi TV +", appName)
+  }
+
+  @Test
+  fun `watch history persists remote vod metadata and updated episode across reads`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = PreferencesRepository(context)
+    val remoteSeries = MediaItem(
+      id = "tcms_remote_99",
+      title = "Tu cara me suena",
+      year = 2025,
+      rating = 8.5,
+      durationMinutes = 110,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.FEATURED, HomeTab.SERIES),
+      railName = "Resultados",
+      genres = listOf("Música"),
+      director = "Antena 3",
+      cast = emptyList(),
+      synopsis = "Programa musical",
+      posterUrl = "https://img.example.com/tcms.jpg",
+      backdropUrl = "https://img.example.com/tcms_bg.jpg",
+      streamUrl = "",
+      portalType = "teleplay",
+      isPortal = true
+    )
+    val ep3 = EpisodeItem(
+      id = "tcms_ep3",
+      seasonNumber = 2,
+      episodeNumber = 3,
+      title = "Gala 3",
+      durationMinutes = 110,
+      streamUrl = "",
+      synopsis = "",
+      seriesId = "tcms_s2"
+    )
+    repo.saveWatchProgress(
+      WatchHistoryHelper.toWatchHistoryEntry(remoteSeries, ep3, 615_000L, 6_600_000L, updatedAtMs = 1000L)
+    )
+    val saved = repo.preferencesFlow.first().watchHistory["tcms_remote_99"]
+    assertNotNull(saved)
+    assertEquals("Tu cara me suena", saved!!.title)
+    assertEquals("https://img.example.com/tcms.jpg", saved.posterUrl)
+    assertEquals("tcms_ep3", saved.episodeId)
+    assertEquals(2, saved.seasonNumber)
+    assertEquals(3, saved.episodeNumber)
+    assertEquals("tcms_s2", saved.episodeSeriesId)
+    assertEquals(615_000L, saved.positionMs)
+  }
+
+  @Test
+  fun `github update manager filters apk assets by app variant and ignores sibling apps`() {
+    val releaseJson = """
+      {
+        "tag_name": "v261212",
+        "name": "Mi TV, Mi Radio & Mi TV + v261212",
+        "body": "Notas",
+        "assets": [
+          {
+            "id": 91,
+            "name": "MiTV-Apklis-261212.apk",
+            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/91",
+            "size": 15000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-Apklis-261212.apk"
+          },
+          {
+            "id": 92,
+            "name": "MiTV-FireTV-261212.apk",
+            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/92",
+            "size": 15000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-FireTV-261212.apk"
+          },
+          {
+            "id": 93,
+            "name": "MiRadio-Apklis-261212.apk",
+            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/93",
+            "size": 12000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiRadio-Apklis-261212.apk"
+          },
+          {
+            "id": 101,
+            "name": "MiTVPlus-TV-261212.apk",
+            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/101",
+            "size": 25000000,
+            "updated_at": "2026-12-12T10:00:00Z",
+            "digest": "sha256:1111",
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+          },
+          {
+            "id": 102,
+            "name": "MiTVPlus-Movil-261212.apk",
+            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/102",
+            "size": 26000000,
+            "updated_at": "2026-12-12T10:05:00Z",
+            "digest": "sha256:2222",
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val fireTvRelease = GitHubUpdateManager.parseReleaseJson(releaseJson, targetVariant = "firetv")
+    assertNotNull(fireTvRelease)
+    assertEquals("MiTVPlus-TV-261212.apk", fireTvRelease!!.apkFileName)
+    assertEquals(101L, fireTvRelease.assetId)
+    assertEquals("https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/101", fireTvRelease.assetApiUrl)
+
+    val mobileRelease = GitHubUpdateManager.parseReleaseJson(releaseJson, targetVariant = "movil")
+    assertNotNull(mobileRelease)
+    assertEquals("MiTVPlus-Movil-261212.apk", mobileRelease!!.apkFileName)
+    assertEquals(102L, mobileRelease.assetId)
+    assertEquals("https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/102", mobileRelease.assetApiUrl)
+
+    // When movil appears first in JSON, firetv must still select TV
+    val reversedOrderJson = """
+      {
+        "tag_name": "v261212",
+        "assets": [
+          {
+            "id": 102,
+            "name": "MiTVPlus-Movil-261212.apk",
+            "size": 26000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+          },
+          {
+            "id": 101,
+            "name": "MiTVPlus-TV-261212.apk",
+            "size": 25000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+    val reversedFireTv = GitHubUpdateManager.parseReleaseJson(reversedOrderJson, targetVariant = "firetv")
+    assertNotNull(reversedFireTv)
+    assertEquals("MiTVPlus-TV-261212.apk", reversedFireTv!!.apkFileName)
+
+    // When only TV APK exists, movil build must NOT install TV APK
+    val onlyFireTvJson = """
+      {
+        "tag_name": "v261212",
+        "assets": [
+          {
+            "id": 101,
+            "name": "MiTVPlus-TV-261212.apk",
+            "size": 25000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+    assertNull(GitHubUpdateManager.parseReleaseJson(onlyFireTvJson, targetVariant = "movil"))
+
+    // When variant-tagged movil APK + sibling apps exist, firetv must NOT grab movil or sibling APKs
+    val movilAndUntaggedJson = """
+      {
+        "tag_name": "v261212",
+        "assets": [
+          {
+            "id": 102,
+            "name": "MiTVPlus-Movil-261212.apk",
+            "size": 26000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+          },
+          {
+            "id": 109,
+            "name": "MiTV-FireTV-261212.apk",
+            "size": 15000000,
+            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-FireTV-261212.apk"
+          }
+        ]
+      }
+    """.trimIndent()
+    assertNull(GitHubUpdateManager.parseReleaseJson(movilAndUntaggedJson, targetVariant = "firetv"))
+  }
+
+  @Test
+  fun `cleanupUpdateApks removes stale partial and already installed apks`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val updatesDir = java.io.File(context.cacheDir, "updates").apply { mkdirs() }
+    updatesDir.listFiles()?.forEach { it.delete() }
+
+    val variantTag = if (BuildConfig.IS_MOBILE) "Movil" else "TV"
+    val oldApk = java.io.File(updatesDir, "MiTVPlus-$variantTag-250101.apk").apply {
+      writeText("old")
+    }
+    val partFile = java.io.File(updatesDir, "MiTVPlus-$variantTag-269999.apk.part").apply {
+      writeText("partial")
+    }
+    val newerApk = java.io.File(updatesDir, "MiTVPlus-$variantTag-299999.apk").apply {
+      writeText("newer")
+    }
+
+    val deleted = GitHubUpdateManager.cleanupUpdateApks(
+      context = context,
+      currentVersionCode = 261211,
+      deleteAll = false
+    )
+    assertEquals(2, deleted)
+    assertEquals(false, oldApk.exists())
+    assertEquals(false, partFile.exists())
+    assertEquals(true, newerApk.exists())
+
+    val cleanedAll = GitHubUpdateManager.cleanupUpdateApks(context = context, deleteAll = true)
+    assertEquals(1, cleanedAll)
+    assertEquals(false, newerApk.exists())
+  }
+
+  @Test
+  fun `vod download queue manager enqueues cancels retries and removes tasks`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+    val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context)
+
+    val movie = MediaItem(
+      id = "mv_dl_test",
+      title = "Oppenheimer",
+      year = 2023,
+      rating = 8.6,
+      durationMinutes = 180,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED, HomeTab.MOVIES),
+      railName = "Estrenos",
+      genres = listOf("Drama"),
+      director = "Nolan",
+      cast = emptyList(),
+      synopsis = "Historia",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "http://127.0.0.1:9/nonexistent.mp4"
+    )
+    val opt = cu.mitvplus.raat.data.VodDownloadOption(
+      label = "720p HD",
+      heightPx = 720,
+      url = "http://127.0.0.1:9/nonexistent.mp4"
+    )
+
+    val task = queue.enqueue(movie, null, opt)
+    assertEquals(1, queue.tasksFlow.value.size)
+    assertEquals("Oppenheimer", task.title)
+
+    queue.cancel(task.id)
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.CANCELLED, queue.tasksFlow.value.first().status)
+
+    queue.retry(task.id)
+    val afterRetry = queue.tasksFlow.value.first()
+    assertEquals("720p HD", afterRetry.resolutionLabel)
+
+    queue.remove(task.id)
+    assertEquals(0, queue.tasksFlow.value.size)
+  }
+
+  @Test
+  fun `vod download queue manager allows up to 10 concurrent downloads with distinct identities`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    java.io.File(context.filesDir, "vod_downloads_queue.json").delete()
+    org.junit.Assert.assertEquals(10, cu.mitvplus.raat.data.VodDownloadQueueManager.MAX_CONCURRENT_DOWNLOADS)
+
+    val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context)
+    val tasks = (1..10).map { idx ->
+      val item = MediaItem(
+        id = "mv_multi_$idx",
+        title = "Película $idx",
+        year = 2026,
+        rating = 8.0,
+        durationMinutes = 90,
+        kind = MediaKind.MOVIE,
+        sections = setOf(HomeTab.MOVIES),
+        railName = "Estrenos",
+        genres = listOf("Acción"),
+        director = "Dir",
+        cast = emptyList(),
+        synopsis = "",
+        posterUrl = "",
+        backdropUrl = "",
+        streamUrl = "http://127.0.0.1:9/video_$idx.mp4"
+      )
+      queue.enqueue(item, null, cu.mitvplus.raat.data.VodDownloadOption("720p HD", 720, item.streamUrl))
+    }
+
+    val macs = tasks.map { it.deviceMacAddress }.toSet()
+    org.junit.Assert.assertEquals(10, macs.size)
+    tasks.forEach { queue.remove(it.id) }
+  }
+
+  @Test
+  fun `vod download manager downloads multi-fragment range requests and reassembles exact file`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val payloadSize = 2_600_000 // > 2 MB threshold for multi-fragment splitting
+    val payload = ByteArray(payloadSize) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+    val seenRangeHeaders = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val seenUas = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    val seenMacs = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    val client = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val req = chain.request()
+        req.header("User-Agent")?.let { seenUas += it }
+        req.header("X-Device-MAC")?.let { seenMacs += it }
+        val range = req.header("Range")
+        if (range != null && range.startsWith("bytes=")) {
+          seenRangeHeaders += range
+          val parts = range.removePrefix("bytes=").split("-")
+          val start = parts[0].toInt()
+          val end = parts.getOrNull(1)?.toIntOrNull()?.coerceAtMost(payloadSize - 1) ?: (payloadSize - 1)
+          val slice = payload.copyOfRange(start, end + 1)
+          okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(206)
+            .message("Partial Content")
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Range", "bytes $start-$end/$payloadSize")
+            .body(okhttp3.ResponseBody.create(null, slice))
+            .build()
+        } else {
+          okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Accept-Ranges", "bytes")
+            .body(okhttp3.ResponseBody.create(null, payload))
+            .build()
+        }
+      }
+      .build()
+
+    val item = MediaItem(
+      id = "mv_frag_test",
+      title = "Fragment Test Movie",
+      year = 2026,
+      rating = 8.5,
+      durationMinutes = 100,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED),
+      railName = "Estrenos",
+      genres = listOf("Sci-Fi"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/frag_test.mp4"
+    )
+    val opt = cu.mitvplus.raat.data.VodDownloadOption("720p HD", 720, item.streamUrl)
+    val identity = cu.mitvplus.raat.data.VodDownloadManager.generateUniqueIdentity()
+    val res = cu.mitvplus.raat.data.VodDownloadManager.downloadVodToTarget(
+      context = context,
+      client = client,
+      item = item,
+      episode = null,
+      option = opt,
+      identity = identity,
+      taskTag = "frag_test_task",
+      isCancelled = { false },
+      onProgress = {}
+    )
+    org.junit.Assert.assertTrue("Download failed: ${res.exceptionOrNull()}", res.isSuccess)
+    // Expect probe bytes=0-0 + 4 fragment range requests = 5 total Range requests
+    org.junit.Assert.assertTrue("Expected >= 4 range fragment calls, got $seenRangeHeaders", seenRangeHeaders.size >= 5)
+    org.junit.Assert.assertEquals(setOf(identity.userAgent), seenUas)
+    org.junit.Assert.assertEquals(setOf(identity.macAddress), seenMacs)
+
+    val completed = res.getOrThrow()
+    val uriStr = completed.localUri
+    assertNotNull(uriStr)
+    val savedBytes = context.contentResolver.openInputStream(android.net.Uri.parse(uriStr))!!.use { it.readBytes() }
+    org.junit.Assert.assertArrayEquals(payload, savedBytes)
+  }
+
+  @Test
+  fun `network diagnostics never expose urls hostnames or ip addresses`() = runBlocking {
+    val offlineClient = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { throw java.net.UnknownHostException("secret.internal.host.net") }
+      .build()
+    val repo = cu.mitvplus.raat.data.NetworkRepository(context = null, client = offlineClient)
+    val checks = repo.runDiagnostics()
+    val urlOrHostLeak = Regex("""(https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|\.[a-z]{2,4}\b)""", RegexOption.IGNORE_CASE)
+    checks.forEach { check ->
+      val combined = "${check.label} | ${check.endpoint} | ${check.status}"
+      org.junit.Assert.assertFalse("Leak found in diagnostics: $combined", urlOrHostLeak.containsMatchIn(combined))
+    }
+  }
+
+  @Test
+  fun `firetv home startup puts initial focus selector on Inicio button`() {
+    if (BuildConfig.IS_MOBILE) return
+    var consumedCount = 0
+    val sampleMovie = MediaItem(
+      id = "mv_focus_test",
+      title = "Película Prueba",
+      year = 2026,
+      rating = 8.4,
+      durationMinutes = 110,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED, HomeTab.MOVIES),
+      railName = "Destacados",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        var hasConsumed by remember { mutableStateOf(false) }
+        val bridge = remember { HomeTvFocusBridge() }
+        Row(modifier = Modifier.fillMaxSize()) {
+          XuperSideNavigationRail(
+            activeTab = HomeTab.FEATURED,
+            onSelectTab = {},
+            onOpenSearch = {},
+            onOpenMyList = {},
+            onOpenSettings = {},
+            isCompactScale = false,
+            initialHomeTabFocusPending = !hasConsumed,
+            focusFeaturedTabSignal = 0,
+            focusBridge = bridge,
+            onConsumeInitialHomeFocus = {
+              hasConsumed = true
+              consumedCount++
+            }
+          )
+          VodCategoryHomeContent(
+            tab = HomeTab.FEATURED,
+            catalogState = CatalogLoadState.Ready("Local"),
+            rails = listOf(CatalogRail("Destacados", listOf(sampleMovie))),
+            watchHistory = emptyMap(),
+            allVodItems = listOf(sampleMovie),
+            isCompactScale = false,
+            shouldAutoFocusEntry = !hasConsumed,
+            focusBridge = bridge,
+            onConsumeInitialAutoFocus = {
+              hasConsumed = true
+              consumedCount++
+            },
+            onRetryCatalog = {},
+            onOpenDetail = {},
+            onPlayImmediate = {},
+            onExploreSection = { _, _ -> }
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 3_000L) { consumedCount > 0 }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_tab_featured").assertIsFocused()
+    assertTrue(consumedCount >= 1)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvMenuSingleBackClosesWithoutDoublePress`() {
+    if (BuildConfig.IS_MOBILE) return
+    var overlayClosed = 0
+    var keyboardCancelled = 0
+    val sampleItem = MediaItem(
+      id = "mv_modal_test",
+      title = "Película Modal",
+      year = 2026,
+      rating = 8.2,
+      durationMinutes = 105,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED),
+      railName = "Estrenos",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        var showOverlay by remember { mutableStateOf(true) }
+        var showKeyboard by remember { mutableStateOf(false) }
+        Box(modifier = Modifier.fillMaxSize()) {
+          if (showOverlay) {
+            AudioAndSubtitlesOverlay(
+              item = sampleItem,
+              preferences = UserPreferencesState(),
+              onUpdate = { _, _, _, _, _, _ -> },
+              onClose = {
+                overlayClosed++
+                showOverlay = false
+                showKeyboard = true
+              }
+            )
+          }
+          if (showKeyboard) {
+            TvOnScreenUrlKeyboardDialog(
+              title = "URL",
+              initialValue = "https://",
+              onConfirm = {},
+              onCancel = {
+                keyboardCancelled++
+                showKeyboard = false
+              }
+            )
+          }
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("audio_subs_close_button").assertIsFocused()
+    composeTestRule.onNodeWithTag("audio_subs_close_button").performKeyInput {
+      pressKey(Key.Back)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) { overlayClosed == 1 }
+    composeTestRule.waitForIdle()
+    assertEquals(1, overlayClosed)
+
+    composeTestRule.onNodeWithTag("url_kb_confirm").assertIsFocused()
+    composeTestRule.onNodeWithTag("url_kb_confirm").performKeyInput {
+      pressKey(Key.Back)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) { keyboardCancelled == 1 }
+    assertEquals(1, keyboardCancelled)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvSettingsSidebarToContentNavigation`() {
+    if (BuildConfig.IS_MOBILE) return
+    var settingsBackCount = 0
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SettingsScreen(
+          initialPanel = SettingsPanel.PLAYBACK,
+          preferences = UserPreferencesState(),
+          allVodItems = emptyList(),
+          diagnosticResults = emptyList(),
+          isRunningDiagnostics = false,
+          m3uStatusMessage = null,
+          isM3uBusy = false,
+          updateState = AppUpdateUiState(),
+          onUpdatePlayback = { _, _, _, _, _, _, _, _, _ -> },
+          onToggleM3uSource = {},
+          onAddCustomM3uSource = { _, _ -> },
+          onRemoveM3uSource = {},
+          onRunDiagnostics = {},
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onClearWatchHistory = {},
+          onRemoveSavedTitle = {},
+          onOpenDetail = {},
+          onBack = { settingsBackCount++ }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_tab_playback").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("settings_tab_playback").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_res_0").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("settings_res_0").performKeyInput {
+      pressKey(Key.DirectionLeft)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_tab_playback").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("settings_tab_about").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_tab_about").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_check_updates_btn").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("settings_check_updates_btn").performKeyInput {
+      pressKey(Key.Back)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) { settingsBackCount == 1 }
+    assertEquals(1, settingsBackCount)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvHomeFocusContinuityAndShortestPaths`() {
+    if (BuildConfig.IS_MOBILE) return
+    val sampleMovie = MediaItem(
+      id = "mv_path_test",
+      title = "Película Ruta",
+      year = 2026,
+      rating = 8.7,
+      durationMinutes = 115,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED, HomeTab.MOVIES),
+      railName = "Destacados",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+    var searchBackCount = 0
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        var hasConsumed by remember { mutableStateOf(false) }
+        var showSearch by remember { mutableStateOf(false) }
+        val bridge = remember { HomeTvFocusBridge() }
+        if (!showSearch) {
+          Row(modifier = Modifier.fillMaxSize()) {
+            XuperSideNavigationRail(
+              activeTab = HomeTab.FEATURED,
+              onSelectTab = {},
+              onOpenSearch = { showSearch = true },
+              onOpenMyList = {},
+              onOpenSettings = {},
+              isCompactScale = false,
+              initialHomeTabFocusPending = !hasConsumed,
+              focusFeaturedTabSignal = 0,
+              focusBridge = bridge,
+              onConsumeInitialHomeFocus = { hasConsumed = true }
+            )
+            VodCategoryHomeContent(
+              tab = HomeTab.FEATURED,
+              catalogState = CatalogLoadState.Ready("Local"),
+              rails = listOf(CatalogRail("Destacados", listOf(sampleMovie))),
+              watchHistory = emptyMap(),
+              allVodItems = listOf(sampleMovie),
+              isCompactScale = false,
+              shouldAutoFocusEntry = !hasConsumed,
+              focusBridge = bridge,
+              onConsumeInitialAutoFocus = { hasConsumed = true },
+              onRetryCatalog = {},
+              onOpenDetail = {},
+              onPlayImmediate = {},
+              onExploreSection = { _, _ -> }
+            )
+          }
+        } else {
+          SearchScreen(
+            query = "",
+            submittedQuery = "",
+            searchSubmissionNonce = 0,
+            isNumericKeyboard = false,
+            popularItems = listOf(sampleMovie),
+            allVodItems = listOf(sampleMovie),
+            remoteSearchResults = emptyList(),
+            allChannels = emptyList(),
+            favoriteIds = emptySet(),
+            isCompactScale = false,
+            onQueryChange = {},
+            onClearSearch = {},
+            onSearchSubmit = {},
+            onToggleKeyboardMode = {},
+            onOpenDetail = {},
+            onPlayChannel = {},
+            onBack = { searchBackCount++ }
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_tab_featured").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("nav_tab_featured").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("rail_card_mv_path_test").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("rail_card_mv_path_test").performKeyInput {
+      pressKey(Key.DirectionLeft)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_tab_featured").assertIsFocused()
+
+    // Open Search and verify immediate Q key focus + 1-press Back dismissal
+    composeTestRule.onNodeWithTag("top_search_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Q").assertIsFocused()
+
+    composeTestRule.onNodeWithText("Q").performKeyInput {
+      pressKey(Key.Back)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) { searchBackCount == 1 }
+    assertEquals(1, searchBackCount)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvLiveCategoriesButtonDpadLeftMovesFocusBackToFavoritesStar`() {
+    if (BuildConfig.IS_MOBILE) return
+    val sampleChannel = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_deportes_1",
+      number = 10,
+      name = "Canal Deportes HD",
+      category = "Deportes",
+      logoUrl = "",
+      streamUrl = "https://example.com/deportes.m3u8",
+      nowPlaying = "Partido",
+      nextProgram = "Resumen"
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        val bridge = remember { HomeTvFocusBridge() }
+        Row(modifier = Modifier.fillMaxSize()) {
+          XuperSideNavigationRail(
+            activeTab = HomeTab.LIVE,
+            onSelectTab = {},
+            onOpenSearch = {},
+            onOpenMyList = {},
+            onOpenSettings = {},
+            isCompactScale = false,
+            initialHomeTabFocusPending = false,
+            focusFeaturedTabSignal = 0,
+            focusBridge = bridge,
+            onConsumeInitialHomeFocus = {}
+          )
+          cu.mitvplus.raat.ui.screens.LiveTvHomeContent(
+            channels = listOf(sampleChannel),
+            selectedChannelId = sampleChannel.id,
+            favoriteIds = setOf(sampleChannel.id),
+            favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NUMBER,
+            categories = listOf("Todos", "Deportes"),
+            activeCategory = "Deportes",
+            favoritesOnly = false,
+            m3uSources = emptyList(),
+            m3uStatusMessage = null,
+            isM3uBusy = false,
+            isCompactScale = false,
+            focusRestoreNonce = 1,
+            focusBridge = bridge,
+            onOpenLiveSearch = {},
+            onPlayFullscreen = {},
+            onToggleFavorite = {},
+            onSelectCategory = {},
+            onToggleFavoritesOnly = {},
+            onCycleFavoriteSortOrder = {},
+            onToggleM3uSource = {},
+            onAddCustomM3uSource = { _, _ -> },
+            onRemoveM3uSource = {}
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("live_channel_row_ch_deportes_1").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("live_channel_row_ch_deportes_1").performKeyInput {
+      pressKey(Key.DirectionUp)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("live_search_button").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("live_search_button").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("live_fav_button").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("live_fav_button").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("live_categories_button").assertIsFocused()
+
+    // Regression check: DPAD_LEFT from categories button when favoritesOnly == false must return focus to star button
+    composeTestRule.onNodeWithTag("live_categories_button").performKeyInput {
+      pressKey(Key.DirectionLeft)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("live_fav_button").assertIsFocused()
+  }
+
+  @Test
+  fun `exitPressBackAgainStringResourceAndLazyImageGateAreConfigured`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertEquals("Presiona atrás otra vez para salir", context.getString(R.string.exit_press_back_again))
+
+    var fallbackRendered = false
+    val hiddenItem = MediaItem(
+      id = "mv_hidden_lazy",
+      title = "Hidden Card",
+      year = 2026,
+      rating = 8.0,
+      durationMinutes = 100,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED),
+      railName = "Estrenos",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "",
+      posterUrl = "https://example.com/should_not_load.jpg",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.components.ResilientMediaImage(
+          item = hiddenItem,
+          preferBackdrop = false,
+          contentDescription = "Hidden Card",
+          shouldLoadImage = false,
+          loading = {
+            fallbackRendered = true
+          },
+          fallback = {
+            fallbackRendered = true
+          }
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    assertTrue(fallbackRendered)
+  }
+
+  @Test
+  fun `visiblePosterCardStaysActiveWithoutTvFocusAndDuringMobileScroll`() {
+    val visibleItem = MediaItem(
+      id = "mv_visible_lazy",
+      title = "Visible Card",
+      year = 2026,
+      rating = 8.4,
+      durationMinutes = 105,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED),
+      railName = "Estrenos",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "",
+      posterUrl = "https://example.com/visible_poster.jpg",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.components.XuperPosterCard(
+          item = visibleItem,
+          onClick = {},
+          isVisibleInViewport = true,
+          isScrollSettled = false,
+          testTag = "visible_scrolling_card"
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("visible_scrolling_card").assertExists()
+  }
+
+  @Test
+  fun `catalogDiskCache enforces 24 hour ttl and persists vod tabs live channels and m3u`() {
+    val now = 1_765_500_000_000L
+    val ttl24h = cu.mitvplus.raat.data.CatalogDiskCache.CACHE_TTL_24H_MS
+    assertEquals(24L * 60L * 60L * 1000L, ttl24h)
+    assertTrue(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(now - 60_000L, nowMs = now))
+    assertTrue(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(now - ttl24h + 1L, nowMs = now))
+    org.junit.Assert.assertFalse(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(now - ttl24h, nowMs = now))
+    org.junit.Assert.assertFalse(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(0L, nowMs = now))
+
+    val tempDir = java.nio.file.Files.createTempDirectory("mv_disk_cache_test").toFile()
+    try {
+      // VOD per-tab freshness
+      cu.mitvplus.raat.data.CatalogDiskCache.markVodTabUpdated(tempDir, HomeTab.FEATURED, now - 3_600_000L)
+      cu.mitvplus.raat.data.CatalogDiskCache.markVodTabUpdated(tempDir, HomeTab.MOVIES, now - ttl24h - 1_000L)
+      assertTrue(cu.mitvplus.raat.data.CatalogDiskCache.isVodTabFresh(tempDir, HomeTab.FEATURED, now))
+      org.junit.Assert.assertFalse(cu.mitvplus.raat.data.CatalogDiskCache.isVodTabFresh(tempDir, HomeTab.MOVIES, now))
+      org.junit.Assert.assertFalse(cu.mitvplus.raat.data.CatalogDiskCache.isVodTabFresh(tempDir, HomeTab.SERIES, now))
+
+      // Live categories & channels roundtrip
+      val cats = listOf(
+        cu.mitvplus.raat.data.model.LiveCategoryInfo(id = "76182", name = "Todos"),
+        cu.mitvplus.raat.data.model.LiveCategoryInfo(id = "deportes", name = "Deportes")
+      )
+      val ch = cu.mitvplus.raat.data.model.LiveChannel(
+        id = "portal_ch_55",
+        number = 55,
+        name = "ESPN Deportes",
+        category = "Deportes",
+        logoUrl = "https://img.example.com/espn.png",
+        streamUrl = "portal:ch_55",
+        nowPlaying = "Fútbol en vivo",
+        nextProgram = "Resumen",
+        isPortal = true,
+        httpHeaders = mapOf("Referer" to "https://portal.example.com/")
+      )
+      cu.mitvplus.raat.data.CatalogDiskCache.writeLivePortalCategories(tempDir, cats, now - 10_000L)
+      cu.mitvplus.raat.data.CatalogDiskCache.writeLiveCategoryChannels(tempDir, "76182", listOf(ch), now - 5_000L)
+
+      val snap = cu.mitvplus.raat.data.CatalogDiskCache.readLivePortalCache(tempDir)
+      assertEquals(2, snap.categories.size)
+      assertTrue(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(snap.categoriesSavedAtMs, now))
+      val restoredEntry = snap.channelsByCatId["76182"]!!
+      assertTrue(cu.mitvplus.raat.data.CatalogDiskCache.isFresh(restoredEntry.savedAtMs, now))
+      assertEquals("portal_ch_55", restoredEntry.channels.first().id)
+      assertEquals("https://portal.example.com/", restoredEntry.channels.first().httpHeaders["Referer"])
+
+      // M3U cache signature matching
+      val srcA = cu.mitvplus.raat.data.model.M3uAddonSource("m1", "Lista 1", "Desc", "https://example.com/a.m3u", isEnabled = true)
+      val srcB = cu.mitvplus.raat.data.model.M3uAddonSource("m2", "Lista 2", "Desc", "https://example.com/b.m3u", isEnabled = false)
+      cu.mitvplus.raat.data.CatalogDiskCache.writeM3uCache(tempDir, listOf(srcA, srcB), listOf(ch.copy(id = "m3u_1", sourceId = "m1")), now)
+      val m3uSnap = cu.mitvplus.raat.data.CatalogDiskCache.readM3uCache(tempDir)
+      assertEquals(1, m3uSnap.channels.size)
+      assertEquals(cu.mitvplus.raat.data.CatalogDiskCache.computeM3uSignature(listOf(srcA, srcB)), m3uSnap.sourceSignature)
+      org.junit.Assert.assertFalse(m3uSnap.sourceSignature == cu.mitvplus.raat.data.CatalogDiskCache.computeM3uSignature(listOf(srcA, srcB.copy(isEnabled = true))))
+    } finally {
+      tempDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun `posterRescueResolver persists fresh entries and drops expired after 24 hours`() {
+    val now = 1_765_500_000_000L
+    val ttl24h = 24L * 60L * 60L * 1000L
+    val tempDir = java.nio.file.Files.createTempDirectory("mv_rescue_cache_test").toFile()
+    cu.mitvplus.raat.data.portal.PosterRescueResolver.resetCachesForTest()
+    try {
+      val freshItem = MediaItem(
+        id = "mv_fresh_1",
+        title = "Película Fresca",
+        year = 2026,
+        rating = 8.0,
+        durationMinutes = 100,
+        kind = MediaKind.MOVIE,
+        sections = setOf(HomeTab.FEATURED),
+        railName = "Estrenos",
+        genres = listOf("Acción"),
+        director = "Dir",
+        cast = emptyList(),
+        synopsis = "",
+        posterUrl = "",
+        backdropUrl = "",
+        streamUrl = ""
+      )
+      val expiredItem = freshItem.copy(id = "mv_expired_2", title = "Película Expirada")
+
+      val freshKey = cu.mitvplus.raat.data.portal.PosterRescueResolver.cacheKey(freshItem)
+      val expiredKey = cu.mitvplus.raat.data.portal.PosterRescueResolver.cacheKey(expiredItem)
+
+      val json = org.json.JSONObject().apply {
+        put(freshKey, org.json.JSONObject().apply {
+          put("url", "https://cdn.example.com/fresh.jpg")
+          put("ts", now - 3_600_000L)
+        })
+        put(expiredKey, org.json.JSONObject().apply {
+          put("url", "https://cdn.example.com/expired.jpg")
+          put("ts", now - ttl24h - 5_000L)
+        })
+      }
+      java.io.File(tempDir, "poster_rescue_cache.json").writeText(json.toString())
+
+      cu.mitvplus.raat.data.portal.PosterRescueResolver.initDiskCache(tempDir, nowMs = now)
+      assertEquals("https://cdn.example.com/fresh.jpg", cu.mitvplus.raat.data.portal.PosterRescueResolver.peekCachedUrl(freshItem))
+      assertNull(cu.mitvplus.raat.data.portal.PosterRescueResolver.peekCachedUrl(expiredItem))
+    } finally {
+      cu.mitvplus.raat.data.portal.PosterRescueResolver.resetCachesForTest()
+      tempDir.deleteRecursively()
+    }
+  }
+}

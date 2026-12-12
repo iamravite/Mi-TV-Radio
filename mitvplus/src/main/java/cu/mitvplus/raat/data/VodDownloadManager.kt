@@ -1,0 +1,1176 @@
+package cu.mitvplus.raat.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.ResolvedStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
+
+data class VodDownloadOption(
+    val label: String,
+    val heightPx: Int,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val isHls: Boolean = false
+)
+
+data class VodDownloadProgress(
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val fraction: Float,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = -1L
+)
+
+data class VodDownloadCompleted(
+    val relativePath: String,
+    val localUri: String?
+)
+
+data class DownloadIdentity(
+    val userAgent: String,
+    val macAddress: String
+)
+
+object VodDownloadManager {
+
+    private const val BUFFER_SIZE = 64 * 1024
+    private const val MIN_RANGE_SPLIT_BYTES = 2L * 1024L * 1024L
+    const val MAX_FRAGMENTS_PER_FILE = 5
+    private const val DIRECT_FRAGMENTS = MAX_FRAGMENTS_PER_FILE
+    private const val HLS_PARALLEL_WORKERS = MAX_FRAGMENTS_PER_FILE
+
+    private val USER_AGENT_TEMPLATES = listOf(
+        { r: Random -> "Mozilla/5.0 (Linux; Android ${10 + r.nextInt(5)}; SM-S${901 + r.nextInt(28)}B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${121 + r.nextInt(12)}.0.${6100 + r.nextInt(500)}.${40 + r.nextInt(90)} Mobile Safari/537.36" },
+        { r: Random -> "Mozilla/5.0 (Linux; Android ${11 + r.nextInt(4)}; Pixel ${6 + r.nextInt(4)}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${122 + r.nextInt(11)}.0.${6200 + r.nextInt(450)}.${20 + r.nextInt(90)} Mobile Safari/537.36" },
+        { r: Random -> "Mozilla/5.0 (Linux; Android ${11 + r.nextInt(4)}; 23${10 + r.nextInt(80)}PCD8G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${120 + r.nextInt(12)}.0.${6000 + r.nextInt(600)}.${30 + r.nextInt(80)} Mobile Safari/537.36" },
+        { r: Random -> "Dalvik/2.1.0 (Linux; U; Android ${9 + r.nextInt(6)}; SHIELD Android TV Build/PQ${1 + r.nextInt(4)}A.${190100 + r.nextInt(900)}.00${1 + r.nextInt(9)})" },
+        { r: Random -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${122 + r.nextInt(12)}.0.${6200 + r.nextInt(500)}.0 Safari/537.36" },
+        { r: Random -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${121 + r.nextInt(12)}.0.${6100 + r.nextInt(500)}.0 Safari/537.36" }
+    )
+
+    fun generateUniqueIdentity(random: Random = Random.Default): DownloadIdentity {
+        val firstOctet = (random.nextInt(256) and 0xFC) or 0x02 // unicast, locally administered
+        val mac = String.format(
+            Locale.US,
+            "%02X:%02X:%02X:%02X:%02X:%02X",
+            firstOctet,
+            random.nextInt(256),
+            random.nextInt(256),
+            random.nextInt(256),
+            random.nextInt(256),
+            random.nextInt(256)
+        )
+        val ua = USER_AGENT_TEMPLATES[random.nextInt(USER_AGENT_TEMPLATES.size)].invoke(random)
+        return DownloadIdentity(userAgent = ua, macAddress = mac)
+    }
+
+    fun buildDownloadRequest(
+        url: String,
+        baseHeaders: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String? = null,
+        preferOriginalUa: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
+        isHead: Boolean = false
+    ): Request {
+        val builder = Request.Builder().url(url)
+        if (isHead) builder.head() else builder.get()
+        if (!taskTag.isNullOrBlank()) builder.tag(taskTag)
+
+        var originalUa: String? = null
+        baseHeaders.forEach { (k, v) ->
+            if (k.isBlank() || v.isBlank()) return@forEach
+            if (k.equals("User-Agent", ignoreCase = true)) {
+                originalUa = v
+            } else if (
+                !k.equals("X-Device-MAC", ignoreCase = true) &&
+                !k.equals("MAC", ignoreCase = true) &&
+                !k.equals("X-MAC-Address", ignoreCase = true)
+            ) {
+                builder.header(k, v)
+            }
+        }
+        val effectiveUa = if (preferOriginalUa) {
+            originalUa?.takeIf { it.isNotBlank() } ?: identity.userAgent
+        } else {
+            identity.userAgent
+        }
+        builder.header("User-Agent", effectiveUa)
+        builder.header("X-Device-MAC", identity.macAddress)
+        builder.header("MAC", identity.macAddress)
+        builder.header("X-MAC-Address", identity.macAddress)
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
+        }
+        return builder.build()
+    }
+
+    fun sanitizeSegment(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('.')
+            .take(80)
+            .trim()
+        return cleaned.ifBlank { "Video" }
+    }
+
+    fun buildDownloadSubfolder(
+        appName: String = "Mi TV +",
+        mediaTitle: String,
+        seasonNumber: Int? = null
+    ): String {
+        val safeApp = sanitizeSegment(appName)
+        val cleanTitle = M3uAndCatalogParser.cleanVodProgramTitle(mediaTitle).ifBlank { mediaTitle }
+        val safeTitle = sanitizeSegment(cleanTitle)
+        return if (seasonNumber != null && seasonNumber > 0) {
+            "$safeApp/$safeTitle/Temporada $seasonNumber"
+        } else {
+            "$safeApp/$safeTitle"
+        }
+    }
+
+    fun buildDownloadRelativeDir(
+        appName: String = "Mi TV +",
+        mediaTitle: String,
+        seasonNumber: Int? = null
+    ): String {
+        return "Download/${buildDownloadSubfolder(appName, mediaTitle, seasonNumber)}"
+    }
+
+    fun buildDownloadFileName(
+        mediaTitle: String,
+        episode: EpisodeItem?,
+        resolutionLabel: String,
+        ext: String
+    ): String {
+        val cleanBaseTitle = sanitizeSegment(
+            M3uAndCatalogParser.cleanVodProgramTitle(mediaTitle).ifBlank { mediaTitle }
+        )
+        val safeRes = sanitizeSegment(resolutionLabel.ifBlank { "HD" })
+        val safeExt = ext.lowercase().trim().trimStart('.').ifBlank { "mp4" }
+        return if (episode != null) {
+            val epClean = M3uAndCatalogParser.cleanEpisodeTitle(
+                rawEpisodeTitle = episode.title,
+                seriesTitle = cleanBaseTitle,
+                episodeNumber = episode.episodeNumber
+            ).ifBlank { "Episodio ${episode.episodeNumber}" }
+            val safeEp = sanitizeSegment(epClean)
+            "T${episode.seasonNumber}E${episode.episodeNumber} - $safeEp ($safeRes).$safeExt"
+        } else {
+            "$cleanBaseTitle ($safeRes).$safeExt"
+        }
+    }
+
+    fun parseHlsMasterVariants(
+        manifestText: String,
+        baseUrl: String,
+        headers: Map<String, String> = emptyMap()
+    ): List<VodDownloadOption> {
+        val lines = manifestText.lines().map { it.trim() }
+        if (lines.none { it.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) }) {
+            return emptyList()
+        }
+        val results = mutableListOf<VodDownloadOption>()
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx]
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val resMatch = Regex("RESOLUTION=(\\d+)x(\\d+)", RegexOption.IGNORE_CASE).find(line)
+                val bwMatch = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE).find(line)
+                val widthPx = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val rawHeight = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                val bitrateBps = bwMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val height = M3uAndCatalogParser.parseResolutionHeight(
+                    rawText = line,
+                    heightPx = rawHeight,
+                    widthPx = widthPx,
+                    bitrateBps = bitrateBps
+                )
+                var nextUrlIdx = idx + 1
+                while (nextUrlIdx < lines.size && (lines[nextUrlIdx].isEmpty() || lines[nextUrlIdx].startsWith("#"))) {
+                    nextUrlIdx++
+                }
+                if (nextUrlIdx < lines.size) {
+                    val resolvedUrl = resolveRelativeUrl(baseUrl, lines[nextUrlIdx])
+                    if (resolvedUrl.startsWith("http", ignoreCase = true)) {
+                        val label = formatResolutionLabel(height, bitrateBps)
+                        results += VodDownloadOption(
+                            label = label,
+                            heightPx = height,
+                            url = resolvedUrl,
+                            headers = headers,
+                            isHls = true
+                        )
+                    }
+                }
+                idx = nextUrlIdx + 1
+            } else {
+                idx++
+            }
+        }
+        return results
+            .sortedByDescending { it.heightPx }
+            .distinctBy { if (it.heightPx > 0) "${it.heightPx}" else it.url }
+    }
+
+    suspend fun resolveDownloadOptions(
+        stream: ResolvedStream,
+        client: OkHttpClient
+    ): List<VodDownloadOption> = withContext(Dispatchers.IO) {
+        val options = mutableListOf<VodDownloadOption>()
+
+        stream.qualityVariants
+            .filter { it.streamUrl.startsWith("http", ignoreCase = true) }
+            .forEach { v ->
+                val isHls = v.streamUrl.contains(".m3u8", ignoreCase = true)
+                val h = v.heightPx.takeIf { it > 0 }
+                    ?: M3uAndCatalogParser.parseResolutionHeight(v.label)
+                val label = if (v.label.isNotBlank()) v.label else formatResolutionLabel(h, 0L)
+                val mergedHeaders = if (v.headers.isNotEmpty()) v.headers else stream.headers
+                options += VodDownloadOption(
+                    label = label,
+                    heightPx = h,
+                    url = v.streamUrl,
+                    headers = mergedHeaders,
+                    isHls = isHls
+                )
+            }
+
+        val hlsCandidates = buildList {
+            if (stream.url.contains(".m3u8", ignoreCase = true) ||
+                stream.mimeType?.contains("mpegurl", ignoreCase = true) == true
+            ) {
+                add(stream.url to stream.headers)
+            }
+            options.filter { it.isHls }.forEach { add(it.url to it.headers) }
+        }.distinctBy { it.first }
+
+        val probeIdentity = generateUniqueIdentity()
+        for ((manifestUrl, hdrs) in hlsCandidates) {
+            val manifestBody = fetchText(client, manifestUrl, hdrs, probeIdentity) ?: continue
+            val masterVariants = parseHlsMasterVariants(manifestBody, manifestUrl, hdrs)
+            if (masterVariants.isNotEmpty()) {
+                options.removeAll { it.url == manifestUrl }
+                options += masterVariants
+            }
+        }
+
+        if (options.isEmpty() && stream.url.startsWith("http", ignoreCase = true)) {
+            val isHls = stream.url.contains(".m3u8", ignoreCase = true) ||
+                stream.mimeType?.contains("mpegurl", ignoreCase = true) == true
+            val h = M3uAndCatalogParser.parseResolutionHeight(stream.url)
+            options += VodDownloadOption(
+                label = if (h > 0) formatResolutionLabel(h, 0L) else "Calidad original",
+                heightPx = h,
+                url = stream.url,
+                headers = stream.headers,
+                isHls = isHls
+            )
+        }
+
+        options
+            .sortedByDescending { it.heightPx }
+            .distinctBy { if (it.heightPx > 0) "${it.heightPx}_${it.label}" else it.url }
+    }
+
+    fun selectDefaultDownloadOption(options: List<VodDownloadOption>): VodDownloadOption? {
+        if (options.isEmpty()) return null
+        return options.firstOrNull { it.heightPx in 700..740 }
+            ?: options.filter { it.heightPx in 1..720 }.maxByOrNull { it.heightPx }
+            ?: options.firstOrNull()
+    }
+
+    suspend fun downloadVodToDownloads(
+        context: Context,
+        client: OkHttpClient,
+        appName: String = "Mi TV +",
+        item: MediaItem,
+        episode: EpisodeItem?,
+        option: VodDownloadOption,
+        identity: DownloadIdentity = generateUniqueIdentity(),
+        taskTag: String? = null,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ): Result<String> = downloadVodToTarget(
+        context = context,
+        client = client,
+        appName = appName,
+        item = item,
+        episode = episode,
+        option = option,
+        identity = identity,
+        taskTag = taskTag,
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    ).map { it.relativePath }
+
+    suspend fun downloadVodToTarget(
+        context: Context,
+        client: OkHttpClient,
+        appName: String = "Mi TV +",
+        item: MediaItem,
+        episode: EpisodeItem?,
+        option: VodDownloadOption,
+        identity: DownloadIdentity = generateUniqueIdentity(),
+        taskTag: String? = null,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ): Result<VodDownloadCompleted> = withContext(Dispatchers.IO) {
+        runCatching {
+            val seasonNumber = episode?.seasonNumber ?: if (item.isSeriesLike) 1 else null
+            val subfolder = buildDownloadSubfolder(
+                appName = appName,
+                mediaTitle = item.title,
+                seasonNumber = seasonNumber
+            )
+            val ext = inferFileExtension(option)
+            val mimeType = if (ext == "ts") "video/mp2t" else "video/mp4"
+            val fileName = buildDownloadFileName(
+                mediaTitle = item.title,
+                episode = episode,
+                resolutionLabel = option.label,
+                ext = ext
+            )
+
+            val sink = createDownloadSink(
+                context = context,
+                subfolder = subfolder,
+                fileName = fileName,
+                mimeType = mimeType
+            )
+
+            try {
+                sink.outputStream.use { out ->
+                    if (option.isHls) {
+                        downloadHlsPlaylist(
+                            client = client,
+                            playlistUrl = option.url,
+                            headers = option.headers,
+                            identity = identity,
+                            taskTag = taskTag,
+                            outputStream = out,
+                            isCancelled = isCancelled,
+                            onProgress = onProgress
+                        )
+                    } else {
+                        downloadDirectStream(
+                            cacheDir = context.cacheDir,
+                            client = client,
+                            url = option.url,
+                            headers = option.headers,
+                            identity = identity,
+                            taskTag = taskTag,
+                            outputStream = out,
+                            isCancelled = isCancelled,
+                            onProgress = onProgress
+                        )
+                    }
+                }
+                sink.finalizeSuccess(context)
+                VodDownloadCompleted(
+                    relativePath = "${sink.displayBase}/$subfolder/$fileName",
+                    localUri = sink.playableUriString()
+                )
+            } catch (t: Throwable) {
+                sink.abortCleanup(context)
+                throw t
+            }
+        }
+    }
+
+    private data class DirectProbeInfo(
+        val totalBytes: Long,
+        val supportsRange: Boolean,
+        val preferOriginalUa: Boolean
+    )
+
+    private fun probeDirectStream(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?
+    ): DirectProbeInfo {
+        fun executeRangeProbe(preferOriginalUa: Boolean): DirectProbeInfo? {
+            val req = buildDownloadRequest(
+                url = url,
+                baseHeaders = headers,
+                identity = identity,
+                taskTag = taskTag,
+                preferOriginalUa = preferOriginalUa,
+                extraHeaders = mapOf("Range" to "bytes=0-0")
+            )
+            return runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.code == 401 || resp.code == 403) {
+                        return@use DirectProbeInfo(-1L, false, preferOriginalUa)
+                    }
+                    if (resp.code == 206) {
+                        val contentRange = resp.header("Content-Range").orEmpty()
+                        val parsedTotal = contentRange.substringAfter('/', "")
+                            .trim()
+                            .toLongOrNull() ?: -1L
+                        return@use DirectProbeInfo(parsedTotal, parsedTotal > 0L, preferOriginalUa)
+                    }
+                    if (resp.isSuccessful) {
+                        val len = resp.body?.contentLength()?.coerceAtLeast(-1L) ?: -1L
+                        val acceptRanges = resp.header("Accept-Ranges").orEmpty()
+                        return@use DirectProbeInfo(
+                            totalBytes = len,
+                            supportsRange = acceptRanges.equals("bytes", ignoreCase = true) && len > 0L,
+                            preferOriginalUa = preferOriginalUa
+                        )
+                    }
+                    null
+                }
+            }.getOrNull()
+        }
+
+        val first = executeRangeProbe(preferOriginalUa = false)
+        if (first != null && first.totalBytes < 0L && headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+            val fallback = executeRangeProbe(preferOriginalUa = true)
+            if (fallback != null && fallback.totalBytes >= 0L) return fallback
+        }
+        return first ?: DirectProbeInfo(totalBytes = -1L, supportsRange = false, preferOriginalUa = false)
+    }
+
+    internal suspend fun downloadDirectStream(
+        cacheDir: File,
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        outputStream: OutputStream,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ) {
+        val probe = probeDirectStream(client, url, headers, identity, taskTag)
+        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+
+        if (probe.supportsRange && probe.totalBytes >= MIN_RANGE_SPLIT_BYTES) {
+            val multiOk = runCatching {
+                downloadDirectMultiFragment(
+                    cacheDir = cacheDir,
+                    client = client,
+                    url = url,
+                    headers = headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    preferOriginalUa = probe.preferOriginalUa,
+                    totalBytes = probe.totalBytes,
+                    outputStream = outputStream,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress
+                )
+            }
+            if (multiOk.isSuccess) return
+            val err = multiOk.exceptionOrNull()
+            if (err is InterruptedException || err is CancellationException || isCancelled()) {
+                throw (err ?: InterruptedException("Descarga cancelada"))
+            }
+        }
+
+        downloadDirectSequential(
+            client = client,
+            url = url,
+            headers = headers,
+            identity = identity,
+            taskTag = taskTag,
+            preferOriginalUa = probe.preferOriginalUa,
+            outputStream = outputStream,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun downloadDirectMultiFragment(
+        cacheDir: File,
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        totalBytes: Long,
+        outputStream: OutputStream,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ) = coroutineScope {
+        val fragmentCount = DIRECT_FRAGMENTS.coerceIn(1, MAX_FRAGMENTS_PER_FILE)
+        val chunkSize = (totalBytes + fragmentCount - 1) / fragmentCount
+        val safeTag = sanitizeSegment(taskTag ?: "${System.nanoTime()}")
+        val partFiles = List(fragmentCount) { idx ->
+            File(cacheDir, "mv_frag_${safeTag}_$idx.tmp")
+        }
+
+        val downloadedAtomic = AtomicLong(0L)
+        val progressLock = Any()
+        var lastEmitMs = System.currentTimeMillis()
+        var lastBytes = 0L
+        var smoothedSpeed = 0L
+
+        fun maybeEmitProgress(force: Boolean = false) {
+            synchronized(progressLock) {
+                val now = System.currentTimeMillis()
+                val dt = now - lastEmitMs
+                if (!force && dt < 300L) return
+                val cur = downloadedAtomic.get().coerceAtMost(totalBytes)
+                val deltaBytes = (cur - lastBytes).coerceAtLeast(0L)
+                val instantSpeed = if (dt > 0L) (deltaBytes * 1000L) / dt else 0L
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                lastEmitMs = now
+                lastBytes = cur
+                val frac = (cur.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                val eta = if (totalBytes > cur && smoothedSpeed > 0L) (totalBytes - cur) / smoothedSpeed else -1L
+                onProgress(
+                    VodDownloadProgress(
+                        downloadedBytes = cur,
+                        totalBytes = totalBytes,
+                        fraction = frac,
+                        speedBytesPerSec = smoothedSpeed,
+                        etaSeconds = eta
+                    )
+                )
+            }
+        }
+
+        try {
+            val jobs = (0 until fragmentCount).map { idx ->
+                async(Dispatchers.IO) {
+                    val startByte = idx * chunkSize
+                    val endByte = ((idx + 1) * chunkSize - 1).coerceAtMost(totalBytes - 1)
+                    if (startByte > endByte) return@async
+                    val expectedLen = (endByte - startByte) + 1L
+                    val partFile = partFiles[idx]
+
+                    var lastPartErr: Throwable? = null
+                    var attempt = 0
+                    while (attempt < 3) {
+                        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                        var chunkWrittenThisAttempt = 0L
+                        try {
+                            val req = buildDownloadRequest(
+                                url = url,
+                                baseHeaders = headers,
+                                identity = identity,
+                                taskTag = taskTag,
+                                preferOriginalUa = preferOriginalUa,
+                                extraHeaders = mapOf("Range" to "bytes=$startByte-$endByte")
+                            )
+                            client.newCall(req).execute().use { resp ->
+                                if (resp.code != 206) {
+                                    throw IllegalStateException("El servidor no aceptó descarga por fragmentos")
+                                }
+                                val body = resp.body ?: throw IllegalStateException("Fragmento vacío")
+                                FileOutputStream(partFile, false).use { out ->
+                                    val buf = ByteArray(BUFFER_SIZE)
+                                    body.byteStream().use { input ->
+                                        while (true) {
+                                            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                                            val r = input.read(buf)
+                                            if (r <= 0) break
+                                            out.write(buf, 0, r)
+                                            chunkWrittenThisAttempt += r
+                                            downloadedAtomic.addAndGet(r.toLong())
+                                            maybeEmitProgress()
+                                        }
+                                    }
+                                    out.flush()
+                                }
+                            }
+                            if (partFile.length() == expectedLen) {
+                                lastPartErr = null
+                                break
+                            }
+                            throw IllegalStateException("Fragmento incompleto")
+                        } catch (t: Throwable) {
+                            if (chunkWrittenThisAttempt > 0L) {
+                                downloadedAtomic.addAndGet(-chunkWrittenThisAttempt)
+                            }
+                            partFile.delete()
+                            if (t is InterruptedException || t is CancellationException || isCancelled()) {
+                                throw t
+                            }
+                            lastPartErr = t
+                            attempt++
+                            if (attempt < 3) delay(350L * attempt)
+                        }
+                    }
+                    if (lastPartErr != null) throw lastPartErr
+                }
+            }
+            jobs.awaitAll()
+
+            val copyBuf = ByteArray(128 * 1024)
+            for (part in partFiles) {
+                if (!part.exists()) continue
+                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                part.inputStream().use { input ->
+                    while (true) {
+                        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                        val r = input.read(copyBuf)
+                        if (r <= 0) break
+                        outputStream.write(copyBuf, 0, r)
+                    }
+                }
+                part.delete()
+            }
+            outputStream.flush()
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = totalBytes,
+                    totalBytes = totalBytes,
+                    fraction = 1f,
+                    speedBytesPerSec = smoothedSpeed,
+                    etaSeconds = 0L
+                )
+            )
+        } finally {
+            partFiles.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private fun downloadDirectSequential(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        outputStream: OutputStream,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ) {
+        val req = buildDownloadRequest(
+            url = url,
+            baseHeaders = headers,
+            identity = identity,
+            taskTag = taskTag,
+            preferOriginalUa = preferOriginalUa
+        )
+        client.newCall(req).execute().use { resp ->
+            if ((resp.code == 401 || resp.code == 403) && !preferOriginalUa &&
+                headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
+            ) {
+                resp.close()
+                downloadDirectSequential(
+                    client = client,
+                    url = url,
+                    headers = headers,
+                    identity = identity,
+                    taskTag = taskTag,
+                    preferOriginalUa = true,
+                    outputStream = outputStream,
+                    isCancelled = isCancelled,
+                    onProgress = onProgress
+                )
+                return
+            }
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("No se pudo descargar el archivo en este momento")
+            }
+            val body = resp.body ?: throw IllegalStateException("Respuesta vacía al descargar")
+            val total = body.contentLength().coerceAtLeast(0L)
+            val buf = ByteArray(BUFFER_SIZE)
+            var downloaded = 0L
+            var lastEmitMs = System.currentTimeMillis()
+            var lastBytes = 0L
+            var smoothedSpeed = 0L
+            body.byteStream().use { input ->
+                while (true) {
+                    if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    outputStream.write(buf, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    val dt = now - lastEmitMs
+                    if (dt >= 350L) {
+                        val deltaBytes = downloaded - lastBytes
+                        val instantSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                        smoothedSpeed = if (smoothedSpeed == 0L) {
+                            instantSpeed
+                        } else {
+                            ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                        }
+                        lastEmitMs = now
+                        lastBytes = downloaded
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        val eta = if (total > downloaded && smoothedSpeed > 0L) {
+                            (total - downloaded) / smoothedSpeed
+                        } else {
+                            -1L
+                        }
+                        onProgress(
+                            VodDownloadProgress(
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                fraction = frac,
+                                speedBytesPerSec = smoothedSpeed,
+                                etaSeconds = eta
+                            )
+                        )
+                    }
+                }
+            }
+            outputStream.flush()
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = downloaded,
+                    totalBytes = if (total > 0L) total else downloaded,
+                    fraction = 1f,
+                    speedBytesPerSec = smoothedSpeed,
+                    etaSeconds = 0L
+                )
+            )
+        }
+    }
+
+    private suspend fun downloadHlsPlaylist(
+        client: OkHttpClient,
+        playlistUrl: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        outputStream: OutputStream,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ) = coroutineScope {
+        var preferOrigUa = false
+        var resolvedPlaylistUrl = playlistUrl
+        var manifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa)
+        if (manifest == null && headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+            preferOrigUa = true
+            manifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, true)
+        }
+        val manifestText = manifest
+            ?: throw IllegalStateException("No se pudo obtener la lista de video")
+
+        val masterVariants = parseHlsMasterVariants(manifestText, resolvedPlaylistUrl, headers)
+        var effectiveManifest = manifestText
+        if (masterVariants.isNotEmpty()) {
+            resolvedPlaylistUrl = masterVariants.first().url
+            effectiveManifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa)
+                ?: throw IllegalStateException("No se pudo obtener la calidad seleccionada")
+        }
+
+        val lines = effectiveManifest.lines().map { it.trim() }
+        var mediaSequence = 0L
+        var mapUrl: String? = null
+        var keyMethod: String? = null
+        var keyBytes: ByteArray? = null
+        var explicitIv: ByteArray? = null
+        val segments = mutableListOf<HlsSegment>()
+
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx]
+            when {
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
+                    mediaSequence = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
+                    val uriAttr = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                    if (!uriAttr.isNullOrBlank()) {
+                        mapUrl = resolveRelativeUrl(resolvedPlaylistUrl, uriAttr)
+                    }
+                }
+                line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
+                    val method = Regex("METHOD=([^,]+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)?.trim()
+                    keyMethod = method
+                    if (method.equals("NONE", ignoreCase = true)) {
+                        keyBytes = null
+                        explicitIv = null
+                    } else if (method.equals("AES-128", ignoreCase = true)) {
+                        val keyUriRaw = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        if (!keyUriRaw.isNullOrBlank()) {
+                            val keyUrl = resolveRelativeUrl(resolvedPlaylistUrl, keyUriRaw)
+                            keyBytes = fetchBytes(client, keyUrl, headers, identity, taskTag, preferOrigUa)
+                        }
+                        val ivRaw = Regex("IV=0x([0-9a-fA-F]+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        explicitIv = ivRaw?.let { hexToBytes(it.padStart(32, '0')) }
+                    }
+                }
+                line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                    var segIdx = idx + 1
+                    while (segIdx < lines.size && (lines[segIdx].isEmpty() || lines[segIdx].startsWith("#"))) {
+                        segIdx++
+                    }
+                    if (segIdx < lines.size) {
+                        val segUrl = resolveRelativeUrl(resolvedPlaylistUrl, lines[segIdx])
+                        val seq = mediaSequence + segments.size
+                        segments += HlsSegment(
+                            url = segUrl,
+                            sequence = seq,
+                            keyMethod = keyMethod,
+                            keyBytes = keyBytes,
+                            explicitIv = explicitIv
+                        )
+                    }
+                    idx = segIdx
+                }
+            }
+            idx++
+        }
+
+        if (segments.isEmpty()) {
+            throw IllegalStateException("No se encontraron fragmentos descargables")
+        }
+
+        var downloadedBytes = 0L
+        if (!mapUrl.isNullOrBlank()) {
+            val initData = fetchBytes(client, mapUrl, headers, identity, taskTag, preferOrigUa)
+            if (initData != null && initData.isNotEmpty()) {
+                outputStream.write(initData)
+                downloadedBytes += initData.size
+            }
+        }
+
+        val totalCount = segments.size
+        val workerSem = Semaphore(HLS_PARALLEL_WORKERS)
+        val lookaheadWindow = HLS_PARALLEL_WORKERS * 2
+        val deferreds = arrayOfNulls<CompletableDeferred<ByteArray>>(totalCount)
+
+        fun launchSegmentFetch(segIndex: Int) {
+            if (segIndex >= totalCount || deferreds[segIndex] != null) return
+            val slot = CompletableDeferred<ByteArray>()
+            deferreds[segIndex] = slot
+            val seg = segments[segIndex]
+            async(Dispatchers.IO) {
+                workerSem.withPermit {
+                    try {
+                        var rawBytes: ByteArray? = null
+                        var attempt = 0
+                        while (attempt < 3 && rawBytes == null) {
+                            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                            rawBytes = fetchBytes(client, seg.url, headers, identity, taskTag, preferOrigUa)
+                            if (rawBytes == null) {
+                                attempt++
+                                if (attempt < 3) delay(250L * attempt)
+                            }
+                        }
+                        val payload = rawBytes
+                            ?: throw IllegalStateException("No se pudo descargar el fragmento ${segIndex + 1} de $totalCount")
+                        val decrypted = if (seg.keyMethod.equals("AES-128", ignoreCase = true) && seg.keyBytes != null) {
+                            val iv = seg.explicitIv ?: sequenceToIv(seg.sequence)
+                            decryptAes128(payload, seg.keyBytes, iv)
+                        } else {
+                            payload
+                        }
+                        slot.complete(decrypted)
+                    } catch (t: Throwable) {
+                        slot.completeExceptionally(t)
+                    }
+                }
+            }
+        }
+
+        for (i in 0 until minOf(lookaheadWindow, totalCount)) {
+            launchSegmentFetch(i)
+        }
+
+        val startTimeMs = System.currentTimeMillis()
+        var lastWindowMs = startTimeMs
+        var lastWindowBytes = 0L
+        var smoothedSpeed = 0L
+
+        for (index in 0 until totalCount) {
+            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            launchSegmentFetch(index + lookaheadWindow)
+
+            val bytesToWrite = deferreds[index]!!.await()
+            deferreds[index] = null
+            outputStream.write(bytesToWrite)
+            downloadedBytes += bytesToWrite.size
+
+            val now = System.currentTimeMillis()
+            val dt = now - lastWindowMs
+            if (dt >= 350L || index == 0) {
+                val instantSpeed = if (dt > 0L) ((downloadedBytes - lastWindowBytes) * 1000L) / dt else 0L
+                smoothedSpeed = if (smoothedSpeed == 0L) instantSpeed else ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                lastWindowMs = now
+                lastWindowBytes = downloadedBytes
+            }
+            val frac = (index + 1).toFloat() / totalCount.toFloat()
+            val estTotal = if (frac > 0.05f) (downloadedBytes / frac).toLong() else 0L
+            val elapsedSec = ((now - startTimeMs) / 1000L).coerceAtLeast(1L)
+            val eta = if (frac > 0.03f && frac < 1f) {
+                ((elapsedSec / frac) - elapsedSec).toLong().coerceAtLeast(0L)
+            } else {
+                -1L
+            }
+            onProgress(
+                VodDownloadProgress(
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = estTotal,
+                    fraction = frac.coerceIn(0f, 1f),
+                    speedBytesPerSec = smoothedSpeed,
+                    etaSeconds = eta
+                )
+            )
+        }
+
+        outputStream.flush()
+        onProgress(
+            VodDownloadProgress(
+                downloadedBytes = downloadedBytes,
+                totalBytes = downloadedBytes,
+                fraction = 1f,
+                speedBytesPerSec = smoothedSpeed,
+                etaSeconds = 0L
+            )
+        )
+    }
+
+    private data class HlsSegment(
+        val url: String,
+        val sequence: Long,
+        val keyMethod: String?,
+        val keyBytes: ByteArray?,
+        val explicitIv: ByteArray?
+    )
+
+    private class DownloadSink(
+        val outputStream: OutputStream,
+        val displayBase: String,
+        private val mediaUri: Uri?,
+        private val file: File?
+    ) {
+        fun playableUriString(): String? {
+            return mediaUri?.toString() ?: file?.let { Uri.fromFile(it).toString() }
+        }
+
+        fun finalizeSuccess(context: Context) {
+            val uri = mediaUri
+            val f = file
+            if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                context.contentResolver.update(uri, values, null, null)
+            } else if (f != null) {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(f.absolutePath),
+                    null,
+                    null
+                )
+            }
+        }
+
+        fun abortCleanup(context: Context) {
+            runCatching { outputStream.close() }
+            val uri = mediaUri
+            if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            val f = file
+            if (f != null && f.exists()) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    private fun createDownloadSink(
+        context: Context,
+        subfolder: String,
+        fileName: String,
+        mimeType: String
+    ): DownloadSink {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val downloadValues = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subfolder")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val insertedDownload = runCatching {
+                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+            }
+            val uriFromDownloads = insertedDownload.getOrNull()
+            if (uriFromDownloads != null) {
+                val stream = resolver.openOutputStream(uriFromDownloads)
+                    ?: throw IllegalStateException("No se pudo abrir flujo de escritura en Descargas")
+                return DownloadSink(
+                    outputStream = stream,
+                    displayBase = "Descargas",
+                    mediaUri = uriFromDownloads,
+                    file = null
+                )
+            }
+            val videoValues = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/$subfolder")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uriFromMovies = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, videoValues)
+                ?: throw (insertedDownload.exceptionOrNull()
+                    ?: IllegalStateException("No se pudo crear archivo en Descargas"))
+            val stream = resolver.openOutputStream(uriFromMovies)
+                ?: throw IllegalStateException("No se pudo abrir flujo de escritura en Películas")
+            return DownloadSink(
+                outputStream = stream,
+                displayBase = "Películas",
+                mediaUri = uriFromMovies,
+                file = null
+            )
+        } else {
+            val publicRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = File(publicRoot, subfolder)
+            val createdPublic = runCatching {
+                if (!targetDir.exists()) targetDir.mkdirs()
+                targetDir.exists() && targetDir.canWrite()
+            }.getOrDefault(false)
+            val finalDir = if (createdPublic) {
+                targetDir
+            } else {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), subfolder).apply {
+                    if (!exists()) mkdirs()
+                }
+            }
+            val targetFile = File(finalDir, fileName)
+            return DownloadSink(
+                outputStream = FileOutputStream(targetFile),
+                displayBase = "Descargas",
+                mediaUri = null,
+                file = targetFile
+            )
+        }
+    }
+
+    private fun inferFileExtension(option: VodDownloadOption): String {
+        val cleanPath = option.url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            option.isHls || cleanPath.endsWith(".m3u8") -> "ts"
+            cleanPath.endsWith(".mkv") -> "mkv"
+            cleanPath.endsWith(".webm") -> "webm"
+            else -> "mp4"
+        }
+    }
+
+    private fun formatResolutionLabel(heightPx: Int, bitrateBps: Long): String {
+        val mbps = if (bitrateBps > 0L) {
+            String.format(Locale.US, " · %.1f Mbps", bitrateBps / 1_000_000f)
+        } else {
+            ""
+        }
+        return when {
+            heightPx >= 2160 -> "2160p 4K$mbps"
+            heightPx >= 1080 -> "1080p Full HD$mbps"
+            heightPx >= 720 -> "720p HD$mbps"
+            heightPx > 0 -> "${heightPx}p SD$mbps"
+            bitrateBps > 0L -> String.format(Locale.US, "%.1f Mbps", bitrateBps / 1_000_000f)
+            else -> "Calidad original"
+        }
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, ref: String): String {
+        val cleanRef = ref.trim()
+        if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true)) {
+            return cleanRef
+        }
+        return runCatching {
+            URI(baseUrl).resolve(cleanRef).toString()
+        }.getOrDefault(cleanRef)
+    }
+
+    private fun fetchText(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity = generateUniqueIdentity(),
+        taskTag: String? = null,
+        preferOriginalUa: Boolean = false
+    ): String? {
+        val req = buildDownloadRequest(
+            url = url,
+            baseHeaders = headers,
+            identity = identity,
+            taskTag = taskTag,
+            preferOriginalUa = preferOriginalUa
+        )
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchBytes(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity = generateUniqueIdentity(),
+        taskTag: String? = null,
+        preferOriginalUa: Boolean = false
+    ): ByteArray? {
+        val req = buildDownloadRequest(
+            url = url,
+            baseHeaders = headers,
+            identity = identity,
+            taskTag = taskTag,
+            preferOriginalUa = preferOriginalUa
+        )
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.bytes()
+            }
+        }.getOrNull()
+    }
+
+    private fun sequenceToIv(seq: Long): ByteArray {
+        val iv = ByteArray(16)
+        var s = seq
+        for (i in 15 downTo 8) {
+            iv[i] = (s and 0xFF).toByte()
+            s = s ushr 8
+        }
+        return iv
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.takeLast(32).padStart(32, '0')
+        return ByteArray(16) { idx ->
+            clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    private fun decryptAes128(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(data)
+    }
+}

@@ -1,0 +1,1364 @@
+package cu.mitvplus.raat.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.R
+import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.PlaybackMode
+import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.model.SubtitleBackground
+import cu.mitvplus.raat.data.model.SubtitleColor
+import cu.mitvplus.raat.data.model.SubtitleSize
+import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.ui.components.ResilientMediaImage
+import cu.mitvplus.raat.ui.components.VodPreviewPlayerBox
+import cu.mitvplus.raat.ui.components.XuperPosterCard
+import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.requestFocusReliable
+import cu.mitvplus.raat.ui.components.tvHandleBackPress
+import cu.mitvplus.raat.ui.theme.CinemaBackground
+import cu.mitvplus.raat.ui.theme.CinemaBorder
+import cu.mitvplus.raat.ui.theme.CinemaScrimDark
+import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
+import cu.mitvplus.raat.ui.theme.CinemaSurface
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
+import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
+import cu.mitvplus.raat.ui.theme.CinemaVoid
+import cu.mitvplus.raat.ui.theme.FocusRingWhite
+import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.TextMuted
+import cu.mitvplus.raat.ui.theme.TextPrimary
+import cu.mitvplus.raat.ui.theme.TextSecondary
+import cu.mitvplus.raat.ui.theme.XuperCrimson
+import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
+import cu.mitvplus.raat.ui.theme.XuperGold
+
+import kotlinx.coroutines.delay
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VodDetailScreen(
+    item: MediaItem,
+    relatedItems: List<MediaItem>,
+    preferences: UserPreferencesState,
+    effectivePlaybackMode: PlaybackMode,
+    isLoadingDetail: Boolean = false,
+    pausePreview: Boolean = false,
+    isCompactScale: Boolean,
+    listState: LazyListState = rememberLazyListState(),
+    lastFocusedKey: String? = null,
+    focusRestoreNonce: Int = 0,
+    activeDownloadKeys: Set<String> = emptySet(),
+    completedDownloadKeys: Set<String> = emptySet(),
+    onRememberFocus: (String) -> Unit = {},
+    onBack: () -> Unit,
+    onPlay: (MediaItem, EpisodeItem?) -> Unit,
+    onOpenDownload: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
+    onToggleMyList: (String) -> Unit,
+    onTogglePlaybackMode: (PlaybackMode) -> Unit,
+    onUpdateAudioAndSubtitles: (
+        audioLang: String?,
+        subEnabled: Boolean?,
+        subLang: String?,
+        subSize: SubtitleSize?,
+        subColor: SubtitleColor?,
+        subBg: SubtitleBackground?
+    ) -> Unit,
+    onSelectRelated: (MediaItem) -> Unit,
+    onResolvePreview: suspend (MediaItem, EpisodeItem?, Int) -> Result<ResolvedStream> = { _, _, _ ->
+        Result.failure(IllegalStateException("Vista previa no disponible"))
+    }
+) {
+    val isMobile = BuildConfig.IS_MOBILE
+    var showAudioSubsModal by remember { mutableStateOf(false) }
+    var selectedSeasonIndex by remember(item.id) { mutableIntStateOf(0) }
+    val sidePad = when {
+        isMobile -> 16.dp
+        isCompactScale -> 40.dp
+        else -> 30.dp
+    }
+    val focusRequesters = remember(item.id) { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester =
+        focusRequesters.getOrPut(key) { FocusRequester() }
+
+    LaunchedEffect(item.id, focusRestoreNonce) {
+        if (!isMobile) {
+            if (focusRestoreNonce == 0) {
+                runCatching { listState.scrollToItem(0) }
+                requesterFor("detail_preview_box").requestFocusReliable()
+            } else {
+                val target = if (!lastFocusedKey.isNullOrBlank()) {
+                    requesterFor(lastFocusedKey)
+                } else {
+                    requesterFor("detail_preview_box")
+                }
+                if (!target.requestFocusReliable()) {
+                    requesterFor("detail_play_button").requestFocusReliable()
+                }
+            }
+        }
+    }
+
+    var prevAudioSubsModal by remember { mutableStateOf(showAudioSubsModal) }
+    LaunchedEffect(showAudioSubsModal) {
+        if (!isMobile && prevAudioSubsModal && !showAudioSubsModal) {
+            val target = focusRequesters["detail_audio_subs_button"]
+                ?: lastFocusedKey?.let { focusRequesters[it] }
+                ?: focusRequesters["detail_preview_box"]
+            target?.requestFocusReliable()
+        }
+        prevAudioSubsModal = showAudioSubsModal
+    }
+
+    val historyEntry: WatchHistoryEntry? = preferences.watchHistory[item.id]
+    val inMyList = item.id in preferences.myListIds
+    val resumeEpisode = remember(item, historyEntry) {
+        WatchHistoryHelper.resolveResumeEpisode(item, historyEntry)
+    }
+    val hasResumeProgress = historyEntry != null &&
+        (historyEntry.positionMs >= 3000L || !historyEntry.episodeId.isNullOrBlank())
+    val resumeLabel = if (historyEntry != null && historyEntry.positionMs >= 3000L) {
+        WatchHistoryHelper.formatResumeTime(historyEntry.positionMs)
+    } else {
+        ""
+    }
+    val resumeProgressFraction = remember(historyEntry) {
+        if (historyEntry != null && historyEntry.durationMs > 0L && historyEntry.positionMs >= 3000L) {
+            (historyEntry.positionMs.toFloat() / historyEntry.durationMs.toFloat()).coerceIn(0.03f, 1f)
+        } else {
+            0f
+        }
+    }
+    val resumeBannerText = remember(historyEntry, resumeEpisode, resumeLabel) {
+        if (historyEntry == null) ""
+        else {
+            val epTag = when {
+                resumeEpisode != null -> "T${resumeEpisode.seasonNumber} · E${resumeEpisode.episodeNumber}"
+                !historyEntry.episodeId.isNullOrBlank() -> "T${historyEntry.seasonNumber} · E${historyEntry.episodeNumber}"
+                else -> null
+            }
+            when {
+                epTag != null && resumeLabel.isNotEmpty() -> "Dejado en $epTag · min $resumeLabel"
+                epTag != null -> "Último episodio visto: $epTag"
+                resumeLabel.isNotEmpty() -> "Dejado en $resumeLabel"
+                else -> ""
+            }
+        }
+    }
+
+    LaunchedEffect(item.id, item.seasons.size, historyEntry?.episodeId, historyEntry?.seasonNumber) {
+        if (item.seasons.isNotEmpty() && historyEntry != null) {
+            val idxByEp = historyEntry.episodeId?.let { epId ->
+                item.seasons.indexOfFirst { season -> season.episodes.any { it.id == epId } }
+            } ?: -1
+            val idxBySeasonNum = item.seasons.indexOfFirst { it.seasonNumber == historyEntry.seasonNumber }
+            val targetIdx = when {
+                idxByEp >= 0 -> idxByEp
+                idxBySeasonNum >= 0 -> idxBySeasonNum
+                else -> 0
+            }
+            selectedSeasonIndex = targetIdx
+        }
+    }
+
+    BackHandler {
+        if (showAudioSubsModal) {
+            showAudioSubsModal = false
+        } else {
+            onBack()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CinemaBackground)
+            .tvHandleBackPress(enabled = !isMobile) {
+                if (showAudioSubsModal) {
+                    showAudioSubsModal = false
+                } else {
+                    onBack()
+                }
+            }
+    ) {
+        // Atmospheric backdrop
+        ResilientMediaImage(
+            item = item,
+            preferBackdrop = true,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(420.dp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(420.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(CinemaScrimDark.copy(alpha = 0.72f), CinemaBackground)
+                    )
+                )
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = sidePad),
+            contentPadding = PaddingValues(top = if (isMobile) 14.dp else 24.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isMobile) 16.dp else 20.dp)
+        ) {
+            // Header + Preview Card
+            val previewEpisode = resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
+            val previewStartMs = if (hasResumeProgress && historyEntry != null &&
+                (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
+            ) {
+                historyEntry.positionMs
+            } else {
+                0L
+            }
+
+            item {
+                val formattedDuration = remember(item.durationMinutes) {
+                    M3uAndCatalogParser.formatDurationHoursMinutes(item.durationMinutes)
+                }
+                val metaLine = remember(item.year, formattedDuration, item.director) {
+                    listOfNotNull(
+                        item.year.takeIf { it > 0 }?.toString(),
+                        formattedDuration.takeIf { it.isNotEmpty() },
+                        item.director.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
+                    ).joinToString(" · ")
+                }
+
+                if (isMobile) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        XuperTvPillButton(
+                            text = stringResource(R.string.action_back),
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            onClick = onBack,
+                            testTag = "detail_back_button",
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        )
+
+                        VodPreviewPlayerBox(
+                            item = item,
+                            previewEpisode = previewEpisode,
+                            startPositionMs = previewStartMs,
+                            preferredResolutionHeight = preferences.preferredResolutionHeight,
+                            isLoadingDetail = isLoadingDetail,
+                            pausePlayback = showAudioSubsModal || pausePreview,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .focusRequester(requesterFor("detail_preview_box"))
+                                .onFocusChanged { if (it.isFocused) onRememberFocus("detail_preview_box") },
+                            onResolvePreview = onResolvePreview,
+                            onPlayFullscreen = { onPlay(item, previewEpisode) }
+                        )
+
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = XuperGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = String.format("%.1f", item.rating),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = XuperGold
+                                )
+                            }
+                            if (metaLine.isNotEmpty()) {
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item.genres.take(4).forEach { genre ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(CinemaSurfaceElevated)
+                                        .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = genre,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = item.synopsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
+                        )
+
+                        if (item.cast.isNotEmpty()) {
+                            Text(
+                                text = "Reparto: ${item.cast.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1.25f)) {
+                            XuperTvPillButton(
+                                text = stringResource(R.string.action_back),
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                onClick = onBack,
+                                testTag = "detail_back_button",
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .focusRequester(requesterFor("detail_back_button"))
+                                    .focusProperties {
+                                        up = requesterFor("detail_back_button")
+                                        right = requesterFor("detail_preview_box")
+                                        down = requesterFor("detail_play_button")
+                                    }
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.displaySmall,
+                                color = TextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Star,
+                                        contentDescription = null,
+                                        tint = XuperGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = String.format("%.1f", item.rating),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = XuperGold
+                                    )
+                                }
+                                if (metaLine.isNotEmpty()) {
+                                    Text(
+                                        text = metaLine,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item.genres.take(4).forEach { genre ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(CinemaSurfaceElevated)
+                                            .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Text(
+                                text = item.synopsis,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextPrimary,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            if (item.cast.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Reparto: ${item.cast.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // Right Playable Audio + Video Preview Box (D-pad focusable & selectable)
+                        VodPreviewPlayerBox(
+                            item = item,
+                            previewEpisode = previewEpisode,
+                            startPositionMs = previewStartMs,
+                            preferredResolutionHeight = preferences.preferredResolutionHeight,
+                            isLoadingDetail = isLoadingDetail,
+                            pausePlayback = showAudioSubsModal || pausePreview,
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .aspectRatio(16f / 9f)
+                                .focusRequester(requesterFor("detail_preview_box"))
+                                .focusProperties {
+                                    up = requesterFor("detail_preview_box")
+                                    left = requesterFor("detail_back_button")
+                                    down = requesterFor("detail_play_button")
+                                }
+                                .onFocusChanged { if (it.isFocused) onRememberFocus("detail_preview_box") },
+                            onResolvePreview = onResolvePreview,
+                            onPlayFullscreen = { onPlay(item, previewEpisode) }
+                        )
+                    }
+                }
+            }
+
+            // Resume status banner when opened from History or partially watched
+            if (hasResumeProgress && resumeBannerText.isNotBlank()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CinemaSurfaceElevated.copy(alpha = 0.85f))
+                            .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("detail_resume_banner"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                tint = XuperGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = resumeBannerText,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = XuperGold
+                            )
+                        }
+                        if (resumeProgressFraction > 0f) {
+                            LinearProgressIndicator(
+                                progress = { resumeProgressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = XuperCrimsonBright,
+                                trackColor = CinemaVoid
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Primary Action Buttons
+            item {
+                val playButtonText = when {
+                    hasResumeProgress && resumeEpisode != null && resumeLabel.isNotEmpty() ->
+                        "${stringResource(R.string.action_resume)} T${resumeEpisode.seasonNumber}·E${resumeEpisode.episodeNumber} ($resumeLabel)"
+                    hasResumeProgress && resumeEpisode != null ->
+                        "${stringResource(R.string.action_resume)} T${resumeEpisode.seasonNumber}·E${resumeEpisode.episodeNumber}"
+                    resumeLabel.isNotEmpty() ->
+                        "${stringResource(R.string.action_resume)} ($resumeLabel)"
+                    else -> stringResource(R.string.action_play)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    XuperTvPillButton(
+                        text = playButtonText,
+                        icon = Icons.Filled.PlayArrow,
+                        isSelected = true,
+                        onClick = { onPlay(item, resumeEpisode) },
+                        testTag = "detail_play_button",
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .focusRequester(requesterFor("detail_play_button"))
+                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_play_button") }
+                    )
+                    val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
+                    if (isMobile && !isSeriesContent) {
+                        val movieDlKey = "${item.id}_movie"
+                        val isMovieDownloading = movieDlKey in activeDownloadKeys
+                        val isMovieDownloaded = movieDlKey in completedDownloadKeys
+                        XuperTvPillButton(
+                            text = when {
+                                isMovieDownloading -> stringResource(R.string.download_in_progress)
+                                isMovieDownloaded -> "Descargado"
+                                else -> stringResource(R.string.action_download)
+                            },
+                            icon = if (isMovieDownloaded && !isMovieDownloading) {
+                                Icons.Filled.CheckCircle
+                            } else {
+                                Icons.Filled.Download
+                            },
+                            isGoldAccent = true,
+                            onClick = { onOpenDownload(item, null) },
+                            testTag = "detail_download_button",
+                            fontSize = 13.sp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                    XuperTvPillButton(
+                        text = if (inMyList) stringResource(R.string.action_favorite_remove) else stringResource(R.string.action_favorite_add),
+                        icon = if (inMyList) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        isGoldAccent = inMyList && !isMobile,
+                        onClick = { onToggleMyList(item.id) },
+                        testTag = "detail_mylist_button",
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .focusRequester(requesterFor("detail_mylist_button"))
+                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mylist_button") }
+                    )
+                    val nextMode = if (effectivePlaybackMode == PlaybackMode.NORMAL) PlaybackMode.SMOOTH else PlaybackMode.NORMAL
+                    XuperTvPillButton(
+                        text = "Modo: ${effectivePlaybackMode.label}",
+                        icon = Icons.Filled.Speed,
+                        onClick = { onTogglePlaybackMode(nextMode) },
+                        testTag = "detail_mode_button",
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .focusRequester(requesterFor("detail_mode_button"))
+                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mode_button") }
+                    )
+                    XuperTvPillButton(
+                        text = stringResource(R.string.action_audio_subs),
+                        icon = Icons.Filled.Subtitles,
+                        onClick = { showAudioSubsModal = true },
+                        testTag = "detail_audio_subs_button",
+                        fontSize = 13.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .focusRequester(requesterFor("detail_audio_subs_button"))
+                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_audio_subs_button") }
+                    )
+                }
+            }
+
+            // Series / Novela Seasons & Episodes Browser
+            if (item.seasons.isNotEmpty()) {
+                val safeIndex = selectedSeasonIndex.coerceIn(0, item.seasons.lastIndex)
+                val currentSeason = item.seasons[safeIndex]
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Temporadas",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = TextPrimary
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(item.seasons.size) { idx ->
+                                    val seasonKey = "detail_season_$idx"
+                                    XuperTvPillButton(
+                                        text = item.seasons[idx].title,
+                                        isSelected = idx == safeIndex,
+                                        onClick = { selectedSeasonIndex = idx },
+                                        testTag = seasonKey,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .focusRequester(requesterFor(seasonKey))
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(seasonKey) }
+                                    )
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(currentSeason.episodes, key = { it.id }) { ep ->
+                                val epKey = "episode_${ep.id}"
+                                val epDlKey = "${item.id}_${ep.id}"
+                                EpisodeCard(
+                                    episode = ep,
+                                    seriesTitle = item.title,
+                                    isLastWatched = historyEntry?.episodeId == ep.id,
+                                    showDownloadAction = isMobile,
+                                    isDownloading = epDlKey in activeDownloadKeys,
+                                    isDownloaded = epDlKey in completedDownloadKeys,
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor(epKey))
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(epKey) },
+                                    onClick = { onPlay(item, ep) },
+                                    onDownloadClick = { onOpenDownload(item, ep) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Related Titles
+            if (relatedItems.isNotEmpty()) {
+                item(key = "detail_related_section") {
+                    val relatedRowState = rememberLazyListState()
+                    val isRelatedSectionVisible by remember(listState) {
+                        derivedStateOf {
+                            listState.layoutInfo.visibleItemsInfo.any { it.key == "detail_related_section" }
+                        }
+                    }
+                    val isOuterSettled by remember(listState) {
+                        derivedStateOf { !listState.isScrollInProgress }
+                    }
+                    val visibleRelatedKeys by remember(relatedRowState) {
+                        derivedStateOf {
+                            relatedRowState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+                        }
+                    }
+                    val isRelatedRowSettled by remember(relatedRowState) {
+                        derivedStateOf { !relatedRowState.isScrollInProgress }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Títulos Relacionados",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = TextPrimary
+                        )
+                        LazyRow(
+                            state = relatedRowState,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(relatedItems, key = { it.id }) { related ->
+                                val relKey = "detail_related_${related.id}"
+                                XuperPosterCard(
+                                    item = related,
+                                    onClick = { onSelectRelated(related) },
+                                    width = 148.dp,
+                                    isVisibleInViewport = isRelatedSectionVisible && (related.id in visibleRelatedKeys),
+                                    isScrollSettled = isOuterSettled && isRelatedRowSettled,
+                                    testTag = relKey,
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor(relKey))
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(relKey) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showAudioSubsModal) {
+            AudioAndSubtitlesDialog(
+                item = item,
+                preferences = preferences,
+                onUpdate = onUpdateAudioAndSubtitles,
+                onClose = { showAudioSubsModal = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EpisodeCard(
+    episode: EpisodeItem,
+    seriesTitle: String,
+    isLastWatched: Boolean,
+    showDownloadAction: Boolean = false,
+    isDownloading: Boolean = false,
+    isDownloaded: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onDownloadClick: () -> Unit = {}
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val cleanEpisodeTitle = remember(episode.id, episode.title, seriesTitle, episode.episodeNumber) {
+        M3uAndCatalogParser.cleanEpisodeTitle(
+            rawEpisodeTitle = episode.title,
+            seriesTitle = seriesTitle,
+            episodeNumber = episode.episodeNumber
+        )
+    }
+    val displayTitle = cleanEpisodeTitle.ifBlank { "Episodio ${episode.episodeNumber}" }
+    val isGenericTitle = displayTitle.equals("Episodio ${episode.episodeNumber}", ignoreCase = true)
+    val headerBadge = if (isGenericTitle) {
+        "T${episode.seasonNumber}"
+    } else {
+        "T${episode.seasonNumber} · E${episode.episodeNumber}"
+    }
+    val formattedDuration = remember(episode.durationMinutes) {
+        M3uAndCatalogParser.formatDurationHoursMinutes(episode.durationMinutes)
+    }
+    val cleanSynopsis = remember(episode.id, episode.synopsis, displayTitle, episode.episodeNumber) {
+        val raw = episode.synopsis.trim()
+        val trimmed = raw.trimEnd('.', ' ')
+        when {
+            raw.isBlank() -> ""
+            trimmed.equals("Episodio ${episode.episodeNumber}", ignoreCase = true) -> ""
+            trimmed.equals(displayTitle.trimEnd('.', ' '), ignoreCase = true) -> ""
+            else -> raw
+        }
+    }
+    Surface(
+        modifier = modifier
+            .width(if (showDownloadAction) 252.dp else 268.dp)
+            .testTag("episode_card_${episode.id}")
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isFocused) XuperCrimsonDark.copy(alpha = 0.6f) else CinemaSurfaceElevated,
+        border = BorderStroke(
+            width = if (isFocused) 2.5.dp else 1.dp,
+            color = if (isFocused) FocusRingWhite else if (isLastWatched) XuperGold else CinemaBorder
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = headerBadge,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = XuperGold
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (formattedDuration.isNotEmpty()) {
+                        Text(
+                            text = formattedDuration,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextMuted
+                        )
+                    }
+                    if (showDownloadAction) {
+                        IconButton(
+                            onClick = onDownloadClick,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("episode_download_${episode.id}")
+                        ) {
+                            when {
+                                isDownloading -> CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = XuperGold,
+                                    strokeWidth = 2.5.dp
+                                )
+                                isDownloaded -> Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Descargado ${displayTitle}",
+                                    tint = LiveEmerald,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Descargar ${displayTitle}",
+                                    tint = XuperGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = displayTitle,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (cleanSynopsis.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = cleanSynopsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioAndSubtitlesDialog(
+    item: MediaItem,
+    preferences: UserPreferencesState,
+    onUpdate: (
+        audioLang: String?,
+        subEnabled: Boolean?,
+        subLang: String?,
+        subSize: SubtitleSize?,
+        subColor: SubtitleColor?,
+        subBg: SubtitleBackground?
+    ) -> Unit,
+    onClose: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        AudioAndSubtitlesOverlay(
+            item = item,
+            preferences = preferences,
+            onUpdate = onUpdate,
+            onClose = onClose,
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+        )
+    }
+}
+
+@Composable
+fun AudioAndSubtitlesOverlay(
+    item: MediaItem,
+    preferences: UserPreferencesState,
+    onUpdate: (
+        audioLang: String?,
+        subEnabled: Boolean?,
+        subLang: String?,
+        subSize: SubtitleSize?,
+        subColor: SubtitleColor?,
+        subBg: SubtitleBackground?
+    ) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isMobile = BuildConfig.IS_MOBILE
+    val closeFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (!isMobile) {
+            closeFocusRequester.requestFocusReliable()
+        }
+    }
+
+    BackHandler { onClose() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(CinemaScrimDeep)
+            .tvHandleBackPress(enabled = !isMobile) { onClose() }
+            .pointerInput(Unit) {
+                detectTapGestures { onClose() }
+            }
+            .padding(
+                horizontal = if (isMobile) 12.dp else 32.dp,
+                vertical = if (isMobile) 8.dp else 24.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        val isLandscapeCompact = isMobile && maxHeight < 480.dp
+        val cardMaxWidth = if (isMobile) {
+            (maxWidth - 16.dp).coerceAtMost(640.dp)
+        } else {
+            (maxWidth * 0.84f).coerceAtMost(860.dp)
+        }
+        val cardMaxHeight = if (isLandscapeCompact) {
+            (maxHeight - 8.dp).coerceAtLeast(220.dp)
+        } else {
+            maxHeight * 0.88f
+        }
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = cardMaxWidth)
+                .fillMaxWidth()
+                .heightIn(max = cardMaxHeight)
+                .clip(RoundedCornerShape(16.dp))
+                .background(CinemaSurfaceElevated)
+                .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                .pointerInput(Unit) { detectTapGestures { } }
+                .focusGroup()
+                .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Ajustes · ${item.title}",
+                    style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                XuperTvPillButton(
+                    text = "Listo",
+                    icon = Icons.Filled.Close,
+                    onClick = onClose,
+                    testTag = "audio_subs_close_button",
+                    fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                    contentPadding = PaddingValues(
+                        horizontal = 12.dp,
+                        vertical = if (isLandscapeCompact) 6.dp else 8.dp
+                    ),
+                    modifier = Modifier.focusRequester(closeFocusRequester)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 12.dp)
+            ) {
+                OptionRow(
+                    label = "Audio",
+                    options = item.audioTracks,
+                    selected = preferences.audioLanguage,
+                    onSelect = { onUpdate(it, null, null, null, null, null) }
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(
+                        text = "Subtítulos",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.width(if (isMobile) 100.dp else 120.dp)
+                    )
+                    XuperTvPillButton(
+                        text = if (preferences.subtitleEnabled) "Activado" else "Desactivado",
+                        isSelected = preferences.subtitleEnabled,
+                        onClick = { onUpdate(null, !preferences.subtitleEnabled, null, null, null, null) },
+                        testTag = "audio_subs_toggle"
+                    )
+                }
+                OptionRow(
+                    label = "Idioma Sub",
+                    options = item.subtitleLanguages,
+                    selected = preferences.subtitleLanguage,
+                    onSelect = { onUpdate(null, true, it, null, null, null) }
+                )
+                OptionRow(
+                    label = "Tamaño",
+                    options = SubtitleSize.entries.map { it.label },
+                    selected = preferences.subtitleSize.label,
+                    onSelect = { label ->
+                        SubtitleSize.entries.find { it.label == label }?.let {
+                            onUpdate(null, null, null, it, null, null)
+                        }
+                    }
+                )
+                OptionRow(
+                    label = "Color",
+                    options = SubtitleColor.entries.map { it.label },
+                    selected = preferences.subtitleColor.label,
+                    onSelect = { label ->
+                        SubtitleColor.entries.find { it.label == label }?.let {
+                            onUpdate(null, null, null, null, it, null)
+                        }
+                    }
+                )
+                OptionRow(
+                    label = "Fondo",
+                    options = SubtitleBackground.entries.map { it.label },
+                    selected = preferences.subtitleBackground.label,
+                    onSelect = { label ->
+                        SubtitleBackground.entries.find { it.label == label }?.let {
+                            onUpdate(null, null, null, null, null, it)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OptionRow(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    if (BuildConfig.IS_MOBILE) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextSecondary
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                options.forEach { opt ->
+                    XuperTvPillButton(
+                        text = opt,
+                        isSelected = opt == selected,
+                        onClick = { onSelect(opt) },
+                        testTag = "opt_${label.hashCode()}_${opt.hashCode()}",
+                        fontSize = 12.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextSecondary,
+                modifier = Modifier
+                    .width(116.dp)
+                    .padding(top = 8.dp)
+            )
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                options.forEach { opt ->
+                    XuperTvPillButton(
+                        text = opt,
+                        isSelected = opt == selected,
+                        onClick = { onSelect(opt) },
+                        testTag = "opt_${label.hashCode()}_${opt.hashCode()}",
+                        fontSize = 12.5.sp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionExplorerScreen(
+    tab: HomeTab,
+    initialRailTitle: String?,
+    items: List<MediaItem>,
+    pinnedRailItems: List<MediaItem> = emptyList(),
+    isCompactScale: Boolean,
+    gridState: LazyGridState = rememberLazyGridState(),
+    lastFocusedKey: String? = null,
+    focusRestoreNonce: Int = 0,
+    onRememberFocus: (String) -> Unit = {},
+    onBack: () -> Unit,
+    onOpenDetail: (MediaItem) -> Unit
+) {
+    BackHandler { onBack() }
+
+    val isMobile = BuildConfig.IS_MOBILE
+    val sidePad = when {
+        isMobile -> 16.dp
+        isCompactScale -> 36.dp
+        else -> 28.dp
+    }
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val backFocusRequester = remember { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester =
+        focusRequesters.getOrPut(key) { FocusRequester() }
+
+    val genres = remember(items) {
+        listOf("Todos") + items.flatMap { it.genres }.distinct().sorted()
+    }
+    var selectedGenre by remember { mutableStateOf("Todos") }
+
+    val filtered = remember(items, pinnedRailItems, selectedGenre, initialRailTitle) {
+        val base = if (initialRailTitle != null && selectedGenre == "Todos") {
+            val matching = items.filter { it.railName == initialRailTitle }
+            when {
+                matching.isNotEmpty() -> matching
+                pinnedRailItems.isNotEmpty() -> pinnedRailItems
+                else -> items
+            }
+        } else {
+            items
+        }
+        if (selectedGenre == "Todos") base
+        else items.filter { selectedGenre in it.genres }
+    }
+
+    val firstGenreRequester = remember { FocusRequester() }
+    LaunchedEffect(focusRestoreNonce) {
+        if (!isMobile) {
+            if (focusRestoreNonce > 0 && !lastFocusedKey.isNullOrBlank()) {
+                val targetId = lastFocusedKey.removePrefix("explorer_")
+                val idx = filtered.indexOfFirst { it.id == targetId }
+                if (idx >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
+                    runCatching { gridState.scrollToItem(idx) }
+                }
+                val focused = requesterFor(lastFocusedKey).requestFocusReliable()
+                if (!focused) {
+                    backFocusRequester.requestFocusReliable()
+                }
+            } else if (filtered.isNotEmpty()) {
+                val firstKey = "explorer_${filtered.first().id}"
+                requesterFor(firstKey).requestFocusReliable()
+            } else {
+                backFocusRequester.requestFocusReliable()
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CinemaBackground)
+            .tvHandleBackPress(enabled = !isMobile) { onBack() }
+            .padding(horizontal = sidePad, vertical = if (isMobile) 14.dp else 20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            XuperTvPillButton(
+                text = stringResource(R.string.action_back),
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                onClick = onBack,
+                testTag = "explorer_back_button",
+                modifier = Modifier
+                    .focusRequester(backFocusRequester)
+                    .focusProperties { down = firstGenreRequester }
+            )
+            Text(
+                text = initialRailTitle ?: tab.label,
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = "${filtered.size} títulos",
+                style = MaterialTheme.typography.titleMedium,
+                color = XuperGold
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(genres) { genre ->
+                val isFirst = genre == genres.firstOrNull()
+                XuperTvPillButton(
+                    text = genre,
+                    isSelected = genre == selectedGenre,
+                    onClick = { selectedGenre = genre },
+                    testTag = "explorer_genre_${genre.hashCode()}",
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .then(if (isFirst) Modifier.focusRequester(firstGenreRequester) else Modifier)
+                        .focusProperties { up = backFocusRequester }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        val visibleGridKeys by remember(gridState) {
+            derivedStateOf {
+                gridState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+            }
+        }
+        val isGridSettled by remember(gridState) {
+            derivedStateOf { !gridState.isScrollInProgress }
+        }
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Adaptive(minSize = if (isMobile) 108.dp else 152.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            items(filtered, key = { it.id }) { item ->
+                val itemKey = "explorer_${item.id}"
+                XuperPosterCard(
+                    item = item,
+                    onClick = { onOpenDetail(item) },
+                    width = androidx.compose.ui.unit.Dp.Unspecified,
+                    useGoldBorderOnFocus = true,
+                    isVisibleInViewport = item.id in visibleGridKeys,
+                    isScrollSettled = isGridSettled,
+                    testTag = "explorer_card_${item.id}",
+                    modifier = Modifier
+                        .focusRequester(requesterFor(itemKey))
+                        .onFocusChanged { if (it.isFocused) onRememberFocus(itemKey) }
+                )
+            }
+        }
+    }
+}

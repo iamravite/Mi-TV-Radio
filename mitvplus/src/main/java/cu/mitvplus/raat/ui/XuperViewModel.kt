@@ -1,0 +1,2021 @@
+package cu.mitvplus.raat.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.AppUpdateUiState
+import cu.mitvplus.raat.data.CatalogDiskCache
+import cu.mitvplus.raat.data.DefaultFavoriteChannels
+import cu.mitvplus.raat.data.DownloadTaskRecord
+import cu.mitvplus.raat.data.GitHubUpdateManager
+import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.NetworkRepository
+import cu.mitvplus.raat.data.PreferencesRepository
+import cu.mitvplus.raat.data.SampleCatalogProvider
+import cu.mitvplus.raat.data.VodDownloadManager
+import cu.mitvplus.raat.data.VodDownloadOption
+import cu.mitvplus.raat.data.VodDownloadQueueManager
+import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
+import cu.mitvplus.raat.data.portal.PosterRescueResolver
+import cu.mitvplus.raat.data.model.AspectRatioMode
+import cu.mitvplus.raat.data.model.CatalogLoadState
+import cu.mitvplus.raat.data.model.CatalogRail
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.FavoriteSortOrder
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.LiveCategoryInfo
+import cu.mitvplus.raat.data.model.LiveChannel
+import cu.mitvplus.raat.data.model.M3uAddonSource
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.MediaKind
+import cu.mitvplus.raat.data.model.NetworkCheckResult
+import cu.mitvplus.raat.data.model.PlaybackMode
+import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.model.SubtitleBackground
+import cu.mitvplus.raat.data.model.SubtitleColor
+import cu.mitvplus.raat.data.model.SubtitleSize
+import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+sealed interface AppScreen {
+    data object Welcome : AppScreen
+    data object Home : AppScreen
+    data class Detail(val mediaId: String) : AppScreen
+    data class SectionExplorer(val tab: HomeTab, val railTitle: String? = null) : AppScreen
+    data object Search : AppScreen
+    data object LiveTvSearch : AppScreen
+    data class Settings(val initialPanel: SettingsPanel = SettingsPanel.PLAYBACK) : AppScreen
+    data object Downloads : AppScreen
+    data class Player(val target: PlayerTarget) : AppScreen
+}
+
+enum class SettingsPanel(val title: String) {
+    PLAYBACK("Reproducción y Pantalla"),
+    SUBTITLES("Subtítulos y Audio"),
+    MY_LIST("Mi Lista e Historial"),
+    M3U_SOURCES("Listas IPTV (M3U)"),
+    DIAGNOSTICS("Diagnóstico de Red"),
+    ABOUT("Acerca de Mi TV +")
+}
+
+sealed interface PlayerTarget {
+    data class Vod(
+        val item: MediaItem,
+        val episode: EpisodeItem? = null,
+        val startPositionMs: Long = 0L
+    ) : PlayerTarget
+
+    data class Live(
+        val channel: LiveChannel
+    ) : PlayerTarget
+}
+
+data class VodDownloadUiState(
+    val resolvingKeys: Set<String> = emptySet(),
+    val feedbackMessage: String? = null,
+    val isErrorFeedback: Boolean = false
+)
+
+data class XuperUiState(
+    val backStack: List<AppScreen> = listOf(AppScreen.Welcome),
+    val activeTab: HomeTab = HomeTab.FEATURED,
+    val activePlayback: PlayerTarget? = null,
+    val previousLiveChannel: LiveChannel? = null,
+    val catalogState: CatalogLoadState = CatalogLoadState.Loading,
+    val vodItems: List<MediaItem> = emptyList(),
+    val portalLiveCategories: List<LiveCategoryInfo> = SampleCatalogProvider.defaultLiveCategories,
+    val liveChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
+    val selectedLiveChannelId: String = SampleCatalogProvider.curatedExtraFeaturedChannels.first().id,
+    val liveCategoryFilter: String = "Todos",
+    val liveFavoritesOnly: Boolean = false,
+    val liveSearchQuery: String = "",
+    val isLoadingLiveCategory: Boolean = false,
+    val isSyncingMoreLiveChannels: Boolean = false,
+    val livePortalStatusMessage: String? = null,
+    val isLoadingDetail: Boolean = false,
+    val searchQuery: String = "",
+    val submittedSearchQuery: String = "",
+    val searchSubmissionNonce: Int = 0,
+    val remoteSearchResults: List<MediaItem> = emptyList(),
+    val isSearchingRemote: Boolean = false,
+    val isNumericSearchKeyboard: Boolean = false,
+    val isNumericLiveSearchKeyboard: Boolean = false,
+    val diagnosticResults: List<NetworkCheckResult> = emptyList(),
+    val isRunningDiagnostics: Boolean = false,
+    val m3uStatusMessage: String? = null,
+    val isM3uBusy: Boolean = false,
+    val focusRestoreNonce: Int = 0,
+    val hasAppliedInitialHomeFocus: Boolean = false,
+    val updateState: AppUpdateUiState = AppUpdateUiState(),
+    val vodDownloadState: VodDownloadUiState = VodDownloadUiState()
+) {
+    val currentScreen: AppScreen
+        get() = backStack.lastOrNull() ?: AppScreen.Home
+}
+
+class XuperViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val prefsRepo = PreferencesRepository(appContext)
+    private val networkRepo = NetworkRepository(appContext)
+    private val downloadQueue = VodDownloadQueueManager(appContext)
+
+    val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = UserPreferencesState()
+    )
+
+    val downloadTasks: StateFlow<List<DownloadTaskRecord>> = downloadQueue.tasksFlow
+
+    private val _uiState = MutableStateFlow(XuperUiState())
+    val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
+
+    private data class TabVodProjection(
+        val filtered: List<MediaItem>,
+        val heroItems: List<MediaItem>,
+        val unseenPool: List<MediaItem>,
+        val rails: List<CatalogRail>
+    )
+
+    private val knownChannelsById = linkedMapOf<String, LiveChannel>()
+    private val portalChannelsByCatId = linkedMapOf<String, List<LiveChannel>>()
+    private val portalCategoryFetchedAtMs = linkedMapOf<String, Long>()
+    private val m3uChannels = mutableListOf<LiveChannel>()
+    private val detailCache = linkedMapOf<String, MediaItem>()
+    private val defaultFavSeedMutex = Mutex()
+    private val vodTabProjections = mutableMapOf<HomeTab, TabVodProjection>()
+    private var projectedVodSource: List<MediaItem>? = null
+    private var activeSearchToken: Long = 0L
+    private var userToggledLiveFavorites: Boolean = false
+    private var searchJob: Job? = null
+    private var liveCategoryLoadJob: Job? = null
+    private var liveBootstrapJob: Job? = null
+    private var m3uRefreshJob: Job? = null
+    private val loadedRemoteVodTabs = mutableSetOf<HomeTab>()
+    private val vodTabLoadJobs = mutableMapOf<HomeTab, Job>()
+    private var hasBootstrappedLivePortal = false
+    private var hasRefreshedInitialM3u = false
+    private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private var lastUpdateCheckMs: Long = 0L
+    private var lastInstallerLaunchMs: Long = 0L
+    private val isPlaybackActiveFlow = MutableStateFlow(false)
+    private val homeFocusByTab = java.util.concurrent.ConcurrentHashMap<HomeTab, String>()
+    private val detailFocusByMediaId = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastSearchFocusKey: String? = null
+    @Volatile
+    private var lastExplorerFocusKey: String? = null
+
+    private fun cancelActivePlaybackConnections() {
+        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+        DnsXResolver.cancelPlaybackResolutionCalls()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        cancelActivePlaybackConnections()
+    }
+
+    private suspend fun awaitPlaybackYield() {
+        while (isPlaybackActiveFlow.value) {
+            delay(400L)
+        }
+    }
+
+    init {
+        registerChannels(SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
+        viewModelScope.launch(Dispatchers.IO) {
+            PosterRescueResolver.initDiskCache(appContext.filesDir)
+            GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
+            runCatching {
+                appContext.cacheDir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.startsWith("mv_frag_") || f.name.endsWith(".apk"))) {
+                        f.delete()
+                    }
+                }
+                if (!BuildConfig.IS_MOBILE) {
+                    java.io.File(appContext.filesDir, "vod_download_queue.json").takeIf { it.exists() }?.delete()
+                    if (appContext.cacheDir.usableSpace < 150L * 1024L * 1024L) {
+                        java.io.File(appContext.cacheDir, "image_cache").deleteRecursively()
+                    }
+                }
+            }
+        }
+        loadInitialData()
+        viewModelScope.launch {
+            if (!BuildConfig.IS_MOBILE) {
+                delay(4_500L)
+                awaitPlaybackYield()
+            }
+            checkForUpdates(autoPrompt = true)
+        }
+    }
+
+    private fun registerChannels(list: List<LiveChannel>) {
+        for (ch in list) {
+            knownChannelsById[ch.id] = ch
+        }
+    }
+
+    private fun seedDefaultFavoritesIfNeeded(channels: List<LiveChannel>) {
+        if (channels.isEmpty()) return
+        viewModelScope.launch {
+            defaultFavSeedMutex.withLock {
+                val currentPrefs = prefsRepo.preferencesFlow.first()
+                val (matchedIds, matchedKeys) = DefaultFavoriteChannels.findNewlyMatchedFavorites(
+                    channels = channels,
+                    alreadySeededKeys = currentPrefs.seededDefaultFavoriteKeys
+                )
+                if (matchedIds.isNotEmpty() || matchedKeys.isNotEmpty()) {
+                    prefsRepo.seedDefaultChannelFavorites(matchedIds, matchedKeys)
+                    if (!userToggledLiveFavorites &&
+                        !_uiState.value.liveFavoritesOnly &&
+                        (matchedIds.isNotEmpty() || currentPrefs.favoriteChannelIds.isNotEmpty())
+                    ) {
+                        _uiState.update { it.copy(liveFavoritesOnly = true) }
+                        ensureSelectedLiveChannelInVisibleList()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadInitialData() {
+        viewModelScope.launch {
+            val prefs = prefsRepo.preferencesFlow.first()
+            if (prefs.favoriteChannelIds.isNotEmpty()) {
+                _uiState.update { it.copy(liveFavoritesOnly = true) }
+            }
+            seedDefaultFavoritesIfNeeded(
+                SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels
+            )
+            launch { loadCatalogInternal() }
+        }
+    }
+
+    private fun ensureLiveMenuOpened() {
+        val hasAnyPortalChannels = portalChannelsByCatId.values.any { it.isNotEmpty() }
+        if ((!hasBootstrappedLivePortal || !hasAnyPortalChannels) &&
+            liveBootstrapJob?.isActive != true &&
+            liveCategoryLoadJob?.isActive != true
+        ) {
+            bootstrapLivePortal(forceRefresh = false)
+        }
+        ensureM3uSourcesLoaded()
+    }
+
+    fun ensureM3uSourcesLoaded() {
+        if (hasRefreshedInitialM3u || m3uRefreshJob?.isActive == true) return
+        val sources = preferences.value.installedM3uSources
+        if (sources.none { it.isEnabled }) {
+            hasRefreshedInitialM3u = true
+            return
+        }
+        m3uRefreshJob?.cancel()
+        m3uRefreshJob = viewModelScope.launch {
+            refreshEnabledM3uPlaylists(sources, forceRefresh = false)
+            hasRefreshedInitialM3u = true
+        }
+    }
+
+    private fun bootstrapLivePortal(forceRefresh: Boolean = false) {
+        liveBootstrapJob?.cancel()
+        liveBootstrapJob = viewModelScope.launch {
+            val diskSnap = withContext(Dispatchers.IO) {
+                CatalogDiskCache.readLivePortalCache(appContext.filesDir)
+            }
+            if (diskSnap.categories.isNotEmpty() || diskSnap.channelsByCatId.isNotEmpty()) {
+                for ((catId, entry) in diskSnap.channelsByCatId) {
+                    if (portalChannelsByCatId[catId].isNullOrEmpty() && entry.channels.isNotEmpty()) {
+                        portalChannelsByCatId[catId] = entry.channels
+                        portalCategoryFetchedAtMs[catId] = entry.savedAtMs
+                        registerChannels(entry.channels)
+                        seedDefaultFavoritesIfNeeded(entry.channels)
+                    } else if ((portalCategoryFetchedAtMs[catId] ?: 0L) == 0L && entry.savedAtMs > 0L) {
+                        portalCategoryFetchedAtMs[catId] = entry.savedAtMs
+                    }
+                }
+                val todosOrAny = portalChannelsByCatId["76182"]
+                    ?: portalChannelsByCatId.values.firstOrNull { it.isNotEmpty() }
+                    ?: emptyList()
+                val mergedCached = withContext(Dispatchers.Default) {
+                    (todosOrAny + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                        .distinctBy { it.id }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        portalLiveCategories = if (diskSnap.categories.isNotEmpty()) diskSnap.categories else state.portalLiveCategories,
+                        liveChannels = if (mergedCached.isNotEmpty()) mergedCached else state.liveChannels,
+                        livePortalStatusMessage = null
+                    )
+                }
+                ensureSelectedLiveChannelInVisibleList()
+            }
+
+            val categoriesAreFresh = !forceRefresh &&
+                diskSnap.categories.isNotEmpty() &&
+                CatalogDiskCache.isFresh(diskSnap.categoriesSavedAtMs)
+            val cats = if (categoriesAreFresh) {
+                diskSnap.categories
+            } else {
+                val remoteCats = networkRepo.fetchLiveCategories()
+                if (remoteCats.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        CatalogDiskCache.writeLivePortalCategories(appContext.filesDir, remoteCats)
+                    }
+                    remoteCats
+                } else {
+                    diskSnap.categories.ifEmpty { _uiState.value.portalLiveCategories }
+                }
+            }
+            if (cats.isNotEmpty()) {
+                hasBootstrappedLivePortal = true
+            }
+            _uiState.update { it.copy(portalLiveCategories = cats) }
+
+            val activeName = _uiState.value.liveCategoryFilter
+            val defaultCat = if (_uiState.value.liveFavoritesOnly) {
+                cats.firstOrNull { it.id == "76182" || it.name == "Todos" }
+                    ?: cats.firstOrNull { !it.isAddon && !it.isDirectvEspn }
+            } else {
+                cats.firstOrNull { it.name.equals(activeName, ignoreCase = true) }
+                    ?: cats.firstOrNull { it.name == "Todos" }
+                    ?: cats.firstOrNull()
+            }
+            val cachedChannelsFresh = defaultCat != null &&
+                !portalChannelsByCatId[defaultCat.id].isNullOrEmpty() &&
+                CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[defaultCat.id] ?: 0L)
+            if (defaultCat != null &&
+                !defaultCat.isAddon &&
+                !defaultCat.isDirectvEspn &&
+                (forceRefresh || !cachedChannelsFresh)
+            ) {
+                startLiveCategoryLoad(defaultCat, silent = false)
+            }
+        }
+    }
+
+    fun retryLivePortal() {
+        bootstrapLivePortal(forceRefresh = true)
+    }
+
+    fun enableLatamIptvBackup() {
+        userToggledLiveFavorites = true
+        viewModelScope.launch {
+            val currentSources = preferences.value.installedM3uSources
+            val targetIds = setOf("latam_spa", "sports_iptv")
+            val updated = currentSources.map { src ->
+                if (src.id in targetIds) src.copy(isEnabled = true) else src
+            }
+            prefsRepo.saveM3uSources(updated)
+            _uiState.update {
+                it.copy(
+                    liveCategoryFilter = "Todos",
+                    liveFavoritesOnly = false,
+                    livePortalStatusMessage = null
+                )
+            }
+            refreshEnabledM3uPlaylists(updated, forceRefresh = true)
+            ensureSelectedLiveChannelInVisibleList()
+        }
+    }
+
+    fun finishWelcome() {
+        _uiState.update { state ->
+            if (state.backStack.size == 1 && state.backStack.first() == AppScreen.Welcome) {
+                state.copy(backStack = listOf(AppScreen.Home))
+            } else {
+                state
+            }
+        }
+    }
+
+    fun selectTab(tab: HomeTab) {
+        val prevTab = _uiState.value.activeTab
+        if (prevTab == HomeTab.LIVE && tab != HomeTab.LIVE) {
+            liveCategoryLoadJob?.cancel()
+            liveBootstrapJob?.cancel()
+            _uiState.update {
+                it.copy(isLoadingLiveCategory = false, isSyncingMoreLiveChannels = false)
+            }
+        } else if (prevTab != HomeTab.LIVE && tab != prevTab) {
+            vodTabLoadJobs[prevTab]?.cancel()
+        }
+
+        _uiState.update { state ->
+            val shouldAutoFocusFavorites =
+                tab == HomeTab.LIVE &&
+                    state.activeTab != HomeTab.LIVE &&
+                    !userToggledLiveFavorites &&
+                    preferences.value.favoriteChannelIds.isNotEmpty()
+            val updatedFavMode = if (shouldAutoFocusFavorites) true else state.liveFavoritesOnly
+            val lastId = preferences.value.lastWatchedChannelId
+            val updatedChannelId = if (tab == HomeTab.LIVE && lastId.isNotBlank()) lastId else state.selectedLiveChannelId
+            state.copy(
+                activeTab = tab,
+                liveFavoritesOnly = updatedFavMode,
+                selectedLiveChannelId = updatedChannelId
+            )
+        }
+        if (tab == HomeTab.LIVE) {
+            ensureLiveMenuOpened()
+            ensureSelectedLiveChannelInVisibleList()
+            val prefs = preferences.value
+            val lastId = prefs.lastWatchedChannelId
+            val lastChannel = if (lastId.isNotBlank()) {
+                knownChannelsById[lastId]
+                    ?: prefs.recentLiveChannels.firstOrNull { it.id == lastId }
+                    ?: allKnownLiveChannels().firstOrNull { it.id == lastId }
+            } else {
+                null
+            }
+            val targetChannel = lastChannel
+                ?: prefs.recentLiveChannels.firstOrNull()
+                ?: knownChannelsById[_uiState.value.selectedLiveChannelId]
+                ?: visibleLiveChannels().firstOrNull()
+                ?: allKnownLiveChannels().firstOrNull()
+            if (targetChannel != null) {
+                homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${targetChannel.id}"
+                openLivePlayback(targetChannel)
+            }
+        } else {
+            ensureVodTabLoaded(tab)
+        }
+    }
+
+    fun currentHomeFocusKey(tab: HomeTab = _uiState.value.activeTab): String? =
+        homeFocusByTab[tab]
+
+    fun rememberHomeFocus(tab: HomeTab, key: String) {
+        if (key.isBlank()) return
+        homeFocusByTab[tab] = key
+    }
+
+    fun currentDetailFocusKey(mediaId: String): String? =
+        detailFocusByMediaId[mediaId]
+
+    fun rememberDetailFocus(mediaId: String, key: String) {
+        if (mediaId.isBlank() || key.isBlank()) return
+        detailFocusByMediaId[mediaId] = key
+    }
+
+    fun currentSearchFocusKey(): String? = lastSearchFocusKey
+
+    fun rememberSearchFocus(key: String) {
+        if (key.isBlank()) return
+        lastSearchFocusKey = key
+    }
+
+    fun currentExplorerFocusKey(): String? = lastExplorerFocusKey
+
+    fun rememberExplorerFocus(key: String) {
+        if (key.isBlank()) return
+        lastExplorerFocusKey = key
+    }
+
+    fun consumeInitialHomeFocus() {
+        _uiState.update { state ->
+            if (state.hasAppliedInitialHomeFocus) state else state.copy(hasAppliedInitialHomeFocus = true)
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _uiState.update { state ->
+            if (state.currentScreen == screen) state
+            else state.copy(backStack = state.backStack + screen)
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        val current = _uiState.value.backStack
+        if (current.size <= 1) return false
+        val popped = current.lastOrNull()
+        if (popped is AppScreen.Detail && _uiState.value.activePlayback == null) {
+            cancelActivePlaybackConnections()
+        }
+        _uiState.update {
+            it.copy(
+                backStack = current.dropLast(1),
+                focusRestoreNonce = it.focusRestoreNonce + 1
+            )
+        }
+        return true
+    }
+
+    fun retryCatalogLoad() {
+        val currentTab = _uiState.value.activeTab
+        if (currentTab == HomeTab.LIVE) {
+            retryLivePortal()
+        } else {
+            ensureVodTabLoaded(currentTab, forceReload = true)
+        }
+    }
+
+    private fun readRemoteCatalogCache(): List<MediaItem> {
+        return runCatching {
+            val file = java.io.File(appContext.filesDir, "remote_catalog_cache.json")
+            if (!file.exists()) return@runCatching emptyList()
+            M3uAndCatalogParser.parseCatalogCacheJson(file.readText())
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeRemoteCatalogCache(items: List<MediaItem>) {
+        runCatching {
+            if (items.isEmpty()) return@runCatching
+            val file = java.io.File(appContext.filesDir, "remote_catalog_cache.json")
+            if (!BuildConfig.IS_MOBILE) {
+                val usableBytes = appContext.filesDir.usableSpace
+                if (usableBytes < 180L * 1024L * 1024L) {
+                    if (file.exists()) file.delete()
+                    return@runCatching
+                }
+                file.writeText(M3uAndCatalogParser.serializeCatalogCacheJson(items.take(450)))
+            } else {
+                file.writeText(M3uAndCatalogParser.serializeCatalogCacheJson(items.take(1500)))
+            }
+        }
+    }
+
+    private suspend fun loadCatalogInternal(
+        allowLiveReplacement: Boolean = false
+    ) {
+        val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: HomeTab.FEATURED
+        _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
+
+        val (cachedRemote, isActiveTabCacheFresh) = withContext(Dispatchers.IO) {
+            val cached = readRemoteCatalogCache()
+            val fresh = cached.isNotEmpty() && CatalogDiskCache.isVodTabFresh(appContext.filesDir, activeTab)
+            cached to fresh
+        }
+
+        val (initialBase, initialProjection) = withContext(Dispatchers.Default) {
+            val snapshot = SampleCatalogProvider.loadPortalSnapshot(appContext)
+            val combinedInitial = if (cachedRemote.isNotEmpty()) {
+                cachedRemote + snapshot
+            } else {
+                snapshot
+            }
+            val normalized = M3uAndCatalogParser.normalizeCatalogItems(combinedInitial)
+            normalized to buildTabProjection(normalized, activeTab)
+        }
+
+        projectedVodSource = initialBase
+        vodTabProjections.clear()
+        vodTabProjections[activeTab] = initialProjection
+
+        _uiState.update {
+            it.copy(
+                vodItems = initialBase,
+                catalogState = CatalogLoadState.Ready("Mi TV + · ${initialBase.size} títulos")
+            )
+        }
+
+        if (!allowLiveReplacement && isActiveTabCacheFresh) {
+            loadedRemoteVodTabs += activeTab
+            return
+        }
+
+        fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+    }
+
+    private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
+        if (tab == HomeTab.LIVE) return
+        if (!forceReload && tab in loadedRemoteVodTabs) return
+        if (!forceReload && vodTabLoadJobs[tab]?.isActive == true) return
+        vodTabLoadJobs[tab]?.cancel()
+        vodTabLoadJobs[tab] = viewModelScope.launch {
+            if (!forceReload) {
+                val hasCachedItemsForTab = _uiState.value.vodItems.any { it.isPortal && tab in it.sections }
+                val isFresh = hasCachedItemsForTab && withContext(Dispatchers.IO) {
+                    CatalogDiskCache.isVodTabFresh(appContext.filesDir, tab)
+                }
+                if (isFresh) {
+                    loadedRemoteVodTabs += tab
+                    return@launch
+                }
+            }
+            fetchAndMergeRemoteVodTab(tab, forceUpdateProjection = forceReload)
+        }
+    }
+
+    private suspend fun fetchAndMergeRemoteVodTab(
+        tab: HomeTab,
+        forceUpdateProjection: Boolean = false
+    ) {
+        awaitPlaybackYield()
+        val fetched = networkRepo.fetchPortalCatalogForTab(tab).getOrElse { err ->
+            if (err is CancellationException) throw err
+            emptyList()
+        }
+        if (fetched.isEmpty()) return
+
+        loadedRemoteVodTabs += tab
+        val nowMs = System.currentTimeMillis()
+        fetched.take(80).forEach { cacheVodItem(it) }
+
+        val currentBase = _uiState.value.vodItems
+        val combinedResult = withContext(Dispatchers.Default) {
+            val combined = M3uAndCatalogParser.normalizeCatalogItems(fetched + currentBase)
+            val shouldUpdate = combined.size != currentBase.size ||
+                combined.map { it.id } != currentBase.map { it.id } ||
+                forceUpdateProjection
+            combined to if (shouldUpdate) {
+                val active = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: tab
+                mapOf(
+                    tab to buildTabProjection(combined, tab),
+                    active to buildTabProjection(combined, active)
+                )
+            } else {
+                null
+            }
+        }
+        val (combined, projections) = combinedResult
+        withContext(Dispatchers.IO) {
+            val portalToPersist = combined.filter { it.isPortal }.ifEmpty { fetched }
+            writeRemoteCatalogCache(portalToPersist)
+            CatalogDiskCache.markVodTabUpdated(appContext.filesDir, tab, nowMs)
+        }
+        if (projections != null) {
+            projectedVodSource = combined
+            vodTabProjections.clear()
+            vodTabProjections.putAll(projections)
+            _uiState.update {
+                it.copy(
+                    vodItems = combined,
+                    catalogState = CatalogLoadState.Ready("Catálogo actualizado (${combined.size} títulos)")
+                )
+            }
+        }
+    }
+
+    fun cacheVodItem(item: MediaItem) {
+        val current = detailCache[item.id]
+        if (current == null || (current.seasons.isEmpty() && item.seasons.isNotEmpty())) {
+            detailCache[item.id] = item
+            if (detailCache.size > 80) {
+                val oldestKey = detailCache.keys.firstOrNull()
+                if (oldestKey != null) detailCache.remove(oldestKey)
+            }
+        }
+    }
+
+    fun loadDetailIfNeeded(mediaId: String) {
+        val existing = findMediaById(mediaId) ?: return
+        val candidate = detailCache[mediaId] ?: existing
+        if (candidate != existing) {
+            replaceItemInState(candidate)
+        }
+        if (!candidate.isPortal && !candidate.isMovieZone) return
+
+        val needsFetch = (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
+            candidate.posterUrl.isBlank() ||
+            candidate.synopsis.isBlank() ||
+            candidate.synopsis.startsWith("Disponible en Mi TV +") ||
+            candidate.synopsis.startsWith("Disponible en MultiVision") ||
+            candidate.synopsis.startsWith("Continuar reproducción")
+        if (!needsFetch) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingDetail = true) }
+            val enriched = networkRepo.fetchMediaDetail(candidate)
+            detailCache[mediaId] = enriched
+            replaceItemInState(enriched)
+            _uiState.update { it.copy(isLoadingDetail = false) }
+        }
+    }
+
+    private fun replaceItemInState(updated: MediaItem) {
+        _uiState.update { state ->
+            state.copy(
+                vodItems = state.vodItems.map { if (it.id == updated.id) updated else it },
+                remoteSearchResults = state.remoteSearchResults.map { if (it.id == updated.id) updated else it }
+            )
+        }
+    }
+
+    private fun buildTabProjection(items: List<MediaItem>, tab: HomeTab): TabVodProjection {
+        val pool = items.filter { item ->
+            !item.isAdultContent &&
+                !M3uAndCatalogParser.isProhibitedAdultEntry(item.title, item.alias, item.railName) &&
+                (tab == HomeTab.FEATURED || tab in item.sections)
+        }
+        val heroItems = M3uAndCatalogParser.selectHeroItems(pool, tab, count = 6)
+        val ranked = M3uAndCatalogParser.rankNewestAndPopular(pool, tab)
+        val unseenPool = M3uAndCatalogParser.unseenHeroRotation(ranked, heroItems)
+
+        val rails = if (pool.isEmpty()) {
+            emptyList()
+        } else {
+            val grouped = linkedMapOf<String, MutableList<MediaItem>>()
+            for (item in pool) {
+                val key = item.railName.ifBlank { tab.label }
+                grouped.getOrPut(key) { mutableListOf() }.add(item)
+            }
+            val allRails = grouped.map { (title, list) -> CatalogRail(title, list) }
+            val new2026 = allRails.filter {
+                it.title.contains("2026", ignoreCase = true) ||
+                    it.title.contains("Novedad", ignoreCase = true) ||
+                    it.title.contains("teatral", ignoreCase = true)
+            }
+            val others = allRails.filterNot { it in new2026 }
+            val orderedCategories = (others.take(2) + new2026 + others.drop(2)).distinctBy { it.title }
+            val baseRails = if (orderedCategories.size == 1 && pool.size >= 4) {
+                orderedCategories + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
+            } else {
+                orderedCategories
+            }
+
+            if (tab == HomeTab.FEATURED) {
+                val apiHeaderItems = M3uAndCatalogParser.selectApiFeaturedHeaderItems(pool, maxCount = 10)
+                val popularItems = ranked.distinctBy { it.id }.take(12)
+                val leadingRails = buildList {
+                    if (apiHeaderItems.isNotEmpty()) {
+                        add(CatalogRail("Destacados", apiHeaderItems))
+                    }
+                    if (popularItems.isNotEmpty()) {
+                        add(CatalogRail("Títulos más vistos", popularItems))
+                    }
+                }
+                val leadingTitles = leadingRails.map { it.title }.toSet()
+                leadingRails + baseRails.filterNot { it.title in leadingTitles }
+            } else {
+                baseRails
+            }
+        }
+        return TabVodProjection(
+            filtered = pool,
+            heroItems = heroItems,
+            unseenPool = unseenPool,
+            rails = rails
+        )
+    }
+
+    private fun buildAllTabProjections(items: List<MediaItem>): Map<HomeTab, TabVodProjection> {
+        val map = linkedMapOf<HomeTab, TabVodProjection>()
+        for (tab in HomeTab.entries) {
+            if (tab != HomeTab.LIVE) {
+                map[tab] = buildTabProjection(items, tab)
+            }
+        }
+        return map
+    }
+
+    private fun projectionForTab(tab: HomeTab): TabVodProjection {
+        val currentItems = _uiState.value.vodItems
+        if (projectedVodSource !== currentItems) {
+            projectedVodSource = currentItems
+            vodTabProjections.clear()
+        }
+        return vodTabProjections.getOrPut(tab) {
+            buildTabProjection(currentItems, tab)
+        }
+    }
+
+    fun filteredVodForTab(tab: HomeTab): List<MediaItem> = projectionForTab(tab).filtered
+
+    fun heroItemsForTab(tab: HomeTab): List<MediaItem> = projectionForTab(tab).heroItems
+
+    fun unseenRotationPoolForTab(tab: HomeTab): List<MediaItem> = projectionForTab(tab).unseenPool
+
+    fun popularVodItems(): List<MediaItem> {
+        val pool = filteredVodForTab(HomeTab.FEATURED)
+        return M3uAndCatalogParser.rankNewestAndPopular(pool, HomeTab.FEATURED)
+            .distinctBy { it.id }
+            .take(12)
+    }
+
+    fun railsForTab(tab: HomeTab): List<CatalogRail> = projectionForTab(tab).rails
+
+    fun findMediaById(mediaId: String): MediaItem? {
+        return detailCache[mediaId]
+            ?: _uiState.value.vodItems.find { it.id == mediaId }
+            ?: _uiState.value.remoteSearchResults.find { it.id == mediaId }
+            ?: preferences.value.watchHistory[mediaId]?.let { WatchHistoryHelper.toMediaItem(it) }
+    }
+
+    fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
+        if (_uiState.value.activePlayback != null) {
+            cancelActivePlaybackConnections()
+        }
+        isPlaybackActiveFlow.value = true
+        cacheVodItem(item)
+        val effectiveItem = findMediaById(item.id)?.let { known ->
+            if (item.seasons.isEmpty() && known.seasons.isNotEmpty()) known else item
+        } ?: item
+        val history = preferences.value.watchHistory[effectiveItem.id]
+        val episodeToPlay = episode ?: WatchHistoryHelper.resolveResumeEpisode(effectiveItem, history)
+        val resumeMs = WatchHistoryHelper.resolveResumePositionMs(history, episodeToPlay)
+        if ((episodeToPlay != null || effectiveItem.isSeriesLike) &&
+            effectiveItem.seasons.isEmpty() &&
+            (effectiveItem.isPortal || effectiveItem.isMovieZone)
+        ) {
+            loadDetailIfNeeded(effectiveItem.id)
+        }
+        _uiState.update {
+            it.copy(
+                activePlayback = PlayerTarget.Vod(
+                    item = effectiveItem,
+                    episode = episodeToPlay,
+                    startPositionMs = resumeMs
+                )
+            )
+        }
+    }
+
+    fun openLivePlayback(channel: LiveChannel) {
+        val currentOpen = _uiState.value.activePlayback
+        if (currentOpen != null && (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
+            cancelActivePlaybackConnections()
+        }
+        isPlaybackActiveFlow.value = true
+        knownChannelsById[channel.id] = channel
+        homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${channel.id}"
+        val fallbackRecent = preferences.value.recentLiveChannels.firstOrNull { it.id != channel.id }
+        _uiState.update { state ->
+            val currentOpenChannel = (state.activePlayback as? PlayerTarget.Live)?.channel
+            val prevChannel = when {
+                currentOpenChannel != null && currentOpenChannel.id != channel.id -> currentOpenChannel
+                state.previousLiveChannel != null && state.previousLiveChannel.id != channel.id -> state.previousLiveChannel
+                else -> fallbackRecent
+            }
+            state.copy(
+                selectedLiveChannelId = channel.id,
+                previousLiveChannel = prevChannel,
+                activePlayback = PlayerTarget.Live(channel)
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.recordLiveChannelWatched(channel)
+        }
+    }
+
+    fun updateActivePlaybackTarget(target: PlayerTarget) {
+        if (_uiState.value.activePlayback != target) {
+            cancelActivePlaybackConnections()
+        }
+        isPlaybackActiveFlow.value = true
+        if (target is PlayerTarget.Live) {
+            knownChannelsById[target.channel.id] = target.channel
+            homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${target.channel.id}"
+            val fallbackRecent = preferences.value.recentLiveChannels.firstOrNull { it.id != target.channel.id }
+            _uiState.update { state ->
+                val currentOpen = (state.activePlayback as? PlayerTarget.Live)?.channel
+                val prevChannel = when {
+                    currentOpen != null && currentOpen.id != target.channel.id -> currentOpen
+                    state.previousLiveChannel != null && state.previousLiveChannel.id != target.channel.id -> state.previousLiveChannel
+                    else -> fallbackRecent
+                }
+                state.copy(
+                    selectedLiveChannelId = target.channel.id,
+                    previousLiveChannel = prevChannel,
+                    activePlayback = target
+                )
+            }
+            viewModelScope.launch {
+                prefsRepo.recordLiveChannelWatched(target.channel)
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(activePlayback = target)
+            }
+        }
+    }
+
+    fun closePlayer() {
+        isPlaybackActiveFlow.value = false
+        cancelActivePlaybackConnections()
+        _uiState.update {
+            it.copy(
+                activePlayback = null,
+                focusRestoreNonce = it.focusRestoreNonce + 1
+            )
+        }
+    }
+
+    suspend fun resolvePlayback(
+        target: PlayerTarget,
+        preferredHeight: Int,
+        trackIndex: Int? = null,
+        force: Boolean = false
+    ): Result<ResolvedStream> {
+        return when (target) {
+            is PlayerTarget.Vod -> networkRepo.resolveVodStream(
+                item = target.item,
+                episode = target.episode,
+                preferredHeight = preferredHeight,
+                trackIndex = trackIndex
+            )
+            is PlayerTarget.Live -> networkRepo.resolveLiveStream(
+                channel = target.channel,
+                preferredHeight = preferredHeight,
+                trackIndex = trackIndex,
+                force = force
+            )
+        }
+    }
+
+    fun selectLiveChannel(channel: LiveChannel) {
+        knownChannelsById[channel.id] = channel
+        _uiState.update { it.copy(selectedLiveChannelId = channel.id) }
+        viewModelScope.launch {
+            prefsRepo.recordLiveChannelWatched(channel)
+        }
+    }
+
+    fun visibleLiveChannels(): List<LiveChannel> {
+        val prefs = preferences.value
+        val state = _uiState.value
+        val query = state.liveSearchQuery.trim()
+
+        if (state.liveFavoritesOnly) {
+            val favPool = knownChannelsById.values.filter { ch ->
+                !ch.isAdult &&
+                    !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category) &&
+                    ch.id in prefs.favoriteChannelIds &&
+                    (query.isBlank() ||
+                        ch.name.contains(query, ignoreCase = true) ||
+                        ch.category.contains(query, ignoreCase = true))
+            }
+            return when (prefs.favoriteSortOrder) {
+                FavoriteSortOrder.BY_NAME_ASC -> favPool.sortedBy { it.name.lowercase() }
+                FavoriteSortOrder.BY_NAME_DESC -> favPool.sortedByDescending { it.name.lowercase() }
+                FavoriteSortOrder.BY_NUMBER -> favPool.sortedBy { it.number }
+            }
+        }
+
+        val activeCatInfo = state.portalLiveCategories.firstOrNull {
+            it.name.equals(state.liveCategoryFilter, ignoreCase = true)
+        }
+
+        val baseList: List<LiveChannel> = when {
+            activeCatInfo?.isAddon == true -> m3uChannels
+            activeCatInfo?.isDirectvEspn == true -> SampleCatalogProvider.curatedDirectvEspnChannels
+            state.liveCategoryFilter.equals("Todos", ignoreCase = true) -> {
+                val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                (todosPortal + state.liveChannels + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                    .distinctBy { it.id }
+            }
+            else -> {
+                val portalSpecific = activeCatInfo?.let { portalChannelsByCatId[it.id].orEmpty() }.orEmpty()
+                val allPooled = (
+                    portalChannelsByCatId["76182"].orEmpty() +
+                        state.liveChannels +
+                        knownChannelsById.values +
+                        SampleCatalogProvider.curatedExtraFeaturedChannels +
+                        SampleCatalogProvider.curatedDirectvEspnChannels +
+                        m3uChannels
+                    ).distinctBy { it.id }
+                val inferredMatches = allPooled.filter { ch ->
+                    M3uAndCatalogParser.channelMatchesCategory(ch, state.liveCategoryFilter)
+                }
+                (portalSpecific + inferredMatches).distinctBy { it.id }
+            }
+        }
+
+        return baseList.filter { ch ->
+            val adultPass = !ch.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
+            val queryPass = query.isBlank() ||
+                ch.name.contains(query, ignoreCase = true) ||
+                ch.category.contains(query, ignoreCase = true)
+            adultPass && queryPass
+        }
+    }
+
+    fun allKnownLiveChannels(): List<LiveChannel> {
+        return (visibleLiveChannels() + knownChannelsById.values)
+            .distinctBy { it.id }
+            .filter { ch ->
+                !ch.isAdult &&
+                    !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
+            }
+    }
+
+    private fun ensureSelectedLiveChannelInVisibleList() {
+        val visible = visibleLiveChannels()
+        if (visible.isNotEmpty() && visible.none { it.id == _uiState.value.selectedLiveChannelId }) {
+            _uiState.update { it.copy(selectedLiveChannelId = visible.first().id) }
+        }
+    }
+
+    fun liveCategories(): List<String> {
+        val portalCatNames = _uiState.value.portalLiveCategories
+            .filterNot { it.id == "76208" || M3uAndCatalogParser.isProhibitedAdultText(it.name) }
+            .map { it.name }
+        val knownExisting = portalCatNames.map { M3uAndCatalogParser.normalizeForSearch(it) }.toSet()
+        val extraChannelCats = (knownChannelsById.values + m3uChannels)
+            .filterNot { it.isAdult || M3uAndCatalogParser.isProhibitedAdultEntry(it.name, it.category) }
+            .map { M3uAndCatalogParser.inferChannelCategory(it.name, it.category) }
+            .filter { cat ->
+                cat.isNotBlank() &&
+                    !cat.equals("Todos", ignoreCase = true) &&
+                    !cat.equals("General", ignoreCase = true) &&
+                    M3uAndCatalogParser.normalizeForSearch(cat) !in knownExisting &&
+                    !M3uAndCatalogParser.isProhibitedAdultText(cat)
+            }
+        return (portalCatNames + extraChannelCats).distinct()
+    }
+
+    fun setLiveCategoryFilter(category: String) {
+        userToggledLiveFavorites = true
+        _uiState.update { it.copy(liveCategoryFilter = category, liveFavoritesOnly = false) }
+        val catInfo = _uiState.value.portalLiveCategories.firstOrNull {
+            it.name.equals(category, ignoreCase = true)
+        }
+        val cached = if (catInfo != null) portalChannelsByCatId[catInfo.id] else null
+        val isFresh = catInfo != null &&
+            !cached.isNullOrEmpty() &&
+            CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[catInfo.id] ?: 0L)
+        if (catInfo != null &&
+            !catInfo.isAddon &&
+            !catInfo.isDirectvEspn &&
+            !isFresh
+        ) {
+            startLiveCategoryLoad(catInfo, silent = false)
+        } else {
+            ensureSelectedLiveChannelInVisibleList()
+        }
+    }
+
+    private fun startLiveCategoryLoad(catInfo: LiveCategoryInfo, silent: Boolean) {
+        liveCategoryLoadJob?.cancel()
+        liveCategoryLoadJob = viewModelScope.launch {
+            loadLiveCategoryFromPortal(catInfo, silent)
+        }
+    }
+
+    private suspend fun loadLiveCategoryFromPortal(catInfo: LiveCategoryInfo, silent: Boolean) {
+        _uiState.update {
+            it.copy(
+                isLoadingLiveCategory = !silent,
+                isSyncingMoreLiveChannels = true,
+                livePortalStatusMessage = null
+            )
+        }
+        var lastEmittedSize = 0
+        val res = networkRepo.fetchLiveChannelsForCategory(
+            category = catInfo,
+            shouldPause = { isPlaybackActiveFlow.value && _uiState.value.activePlayback is PlayerTarget.Vod },
+            onPageLoaded = { partialList ->
+                if (partialList.isNotEmpty()) {
+                    val isFirstBatch = lastEmittedSize == 0
+                    val enoughDelta = partialList.size - lastEmittedSize >= 350
+                    val isViewingLive = _uiState.value.activeTab == HomeTab.LIVE
+                    if (!isFirstBatch && !enoughDelta && !isViewingLive) {
+                        return@fetchLiveChannelsForCategory
+                    }
+                    lastEmittedSize = partialList.size
+                    withContext(Dispatchers.Main) {
+                        portalChannelsByCatId[catInfo.id] = partialList
+                        registerChannels(partialList)
+                        seedDefaultFavoritesIfNeeded(partialList)
+                        val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                        val mergedForState = withContext(Dispatchers.Default) {
+                            if (catInfo.id == "76182" || todosPortal.isEmpty()) {
+                                (partialList + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                    .distinctBy { it.id }
+                            } else {
+                                (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                    .distinctBy { it.id }
+                            }
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                liveChannels = mergedForState,
+                                isLoadingLiveCategory = false,
+                                livePortalStatusMessage = null
+                            )
+                        }
+                        ensureSelectedLiveChannelInVisibleList()
+                    }
+                }
+            }
+        )
+        res.fold(
+            onSuccess = { list ->
+                if (list.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    portalChannelsByCatId[catInfo.id] = list
+                    portalCategoryFetchedAtMs[catInfo.id] = nowMs
+                    registerChannels(list)
+                    seedDefaultFavoritesIfNeeded(list)
+                    withContext(Dispatchers.IO) {
+                        CatalogDiskCache.writeLiveCategoryChannels(appContext.filesDir, catInfo.id, list, nowMs)
+                    }
+                    val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                    val mergedFinal = withContext(Dispatchers.Default) {
+                        if (catInfo.id == "76182" || todosPortal.isEmpty()) {
+                            (list + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                .distinctBy { it.id }
+                        } else {
+                            (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                .distinctBy { it.id }
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            liveChannels = mergedFinal,
+                            isLoadingLiveCategory = false,
+                            isSyncingMoreLiveChannels = false,
+                            livePortalStatusMessage = null
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingLiveCategory = false,
+                            isSyncingMoreLiveChannels = false,
+                            livePortalStatusMessage = formatPortalUnavailableMessage(null)
+                        )
+                    }
+                }
+            },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isLoadingLiveCategory = false,
+                        isSyncingMoreLiveChannels = false,
+                        livePortalStatusMessage = formatPortalUnavailableMessage(err.message)
+                    )
+                }
+            }
+        )
+        ensureSelectedLiveChannelInVisibleList()
+    }
+
+    private fun formatPortalUnavailableMessage(rawErr: String?): String {
+        val statusErr = networkRepo.portalStatus().lastError
+        val combined = listOfNotNull(rawErr, statusErr).joinToString(" ")
+        return when {
+            combined.contains("portal100024", ignoreCase = true) ->
+                "Guía principal ocupada en tu región. Pulsa Reintentar o activa +800 canales IPTV."
+            combined.contains("aaa100027", ignoreCase = true) ||
+                combined.contains("aaa100028", ignoreCase = true) ->
+                "Sesión temporal expirada. Pulsa Reintentar o activa +800 canales IPTV."
+            else ->
+                "No se pudo actualizar la guía completa. Pulsa Reintentar o activa +800 canales IPTV."
+        }
+    }
+
+    fun toggleLiveFavoritesOnly() {
+        userToggledLiveFavorites = true
+        val nextFavoritesOnly = !_uiState.value.liveFavoritesOnly
+        _uiState.update { it.copy(liveFavoritesOnly = nextFavoritesOnly) }
+        if (!nextFavoritesOnly && _uiState.value.activeTab == HomeTab.LIVE) {
+            val activeCat = _uiState.value.portalLiveCategories.firstOrNull {
+                it.name.equals(_uiState.value.liveCategoryFilter, ignoreCase = true)
+            }
+            val isFresh = activeCat != null &&
+                !portalChannelsByCatId[activeCat.id].isNullOrEmpty() &&
+                CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[activeCat.id] ?: 0L)
+            if (activeCat != null &&
+                !activeCat.isAddon &&
+                !activeCat.isDirectvEspn &&
+                !isFresh
+            ) {
+                startLiveCategoryLoad(activeCat, silent = false)
+                return
+            }
+        }
+        ensureSelectedLiveChannelInVisibleList()
+    }
+
+    fun cycleFavoriteSortOrder() {
+        val entries = FavoriteSortOrder.entries
+        val current = preferences.value.favoriteSortOrder
+        val next = entries[(entries.indexOf(current) + 1) % entries.size]
+        viewModelScope.launch {
+            prefsRepo.setFavoriteSortOrder(next)
+        }
+    }
+
+    fun setLiveSearchQuery(query: String) {
+        _uiState.update { it.copy(liveSearchQuery = query) }
+    }
+
+    fun toggleNumericLiveSearchKeyboard() {
+        _uiState.update { it.copy(isNumericLiveSearchKeyboard = !it.isNumericLiveSearchKeyboard) }
+    }
+
+    fun toggleChannelFavorite(channelId: String) {
+        viewModelScope.launch {
+            prefsRepo.toggleChannelFavorite(channelId)
+        }
+    }
+
+    fun toggleMyList(mediaId: String) {
+        viewModelScope.launch { prefsRepo.toggleMyList(mediaId) }
+    }
+
+    fun saveWatchProgress(
+        item: MediaItem,
+        episode: EpisodeItem?,
+        positionMs: Long,
+        durationMs: Long
+    ) {
+        if (positionMs <= 0L) return
+        cacheVodItem(item)
+        val entry = WatchHistoryHelper.toWatchHistoryEntry(
+            item = item,
+            episode = episode,
+            positionMs = positionMs,
+            durationMs = durationMs
+        )
+        viewModelScope.launch {
+            prefsRepo.saveWatchProgress(entry)
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            prefsRepo.clearWatchHistory()
+        }
+    }
+
+    fun removeSavedTitle(mediaId: String) {
+        viewModelScope.launch {
+            prefsRepo.removeSavedTitle(mediaId)
+        }
+    }
+
+    fun effectiveResolutionForChannel(channelId: String): Int {
+        return preferences.value.perChannelResolutionHeight[channelId]
+            ?: preferences.value.preferredResolutionHeight
+    }
+
+    fun setPerChannelResolution(channelId: String, heightPx: Int) {
+        viewModelScope.launch {
+            prefsRepo.setPerChannelResolution(channelId, heightPx)
+        }
+    }
+
+    fun clearPerChannelResolutions() {
+        viewModelScope.launch {
+            prefsRepo.clearPerChannelResolutions()
+        }
+    }
+
+    fun effectivePlaybackModeFor(mediaId: String): PlaybackMode {
+        return preferences.value.perTitlePlaybackMode[mediaId]
+            ?: preferences.value.defaultPlaybackMode
+    }
+
+    fun setPerTitlePlaybackMode(mediaId: String, mode: PlaybackMode) {
+        viewModelScope.launch { prefsRepo.setPerTitlePlaybackMode(mediaId, mode) }
+    }
+
+    fun updatePlaybackSettings(
+        defaultMode: PlaybackMode? = null,
+        preferredResolutionHeight: Int? = null,
+        aspectRatio: AspectRatioMode? = null,
+        subtitleEnabled: Boolean? = null,
+        subtitleLanguage: String? = null,
+        audioLanguage: String? = null,
+        subtitleSize: SubtitleSize? = null,
+        subtitleColor: SubtitleColor? = null,
+        subtitleBackground: SubtitleBackground? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updatePlaybackSettings(
+                defaultMode = defaultMode,
+                preferredResolutionHeight = preferredResolutionHeight,
+                aspectRatio = aspectRatio,
+                subtitleEnabled = subtitleEnabled,
+                subtitleLanguage = subtitleLanguage,
+                audioLanguage = audioLanguage,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBackground = subtitleBackground
+            )
+        }
+    }
+
+    fun clearSearchQuery() {
+        searchJob?.cancel()
+        ++activeSearchToken
+        _uiState.update {
+            it.copy(
+                searchQuery = "",
+                submittedSearchQuery = "",
+                remoteSearchResults = emptyList(),
+                isSearchingRemote = false
+            )
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun submitSearchQuery(query: String) {
+        val clean = query.trim()
+        searchJob?.cancel()
+        val token = ++activeSearchToken
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                submittedSearchQuery = clean,
+                searchSubmissionNonce = it.searchSubmissionNonce + 1,
+                remoteSearchResults = emptyList(),
+                isSearchingRemote = clean.length >= 2
+            )
+        }
+        if (clean.length < 2) return
+
+        searchJob = viewModelScope.launch {
+            try {
+                val remote = networkRepo.searchRemote(clean)
+                if (activeSearchToken == token) {
+                    _uiState.update {
+                        it.copy(
+                            remoteSearchResults = remote,
+                            isSearchingRemote = false,
+                            searchSubmissionNonce = it.searchSubmissionNonce + 1
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (activeSearchToken == token) {
+                    _uiState.update {
+                        it.copy(
+                            isSearchingRemote = false,
+                            searchSubmissionNonce = it.searchSubmissionNonce + 1
+                        )
+                    }
+                }
+            } finally {
+                if (activeSearchToken == token) {
+                    _uiState.update { it.copy(isSearchingRemote = false) }
+                }
+            }
+        }
+    }
+
+    fun toggleNumericSearchKeyboard() {
+        _uiState.update { it.copy(isNumericSearchKeyboard = !it.isNumericSearchKeyboard) }
+    }
+
+    fun searchVodResults(query: String): List<MediaItem> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return emptyList()
+        val combinedPool = M3uAndCatalogParser.normalizeCatalogItems(
+            _uiState.value.remoteSearchResults + _uiState.value.vodItems
+        )
+        return M3uAndCatalogParser.rankVodSearchResults(cleanQuery, combinedPool).map { it.item }
+    }
+
+    fun searchChannelResults(query: String): List<LiveChannel> {
+        val q = query.trim()
+        val pool = knownChannelsById.values.filter { ch ->
+            !ch.isAdult &&
+                !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
+        }
+        if (q.isEmpty()) return pool.take(24)
+        return pool.filter { ch ->
+            ch.name.contains(q, ignoreCase = true) ||
+                ch.category.contains(q, ignoreCase = true) ||
+                ch.number.toString() == q
+        }
+    }
+
+    fun addCustomM3uSource(name: String, url: String) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            _uiState.update { it.copy(m3uStatusMessage = "La URL debe comenzar con http:// o https://") }
+            return
+        }
+        val cleanName = name.trim().ifEmpty { "Lista IPTV personalizada" }
+        val newSource = M3uAddonSource(
+            id = "custom_${System.currentTimeMillis()}",
+            name = cleanName,
+            description = "Lista M3U personalizada",
+            url = cleanUrl,
+            isEnabled = true,
+            isPreset = false
+        )
+        viewModelScope.launch {
+            val updated = preferences.value.installedM3uSources + newSource
+            prefsRepo.saveM3uSources(updated)
+            refreshEnabledM3uPlaylists(updated, forceRefresh = true)
+        }
+    }
+
+    fun toggleM3uSource(sourceId: String) {
+        viewModelScope.launch {
+            val updated = preferences.value.installedM3uSources.map {
+                if (it.id == sourceId) it.copy(isEnabled = !it.isEnabled) else it
+            }
+            prefsRepo.saveM3uSources(updated)
+            refreshEnabledM3uPlaylists(updated, forceRefresh = true)
+        }
+    }
+
+    fun removeM3uSource(sourceId: String) {
+        viewModelScope.launch {
+            val updated = preferences.value.installedM3uSources.filterNot {
+                it.id == sourceId && !it.isPreset
+            }
+            prefsRepo.saveM3uSources(updated)
+            refreshEnabledM3uPlaylists(updated, forceRefresh = true)
+        }
+    }
+
+    private suspend fun refreshEnabledM3uPlaylists(
+        sources: List<M3uAddonSource>,
+        forceRefresh: Boolean = false
+    ) {
+        val enabled = sources.filter { it.isEnabled }
+        m3uChannels.clear()
+        if (enabled.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                CatalogDiskCache.writeM3uCache(appContext.filesDir, sources, emptyList())
+            }
+            val currentPortalTodos = portalChannelsByCatId["76182"].orEmpty()
+            val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
+                .distinctBy { it.id }
+            _uiState.update { it.copy(liveChannels = combined, isM3uBusy = false) }
+            return
+        }
+
+        if (!forceRefresh) {
+            val signature = CatalogDiskCache.computeM3uSignature(sources)
+            val diskM3u = withContext(Dispatchers.IO) {
+                CatalogDiskCache.readM3uCache(appContext.filesDir)
+            }
+            if (diskM3u.channels.isNotEmpty() &&
+                diskM3u.sourceSignature == signature &&
+                CatalogDiskCache.isFresh(diskM3u.savedAtMs)
+            ) {
+                m3uChannels += diskM3u.channels
+                registerChannels(diskM3u.channels)
+                seedDefaultFavoritesIfNeeded(diskM3u.channels)
+                val currentPortalTodos = portalChannelsByCatId["76182"].orEmpty()
+                val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                    .distinctBy { it.id }
+                _uiState.update {
+                    it.copy(
+                        liveChannels = combined,
+                        isM3uBusy = false,
+                        m3uStatusMessage = "${m3uChannels.size} canales M3U en caché"
+                    )
+                }
+                return
+            }
+        }
+
+        _uiState.update { it.copy(isM3uBusy = true, m3uStatusMessage = "Actualizando listas M3U…") }
+        var nextNumber = 700
+        val updatedCounts = mutableMapOf<String, Int>()
+        var lastError: String? = null
+
+        for (src in enabled) {
+            awaitPlaybackYield()
+            val res = networkRepo.fetchM3uChannels(src, nextNumber)
+            res.fold(
+                onSuccess = { list ->
+                    val limited = list.take(1200)
+                    m3uChannels += limited
+                    registerChannels(limited)
+                    seedDefaultFavoritesIfNeeded(limited)
+                    updatedCounts[src.id] = limited.size
+                    nextNumber += limited.size
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    lastError = err.message
+                }
+            )
+        }
+
+        val updatedSources = sources.map { src ->
+            updatedCounts[src.id]?.let { count -> src.copy(channelCount = count) } ?: src
+        }
+        prefsRepo.saveM3uSources(updatedSources)
+
+        if (m3uChannels.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                CatalogDiskCache.writeM3uCache(appContext.filesDir, updatedSources, m3uChannels)
+            }
+        }
+
+        val currentPortalTodos = portalChannelsByCatId["76182"].orEmpty()
+        val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+            .distinctBy { it.id }
+
+        val safeError = lastError?.let {
+            M3uAndCatalogParser.sanitizeUserErrorMessage(it, "No se pudo actualizar la lista de canales.")
+        }
+        _uiState.update {
+            it.copy(
+                liveChannels = combined,
+                isM3uBusy = false,
+                m3uStatusMessage = safeError ?: "${m3uChannels.size} canales M3U activos"
+            )
+        }
+    }
+
+    fun runNetworkDiagnostics() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiagnostics = true) }
+            val results = networkRepo.runDiagnostics()
+            _uiState.update {
+                it.copy(
+                    diagnosticResults = results,
+                    isRunningDiagnostics = false
+                )
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // App Releases Auto-Updater & Fire TV Sideload Permissions
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    fun checkForUpdates(autoPrompt: Boolean = false) {
+        if (_uiState.value.updateState.isChecking || _uiState.value.updateState.isDownloading) return
+        lastUpdateCheckMs = System.currentTimeMillis()
+        viewModelScope.launch {
+            val canInstall = GitHubUpdateManager.canRequestPackageInstalls(appContext)
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isChecking = true,
+                        errorMessage = null,
+                        statusMessage = if (autoPrompt) null else "Buscando nueva versión…",
+                        canInstallUnknownApps = canInstall
+                    )
+                )
+            }
+
+            val (localSize, localSha256, currentSig) = withContext(Dispatchers.IO) {
+                GitHubUpdateManager.computeLocalApkInfo(appContext)
+            }
+            val (savedSig, savedAckFp, pendingFp) = prefsRepo.getUpdateTrackingState()
+            val effectiveAckFp = if (currentSig != savedSig) {
+                val promoted = pendingFp.takeIf { it.isNotBlank() } ?: ""
+                prefsRepo.saveUpdateTrackingState(
+                    installedSignature = currentSig,
+                    acknowledgedFingerprint = promoted,
+                    pendingInstalledFingerprint = ""
+                )
+                withContext(Dispatchers.IO) {
+                    GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
+                }
+                promoted
+            } else {
+                withContext(Dispatchers.IO) {
+                    GitHubUpdateManager.cleanupUpdateApks(
+                        context = appContext,
+                        installedApkSha256 = localSha256,
+                        deleteAll = false
+                    )
+                }
+                savedAckFp
+            }
+
+            val result = GitHubUpdateManager.fetchRawLatestRelease()
+            result.fold(
+                onSuccess = { rawRelease ->
+                    val release = if (rawRelease != null && GitHubUpdateManager.isUpdateAvailable(
+                            release = rawRelease,
+                            currentVersionCode = cu.mitvplus.raat.BuildConfig.VERSION_CODE,
+                            installedApkSizeBytes = localSize,
+                            installedApkSha256 = localSha256,
+                            acknowledgedFingerprint = effectiveAckFp
+                        )
+                    ) {
+                        rawRelease
+                    } else {
+                        null
+                    }
+                    if (rawRelease != null && release == null &&
+                        rawRelease.versionCode == cu.mitvplus.raat.BuildConfig.VERSION_CODE &&
+                        effectiveAckFp.isBlank()
+                    ) {
+                        prefsRepo.saveUpdateTrackingState(acknowledgedFingerprint = rawRelease.fingerprint())
+                    }
+                    _uiState.update { state ->
+                        if (release != null) {
+                            state.copy(
+                                updateState = state.updateState.copy(
+                                    isChecking = false,
+                                    isUpToDate = false,
+                                    availableRelease = release,
+                                    showPromptDialog = if (autoPrompt) true else state.updateState.showPromptDialog || true,
+                                    canInstallUnknownApps = GitHubUpdateManager.canRequestPackageInstalls(appContext),
+                                    statusMessage = "Actualización ${release.tagName} disponible"
+                                )
+                            )
+                        } else {
+                            state.copy(
+                                updateState = state.updateState.copy(
+                                    isChecking = false,
+                                    isUpToDate = true,
+                                    availableRelease = null,
+                                    downloadedApkPath = null,
+                                    statusMessage = if (autoPrompt) null else "Tu app ya está en la última versión"
+                                )
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    val safeMsg = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                        err.message,
+                        "No se pudo comprobar si hay actualizaciones."
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            updateState = state.updateState.copy(
+                                isChecking = false,
+                                errorMessage = if (autoPrompt) null else safeMsg,
+                                statusMessage = if (autoPrompt) null else "Error al comprobar actualizaciones"
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun onAppResumed() {
+        refreshInstallPermission()
+        viewModelScope.launch(Dispatchers.IO) {
+            val (_, localSha256, currentSig) = GitHubUpdateManager.computeLocalApkInfo(appContext)
+            val (savedSig, _, pendingFp) = prefsRepo.getUpdateTrackingState()
+            val sigChanged = currentSig != savedSig && savedSig.isNotBlank()
+            if (sigChanged) {
+                if (pendingFp.isNotBlank()) {
+                    prefsRepo.saveUpdateTrackingState(
+                        installedSignature = currentSig,
+                        acknowledgedFingerprint = pendingFp,
+                        pendingInstalledFingerprint = ""
+                    )
+                }
+                GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
+            } else if (!_uiState.value.updateState.isDownloading) {
+                val recentlyLaunchedInstaller = lastInstallerLaunchMs > 0L &&
+                    System.currentTimeMillis() - lastInstallerLaunchMs >= 1500L
+                GitHubUpdateManager.cleanupUpdateApks(
+                    context = appContext,
+                    installedApkSha256 = localSha256,
+                    deleteAll = recentlyLaunchedInstaller
+                )
+            }
+            val currentPath = _uiState.value.updateState.downloadedApkPath
+            if (!currentPath.isNullOrBlank() && !java.io.File(currentPath).exists()) {
+                _uiState.update {
+                    it.copy(updateState = it.updateState.copy(downloadedApkPath = null))
+                }
+            }
+        }
+        val elapsedSinceLastCheck = System.currentTimeMillis() - lastUpdateCheckMs
+        if (elapsedSinceLastCheck >= 30L * 60L * 1000L) {
+            checkForUpdates(autoPrompt = true)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update {
+            it.copy(
+                updateState = it.updateState.copy(showPromptDialog = false),
+                focusRestoreNonce = it.focusRestoreNonce + 1
+            )
+        }
+    }
+
+    fun refreshInstallPermission() {
+        val canInstall = GitHubUpdateManager.canRequestPackageInstalls(appContext)
+        _uiState.update {
+            it.copy(updateState = it.updateState.copy(canInstallUnknownApps = canInstall))
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val current = _uiState.value.updateState
+        val release = current.availableRelease ?: return
+        if (current.isDownloading) return
+
+        val existingPath = current.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val file = java.io.File(existingPath)
+            if (file.exists()) {
+                launchInstallerOrPromptPermission(file)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                        errorMessage = null,
+                        statusMessage = "Descargando ${release.tagName}…"
+                    )
+                )
+            }
+
+            val downloadRes = GitHubUpdateManager.downloadApk(
+                context = appContext,
+                release = release
+            ) { downloaded, total, progress ->
+                _uiState.update { state ->
+                    state.copy(
+                        updateState = state.updateState.copy(
+                            downloadProgress = progress,
+                            downloadedBytes = downloaded,
+                            totalBytes = total
+                        )
+                    )
+                }
+            }
+
+            downloadRes.fold(
+                onSuccess = { apkFile ->
+                    prefsRepo.saveUpdateTrackingState(pendingInstalledFingerprint = release.fingerprint())
+                    val canInstall = GitHubUpdateManager.canRequestPackageInstalls(appContext)
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isDownloading = false,
+                                downloadProgress = 1f,
+                                downloadedApkPath = apkFile.absolutePath,
+                                canInstallUnknownApps = canInstall,
+                                statusMessage = if (canInstall) {
+                                    "Descarga lista. Abriendo instalador…"
+                                } else {
+                                    "Activa 'Orígenes desconocidos' en Ajustes para instalar."
+                                }
+                            )
+                        )
+                    }
+                    if (canInstall) {
+                        launchInstallerOrPromptPermission(apkFile)
+                    }
+                },
+                onFailure = { err ->
+                    val safeMsg = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                        err.message,
+                        "No se pudo descargar la actualización."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            updateState = it.updateState.copy(
+                                isDownloading = false,
+                                errorMessage = safeMsg
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun launchInstallerOrPromptPermission(apkFile: java.io.File) {
+        val canInstall = GitHubUpdateManager.canRequestPackageInstalls(appContext)
+        if (!canInstall) {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        canInstallUnknownApps = false,
+                        statusMessage = "Habilita 'Instalar apps desconocidas' y pulsa Instalar nuevamente."
+                    )
+                )
+            }
+            GitHubUpdateManager.openUnknownAppSourcesSettings(appContext)
+            return
+        }
+        val launched = GitHubUpdateManager.launchApkInstaller(appContext, apkFile)
+        if (launched) {
+            lastInstallerLaunchMs = System.currentTimeMillis()
+            // Wait enough time for PackageInstaller to stream over FileProvider before removing cached APK
+            viewModelScope.launch(Dispatchers.IO) {
+                delay(45_000L)
+                GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
+                _uiState.update {
+                    it.copy(updateState = it.updateState.copy(downloadedApkPath = null))
+                }
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        errorMessage = "No se pudo abrir el instalador del sistema. Revisa Opciones de desarrollador en Ajustes."
+                    )
+                )
+            }
+        }
+    }
+
+    fun openUnknownSourcesSettings() {
+        GitHubUpdateManager.openUnknownAppSourcesSettings(appContext)
+    }
+
+    fun openDeveloperOptionsSettings() {
+        GitHubUpdateManager.openDeveloperOptionsSettings(appContext)
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // Mobile VOD Downloader & Unified Queue Manager
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    fun openDownloadsScreen() {
+        if (!BuildConfig.IS_MOBILE) return
+        _uiState.update { state ->
+            val current = state.currentScreen
+            if (current == AppScreen.Downloads) state
+            else state.copy(backStack = state.backStack.filterNot { it == AppScreen.Downloads } + AppScreen.Downloads)
+        }
+    }
+
+    fun downloadTargetKey(mediaId: String, episodeId: String?): String =
+        "${mediaId}_${episodeId ?: "movie"}"
+
+    fun startDirectVodDownload(item: MediaItem, episode: EpisodeItem? = null) {
+        if (!BuildConfig.IS_MOBILE) return
+        cacheVodItem(item)
+        val effectiveItem = findMediaById(item.id)?.let { known ->
+            if (item.seasons.isEmpty() && known.seasons.isNotEmpty()) known else item
+        } ?: item
+        val targetEpisode = episode
+        val targetKey = downloadTargetKey(effectiveItem.id, targetEpisode?.id)
+
+        val alreadyActive = downloadQueue.tasksFlow.value.any {
+            it.mediaId == effectiveItem.id && it.episodeId == targetEpisode?.id && it.isActive
+        }
+        val alreadyResolving = vodDownloadResolveJobs[targetKey]?.isActive == true
+        if (alreadyActive || alreadyResolving) {
+            _uiState.update {
+                it.copy(
+                    vodDownloadState = it.vodDownloadState.copy(
+                        feedbackMessage = "Ya está en la cola de descargas.",
+                        isErrorFeedback = false
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                vodDownloadState = state.vodDownloadState.copy(
+                    resolvingKeys = state.vodDownloadState.resolvingKeys + targetKey,
+                    feedbackMessage = "Iniciando descarga…",
+                    isErrorFeedback = false
+                )
+            )
+        }
+
+        val job = viewModelScope.launch {
+            try {
+                val res = networkRepo.resolveVodStream(
+                    item = effectiveItem,
+                    episode = targetEpisode,
+                    preferredHeight = 720,
+                    trackIndex = null
+                )
+                res.fold(
+                    onSuccess = { stream ->
+                        val options = VodDownloadManager.resolveDownloadOptions(
+                            stream = stream,
+                            client = DnsXResolver.playerStreamOkHttpClient()
+                        )
+                        val selected = VodDownloadManager.selectDefaultDownloadOption(options)
+                        if (selected == null) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    vodDownloadState = state.vodDownloadState.copy(
+                                        resolvingKeys = state.vodDownloadState.resolvingKeys - targetKey,
+                                        feedbackMessage = "No se encontró enlace descargable.",
+                                        isErrorFeedback = true
+                                    )
+                                )
+                            }
+                        } else {
+                            downloadQueue.enqueue(
+                                item = effectiveItem,
+                                episode = targetEpisode,
+                                option = selected
+                            )
+                            val label = if (targetEpisode != null) {
+                                "Descargando T${targetEpisode.seasonNumber}·E${targetEpisode.episodeNumber}"
+                            } else {
+                                "Descarga iniciada"
+                            }
+                            _uiState.update { state ->
+                                state.copy(
+                                    vodDownloadState = state.vodDownloadState.copy(
+                                        resolvingKeys = state.vodDownloadState.resolvingKeys - targetKey,
+                                        feedbackMessage = label,
+                                        isErrorFeedback = false
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        val safeMsg = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                            err.message,
+                            "No se pudo iniciar la descarga."
+                        )
+                        _uiState.update { state ->
+                            state.copy(
+                                vodDownloadState = state.vodDownloadState.copy(
+                                    resolvingKeys = state.vodDownloadState.resolvingKeys - targetKey,
+                                    feedbackMessage = safeMsg,
+                                    isErrorFeedback = true
+                                )
+                            )
+                        }
+                    }
+                )
+            } finally {
+                vodDownloadResolveJobs.remove(targetKey)
+                _uiState.update { state ->
+                    if (targetKey in state.vodDownloadState.resolvingKeys) {
+                        state.copy(
+                            vodDownloadState = state.vodDownloadState.copy(
+                                resolvingKeys = state.vodDownloadState.resolvingKeys - targetKey
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+        vodDownloadResolveJobs[targetKey] = job
+    }
+
+    fun clearVodDownloadFeedback() {
+        _uiState.update { state ->
+            state.copy(
+                vodDownloadState = state.vodDownloadState.copy(
+                    feedbackMessage = null,
+                    isErrorFeedback = false
+                )
+            )
+        }
+    }
+
+    fun cancelDownloadTask(taskId: String) {
+        downloadQueue.cancel(taskId)
+    }
+
+    fun retryDownloadTask(taskId: String) {
+        downloadQueue.retry(taskId)
+    }
+
+    fun removeDownloadTask(taskId: String) {
+        downloadQueue.remove(taskId)
+    }
+
+    fun clearFinishedDownloads() {
+        downloadQueue.clearFinished()
+    }
+
+    fun playDownloadedTask(task: DownloadTaskRecord) {
+        val media = task.toMediaItem()
+        val ep = task.toEpisodeItem()
+        cacheVodItem(media)
+        isPlaybackActiveFlow.value = true
+        _uiState.update {
+            it.copy(
+                activePlayback = PlayerTarget.Vod(
+                    item = media,
+                    episode = ep,
+                    startPositionMs = 0L
+                )
+            )
+        }
+    }
+}

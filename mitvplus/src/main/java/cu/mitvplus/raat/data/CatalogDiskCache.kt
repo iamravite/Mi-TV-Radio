@@ -1,0 +1,395 @@
+package cu.mitvplus.raat.data
+
+import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.LiveCategoryInfo
+import cu.mitvplus.raat.data.model.LiveChannel
+import cu.mitvplus.raat.data.model.M3uAddonSource
+import cu.mitvplus.raat.data.model.StreamQualityVariant
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 24-hour disk cache for VOD tab freshness, Live TV categories/channels, and M3U playlists.
+ * Stores metadata JSON only — never keeps any network socket or stream connection open.
+ */
+object CatalogDiskCache {
+
+    const val CACHE_TTL_24H_MS: Long = 24L * 60L * 60L * 1000L
+    private const val MIN_TV_FREE_BYTES: Long = 160L * 1024L * 1024L
+
+    private const val VOD_META_FILE = "vod_tab_cache_meta.json"
+    private const val LIVE_PORTAL_FILE = "live_portal_cache.json"
+    private const val M3U_CACHE_FILE = "m3u_channels_cache.json"
+
+    data class LiveCategoryCacheEntry(
+        val savedAtMs: Long,
+        val channels: List<LiveChannel>
+    )
+
+    data class LivePortalCacheSnapshot(
+        val categoriesSavedAtMs: Long = 0L,
+        val categories: List<LiveCategoryInfo> = emptyList(),
+        val channelsByCatId: Map<String, LiveCategoryCacheEntry> = emptyMap()
+    )
+
+    data class M3uCacheSnapshot(
+        val savedAtMs: Long = 0L,
+        val sourceSignature: String = "",
+        val channels: List<LiveChannel> = emptyList()
+    )
+
+    fun isFresh(
+        savedAtMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = CACHE_TTL_24H_MS
+    ): Boolean {
+        return savedAtMs > 0L && nowMs >= savedAtMs && (nowMs - savedAtMs) < ttlMs
+    }
+
+    private fun hasSafeDiskSpace(dir: File): Boolean {
+        if (BuildConfig.IS_MOBILE) return true
+        return runCatching { dir.usableSpace >= MIN_TV_FREE_BYTES }.getOrDefault(true)
+    }
+
+    // ---- VOD per-tab 24h freshness ----
+
+    fun readVodTabTimestamps(filesDir: File): Map<String, Long> {
+        return runCatching {
+            val file = File(filesDir, VOD_META_FILE)
+            if (!file.exists()) return@runCatching emptyMap()
+            val obj = JSONObject(file.readText())
+            val out = mutableMapOf<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val ts = obj.optLong(key, 0L)
+                if (ts > 0L) out[key] = ts
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun isVodTabFresh(
+        filesDir: File,
+        tab: HomeTab,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val ts = readVodTabTimestamps(filesDir)[tab.name] ?: 0L
+        return isFresh(ts, nowMs)
+    }
+
+    fun markVodTabUpdated(
+        filesDir: File,
+        tab: HomeTab,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        runCatching {
+            if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val current = readVodTabTimestamps(filesDir).toMutableMap()
+            current[tab.name] = nowMs
+            val obj = JSONObject()
+            for ((k, v) in current) {
+                obj.put(k, v)
+            }
+            File(filesDir, VOD_META_FILE).writeText(obj.toString())
+        }
+    }
+
+    // ---- Live TV categories + channels 24h cache ----
+
+    fun readLivePortalCache(filesDir: File): LivePortalCacheSnapshot {
+        return runCatching {
+            val file = File(filesDir, LIVE_PORTAL_FILE)
+            if (!file.exists()) return@runCatching LivePortalCacheSnapshot()
+            parseLivePortalCacheJson(file.readText())
+        }.getOrDefault(LivePortalCacheSnapshot())
+    }
+
+    fun writeLivePortalCategories(
+        filesDir: File,
+        categories: List<LiveCategoryInfo>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (categories.isEmpty()) return
+        runCatching {
+            if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val current = readLivePortalCache(filesDir)
+            val updated = current.copy(
+                categoriesSavedAtMs = nowMs,
+                categories = categories
+            )
+            File(filesDir, LIVE_PORTAL_FILE).writeText(serializeLivePortalCacheJson(updated))
+        }
+    }
+
+    fun writeLiveCategoryChannels(
+        filesDir: File,
+        catId: String,
+        channels: List<LiveChannel>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (catId.isBlank() || channels.isEmpty()) return
+        runCatching {
+            val file = File(filesDir, LIVE_PORTAL_FILE)
+            if (!hasSafeDiskSpace(filesDir)) {
+                if (file.exists() && !BuildConfig.IS_MOBILE) file.delete()
+                return@runCatching
+            }
+            val current = readLivePortalCache(filesDir)
+            val updatedMap = current.channelsByCatId.toMutableMap()
+            val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels
+            updatedMap[catId] = LiveCategoryCacheEntry(savedAtMs = nowMs, channels = capped)
+            // On Fire TV, keep only the 4 most recent categories on disk to keep storage tiny
+            if (!BuildConfig.IS_MOBILE && updatedMap.size > 4) {
+                val toEvict = updatedMap.entries
+                    .filter { it.key != "76182" && it.key != catId }
+                    .sortedBy { it.value.savedAtMs }
+                    .take((updatedMap.size - 4).coerceAtLeast(0))
+                    .map { it.key }
+                toEvict.forEach { updatedMap.remove(it) }
+            }
+            val updated = current.copy(channelsByCatId = updatedMap)
+            file.writeText(serializeLivePortalCacheJson(updated))
+        }
+    }
+
+    internal fun serializeLivePortalCacheJson(snapshot: LivePortalCacheSnapshot): String {
+        val root = JSONObject()
+        root.put("categoriesSavedAtMs", snapshot.categoriesSavedAtMs)
+        val catsArr = JSONArray()
+        for (cat in snapshot.categories) {
+            val obj = JSONObject()
+            obj.put("id", cat.id)
+            obj.put("name", cat.name)
+            obj.put("code", cat.code)
+            obj.put("isDirectvEspn", cat.isDirectvEspn)
+            obj.put("isAddon", cat.isAddon)
+            catsArr.put(obj)
+        }
+        root.put("categories", catsArr)
+
+        val byCatObj = JSONObject()
+        for ((catId, entry) in snapshot.channelsByCatId) {
+            val entryObj = JSONObject()
+            entryObj.put("savedAtMs", entry.savedAtMs)
+            entryObj.put("channels", serializeChannelsArray(entry.channels))
+            byCatObj.put(catId, entryObj)
+        }
+        root.put("channelsByCatId", byCatObj)
+        return root.toString()
+    }
+
+    internal fun parseLivePortalCacheJson(raw: String): LivePortalCacheSnapshot {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return LivePortalCacheSnapshot()
+        val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return LivePortalCacheSnapshot()
+        val catSavedAt = root.optLong("categoriesSavedAtMs", 0L)
+        val catsArr = root.optJSONArray("categories")
+        val categories = buildList {
+            if (catsArr != null) {
+                for (i in 0 until catsArr.length()) {
+                    val obj = catsArr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (id.isEmpty() || name.isEmpty()) continue
+                    if (id == "76208" || M3uAndCatalogParser.isProhibitedAdultText(name)) continue
+                    add(
+                        LiveCategoryInfo(
+                            id = id,
+                            name = name,
+                            code = obj.optString("code", ""),
+                            isDirectvEspn = obj.optBoolean("isDirectvEspn", false),
+                            isAddon = obj.optBoolean("isAddon", false)
+                        )
+                    )
+                }
+            }
+        }
+        val byCatMap = linkedMapOf<String, LiveCategoryCacheEntry>()
+        val byCatObj = root.optJSONObject("channelsByCatId")
+        if (byCatObj != null) {
+            val keys = byCatObj.keys()
+            while (keys.hasNext()) {
+                val catId = keys.next()
+                val entryObj = byCatObj.optJSONObject(catId) ?: continue
+                val savedAt = entryObj.optLong("savedAtMs", 0L)
+                val chArr = entryObj.optJSONArray("channels") ?: continue
+                val channels = parseChannelsArray(chArr)
+                if (channels.isNotEmpty() && savedAt > 0L) {
+                    byCatMap[catId] = LiveCategoryCacheEntry(savedAtMs = savedAt, channels = channels)
+                }
+            }
+        }
+        return LivePortalCacheSnapshot(
+            categoriesSavedAtMs = catSavedAt,
+            categories = categories,
+            channelsByCatId = byCatMap
+        )
+    }
+
+    // ---- M3U playlists 24h cache ----
+
+    fun computeM3uSignature(sources: List<M3uAddonSource>): String {
+        return sources
+            .filter { it.isEnabled }
+            .sortedBy { it.id }
+            .joinToString(";") { "${it.id}|${it.url.trim()}" }
+    }
+
+    fun readM3uCache(filesDir: File): M3uCacheSnapshot {
+        return runCatching {
+            val file = File(filesDir, M3U_CACHE_FILE)
+            if (!file.exists()) return@runCatching M3uCacheSnapshot()
+            parseM3uCacheJson(file.readText())
+        }.getOrDefault(M3uCacheSnapshot())
+    }
+
+    fun writeM3uCache(
+        filesDir: File,
+        sources: List<M3uAddonSource>,
+        channels: List<LiveChannel>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        runCatching {
+            val file = File(filesDir, M3U_CACHE_FILE)
+            val sig = computeM3uSignature(sources)
+            if (sig.isBlank() || channels.isEmpty()) {
+                if (file.exists()) file.delete()
+                return@runCatching
+            }
+            if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels.take(1500)
+            val root = JSONObject()
+            root.put("savedAtMs", nowMs)
+            root.put("sourceSignature", sig)
+            root.put("channels", serializeChannelsArray(capped))
+            file.writeText(root.toString())
+        }
+    }
+
+    internal fun parseM3uCacheJson(raw: String): M3uCacheSnapshot {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return M3uCacheSnapshot()
+        val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return M3uCacheSnapshot()
+        val savedAt = root.optLong("savedAtMs", 0L)
+        val sig = root.optString("sourceSignature", "")
+        val chArr = root.optJSONArray("channels") ?: return M3uCacheSnapshot()
+        return M3uCacheSnapshot(
+            savedAtMs = savedAt,
+            sourceSignature = sig,
+            channels = parseChannelsArray(chArr)
+        )
+    }
+
+    private fun serializeChannelsArray(channels: List<LiveChannel>): JSONArray {
+        val arr = JSONArray()
+        for (ch in channels) {
+            if (ch.isAdult || M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)) continue
+            val obj = JSONObject()
+            obj.put("id", ch.id)
+            obj.put("number", ch.number)
+            obj.put("name", ch.name)
+            obj.put("category", ch.category)
+            obj.put("logoUrl", ch.logoUrl)
+            obj.put("streamUrl", ch.streamUrl)
+            obj.put("nowPlaying", ch.nowPlaying)
+            obj.put("nextProgram", ch.nextProgram)
+            obj.put("is247", ch.is247)
+            obj.put("sourceId", ch.sourceId)
+            obj.put("channelCode", ch.channelCode)
+            obj.put("isPortal", ch.isPortal)
+            obj.put("isTvPlus", ch.isTvPlus)
+            obj.put("tvgId", ch.tvgId)
+            obj.put("tvgName", ch.tvgName)
+            if (ch.httpHeaders.isNotEmpty()) {
+                val headersObj = JSONObject()
+                for ((k, v) in ch.httpHeaders) {
+                    headersObj.put(k, v)
+                }
+                obj.put("httpHeaders", headersObj)
+            }
+            if (ch.qualityVariants.isNotEmpty()) {
+                val qArr = JSONArray()
+                for (q in ch.qualityVariants) {
+                    val qObj = JSONObject()
+                    qObj.put("label", q.label)
+                    qObj.put("heightPx", q.heightPx)
+                    qObj.put("streamUrl", q.streamUrl)
+                    qObj.put("trackIndex", q.trackIndex)
+                    qObj.put("audioInfo", q.audioInfo)
+                    qObj.put("codec", q.codec)
+                    qArr.put(qObj)
+                }
+                obj.put("qualityVariants", qArr)
+            }
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    private fun parseChannelsArray(arr: JSONArray): List<LiveChannel> {
+        val list = ArrayList<LiveChannel>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").trim()
+            val name = obj.optString("name", "").trim()
+            val category = obj.optString("category", "General").trim()
+            val streamUrl = obj.optString("streamUrl", "").trim()
+            if (id.isEmpty() || name.isEmpty() || streamUrl.isEmpty()) continue
+            if (M3uAndCatalogParser.isProhibitedAdultEntry(name, category)) continue
+
+            val headersMap = linkedMapOf<String, String>()
+            val headersObj = obj.optJSONObject("httpHeaders")
+            if (headersObj != null) {
+                val keys = headersObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val valStr = headersObj.optString(key, "")
+                    if (valStr.isNotEmpty()) headersMap[key] = valStr
+                }
+            }
+
+            val variants = mutableListOf<StreamQualityVariant>()
+            val qArr = obj.optJSONArray("qualityVariants")
+            if (qArr != null) {
+                for (qIdx in 0 until qArr.length()) {
+                    val qObj = qArr.optJSONObject(qIdx) ?: continue
+                    val qUrl = qObj.optString("streamUrl", "").trim()
+                    if (qUrl.isEmpty()) continue
+                    variants += StreamQualityVariant(
+                        label = qObj.optString("label", "HD"),
+                        heightPx = qObj.optInt("heightPx", 0),
+                        streamUrl = qUrl,
+                        trackIndex = qObj.optInt("trackIndex", -1),
+                        audioInfo = qObj.optString("audioInfo", ""),
+                        codec = qObj.optString("codec", "")
+                    )
+                }
+            }
+
+            list += LiveChannel(
+                id = id,
+                number = obj.optInt("number", i + 1),
+                name = name,
+                category = category,
+                logoUrl = obj.optString("logoUrl", ""),
+                streamUrl = streamUrl,
+                nowPlaying = obj.optString("nowPlaying", "En vivo"),
+                nextProgram = obj.optString("nextProgram", "Programación continua"),
+                is247 = obj.optBoolean("is247", false),
+                sourceId = obj.optString("sourceId", "portal"),
+                isAdult = false,
+                qualityVariants = variants,
+                channelCode = obj.optString("channelCode", ""),
+                isPortal = obj.optBoolean("isPortal", false),
+                isTvPlus = obj.optBoolean("isTvPlus", false),
+                httpHeaders = headersMap,
+                tvgId = obj.optString("tvgId", ""),
+                tvgName = obj.optString("tvgName", "")
+            )
+        }
+        return list
+    }
+}

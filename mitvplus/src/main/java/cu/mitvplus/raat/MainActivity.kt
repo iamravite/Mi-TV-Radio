@@ -1,0 +1,1074 @@
+package cu.mitvplus.raat
+
+import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import cu.mitvplus.raat.data.AppUpdateUiState
+import cu.mitvplus.raat.data.DownloadStatus
+import cu.mitvplus.raat.data.VodDownloadQueueManager
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.ui.AppScreen
+import cu.mitvplus.raat.ui.PlayerTarget
+import cu.mitvplus.raat.ui.SettingsPanel
+import cu.mitvplus.raat.ui.XuperViewModel
+import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.requestFocusReliable
+import cu.mitvplus.raat.ui.components.tvHandleBackPress
+import kotlinx.coroutines.delay
+import cu.mitvplus.raat.ui.screens.DownloadManagerScreen
+import cu.mitvplus.raat.ui.screens.HomeTvFocusBridge
+import cu.mitvplus.raat.ui.screens.LiveTvHomeContent
+import cu.mitvplus.raat.ui.screens.Media3PlayerHost
+import cu.mitvplus.raat.ui.screens.SearchScreen
+import cu.mitvplus.raat.ui.screens.SectionExplorerScreen
+import cu.mitvplus.raat.ui.screens.SettingsScreen
+import cu.mitvplus.raat.ui.screens.VodCategoryHomeContent
+import cu.mitvplus.raat.ui.screens.VodDetailScreen
+import cu.mitvplus.raat.ui.screens.WelcomeScreen
+import cu.mitvplus.raat.ui.screens.XuperMobileBottomNavBar
+import cu.mitvplus.raat.ui.screens.XuperMobileTopBar
+import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import cu.mitvplus.raat.ui.theme.CinemaBackground
+import cu.mitvplus.raat.ui.theme.CinemaBorder
+import cu.mitvplus.raat.ui.theme.CinemaSurface
+import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.PureBlack
+import cu.mitvplus.raat.ui.theme.TextPrimary
+import cu.mitvplus.raat.ui.theme.TextSecondary
+import cu.mitvplus.raat.ui.theme.XuperCrimson
+import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.XuperTVTheme
+
+class MainActivity : ComponentActivity() {
+
+    private var openDownloadsSignal by mutableIntStateOf(0)
+    private var windowFocusSignal by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestedOrientation = if (BuildConfig.IS_MOBILE) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        if (intent?.getBooleanExtra(VodDownloadQueueManager.EXTRA_OPEN_DOWNLOADS, false) == true) {
+            openDownloadsSignal++
+        }
+        enableEdgeToEdge()
+        val isMobile = BuildConfig.IS_MOBILE
+        val isLowRamDevice = runCatching {
+            (applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                ?.isLowRamDevice == true
+        }.getOrDefault(false)
+        val usableCacheBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val maxDiskCacheBytes = when {
+            isMobile -> if (usableCacheBytes < 600L * 1024L * 1024L) 24L * 1024L * 1024L else 72L * 1024L * 1024L
+            usableCacheBytes < 350L * 1024L * 1024L -> 8L * 1024L * 1024L
+            usableCacheBytes < 700L * 1024L * 1024L -> 16L * 1024L * 1024L
+            else -> 28L * 1024L * 1024L
+        }
+        val maxMemPercent = when {
+            isMobile -> 0.16
+            isLowRamDevice -> 0.06
+            else -> 0.08
+        }
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .okHttpClient(DnsXResolver.imageOkHttpClient())
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .allowRgb565(true)
+                .bitmapFactoryMaxParallelism(if (isMobile) 4 else if (isLowRamDevice) 1 else 2)
+                .crossfade(false)
+                .respectCacheHeaders(false)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(maxMemPercent)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(applicationContext.cacheDir.resolve("image_cache"))
+                        .maxSizeBytes(maxDiskCacheBytes)
+                        .build()
+                }
+                .build()
+        )
+        setContent {
+            XuperTVTheme {
+                XuperTVApp(
+                    openDownloadsSignal = openDownloadsSignal,
+                    windowFocusSignal = windowFocusSignal
+                )
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            windowFocusSignal++
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @kotlin.OptIn(coil.annotation.ExperimentalCoilApi::class)
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
+            DnsXResolver.evictIdleConnections()
+            if (!BuildConfig.IS_MOBILE) {
+                val usableBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+                if (usableBytes < 320L * 1024L * 1024L ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                ) {
+                    runCatching { Coil.imageLoader(applicationContext).diskCache?.clear() }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(VodDownloadQueueManager.EXTRA_OPEN_DOWNLOADS, false)) {
+            openDownloadsSignal++
+        }
+    }
+}
+
+@Composable
+fun XuperTVApp(
+    openDownloadsSignal: Int = 0,
+    windowFocusSignal: Int = 0,
+    viewModel: XuperViewModel = viewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val activeDownloadCount = remember(downloadTasks, uiState.vodDownloadState.resolvingKeys) {
+        downloadTasks.count { it.isActive } + uiState.vodDownloadState.resolvingKeys.size
+    }
+    val activeDownloadKeys = remember(downloadTasks, uiState.vodDownloadState.resolvingKeys) {
+        buildSet {
+            addAll(uiState.vodDownloadState.resolvingKeys)
+            downloadTasks.filter { it.isActive }.forEach { task ->
+                add(viewModel.downloadTargetKey(task.mediaId, task.episodeId))
+            }
+        }
+    }
+    val completedDownloadKeys = remember(downloadTasks) {
+        downloadTasks
+            .filter { it.status == DownloadStatus.COMPLETED }
+            .map { viewModel.downloadTargetKey(it.mediaId, it.episodeId) }
+            .toSet()
+    }
+    val isCompactScale = false
+    val isMobile = BuildConfig.IS_MOBILE
+    val context = LocalContext.current
+    val activity = context as? Activity
+
+    var askedNotificationPermission by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    fun triggerDirectDownload(media: MediaItem, episode: EpisodeItem?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotificationPermission &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        viewModel.startDirectVodDownload(media, episode)
+    }
+
+    LaunchedEffect(openDownloadsSignal, isMobile) {
+        if (openDownloadsSignal > 0 && isMobile) {
+            viewModel.finishWelcome()
+            viewModel.openDownloadsScreen()
+        }
+    }
+
+    var resumeSignal by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeSignal++
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val homeVodListStates = remember { mutableMapOf<HomeTab, LazyListState>() }
+    val homeVodRowStates = remember { mutableMapOf<String, LazyListState>() }
+    val liveGridState = rememberLazyGridState()
+    val searchGridState = rememberLazyGridState()
+    val explorerGridStates = remember { mutableMapOf<String, LazyGridState>() }
+    val detailListStates = remember { mutableMapOf<String, LazyListState>() }
+
+    val isFullscreenPlayer = uiState.activePlayback != null
+    var isPlayerLandscape by remember { mutableStateOf(false) }
+    var wasFullscreenPlayback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isFullscreenPlayer, isMobile) {
+        if (!isMobile && isFullscreenPlayer) {
+            // Free poster/backdrop RAM immediately so low-RAM FireTV has full headroom for video buffers
+            runCatching { Coil.imageLoader(context.applicationContext).memoryCache?.clear() }
+        }
+        if (isMobile) {
+            if (!isFullscreenPlayer) {
+                isPlayerLandscape = false
+                wasFullscreenPlayback = false
+            } else if (!wasFullscreenPlayback) {
+                isPlayerLandscape = true
+                wasFullscreenPlayback = true
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreenPlayer, isPlayerLandscape, isMobile) {
+        if (isMobile) {
+            activity?.requestedOrientation = if (isFullscreenPlayer && isPlayerLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreenPlayer, isPlayerLandscape, isMobile, resumeSignal, windowFocusSignal) {
+        if (isMobile) {
+            applyMobileImmersiveMode(activity = activity, immersive = isFullscreenPlayer)
+        }
+    }
+
+    DisposableEffect(isMobile, activity) {
+        onDispose {
+            if (isMobile) {
+                applyMobileImmersiveMode(activity = activity, immersive = false)
+            }
+        }
+    }
+
+    var focusFeaturedTabSignal by remember { mutableIntStateOf(0) }
+    val homeFocusBridge = remember { HomeTvFocusBridge() }
+    var homeRootHasFocus by remember { mutableStateOf(false) }
+    var handledHomeRestoreNonce by remember { mutableIntStateOf(uiState.focusRestoreNonce) }
+    val pendingHomeRestoreNonce = if (uiState.focusRestoreNonce > handledHomeRestoreNonce) {
+        uiState.focusRestoreNonce
+    } else {
+        0
+    }
+
+    var isHomeModalOpen by remember { mutableStateOf(false) }
+    var pendingExitConfirmation by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingExitConfirmation) {
+        if (pendingExitConfirmation) {
+            delay(2_200L)
+            pendingExitConfirmation = false
+        }
+    }
+
+    LaunchedEffect(
+        uiState.currentScreen,
+        uiState.activeTab,
+        isFullscreenPlayer,
+        isHomeModalOpen,
+        uiState.updateState.showPromptDialog
+    ) {
+        pendingExitConfirmation = false
+        if (uiState.currentScreen != AppScreen.Home || uiState.activeTab != HomeTab.LIVE) {
+            isHomeModalOpen = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isMobile && isFullscreenPlayer) PureBlack else CinemaBackground)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .focusProperties { canFocus = !isFullscreenPlayer }
+        ) {
+            when (val screen = uiState.currentScreen) {
+                AppScreen.Welcome -> {
+                    WelcomeScreen(
+                        catalogState = uiState.catalogState,
+                        onContinue = { viewModel.finishWelcome() }
+                    )
+                }
+
+                AppScreen.Home -> {
+                    fun handleHomeBackPress() {
+                        if (!isMobile && !homeFocusBridge.isRailFocused) {
+                            pendingExitConfirmation = false
+                            if (!homeFocusBridge.requestTabFocus(uiState.activeTab)) {
+                                handledHomeRestoreNonce = uiState.focusRestoreNonce
+                                viewModel.selectTab(HomeTab.FEATURED)
+                                focusFeaturedTabSignal++
+                            }
+                            return
+                        }
+                        if (uiState.activeTab != HomeTab.FEATURED) {
+                            pendingExitConfirmation = false
+                            handledHomeRestoreNonce = uiState.focusRestoreNonce
+                            viewModel.selectTab(HomeTab.FEATURED)
+                            focusFeaturedTabSignal++
+                            return
+                        }
+                        if (!pendingExitConfirmation) {
+                            pendingExitConfirmation = true
+                        } else {
+                            pendingExitConfirmation = false
+                            activity?.finish()
+                        }
+                    }
+
+                    BackHandler(
+                        enabled = !isFullscreenPlayer &&
+                            !uiState.updateState.showPromptDialog &&
+                            !isHomeModalOpen
+                    ) {
+                        handleHomeBackPress()
+                    }
+
+                    if (!isMobile) {
+                        LaunchedEffect(
+                            isFullscreenPlayer,
+                            isHomeModalOpen,
+                            uiState.updateState.showPromptDialog,
+                            uiState.hasAppliedInitialHomeFocus,
+                            uiState.activeTab,
+                            homeRootHasFocus,
+                            uiState.catalogState,
+                            pendingHomeRestoreNonce
+                        ) {
+                            if (uiState.hasAppliedInitialHomeFocus &&
+                                !isFullscreenPlayer &&
+                                !isHomeModalOpen &&
+                                !uiState.updateState.showPromptDialog &&
+                                !homeRootHasFocus &&
+                                pendingHomeRestoreNonce == 0
+                            ) {
+                                withFrameNanos { }
+                                delay(80L)
+                                if (!homeRootHasFocus &&
+                                    !isFullscreenPlayer &&
+                                    !isHomeModalOpen &&
+                                    !uiState.updateState.showPromptDialog
+                                ) {
+                                    val savedKey = viewModel.currentHomeFocusKey(uiState.activeTab)
+                                    val restored = when {
+                                        savedKey?.startsWith("rail_") == true ->
+                                            homeFocusBridge.requestRailKeyFocusReliable(savedKey)
+                                        !savedKey.isNullOrBlank() ->
+                                            homeFocusBridge.requestContentFocus()
+                                        else -> false
+                                    }
+                                    if (!restored && !homeRootHasFocus) {
+                                        if (!homeFocusBridge.requestTabFocus(uiState.activeTab)) {
+                                            homeFocusBridge.requestContentFocus()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    @Composable
+                    fun HomeTabBody(modifier: Modifier = Modifier) {
+                        Box(modifier = modifier) {
+                            if (uiState.activeTab == HomeTab.LIVE) {
+                                val visibleChannels = remember(
+                                    uiState.liveChannels,
+                                    uiState.liveCategoryFilter,
+                                    uiState.liveFavoritesOnly,
+                                    uiState.liveSearchQuery,
+                                    preferences.favoriteChannelIds,
+                                    preferences.favoriteSortOrder,
+                                    uiState.portalLiveCategories
+                                ) { viewModel.visibleLiveChannels() }
+                                val liveCats = remember(
+                                    uiState.portalLiveCategories,
+                                    uiState.liveChannels
+                                ) { viewModel.liveCategories() }
+                                LiveTvHomeContent(
+                                    channels = visibleChannels,
+                                    selectedChannelId = uiState.selectedLiveChannelId,
+                                    favoriteIds = preferences.favoriteChannelIds,
+                                    favoriteSortOrder = preferences.favoriteSortOrder,
+                                    categories = liveCats,
+                                    activeCategory = uiState.liveCategoryFilter,
+                                    favoritesOnly = uiState.liveFavoritesOnly,
+                                    m3uSources = preferences.installedM3uSources,
+                                    m3uStatusMessage = uiState.m3uStatusMessage,
+                                    isM3uBusy = uiState.isM3uBusy,
+                                    isLoadingCategory = uiState.isLoadingLiveCategory,
+                                    isSyncingMoreChannels = uiState.isSyncingMoreLiveChannels,
+                                    livePortalStatusMessage = uiState.livePortalStatusMessage,
+                                    isCompactScale = isCompactScale,
+                                    gridState = liveGridState,
+                                    lastFocusedKey = viewModel.currentHomeFocusKey(HomeTab.LIVE),
+                                    focusRestoreNonce = pendingHomeRestoreNonce,
+                                    focusBridge = homeFocusBridge,
+                                    onConsumeRestoreNonce = { nonce ->
+                                        if (nonce > handledHomeRestoreNonce) {
+                                            handledHomeRestoreNonce = nonce
+                                        }
+                                    },
+                                    onRememberFocus = { viewModel.rememberHomeFocus(HomeTab.LIVE, it) },
+                                    onModalOpenChanged = { isHomeModalOpen = it },
+                                    onOpenLiveSearch = { viewModel.navigateTo(AppScreen.Search) },
+                                    onPlayFullscreen = { viewModel.openLivePlayback(it) },
+                                    onToggleFavorite = { viewModel.toggleChannelFavorite(it) },
+                                    onSelectCategory = { viewModel.setLiveCategoryFilter(it) },
+                                    onToggleFavoritesOnly = { viewModel.toggleLiveFavoritesOnly() },
+                                    onCycleFavoriteSortOrder = { viewModel.cycleFavoriteSortOrder() },
+                                    onRetryLivePortal = { viewModel.retryLivePortal() },
+                                    onEnableLatamIptvBackup = { viewModel.enableLatamIptvBackup() },
+                                    onToggleM3uSource = { viewModel.toggleM3uSource(it) },
+                                    onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
+                                    onRemoveM3uSource = { viewModel.removeM3uSource(it) }
+                                )
+                            } else {
+                                val tab = uiState.activeTab
+                                val vodSnapshot = uiState.vodItems
+                                val rails = remember(tab, vodSnapshot) { viewModel.railsForTab(tab) }
+                                val tabListState = homeVodListStates.getOrPut(tab) { LazyListState() }
+                                VodCategoryHomeContent(
+                                    tab = tab,
+                                    catalogState = uiState.catalogState,
+                                    rails = rails,
+                                    watchHistory = preferences.watchHistory,
+                                    allVodItems = vodSnapshot,
+                                    isCompactScale = isCompactScale,
+                                    listState = tabListState,
+                                    rowListStates = homeVodRowStates,
+                                    lastFocusedKey = viewModel.currentHomeFocusKey(tab),
+                                    focusRestoreNonce = pendingHomeRestoreNonce,
+                                    shouldAutoFocusEntry = !uiState.hasAppliedInitialHomeFocus,
+                                    focusBridge = homeFocusBridge,
+                                    onConsumeRestoreNonce = { nonce ->
+                                        if (nonce > handledHomeRestoreNonce) {
+                                            handledHomeRestoreNonce = nonce
+                                        }
+                                    },
+                                    onConsumeInitialAutoFocus = { viewModel.consumeInitialHomeFocus() },
+                                    onRememberFocus = { viewModel.rememberHomeFocus(tab, it) },
+                                    onRetryCatalog = { viewModel.retryCatalogLoad() },
+                                    onOpenDetail = { item -> viewModel.navigateTo(AppScreen.Detail(item.id)) },
+                                    onPlayImmediate = { item -> viewModel.openVodPlayback(item) },
+                                    onExploreSection = { targetTab, rail ->
+                                        viewModel.navigateTo(AppScreen.SectionExplorer(targetTab, rail))
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (isMobile) {
+                        Scaffold(
+                            containerColor = CinemaBackground,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            topBar = {
+                                XuperMobileTopBar(
+                                    activeTab = uiState.activeTab,
+                                    activeDownloadCount = activeDownloadCount,
+                                    onSelectTab = { viewModel.selectTab(it) },
+                                    onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
+                                    onOpenMyList = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.MY_LIST)) },
+                                    onOpenDownloads = { viewModel.openDownloadsScreen() },
+                                    onOpenSettings = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.PLAYBACK)) }
+                                )
+                            },
+                            bottomBar = {
+                                XuperMobileBottomNavBar(
+                                    activeTab = uiState.activeTab,
+                                    onSelectTab = { viewModel.selectTab(it) },
+                                    onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
+                                    onOpenSettings = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.PLAYBACK)) }
+                                )
+                            }
+                        ) { innerPadding ->
+                            HomeTabBody(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .onFocusChanged { homeRootHasFocus = it.hasFocus }
+                                .tvHandleBackPress(
+                                    enabled = !isFullscreenPlayer &&
+                                        !uiState.updateState.showPromptDialog &&
+                                        !isHomeModalOpen
+                                ) {
+                                    handleHomeBackPress()
+                                }
+                        ) {
+                            XuperSideNavigationRail(
+                                activeTab = uiState.activeTab,
+                                onSelectTab = { viewModel.selectTab(it) },
+                                onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
+                                onOpenMyList = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.MY_LIST)) },
+                                onOpenSettings = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.PLAYBACK)) },
+                                isCompactScale = isCompactScale,
+                                initialHomeTabFocusPending = !uiState.hasAppliedInitialHomeFocus,
+                                focusFeaturedTabSignal = focusFeaturedTabSignal,
+                                lastFocusedKey = viewModel.currentHomeFocusKey(uiState.activeTab),
+                                focusRestoreNonce = pendingHomeRestoreNonce,
+                                focusBridge = homeFocusBridge,
+                                onRememberFocus = { viewModel.rememberHomeFocus(uiState.activeTab, it) },
+                                onConsumeRestoreNonce = { nonce ->
+                                    if (nonce > handledHomeRestoreNonce) {
+                                        handledHomeRestoreNonce = nonce
+                                    }
+                                },
+                                onConsumeInitialHomeFocus = { viewModel.consumeInitialHomeFocus() }
+                            )
+                            HomeTabBody(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                    }
+                }
+
+                is AppScreen.Detail -> {
+                    LaunchedEffect(screen.mediaId) {
+                        viewModel.loadDetailIfNeeded(screen.mediaId)
+                    }
+                    val item = viewModel.findMediaById(screen.mediaId)
+                    if (item == null) {
+                        viewModel.navigateBack()
+                    } else {
+                        val related = remember(item.id, uiState.vodItems) {
+                            uiState.vodItems
+                                .filter { it.id != item.id && it.genres.any { g -> g in item.genres } }
+                                .ifEmpty { uiState.vodItems.filter { it.id != item.id } }
+                                .take(8)
+                        }
+                        val detailListState = detailListStates.getOrPut(screen.mediaId) { LazyListState() }
+                        VodDetailScreen(
+                            item = item,
+                            relatedItems = related,
+                            preferences = preferences,
+                            effectivePlaybackMode = viewModel.effectivePlaybackModeFor(item.id),
+                            isLoadingDetail = uiState.isLoadingDetail,
+                            pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
+                            isCompactScale = isCompactScale,
+                            listState = detailListState,
+                            lastFocusedKey = viewModel.currentDetailFocusKey(screen.mediaId),
+                            focusRestoreNonce = uiState.focusRestoreNonce,
+                            activeDownloadKeys = activeDownloadKeys,
+                            completedDownloadKeys = completedDownloadKeys,
+                            onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
+                            onBack = { viewModel.navigateBack() },
+                            onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },
+                            onOpenDownload = { media, episode -> triggerDirectDownload(media, episode) },
+                            onToggleMyList = { viewModel.toggleMyList(it) },
+                            onTogglePlaybackMode = { mode -> viewModel.setPerTitlePlaybackMode(item.id, mode) },
+                            onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
+                                viewModel.updatePlaybackSettings(
+                                    audioLanguage = audio,
+                                    subtitleEnabled = subEnabled,
+                                    subtitleLanguage = subLang,
+                                    subtitleSize = subSize,
+                                    subtitleColor = subColor,
+                                    subtitleBackground = subBg
+                                )
+                            },
+                            onSelectRelated = { relatedItem ->
+                                viewModel.navigateTo(AppScreen.Detail(relatedItem.id))
+                            },
+                            onResolvePreview = { media, episode, prefHeight ->
+                                viewModel.resolvePlayback(
+                                    target = PlayerTarget.Vod(media, episode, 0L),
+                                    preferredHeight = prefHeight,
+                                    trackIndex = null,
+                                    force = false
+                                )
+                            }
+                        )
+                    }
+                }
+
+                is AppScreen.SectionExplorer -> {
+                    val explorerKey = "${screen.tab.name}_${screen.railTitle.orEmpty()}"
+                    val explorerGridState = explorerGridStates.getOrPut(explorerKey) { LazyGridState() }
+                    val pinnedRailItems = remember(screen.tab, screen.railTitle, uiState.vodItems) {
+                        screen.railTitle?.let { rt ->
+                            viewModel.railsForTab(screen.tab).firstOrNull { it.title == rt }?.items
+                        }.orEmpty()
+                    }
+                    val tabItems = remember(screen.tab, uiState.vodItems) {
+                        viewModel.filteredVodForTab(screen.tab)
+                    }
+                    SectionExplorerScreen(
+                        tab = screen.tab,
+                        initialRailTitle = screen.railTitle,
+                        items = tabItems,
+                        pinnedRailItems = pinnedRailItems,
+                        isCompactScale = isCompactScale,
+                        gridState = explorerGridState,
+                        lastFocusedKey = viewModel.currentExplorerFocusKey(),
+                        focusRestoreNonce = uiState.focusRestoreNonce,
+                        onRememberFocus = { viewModel.rememberExplorerFocus(it) },
+                        onBack = { viewModel.navigateBack() },
+                        onOpenDetail = { item ->
+                            viewModel.cacheVodItem(item)
+                            viewModel.navigateTo(AppScreen.Detail(item.id))
+                        }
+                    )
+                }
+
+                AppScreen.Search, AppScreen.LiveTvSearch -> {
+                    val popularItems = remember(uiState.vodItems) { viewModel.popularVodItems() }
+                    val knownChannels = remember(uiState.liveChannels) { viewModel.allKnownLiveChannels() }
+                    SearchScreen(
+                        query = uiState.searchQuery,
+                        submittedQuery = uiState.submittedSearchQuery,
+                        searchSubmissionNonce = uiState.searchSubmissionNonce,
+                        isNumericKeyboard = uiState.isNumericSearchKeyboard,
+                        popularItems = popularItems,
+                        allVodItems = uiState.vodItems,
+                        remoteSearchResults = uiState.remoteSearchResults,
+                        allChannels = knownChannels,
+                        favoriteIds = preferences.favoriteChannelIds,
+                        isSearchingRemote = uiState.isSearchingRemote,
+                        isCompactScale = isCompactScale,
+                        gridState = searchGridState,
+                        lastFocusedKey = viewModel.currentSearchFocusKey(),
+                        focusRestoreNonce = uiState.focusRestoreNonce,
+                        onRememberFocus = { viewModel.rememberSearchFocus(it) },
+                        onQueryChange = { viewModel.updateSearchQuery(it) },
+                        onClearSearch = { viewModel.clearSearchQuery() },
+                        onSearchSubmit = { viewModel.submitSearchQuery(it) },
+                        onToggleKeyboardMode = { viewModel.toggleNumericSearchKeyboard() },
+                        onOpenDetail = { item ->
+                            viewModel.cacheVodItem(item)
+                            viewModel.navigateTo(AppScreen.Detail(item.id))
+                        },
+                        onPlayChannel = { ch -> viewModel.openLivePlayback(ch) },
+                        onBack = { viewModel.navigateBack() }
+                    )
+                }
+
+                is AppScreen.Settings -> {
+                    SettingsScreen(
+                        initialPanel = screen.initialPanel,
+                        preferences = preferences,
+                        allVodItems = uiState.vodItems,
+                        diagnosticResults = uiState.diagnosticResults,
+                        isRunningDiagnostics = uiState.isRunningDiagnostics,
+                        m3uStatusMessage = uiState.m3uStatusMessage,
+                        isM3uBusy = uiState.isM3uBusy,
+                        updateState = uiState.updateState,
+                        focusRestoreNonce = uiState.focusRestoreNonce,
+                        onUpdatePlayback = { mode, resHeight, aspect, subEnabled, subLang, audioLang, subSize, subColor, subBg ->
+                            viewModel.updatePlaybackSettings(
+                                defaultMode = mode,
+                                preferredResolutionHeight = resHeight,
+                                aspectRatio = aspect,
+                                subtitleEnabled = subEnabled,
+                                subtitleLanguage = subLang,
+                                audioLanguage = audioLang,
+                                subtitleSize = subSize,
+                                subtitleColor = subColor,
+                                subtitleBackground = subBg
+                            )
+                        },
+                        onToggleM3uSource = { id -> viewModel.toggleM3uSource(id) },
+                        onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
+                        onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },
+                        onRunDiagnostics = { viewModel.runNetworkDiagnostics() },
+                        onCheckForUpdates = { viewModel.checkForUpdates(autoPrompt = false) },
+                        onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                        onClearWatchHistory = { viewModel.clearWatchHistory() },
+                        onRemoveSavedTitle = { mediaId -> viewModel.removeSavedTitle(mediaId) },
+                        onResetChannelResolutions = { viewModel.clearPerChannelResolutions() },
+                        onM3uPanelOpened = { viewModel.ensureM3uSourcesLoaded() },
+                        onOpenDetail = { item ->
+                            viewModel.cacheVodItem(item)
+                            viewModel.navigateTo(AppScreen.Detail(item.id))
+                        },
+                        onBack = { viewModel.navigateBack() }
+                    )
+                }
+
+                AppScreen.Downloads -> {
+                    DownloadManagerScreen(
+                        tasks = downloadTasks,
+                        onBack = { viewModel.navigateBack() },
+                        onCancelTask = { viewModel.cancelDownloadTask(it) },
+                        onRetryTask = { viewModel.retryDownloadTask(it) },
+                        onRemoveTask = { viewModel.removeDownloadTask(it) },
+                        onClearFinished = { viewModel.clearFinishedDownloads() },
+                        onPlayCompleted = { viewModel.playDownloadedTask(it) }
+                    )
+                }
+
+                is AppScreen.Player -> {}
+            }
+        }
+
+        uiState.activePlayback?.let { target ->
+            val effectiveMode = when (target) {
+                is PlayerTarget.Vod -> viewModel.effectivePlaybackModeFor(target.item.id)
+                is PlayerTarget.Live -> preferences.defaultPlaybackMode
+            }
+            val hydratedVodItem = (target as? PlayerTarget.Vod)?.let { vod ->
+                viewModel.findMediaById(vod.item.id)
+            }
+            val effectiveResHeight = (target as? PlayerTarget.Live)?.let {
+                viewModel.effectiveResolutionForChannel(it.channel.id)
+            } ?: preferences.preferredResolutionHeight
+            val playerLiveChannels = remember(
+                uiState.liveChannels,
+                uiState.liveCategoryFilter,
+                uiState.liveFavoritesOnly,
+                uiState.liveSearchQuery,
+                preferences.favoriteChannelIds,
+                preferences.favoriteSortOrder,
+                uiState.portalLiveCategories
+            ) { viewModel.visibleLiveChannels() }
+            Media3PlayerHost(
+                externalTarget = target,
+                isCompactScale = isCompactScale,
+                hydratedVodItem = hydratedVodItem,
+                allLiveChannels = playerLiveChannels,
+                isLiveFavoritesMode = uiState.liveFavoritesOnly,
+                favoriteSortOrder = preferences.favoriteSortOrder,
+                preferences = preferences,
+                effectiveVodPlaybackMode = effectiveMode,
+                effectiveResolutionHeight = effectiveResHeight,
+                previousLiveChannel = uiState.previousLiveChannel,
+                isMobileLandscape = isPlayerLandscape,
+                onToggleMobileOrientation = { isPlayerLandscape = !isPlayerLandscape },
+                onTargetChanged = { viewModel.updateActivePlaybackTarget(it) },
+                onClosePlayer = {
+                    isPlayerLandscape = false
+                    viewModel.closePlayer()
+                },
+                onSaveVodProgress = { mediaItem, ep, pos, dur ->
+                    viewModel.saveWatchProgress(mediaItem, ep, pos, dur)
+                },
+                onSetPerTitlePlaybackMode = { mediaId, mode ->
+                    viewModel.setPerTitlePlaybackMode(mediaId, mode)
+                },
+                onToggleLiveFavoritesMode = { viewModel.toggleLiveFavoritesOnly() },
+                onCycleFavoriteSortOrder = { viewModel.cycleFavoriteSortOrder() },
+                onUpdateAspectRatio = { ratio ->
+                    viewModel.updatePlaybackSettings(aspectRatio = ratio)
+                },
+                onUpdatePreferredResolution = { height ->
+                    viewModel.updatePlaybackSettings(preferredResolutionHeight = height)
+                },
+                onUpdateChannelResolution = { channelId, height ->
+                    viewModel.setPerChannelResolution(channelId, height)
+                },
+                onUpdateAudioAndSubs = { audio, subEnabled, subLang, subSize, subColor, subBg ->
+                    viewModel.updatePlaybackSettings(
+                        audioLanguage = audio,
+                        subtitleEnabled = subEnabled,
+                        subtitleLanguage = subLang,
+                        subtitleSize = subSize,
+                        subtitleColor = subColor,
+                        subtitleBackground = subBg
+                    )
+                },
+                onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
+                    viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)
+                },
+                onToggleChannelFavorite = { chId -> viewModel.toggleChannelFavorite(chId) },
+                onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) }
+            )
+        }
+
+        val downloadFeedback = uiState.vodDownloadState.feedbackMessage
+        if (isMobile && !downloadFeedback.isNullOrBlank()) {
+            LaunchedEffect(downloadFeedback) {
+                kotlinx.coroutines.delay(2_600L)
+                viewModel.clearVodDownloadFeedback()
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(CinemaSurface)
+                    .border(
+                        width = 1.dp,
+                        color = if (uiState.vodDownloadState.isErrorFeedback) XuperCrimson else XuperGold,
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("vod_download_feedback_banner")
+            ) {
+                Text(
+                    text = downloadFeedback,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (uiState.vodDownloadState.isErrorFeedback) XuperCrimson else TextPrimary
+                )
+            }
+        }
+
+        if (pendingExitConfirmation && !isFullscreenPlayer) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 20.dp, vertical = 22.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(CinemaSurface)
+                    .border(
+                        width = 1.dp,
+                        color = XuperGold,
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .testTag("exit_confirm_banner")
+            ) {
+                Text(
+                    text = stringResource(R.string.exit_press_back_again),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextPrimary
+                )
+            }
+        }
+
+        if (uiState.updateState.showPromptDialog && uiState.updateState.availableRelease != null) {
+            AppUpdateDialog(
+                updateState = uiState.updateState,
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate() },
+                onDismiss = { viewModel.dismissUpdateDialog() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    updateState: AppUpdateUiState,
+    onDownloadAndInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    updateState.availableRelease ?: return
+    val isMobile = BuildConfig.IS_MOBILE
+    val updateInstallFocus = remember { FocusRequester() }
+    val updateDismissFocus = remember { FocusRequester() }
+    LaunchedEffect(updateState.isDownloading) {
+        if (!isMobile && !updateState.isDownloading) {
+            updateInstallFocus.requestFocusReliable()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!updateState.isDownloading) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BackHandler(enabled = !updateState.isDownloading) { onDismiss() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PureBlack.copy(alpha = 0.80f))
+                .tvHandleBackPress(enabled = !isMobile && !updateState.isDownloading) { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth(if (isMobile) 0.90f else 0.72f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CinemaSurface)
+                    .border(1.5.dp, XuperGold, RoundedCornerShape(18.dp))
+                    .padding(if (isMobile) 20.dp else 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Nueva versión disponible",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Hay una nueva versión disponible. Te sugerimos descargarla e instalarla.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+
+                if (updateState.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_download_progress"),
+                        color = XuperGold
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        XuperTvPillButton(
+                            text = "Instalar",
+                            isSelected = true,
+                            onClick = onDownloadAndInstall,
+                            testTag = "update_install_now_btn",
+                            modifier = Modifier
+                                .focusRequester(updateInstallFocus)
+                                .focusProperties {
+                                    up = updateInstallFocus
+                                    down = updateInstallFocus
+                                    left = updateInstallFocus
+                                    right = updateDismissFocus
+                                }
+                        )
+                        XuperTvPillButton(
+                            text = "Omitir",
+                            onClick = onDismiss,
+                            testTag = "update_dismiss_btn",
+                            modifier = Modifier
+                                .focusRequester(updateDismissFocus)
+                                .focusProperties {
+                                    up = updateDismissFocus
+                                    down = updateDismissFocus
+                                    left = updateInstallFocus
+                                    right = updateDismissFocus
+                                }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun applyMobileImmersiveMode(activity: Activity?, immersive: Boolean) {
+    val window = activity?.window ?: return
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (immersive) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode !=
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            ) {
+                attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
+        }
+    } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            if (attrs.layoutInDisplayCutoutMode !=
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            ) {
+                attrs.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                window.attributes = attrs
+            }
+        }
+    }
+}
