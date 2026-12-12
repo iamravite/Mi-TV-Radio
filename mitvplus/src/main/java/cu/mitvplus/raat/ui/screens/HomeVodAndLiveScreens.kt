@@ -107,6 +107,7 @@ import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
+import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
@@ -1582,14 +1583,24 @@ private fun LiveCategoriesModal(
                     testTag = "live_categories_close_button",
                     modifier = Modifier
                         .focusRequester(closeFocusRequester)
-                        .focusProperties {
-                            up = closeFocusRequester
-                            left = closeFocusRequester
-                            right = closeFocusRequester
-                            down = categoryRequesters[activeCategory]
-                                ?: categories.firstOrNull()?.let { categoryRequesters[it] }
-                                ?: closeFocusRequester
-                        }
+                        .tvSafeDirectionalFocus(
+                            enabled = !isMobile,
+                            onUp = { true },
+                            onLeft = { true },
+                            onRight = { true },
+                            onDown = {
+                                val target = categoryRequesters[activeCategory]
+                                    ?: categories.firstOrNull()?.let { categoryRequesters[it] }
+                                if (target != null) {
+                                    runCatching {
+                                        target.requestFocus()
+                                        true
+                                    }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                            }
+                        )
                 )
             }
 

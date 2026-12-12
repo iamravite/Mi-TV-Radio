@@ -634,7 +634,9 @@ fun XuperTVApp(
                     }
                     val item = viewModel.findMediaById(screen.mediaId)
                     if (item == null) {
-                        viewModel.navigateBack()
+                        LaunchedEffect(screen.mediaId) {
+                            viewModel.navigateBack()
+                        }
                     } else {
                         val related = remember(item.id, uiState.vodItems) {
                             uiState.vodItems
@@ -717,8 +719,9 @@ fun XuperTVApp(
                 }
 
                 AppScreen.Search, AppScreen.LiveTvSearch -> {
-                    val popularItems = remember(uiState.vodItems) { viewModel.popularVodItems() }
-                    val knownChannels = remember(uiState.liveChannels) { viewModel.allKnownLiveChannels() }
+                    val popularItems = uiState.popularVodItems.ifEmpty {
+                        remember(uiState.vodItems) { viewModel.popularVodItems() }
+                    }
                     SearchScreen(
                         query = uiState.searchQuery,
                         submittedQuery = uiState.submittedSearchQuery,
@@ -727,13 +730,16 @@ fun XuperTVApp(
                         popularItems = popularItems,
                         allVodItems = uiState.vodItems,
                         remoteSearchResults = uiState.remoteSearchResults,
-                        allChannels = knownChannels,
+                        allChannels = uiState.searchableChannels,
                         favoriteIds = preferences.favoriteChannelIds,
                         isSearchingRemote = uiState.isSearchingRemote,
                         isCompactScale = isCompactScale,
                         gridState = searchGridState,
                         lastFocusedKey = viewModel.currentSearchFocusKey(),
                         focusRestoreNonce = uiState.focusRestoreNonce,
+                        precomputedResults = uiState.precomputedSearchResults,
+                        pendingAutoFocus = uiState.pendingSearchAutoFocus,
+                        onConsumeAutoFocus = { viewModel.consumeSearchAutoFocus() },
                         onRememberFocus = { viewModel.rememberSearchFocus(it) },
                         onQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearchQuery() },

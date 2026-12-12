@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -55,12 +56,12 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -77,12 +78,14 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.ui.PrecomputedSearchResults
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvLeftEdgeBackTo
+import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
@@ -97,6 +100,7 @@ import cu.mitvplus.raat.ui.theme.XuperCrimson
 import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
 import cu.mitvplus.raat.ui.theme.XuperGold
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Unified Search Screen:
@@ -120,6 +124,9 @@ fun SearchScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     lastFocusedKey: String? = null,
     focusRestoreNonce: Int = 0,
+    precomputedResults: PrecomputedSearchResults? = null,
+    pendingAutoFocus: Boolean = false,
+    onConsumeAutoFocus: () -> Unit = {},
     onRememberFocus: (String) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
@@ -137,37 +144,100 @@ fun SearchScreen(
         isCompactScale -> 28.dp
         else -> 20.dp
     }
-    val suggestions = listOf(
-        "Acción", "Aventura", "Comedia", "Drama", "Terror", "Ciencia Ficción",
-        "Animación", "Documental", "Romance", "Suspenso", "Crimen", "Fantasía",
-        "Series", "Películas", "Novelas", "Anime", "ESPN", "Deportes", "Telemundo"
-    )
+    val suggestions = remember {
+        listOf(
+            "Acción", "Aventura", "Comedia", "Drama", "Terror", "Ciencia Ficción",
+            "Animación", "Documental", "Romance", "Suspenso", "Crimen", "Fantasía",
+            "Series", "Películas", "Novelas", "Anime", "ESPN", "Deportes", "Telemundo"
+        )
+    }
 
-    val rankedVod = remember(submittedQuery, allVodItems, remoteSearchResults) {
-        if (submittedQuery.isBlank()) emptyList()
+    val trimmedSubmittedQuery = submittedQuery.trim()
+    val isComputingResults = isSearchingRemote || (
+        precomputedResults != null &&
+            trimmedSubmittedQuery.isNotBlank() &&
+            precomputedResults.query != trimmedSubmittedQuery
+        )
+
+    val fallbackRankedVod = remember(submittedQuery, allVodItems, remoteSearchResults, precomputedResults) {
+        if (precomputedResults != null || submittedQuery.isBlank()) emptyList()
         else {
             val combinedPool = M3uAndCatalogParser.normalizeCatalogItems(remoteSearchResults + allVodItems)
             M3uAndCatalogParser.rankVodSearchResults(submittedQuery, combinedPool)
         }
     }
 
-    val rankedChannels = remember(submittedQuery, allChannels) {
-        if (submittedQuery.isBlank()) emptyList()
+    val fallbackRankedChannels = remember(submittedQuery, allChannels, precomputedResults) {
+        if (precomputedResults != null || submittedQuery.isBlank()) emptyList()
         else M3uAndCatalogParser.rankChannelSearchResults(submittedQuery, allChannels)
     }
 
-    val exactChannels = remember(rankedChannels) { rankedChannels.filter { it.isExact } }
-    val partialChannels = remember(rankedChannels) { rankedChannels.filterNot { it.isExact } }
-    val exactVod = remember(rankedVod) { rankedVod.filter { it.isExact } }
-    val partialVod = remember(rankedVod) { rankedVod.filterNot { it.isExact } }
+    val exactChannels = remember(precomputedResults, fallbackRankedChannels, trimmedSubmittedQuery) {
+        if (precomputedResults != null) {
+            if (trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+                precomputedResults.exactChannels
+            } else {
+                emptyList()
+            }
+        } else {
+            fallbackRankedChannels.filter { it.isExact }
+        }
+    }
+    val partialChannels = remember(precomputedResults, fallbackRankedChannels, trimmedSubmittedQuery) {
+        if (precomputedResults != null) {
+            if (trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+                precomputedResults.partialChannels
+            } else {
+                emptyList()
+            }
+        } else {
+            fallbackRankedChannels.filterNot { it.isExact }
+        }
+    }
+    val exactVod = remember(precomputedResults, fallbackRankedVod, trimmedSubmittedQuery) {
+        if (precomputedResults != null) {
+            if (trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+                precomputedResults.exactVod
+            } else {
+                emptyList()
+            }
+        } else {
+            fallbackRankedVod.filter { it.isExact }
+        }
+    }
+    val moviesList = remember(precomputedResults, fallbackRankedVod, trimmedSubmittedQuery) {
+        if (precomputedResults != null) {
+            if (trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+                precomputedResults.partialMovies
+            } else {
+                emptyList()
+            }
+        } else {
+            fallbackRankedVod.filter { !it.isExact && !it.item.isSeriesLike && it.item.seasons.isEmpty() }
+        }
+    }
+    val seriesList = remember(precomputedResults, fallbackRankedVod, trimmedSubmittedQuery) {
+        if (precomputedResults != null) {
+            if (trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+                precomputedResults.partialSeries
+            } else {
+                emptyList()
+            }
+        } else {
+            fallbackRankedVod.filter { !it.isExact && (it.item.isSeriesLike || it.item.seasons.isNotEmpty()) }
+        }
+    }
+    val totalChannelCount = exactChannels.size + partialChannels.size
+    val totalVodCount = exactVod.size + moviesList.size + seriesList.size
 
     // Stable key of the very first result (exact match first!) so D-pad auto-focuses it on search submit
-    val firstResultFocusKey: String? = remember(exactChannels, exactVod, partialChannels, partialVod) {
+    val firstResultFocusKey: String? = remember(exactChannels, exactVod, partialChannels, moviesList, seriesList) {
         when {
             exactChannels.isNotEmpty() -> "search_exact_ch_${exactChannels.first().channel.id}"
             exactVod.isNotEmpty() -> "search_exact_vod_${exactVod.first().item.id}"
             partialChannels.isNotEmpty() -> "search_ch_${partialChannels.first().channel.id}"
-            partialVod.isNotEmpty() -> "search_vod_${partialVod.first().item.id}"
+            moviesList.isNotEmpty() -> "search_vod_${moviesList.first().item.id}"
+            seriesList.isNotEmpty() -> "search_vod_${seriesList.first().item.id}"
             else -> null
         }
     }
@@ -176,37 +246,106 @@ fun SearchScreen(
     val backFocusRequester = remember { FocusRequester() }
     val kbFirstAlphaRequester = remember { FocusRequester() }
     val firstSuggestionRequester = remember { FocusRequester() }
+    val suggestionRowState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     fun requesterFor(key: String): FocusRequester =
         resultFocusRequesters.getOrPut(key) { FocusRequester() }
 
-    val rightPaneEntryRequester = remember(submittedQuery, firstResultFocusKey, popularItems) {
-        when {
-            submittedQuery.isNotBlank() && firstResultFocusKey != null -> requesterFor(firstResultFocusKey)
-            submittedQuery.isBlank() && popularItems.isNotEmpty() -> requesterFor("search_pop_${popularItems.first().id}")
-            else -> firstSuggestionRequester
+    fun focusKeyboardFallback(): Boolean {
+        return runCatching {
+            kbFirstAlphaRequester.requestFocus()
+            true
+        }.getOrDefault(false) || runCatching {
+            backFocusRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun gridKeyToFocusKey(gridKey: Any): String? {
+        val s = gridKey as? String ?: return null
+        return when {
+            s.startsWith("exact_ch_") -> "search_exact_ch_${s.removePrefix("exact_ch_")}"
+            s.startsWith("exact_vod_") -> "search_exact_vod_${s.removePrefix("exact_vod_")}"
+            s.startsWith("partial_ch_") -> "search_ch_${s.removePrefix("partial_ch_")}"
+            s.startsWith("movie_vod_") -> "search_vod_${s.removePrefix("movie_vod_")}"
+            s.startsWith("series_vod_") -> "search_vod_${s.removePrefix("series_vod_")}"
+            s.startsWith("pop_") -> "search_pop_${s.removePrefix("pop_")}"
+            else -> null
         }
+    }
+
+    fun moveFocusToResultsPane(): Boolean {
+        val preferredKey = when {
+            isComputingResults -> null
+            trimmedSubmittedQuery.isNotBlank() -> firstResultFocusKey
+            popularItems.isNotEmpty() -> "search_pop_${popularItems.first().id}"
+            else -> null
+        }
+        if (preferredKey != null) {
+            val focusedPreferred = runCatching {
+                requesterFor(preferredKey).requestFocus()
+                true
+            }.getOrDefault(false)
+            if (focusedPreferred) return true
+
+            for (info in gridState.layoutInfo.visibleItemsInfo) {
+                val focusKey = gridKeyToFocusKey(info.key) ?: continue
+                val focusedVisible = runCatching {
+                    requesterFor(focusKey).requestFocus()
+                    true
+                }.getOrDefault(false)
+                if (focusedVisible) return true
+            }
+
+            coroutineScope.launch {
+                runCatching { gridState.scrollToItem(0) }
+                if (!requesterFor(preferredKey).requestFocusReliable(maxAttempts = 4)) {
+                    runCatching { firstSuggestionRequester.requestFocus() }
+                }
+            }
+            return true
+        }
+
+        val focusedSuggestion = runCatching {
+            firstSuggestionRequester.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (focusedSuggestion) return true
+
+        coroutineScope.launch {
+            runCatching { suggestionRowState.scrollToItem(0) }
+            firstSuggestionRequester.requestFocusReliable(maxAttempts = 3)
+        }
+        return true
+    }
+
+    // Auto-focus first exact / top result only for a fresh search submission (never on Detail -> Search back)
+    val shouldRunAutoFocus = if (precomputedResults != null) {
+        pendingAutoFocus
+    } else {
+        searchSubmissionNonce > 0 && focusRestoreNonce == 0
     }
 
     // Initial TV entry focus goes straight to "Q" so typing starts with zero detours
     LaunchedEffect(Unit) {
-        if (!isMobile && focusRestoreNonce == 0 && searchSubmissionNonce == 0 && lastFocusedKey.isNullOrBlank()) {
+        if (!isMobile && focusRestoreNonce == 0 && !shouldRunAutoFocus && lastFocusedKey.isNullOrBlank()) {
             if (!kbFirstAlphaRequester.requestFocusReliable()) {
                 backFocusRequester.requestFocusReliable()
             }
         }
     }
 
-    // Auto-focus first exact / top result after pressing "Buscar" (TV only)
-    LaunchedEffect(searchSubmissionNonce, isSearchingRemote, firstResultFocusKey) {
-        if (!isMobile && searchSubmissionNonce > 0 && submittedQuery.isNotBlank() && !isSearchingRemote && firstResultFocusKey != null) {
+    LaunchedEffect(searchSubmissionNonce, isComputingResults, firstResultFocusKey, shouldRunAutoFocus) {
+        if (!isMobile && shouldRunAutoFocus && trimmedSubmittedQuery.isNotBlank() && !isComputingResults && firstResultFocusKey != null) {
             runCatching { gridState.scrollToItem(0) }
             requesterFor(firstResultFocusKey).requestFocusReliable()
+            onConsumeAutoFocus()
         }
     }
 
     // Restore D-pad focus to the exact item selected before opening Detail / Player (TV only)
     LaunchedEffect(focusRestoreNonce) {
-        if (!isMobile && focusRestoreNonce > 0) {
+        if (!isMobile && focusRestoreNonce > 0 && !shouldRunAutoFocus) {
             val focused = if (!lastFocusedKey.isNullOrBlank()) {
                 requesterFor(lastFocusedKey).requestFocusReliable()
             } else {
@@ -234,7 +373,10 @@ fun SearchScreen(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                state = suggestionRowState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(suggestions) { chip ->
                     val isFirstChip = chip == suggestions.firstOrNull()
                     XuperTvPillButton(
@@ -250,12 +392,9 @@ fun SearchScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                         modifier = Modifier
                             .then(if (isFirstChip) Modifier.focusRequester(firstSuggestionRequester) else Modifier)
-                            .then(
-                                if (!isMobile && isFirstChip) {
-                                    Modifier.focusProperties { left = kbFirstAlphaRequester }
-                                } else {
-                                    Modifier
-                                }
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile && isFirstChip,
+                                onLeft = { focusKeyboardFallback() }
                             )
                     )
                 }
@@ -308,7 +447,7 @@ fun SearchScreen(
                         )
                     }
                 }
-            } else if (isSearchingRemote) {
+            } else if (isComputingResults) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -338,7 +477,7 @@ fun SearchScreen(
                         )
                     }
                 }
-            } else if (rankedVod.isEmpty() && rankedChannels.isEmpty()) {
+            } else if (totalVodCount == 0 && totalChannelCount == 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -370,7 +509,7 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Resultados (${rankedChannels.size + rankedVod.size})",
+                        text = "Resultados (${totalChannelCount + totalVodCount})",
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary
                     )
@@ -417,7 +556,10 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(requesterFor(focusKey))
-                                    .then(if (!isMobile) Modifier.focusProperties { left = kbFirstAlphaRequester } else Modifier)
+                                    .tvSafeDirectionalFocus(
+                                        enabled = !isMobile,
+                                        onLeft = { focusKeyboardFallback() }
+                                    )
                                     .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
                             )
                         }
@@ -483,16 +625,16 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(requesterFor(focusKey))
-                                    .then(if (!isMobile) Modifier.focusProperties { left = kbFirstAlphaRequester } else Modifier)
+                                    .tvSafeDirectionalFocus(
+                                        enabled = !isMobile,
+                                        onLeft = { focusKeyboardFallback() }
+                                    )
                                     .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
                             )
                         }
                     }
 
-                    if (partialVod.isNotEmpty()) {
-                        val moviesList = partialVod.filter { !it.item.isSeriesLike && it.item.seasons.isEmpty() }
-                        val seriesList = partialVod.filter { it.item.isSeriesLike || it.item.seasons.isNotEmpty() }
-
+                    if (moviesList.isNotEmpty() || seriesList.isNotEmpty()) {
                         if (moviesList.isNotEmpty()) {
                             item(key = "hdr_movies_sec", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
@@ -661,7 +803,7 @@ fun SearchScreen(
                 onBack = onBack,
                 backFocusRequester = backFocusRequester,
                 firstAlphaRequester = kbFirstAlphaRequester,
-                rightJumpRequester = rightPaneEntryRequester,
+                onMoveFocusRight = { moveFocusToResultsPane() },
                 modifier = Modifier
                     .weight(0.46f)
                     .fillMaxHeight()
@@ -687,7 +829,7 @@ private fun TvKeyboardPanelWithSubmit(
     onBack: () -> Unit,
     backFocusRequester: FocusRequester = remember { FocusRequester() },
     firstAlphaRequester: FocusRequester = remember { FocusRequester() },
-    rightJumpRequester: FocusRequester = remember { FocusRequester() },
+    onMoveFocusRight: () -> Boolean = { false },
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -714,7 +856,7 @@ private fun TvKeyboardPanelWithSubmit(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier
                     .focusRequester(backFocusRequester)
-                    .focusProperties { right = rightJumpRequester }
+                    .tvSafeDirectionalFocus(onRight = onMoveFocusRight)
             )
         }
 
@@ -765,7 +907,7 @@ private fun TvKeyboardPanelWithSubmit(
                 testTag = "kb_clear_button",
                 modifier = Modifier
                     .weight(1f)
-                    .focusProperties { right = rightJumpRequester },
+                    .tvSafeDirectionalFocus(onRight = onMoveFocusRight),
                 fontSize = 12.sp,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
             )
@@ -793,7 +935,7 @@ private fun TvKeyboardPanelWithSubmit(
                             modifier = Modifier
                                 .weight(1f)
                                 .then(if (ch == "Q") Modifier.focusRequester(firstAlphaRequester) else Modifier)
-                                .then(if (isRightEdge) Modifier.focusProperties { right = rightJumpRequester } else Modifier)
+                                .tvSafeDirectionalFocus(enabled = isRightEdge, onRight = onMoveFocusRight)
                         )
                     }
                 }
@@ -809,7 +951,7 @@ private fun TvKeyboardPanelWithSubmit(
             testTag = "kb_submit_search_button",
             modifier = Modifier
                 .fillMaxWidth()
-                .focusProperties { right = rightJumpRequester },
+                .tvSafeDirectionalFocus(onRight = onMoveFocusRight),
             fontSize = 13.5.sp,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
         )

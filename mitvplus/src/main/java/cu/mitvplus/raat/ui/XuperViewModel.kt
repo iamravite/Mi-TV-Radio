@@ -725,9 +725,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val current = detailCache[item.id]
         if (current == null || (current.seasons.isEmpty() && item.seasons.isNotEmpty())) {
             detailCache[item.id] = item
-            if (detailCache.size > 80) {
-                val oldestKey = detailCache.keys.firstOrNull()
-                if (oldestKey != null) detailCache.remove(oldestKey)
+            if (detailCache.size > 100) {
+                val protectedIds = buildSet {
+                    _uiState.value.backStack.forEach { screen ->
+                        if (screen is AppScreen.Detail) add(screen.mediaId)
+                    }
+                    (_uiState.value.activePlayback as? PlayerTarget.Vod)?.let { add(it.item.id) }
+                    add(item.id)
+                }
+                val oldestEvictable = detailCache.keys.firstOrNull { it !in protectedIds }
+                    ?: detailCache.keys.firstOrNull()
+                if (oldestEvictable != null) detailCache.remove(oldestEvictable)
             }
         }
     }
@@ -750,10 +758,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingDetail = true) }
-            val enriched = networkRepo.fetchMediaDetail(candidate)
-            detailCache[mediaId] = enriched
-            replaceItemInState(enriched)
-            _uiState.update { it.copy(isLoadingDetail = false) }
+            try {
+                val enriched = networkRepo.fetchMediaDetail(candidate)
+                detailCache[mediaId] = enriched
+                replaceItemInState(enriched)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep cached/partial candidate on network error without crashing or hanging loader
+            } finally {
+                _uiState.update { it.copy(isLoadingDetail = false) }
+            }
         }
     }
 

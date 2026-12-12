@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import cu.mitvplus.raat.data.AppUpdateUiState
 import cu.mitvplus.raat.data.model.CatalogLoadState
@@ -1179,6 +1181,194 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("search_exact_channel_ch_espn_1").assertExists()
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvSearchDpadRightFromFocusedKeyboardButtonsWithScrolledOrRemoteResultsNeverCrashes`() {
+    if (BuildConfig.IS_MOBILE) return
+    val seriesResults = (1..12).map { idx ->
+      MediaItem(
+        id = "mz_miserables_$idx",
+        title = if (idx == 1) "Los Miserables" else "Los Miserables Cap $idx",
+        year = 2018,
+        rating = 8.1,
+        durationMinutes = 45,
+        kind = MediaKind.SERIES,
+        sections = setOf(HomeTab.SERIES),
+        railName = "Búsqueda",
+        genres = listOf("Drama"),
+        director = "Dir",
+        cast = emptyList(),
+        synopsis = "Sinopsis",
+        posterUrl = "",
+        backdropUrl = "",
+        streamUrl = ""
+      )
+    }
+    val precomputed = cu.mitvplus.raat.ui.PrecomputedSearchResults(
+      query = "los miserables",
+      exactVod = listOf(cu.mitvplus.raat.data.M3uAndCatalogParser.RankedVodMatch(seriesResults.first(), isExact = true)),
+      partialSeries = seriesResults.drop(1).map { cu.mitvplus.raat.data.M3uAndCatalogParser.RankedVodMatch(it, isExact = false) }
+    )
+    var isSearching by mutableStateOf(true)
+    val gridState = androidx.compose.foundation.lazy.grid.LazyGridState(firstVisibleItemIndex = 8)
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SearchScreen(
+          query = "los miserables",
+          submittedQuery = "los miserables",
+          searchSubmissionNonce = 1,
+          isNumericKeyboard = false,
+          popularItems = emptyList(),
+          allVodItems = emptyList(),
+          remoteSearchResults = seriesResults,
+          allChannels = emptyList(),
+          favoriteIds = emptySet(),
+          isSearchingRemote = isSearching,
+          isCompactScale = false,
+          gridState = gridState,
+          precomputedResults = precomputed,
+          pendingAutoFocus = false,
+          onQueryChange = {},
+          onClearSearch = {},
+          onSearchSubmit = {},
+          onToggleKeyboardMode = {},
+          onOpenDetail = {},
+          onPlayChannel = {},
+          onBack = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    // Initial focus starts on "Q"; navigate down to "Buscar" and press DPAD_RIGHT while loading
+    composeTestRule.onNodeWithText("Q").assertIsFocused()
+    composeTestRule.onNodeWithText("Q").performKeyInput {
+      pressKey(Key.DirectionDown)
+      pressKey(Key.DirectionDown)
+      pressKey(Key.DirectionDown)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("kb_submit_search_button").assertIsFocused()
+    composeTestRule.onNodeWithTag("kb_submit_search_button").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+
+    // Now results appear with grid scrolled down so item 0 (exactVod) is offscreen; DPAD_RIGHT from "P" must focus a visible result or scroll cleanly without crashing
+    isSearching = false
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Q").performSemanticsAction(SemanticsActions.RequestFocus)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Q").performKeyInput {
+      repeat(9) { pressKey(Key.DirectionRight) }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("P").assertIsFocused()
+    composeTestRule.onNodeWithText("P").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    // Should focus a visible series result (mz_miserables_8..12) or scroll back cleanly without crashing
+    assertTrue(
+      (1..12).any { idx ->
+        val tag = if (idx == 1) "search_exact_result_mz_miserables_1" else "search_result_mz_miserables_$idx"
+        runCatching {
+          composeTestRule.onNodeWithTag(tag).assertIsFocused()
+          true
+        }.getOrDefault(false)
+      }
+    )
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvDetailBackToSearchRestoresRememberedFocusWithoutResettingPendingAutoFocus`() {
+    if (BuildConfig.IS_MOBILE) return
+    val show = MediaItem(
+      id = "mz_remote_show_1",
+      title = "Show Remoto",
+      year = 2024,
+      rating = 8.7,
+      durationMinutes = 48,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+    val precomputed = cu.mitvplus.raat.ui.PrecomputedSearchResults(
+      query = "show remoto",
+      exactVod = listOf(cu.mitvplus.raat.data.M3uAndCatalogParser.RankedVodMatch(show, isExact = true))
+    )
+    var onDetail by mutableStateOf(true)
+    var backCount by mutableIntStateOf(0)
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        if (onDetail) {
+          cu.mitvplus.raat.ui.screens.VodDetailScreen(
+            item = show,
+            relatedItems = emptyList(),
+            preferences = cu.mitvplus.raat.data.model.UserPreferencesState(),
+            effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+            isCompactScale = false,
+            focusRestoreNonce = 1,
+            lastFocusedKey = "detail_play_button",
+            onBack = { onDetail = false },
+            onPlay = { _, _ -> },
+            onToggleMyList = {},
+            onTogglePlaybackMode = {},
+            onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
+            onSelectRelated = {}
+          )
+        } else {
+          SearchScreen(
+            query = "show remoto",
+            submittedQuery = "show remoto",
+            searchSubmissionNonce = 2,
+            isNumericKeyboard = false,
+            popularItems = emptyList(),
+            allVodItems = emptyList(),
+            remoteSearchResults = listOf(show),
+            allChannels = emptyList(),
+            favoriteIds = emptySet(),
+            isSearchingRemote = false,
+            isCompactScale = false,
+            lastFocusedKey = "search_exact_vod_mz_remote_show_1",
+            focusRestoreNonce = 2,
+            precomputedResults = precomputed,
+            pendingAutoFocus = false,
+            onQueryChange = {},
+            onClearSearch = {},
+            onSearchSubmit = {},
+            onToggleKeyboardMode = {},
+            onOpenDetail = {},
+            onPlayChannel = {},
+            onBack = { backCount++ }
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("detail_play_button").assertIsFocused()
+
+    composeTestRule.onNodeWithTag("detail_play_button").performKeyInput {
+      pressKey(Key.Back)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) { !onDetail }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("search_exact_result_mz_remote_show_1").assertIsFocused()
+    assertEquals(0, backCount)
   }
 }
 

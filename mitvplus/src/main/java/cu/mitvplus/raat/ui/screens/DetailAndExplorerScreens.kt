@@ -68,12 +68,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -111,6 +111,7 @@ import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
+import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
@@ -130,6 +131,7 @@ import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -174,22 +176,45 @@ fun VodDetailScreen(
         else -> 30.dp
     }
     val focusRequesters = remember(item.id) { mutableMapOf<String, FocusRequester>() }
+    val detailScope = rememberCoroutineScope()
     fun requesterFor(key: String): FocusRequester =
         focusRequesters.getOrPut(key) { FocusRequester() }
+
+    fun focusPreviewOrScrollTop(): Boolean {
+        val immediate = runCatching {
+            requesterFor("detail_preview_box").requestFocus()
+            true
+        }.getOrDefault(false)
+        if (immediate) return true
+        detailScope.launch {
+            runCatching { listState.scrollToItem(0) }
+            if (!requesterFor("detail_preview_box").requestFocusReliable(maxAttempts = 4)) {
+                requesterFor("detail_back_button").requestFocusReliable(maxAttempts = 3)
+            }
+        }
+        return true
+    }
 
     LaunchedEffect(item.id, focusRestoreNonce) {
         if (!isMobile) {
             if (focusRestoreNonce == 0) {
                 runCatching { listState.scrollToItem(0) }
-                requesterFor("detail_preview_box").requestFocusReliable()
+                if (!requesterFor("detail_preview_box").requestFocusReliable()) {
+                    requesterFor("detail_back_button").requestFocusReliable()
+                }
             } else {
                 val target = if (!lastFocusedKey.isNullOrBlank()) {
                     requesterFor(lastFocusedKey)
                 } else {
                     requesterFor("detail_preview_box")
                 }
-                if (!target.requestFocusReliable()) {
+                val restored = target.requestFocusReliable() ||
                     requesterFor("detail_play_button").requestFocusReliable()
+                if (!restored) {
+                    runCatching { listState.scrollToItem(0) }
+                    if (!requesterFor("detail_preview_box").requestFocusReliable()) {
+                        requesterFor("detail_back_button").requestFocusReliable()
+                    }
                 }
             }
         }
@@ -269,6 +294,7 @@ fun VodDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CinemaBackground)
+            .focusGroup()
             .tvHandleBackPress(enabled = !isMobile) {
                 if (showAudioSubsModal) {
                     showAudioSubsModal = false
@@ -446,11 +472,22 @@ fun VodDetailScreen(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .focusRequester(requesterFor("detail_back_button"))
-                                    .focusProperties {
-                                        up = requesterFor("detail_back_button")
-                                        right = requesterFor("detail_preview_box")
-                                        down = requesterFor("detail_play_button")
-                                    }
+                                    .tvSafeDirectionalFocus(
+                                        enabled = !isMobile,
+                                        onUp = { true },
+                                        onRight = {
+                                            runCatching {
+                                                requesterFor("detail_preview_box").requestFocus()
+                                                true
+                                            }.getOrDefault(false)
+                                        },
+                                        onDown = {
+                                            runCatching {
+                                                requesterFor("detail_play_button").requestFocus()
+                                                true
+                                            }.getOrDefault(false)
+                                        }
+                                    )
                             )
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -546,11 +583,22 @@ fun VodDetailScreen(
                                 .weight(0.9f)
                                 .aspectRatio(16f / 9f)
                                 .focusRequester(requesterFor("detail_preview_box"))
-                                .focusProperties {
-                                    up = requesterFor("detail_preview_box")
-                                    left = requesterFor("detail_back_button")
-                                    down = requesterFor("detail_play_button")
-                                }
+                                .tvSafeDirectionalFocus(
+                                    enabled = !isMobile,
+                                    onUp = { true },
+                                    onLeft = {
+                                        runCatching {
+                                            requesterFor("detail_back_button").requestFocus()
+                                            true
+                                        }.getOrDefault(false)
+                                    },
+                                    onDown = {
+                                        runCatching {
+                                            requesterFor("detail_play_button").requestFocus()
+                                            true
+                                        }.getOrDefault(false)
+                                    }
+                                )
                                 .onFocusChanged { if (it.isFocused) onRememberFocus("detail_preview_box") },
                             onResolvePreview = onResolvePreview,
                             onPlayFullscreen = { onPlay(item, previewEpisode) }
@@ -629,7 +677,10 @@ fun VodDetailScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_play_button"))
-                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile,
+                                onUp = { focusPreviewOrScrollTop() }
+                            )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_play_button") }
                     )
                     val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
@@ -665,7 +716,10 @@ fun VodDetailScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_mylist_button"))
-                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile,
+                                onUp = { focusPreviewOrScrollTop() }
+                            )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mylist_button") }
                     )
                     val nextMode = if (effectivePlaybackMode == PlaybackMode.NORMAL) PlaybackMode.SMOOTH else PlaybackMode.NORMAL
@@ -678,7 +732,10 @@ fun VodDetailScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_mode_button"))
-                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile,
+                                onUp = { focusPreviewOrScrollTop() }
+                            )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mode_button") }
                     )
                     XuperTvPillButton(
@@ -690,7 +747,10 @@ fun VodDetailScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_audio_subs_button"))
-                            .focusProperties { up = requesterFor("detail_preview_box") }
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile,
+                                onUp = { focusPreviewOrScrollTop() }
+                            )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_audio_subs_button") }
                     )
                 }
@@ -1292,7 +1352,15 @@ fun SectionExplorerScreen(
                 testTag = "explorer_back_button",
                 modifier = Modifier
                     .focusRequester(backFocusRequester)
-                    .focusProperties { down = firstGenreRequester }
+                    .tvSafeDirectionalFocus(
+                        enabled = !isMobile,
+                        onDown = {
+                            runCatching {
+                                firstGenreRequester.requestFocus()
+                                true
+                            }.getOrDefault(false)
+                        }
+                    )
             )
             Text(
                 text = initialRailTitle ?: tab.label,
@@ -1322,7 +1390,15 @@ fun SectionExplorerScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier
                         .then(if (isFirst) Modifier.focusRequester(firstGenreRequester) else Modifier)
-                        .focusProperties { up = backFocusRequester }
+                        .tvSafeDirectionalFocus(
+                            enabled = !isMobile,
+                            onUp = {
+                                runCatching {
+                                    backFocusRequester.requestFocus()
+                                    true
+                                }.getOrDefault(false)
+                            }
+                        )
                 )
             }
         }
