@@ -635,8 +635,8 @@ private fun sidebarMetaFor(
             Icons.Filled.DisplaySettings to "$resLabel · ${preferences.aspectRatioMode.label}"
         }
         SettingsPanel.SUBTITLES -> {
-            val subState = if (preferences.subtitleEnabled) "Activos" else "Desactivados"
-            Icons.Filled.Subtitles to "$subState · ${preferences.subtitleSize.label}"
+            val subState = if (preferences.subtitleEnabled) "Sub. Activos" else "Sub. Desactivados"
+            Icons.Filled.Subtitles to "${preferences.audioLanguage} · $subState"
         }
         SettingsPanel.MY_LIST -> {
             val label = if (savedCount == 1) "1 título guardado" else "$savedCount títulos guardados"
@@ -1098,7 +1098,9 @@ private fun SubtitlesAndAudioPanel(
     ) -> Unit
 ) {
     val isMobile = BuildConfig.IS_MOBILE
+    val firstAudioLangRequester = remember { FocusRequester() }
     val firstSizeRequester = remember { FocusRequester() }
+    val audioLanguageOptions = listOf("Español Latino", "Español", "Inglés", "Original")
     val subColor = when (preferences.subtitleColor) {
         SubtitleColor.WHITE -> TextPrimary
         SubtitleColor.YELLOW -> SubtitleYellow
@@ -1119,7 +1121,7 @@ private fun SubtitlesAndAudioPanel(
         item {
             SettingsPanelHeader(
                 title = "Subtítulos y Audio",
-                subtitle = "Personaliza apariencia, legibilidad y contraste de subtítulos",
+                subtitle = "Valores por defecto para todos los VOD (cambiarlos en un título no altera esta configuración)",
                 icon = Icons.Filled.Subtitles,
                 trailing = {
                     XuperTvPillButton(
@@ -1133,7 +1135,7 @@ private fun SubtitlesAndAudioPanel(
                         modifier = Modifier
                             .focusRequester(entryRequester)
                             .focusProperties {
-                                down = firstSizeRequester
+                                down = firstAudioLangRequester
                             }
                             .onPreviewKeyEvent { keyEvent ->
                                 if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
@@ -1143,7 +1145,7 @@ private fun SubtitlesAndAudioPanel(
                                             return@onPreviewKeyEvent true
                                         }
                                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                            runCatching { firstSizeRequester.requestFocus() }
+                                            runCatching { firstAudioLangRequester.requestFocus() }
                                             return@onPreviewKeyEvent true
                                         }
                                     }
@@ -1200,6 +1202,44 @@ private fun SubtitlesAndAudioPanel(
 
         item {
             SettingsGroupCard(
+                title = "Idioma de Audio Preferido",
+                activeBadge = preferences.audioLanguage,
+                accentGold = true
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    audioLanguageOptions.forEachIndexed { idx, lang ->
+                        val tagSuffix = lang.lowercase()
+                            .replace("á", "a")
+                            .replace("é", "e")
+                            .replace("í", "i")
+                            .replace("ó", "o")
+                            .replace("ú", "u")
+                            .replace("ñ", "n")
+                            .replace(" ", "_")
+                        XuperTvPillButton(
+                            text = lang,
+                            isSelected = preferences.audioLanguage.equals(lang, ignoreCase = true),
+                            onClick = { onUpdatePlayback(null, null, null, null, null, lang, null, null, null) },
+                            testTag = "settings_audio_lang_$tagSuffix",
+                            modifier = Modifier
+                                .then(if (idx == 0) Modifier.focusRequester(firstAudioLangRequester) else Modifier)
+                                .focusProperties { up = entryRequester }
+                                .tvLeftEdgeBackTo(
+                                    enabled = !isMobile,
+                                    initialIsLeftEdge = idx == 0,
+                                    onLeftEdge = onFocusSidebar
+                                )
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsGroupCard(
                 title = "Tamaño del Texto",
                 activeBadge = preferences.subtitleSize.label
             ) {
@@ -1215,7 +1255,7 @@ private fun SubtitlesAndAudioPanel(
                             testTag = "settings_sub_size_${size.name.lowercase()}",
                             modifier = Modifier
                                 .then(if (idx == 0) Modifier.focusRequester(firstSizeRequester) else Modifier)
-                                .focusProperties { up = entryRequester }
+                                .focusProperties { up = firstAudioLangRequester }
                                 .tvLeftEdgeBackTo(
                                     enabled = !isMobile,
                                     initialIsLeftEdge = idx == 0,

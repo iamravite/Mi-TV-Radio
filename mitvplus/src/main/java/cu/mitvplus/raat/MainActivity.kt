@@ -894,6 +894,17 @@ fun XuperTVApp(
                         )
                     }
                 },
+                onUpdateVodAudioAndSubs = { mediaId, audio, subEnabled, subLang, subSize, subColor, subBg ->
+                    viewModel.setPerTitleAudioAndSubtitles(
+                        mediaId = mediaId,
+                        audioLanguage = audio,
+                        subtitleEnabled = subEnabled,
+                        subtitleLanguage = subLang,
+                        subtitleSize = subSize,
+                        subtitleColor = subColor,
+                        subtitleBackground = subBg
+                    )
+                },
                 onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
                     viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)
                 },

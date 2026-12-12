@@ -132,6 +132,49 @@ internal object VodSubtitleSupport {
         }
     }
 
+    fun preferredAudioLanguagesFor(preferenceLanguage: String): List<String> {
+        val trimmed = preferenceLanguage.trim()
+        if (trimmed.isEmpty() || trimmed.equals("Original", ignoreCase = true)) return emptyList()
+        val low = trimmed.lowercase()
+        if ("latino" in low || "latam" in low || "419" in low) {
+            return listOf("es-419", "es-MX", "es", "spa", "Latino", "Español Latino")
+        }
+        return when (normalizeLanguageCode(trimmed)) {
+            "es" -> listOf("es", "spa", "es-ES", "es-419", "Español", "Castellano")
+            "en" -> listOf("en", "eng", "en-US", "en-GB", "Inglés", "English")
+            "pt" -> listOf("pt", "por", "pt-BR", "Portugués", "Portuguese")
+            "fr" -> listOf("fr", "fra", "fre", "Francés", "French")
+            "de" -> listOf("de", "deu", "ger", "Alemán", "German")
+            "it" -> listOf("it", "ita", "Italiano", "Italian")
+            "ja" -> listOf("ja", "jpn", "Japonés", "Japanese")
+            else -> listOf(trimmed).filter { it.isNotBlank() }
+        }
+    }
+
+    fun resolveAudioPreferenceChoice(rawLabelOrInfo: String): String? {
+        val formatted = formatAudioOptionLabel(rawLabelOrInfo).trim()
+        if (formatted.isEmpty()) return null
+        if (formatted.startsWith("Audio ", ignoreCase = true) &&
+            formatted.removePrefix("Audio ").trim().all { it.isDigit() }
+        ) {
+            return null
+        }
+        return formatted
+    }
+
+    fun resolveEffectiveVodDurationMs(
+        playerDurationMs: Long,
+        metadataDurationMinutes: Int
+    ): Long {
+        if (playerDurationMs > 0L && playerDurationMs != C.TIME_UNSET) {
+            return playerDurationMs
+        }
+        if (metadataDurationMinutes > 0) {
+            return metadataDurationMinutes.toLong() * 60_000L
+        }
+        return 0L
+    }
+
     fun resolveSubtitleMimeType(format: String, url: String): String {
         val fmt = format.trim().lowercase()
         val cleanUrl = url.substringBefore('?').substringBefore('#').trim().lowercase()
@@ -527,6 +570,9 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
+                .setTsExtractorTimestampSearchBytes(600 * 1024)
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)

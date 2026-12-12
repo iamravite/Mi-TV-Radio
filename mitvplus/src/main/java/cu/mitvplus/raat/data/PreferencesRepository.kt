@@ -16,6 +16,7 @@ import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.model.VodTitleAudioSubOverride
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map

@@ -227,6 +227,17 @@ fun Media3PlayerHost(
     onUpdatePreferredResolution: (Int) -> Unit,
     onUpdateChannelResolution: (String, Int) -> Unit = { _, _ -> },
     onUpdateAudioAndSubs: (String?, Boolean?, String?, cu.mitvplus.raat.data.model.SubtitleSize?, SubtitleColor?, SubtitleBackground?) -> Unit,
+    onUpdateVodAudioAndSubs: (
+        mediaId: String,
+        audioLanguage: String?,
+        subtitleEnabled: Boolean?,
+        subtitleLanguage: String?,
+        subtitleSize: cu.mitvplus.raat.data.model.SubtitleSize?,
+        subtitleColor: SubtitleColor?,
+        subtitleBackground: SubtitleBackground?
+    ) -> Unit = { _, audio, subEnabled, subLang, subSize, subColor, subBg ->
+        onUpdateAudioAndSubs(audio, subEnabled, subLang, subSize, subColor, subBg)
+    },
     onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
     onToggleChannelFavorite: (String) -> Unit,
     onToggleMyList: (String) -> Unit
@@ -275,6 +286,7 @@ fun Media3PlayerHost(
                     title = M3uAndCatalogParser.cleanVodProgramTitle(h.title.ifBlank { vod.item.title }),
                     posterUrl = h.posterUrl.ifBlank { vod.item.posterUrl },
                     backdropUrl = h.backdropUrl.ifBlank { vod.item.backdropUrl },
+                    durationMinutes = vod.item.durationMinutes.takeIf { it > 0 } ?: h.durationMinutes,
                     seasons = if (vod.item.seasons.isEmpty()) h.seasons else vod.item.seasons,
                     portalType = h.portalType.ifBlank { vod.item.portalType },
                     synopsis = h.synopsis.ifBlank { vod.item.synopsis }
@@ -282,6 +294,17 @@ fun Media3PlayerHost(
             } else {
                 vod.item.copy(title = M3uAndCatalogParser.cleanVodProgramTitle(vod.item.title))
             }
+        }
+    }
+
+    val vodMetadataDurationMinutes = remember(activeTarget, effectiveVodItem) {
+        when (val t = activeTarget) {
+            is PlayerTarget.Vod -> {
+                t.episode?.durationMinutes?.takeIf { it > 0 }
+                    ?: effectiveVodItem?.durationMinutes?.takeIf { it > 0 }
+                    ?: t.item.durationMinutes.coerceAtLeast(0)
+            }
+            is PlayerTarget.Live -> 0
         }
     }
 
@@ -295,7 +318,17 @@ fun Media3PlayerHost(
     var isPlaying by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember(activeTarget) {
+        mutableLongStateOf(
+            VodSubtitleSupport.resolveEffectiveVodDurationMs(0L, vodMetadataDurationMinutes)
+        )
+    }
+
+    LaunchedEffect(activeTarget, vodMetadataDurationMinutes) {
+        if (activeTarget is PlayerTarget.Vod && durationMs <= 0L && vodMetadataDurationMinutes > 0) {
+            durationMs = VodSubtitleSupport.resolveEffectiveVodDurationMs(0L, vodMetadataDurationMinutes)
+        }
+    }
 
     // Smooth debounced VOD scrubbing state (audio pauses during scrub, seeks only on final position)
     var isScrubbing by remember { mutableStateOf(false) }
@@ -464,6 +497,12 @@ fun Media3PlayerHost(
                         *VodSubtitleSupport.preferredTextLanguagesFor(initialVodPrefs.subtitleLanguage).toTypedArray()
                     )
                 }
+                if (externalTarget is PlayerTarget.Vod) {
+                    val prefAudioLangs = VodSubtitleSupport.preferredAudioLanguagesFor(initialVodPrefs.audioLanguage)
+                    if (prefAudioLangs.isNotEmpty()) {
+                        paramsBuilder.setPreferredAudioLanguages(*prefAudioLangs.toTypedArray())
+                    }
+                }
                 if (effectiveResolutionHeight > 0) {
                     paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
                 }
@@ -473,6 +512,7 @@ fun Media3PlayerHost(
 
     val latestTargetState by rememberUpdatedState(activeTarget)
     val latestEffectiveVodItem by rememberUpdatedState(effectiveVodItem)
+    val latestVodMetadataDurationMinutes by rememberUpdatedState(vodMetadataDurationMinutes)
     val latestSaveVodProgress by rememberUpdatedState(onSaveVodProgress)
     val latestPreferences by rememberUpdatedState(effectiveVodPrefs)
     val latestEffectivePrefHeight by rememberUpdatedState(currentEffectivePref)
@@ -487,7 +527,10 @@ fun Media3PlayerHost(
                 effectiveVodItem ?: vod.item,
                 vod.episode,
                 targetPosMs,
-                exoPlayer.duration.coerceAtLeast(0L)
+                VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                    playerDurationMs = exoPlayer.duration,
+                    metadataDurationMinutes = vodMetadataDurationMinutes
+                )
             )
         }
     }
@@ -520,6 +563,10 @@ fun Media3PlayerHost(
             selectedVodTrackIndex = null
             selectedLiveVariantTrackIndex = null
             userExplicitVideoOverride = false
+            userExplicitAudioOverride = false
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
             isScrubbing = false
             isTouchDraggingSeekbar = false
             isWaitingSeekSync = false
@@ -570,6 +617,21 @@ fun Media3PlayerHost(
             subtitleEnabled = effectiveVodPrefs.subtitleEnabled,
             subtitleLanguage = effectiveVodPrefs.subtitleLanguage
         )
+    }
+
+    // Keep preferred audio language synced to the active VOD's own preference without leaking across titles
+    LaunchedEffect(activeTarget, effectiveVodPrefs.audioLanguage, exoPlayer) {
+        val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+        if (activeTarget is PlayerTarget.Vod) {
+            val prefAudioLangs = VodSubtitleSupport.preferredAudioLanguagesFor(effectiveVodPrefs.audioLanguage)
+            paramsBuilder.setPreferredAudioLanguages(*prefAudioLangs.toTypedArray())
+        } else {
+            paramsBuilder.setPreferredAudioLanguages()
+        }
+        val nextParams = paramsBuilder.build()
+        if (nextParams != exoPlayer.trackSelectionParameters) {
+            exoPlayer.trackSelectionParameters = nextParams
+        }
     }
 
     // Step 1: Dynamically resolve portal / TvPlus / MovieZone / direct URL & headers
@@ -669,14 +731,25 @@ fun Media3PlayerHost(
         isBuffering = true
         detectedVideoTracks = emptyList()
         detectedAudioTracks = emptyList()
-        if (!userExplicitVideoOverride) {
-            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                .setMaxVideoSize(
-                    Int.MAX_VALUE,
-                    if (manualAutoSelected || currentEffectivePref <= 0) Int.MAX_VALUE else currentEffectivePref + 40
-                )
-                .build()
+        if (!userExplicitVideoOverride || !userExplicitAudioOverride) {
+            val resetBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+            if (!userExplicitVideoOverride) {
+                resetBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(
+                        Int.MAX_VALUE,
+                        if (manualAutoSelected || currentEffectivePref <= 0) Int.MAX_VALUE else currentEffectivePref + 40
+                    )
+            }
+            if (!userExplicitAudioOverride) {
+                resetBuilder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                val prefAudioLangs = if (activeTarget is PlayerTarget.Vod) {
+                    VodSubtitleSupport.preferredAudioLanguagesFor(effectiveVodPrefs.audioLanguage)
+                } else {
+                    emptyList()
+                }
+                resetBuilder.setPreferredAudioLanguages(*prefAudioLangs.toTypedArray())
+            }
+            exoPlayer.trackSelectionParameters = resetBuilder.build()
         }
 
         val httpClient = DnsXResolver.playerStreamOkHttpClient()
@@ -761,6 +834,7 @@ fun Media3PlayerHost(
         } else {
             val tsExtractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
+                .setTsExtractorTimestampSearchBytes(600 * 1024)
             DefaultMediaSourceFactory(dataSourceFactory, tsExtractorsFactory)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
@@ -826,7 +900,10 @@ fun Media3PlayerHost(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
-                    val readyDur = exoPlayer.duration.coerceAtLeast(0L)
+                    val readyDur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                        playerDurationMs = exoPlayer.duration,
+                        metadataDurationMinutes = latestVodMetadataDurationMinutes
+                    )
                     durationMs = readyDur
                     val readyTracks = exoPlayer.currentTracks
                     val readyVideo = extractVideoTracks(readyTracks)
@@ -1054,7 +1131,10 @@ fun Media3PlayerHost(
                     itemToSave,
                     currentVod.episode,
                     pos,
-                    exoPlayer.duration.coerceAtLeast(0L)
+                    VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                        playerDurationMs = exoPlayer.duration,
+                        metadataDurationMinutes = latestVodMetadataDurationMinutes
+                    )
                 )
             }
             exoPlayer.removeListener(listener)
@@ -1069,9 +1149,12 @@ fun Media3PlayerHost(
         var lastPersistedAtMs = 0L
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val dur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                playerDurationMs = exoPlayer.duration,
+                metadataDurationMinutes = vodMetadataDurationMinutes
+            )
             if (showOsd || isScrubbing || durationMs == 0L) {
-                if (durationMs != dur) durationMs = dur
+                if (durationMs != dur && dur > 0L) durationMs = dur
             }
             if (resumeSeekTargetMs > 1000L) {
                 if (!isResolvingStream && !isBuffering && isPlaying &&
@@ -1402,7 +1485,9 @@ fun Media3PlayerHost(
             val targetMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
             resumeSeekTargetMs = 0L
             isWaitingResumeSync = false
-            if (didSeekVod) {
+            val shouldMuteAndWaitSync = didSeekVod &&
+                (exoPlayer.isCurrentMediaItemSeekable || exoPlayer.playbackState != Player.STATE_READY)
+            if (shouldMuteAndWaitSync) {
                 vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                 hasRenderedCurrentStreamFrame = false
                 isWaitingSeekSync = true
@@ -1413,6 +1498,7 @@ fun Media3PlayerHost(
             } else {
                 exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 exoPlayer.volume = 1f
+                isWaitingSeekSync = false
             }
             exoPlayer.seekTo(targetMs)
             currentPosMs = targetMs
@@ -1425,6 +1511,19 @@ fun Media3PlayerHost(
         }
         hideAfterSeekCommit = shouldAutoHideAfterSeek
         bumpOsd(clearPostSeekFastHide = false)
+    }
+
+    fun stepRelativeVodSeek(deltaMs: Long) {
+        if (activeTarget !is PlayerTarget.Vod) return
+        val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val targetMs = (cur + deltaMs).coerceAtLeast(0L)
+        resumeSeekTargetMs = 0L
+        isWaitingResumeSync = false
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        exoPlayer.seekTo(targetMs)
+        currentPosMs = targetMs
+        saveVodProgressSnapshot(targetMs)
+        bumpOsd(clearPostSeekFastHide = true)
     }
 
     // Commit VOD seek only after D-pad/touch drag stops moving (never auto-commits mid-touch-drag)
@@ -1603,6 +1702,20 @@ fun Media3PlayerHost(
         val groups = exoPlayer.currentTracks.groups
         if (track.groupIndex in groups.indices) {
             userExplicitAudioOverride = true
+            val vodTarget = activeTarget as? PlayerTarget.Vod
+            if (vodTarget != null) {
+                VodSubtitleSupport.resolveAudioPreferenceChoice(track.label)?.let { chosenAudio ->
+                    onUpdateVodAudioAndSubs(
+                        vodTarget.item.id,
+                        chosenAudio,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null
+                    )
+                }
+            }
             val alreadySelected = detectedAudioTracks.any {
                 it.groupIndex == track.groupIndex && it.trackIndex == track.trackIndex && it.isSelected
             }
@@ -1640,11 +1753,32 @@ fun Media3PlayerHost(
 
     fun selectStreamVariant(variant: StreamQualityVariant, variantIdx: Int) {
         val currentLive = activeTarget as? PlayerTarget.Live
-        resumeSeekTargetMs = if (activeTarget is PlayerTarget.Vod) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
+        val vodTarget = activeTarget as? PlayerTarget.Vod
+        resumeSeekTargetMs = if (vodTarget != null) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
         activeVariantLabel = variant.label
         selectedVariantIndex = variantIdx
         manualAutoSelected = false
         userExplicitVideoOverride = false
+        if (vodTarget != null) {
+            val variantAudioChoice = VodSubtitleSupport.resolveAudioPreferenceChoice(variant.audioInfo)
+                ?: VodSubtitleSupport.resolveAudioPreferenceChoice(variant.label)
+            if (variantAudioChoice != null &&
+                (variantAudioChoice.equals("Español Latino", ignoreCase = true) ||
+                    variantAudioChoice.equals("Español", ignoreCase = true) ||
+                    variantAudioChoice.equals("Inglés", ignoreCase = true) ||
+                    variantAudioChoice.equals("Subtitulado", ignoreCase = true))
+            ) {
+                onUpdateVodAudioAndSubs(
+                    vodTarget.item.id,
+                    variantAudioChoice,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                )
+            }
+        }
         if (activeTarget is PlayerTarget.Vod && variant.streamUrl.isNotBlank() && resolvedStream != null) {
             isInPlaceVodSwitch = true
             activeVariantHeaders = variant.headers.takeIf { it.isNotEmpty() }
@@ -1726,6 +1860,10 @@ fun Media3PlayerHost(
         selectedVariantIndex = null
         variantSelectionNonce = 0
         userExplicitVideoOverride = false
+        userExplicitAudioOverride = false
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .build()
         resumeSeekTargetMs = 0L
         isWaitingResumeSync = false
         exoPlayer.volume = 1f
@@ -1890,10 +2028,14 @@ fun Media3PlayerHost(
                                 if (code == KeyEvent.KEYCODE_DPAD_LEFT && errorMessage == null && activeTarget is PlayerTarget.Live && (!showOsd || stageIsFocused)) {
                                     recallPreviousChannel()
                                     return@onPreviewKeyEvent true
-                                } else if ((code == KeyEvent.KEYCODE_MEDIA_REWIND || !showOsd) && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
-                                    val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
-                                    val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
-                                    beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
+                                } else if ((code == KeyEvent.KEYCODE_MEDIA_REWIND || !showOsd) && errorMessage == null && activeTarget is PlayerTarget.Vod) {
+                                    if (durationMs > 0L) {
+                                        val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                        val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                        beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
+                                    } else {
+                                        stepRelativeVodSeek(-15_000L)
+                                    }
                                     return@onPreviewKeyEvent true
                                 }
                             }
@@ -1913,19 +2055,27 @@ fun Media3PlayerHost(
                                     if (activeTarget is PlayerTarget.Live) {
                                         activePopupInteractionTick += 1L
                                         showChannelDrawer = true
-                                    } else if (activeTarget is PlayerTarget.Vod && durationMs > 0L) {
-                                        val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
-                                        val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
-                                        beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                    } else if (activeTarget is PlayerTarget.Vod) {
+                                        if (durationMs > 0L) {
+                                            val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                            val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                            beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                        } else {
+                                            stepRelativeVodSeek(15_000L)
+                                        }
                                     } else {
                                         pendingOsdFocusTarget = "settings"
                                         bumpOsd()
                                     }
                                     return@onPreviewKeyEvent true
-                                } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD && errorMessage == null && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
-                                    val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
-                                    val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
-                                    beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD && errorMessage == null && activeTarget is PlayerTarget.Vod) {
+                                    if (durationMs > 0L) {
+                                        val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
+                                        val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
+                                        beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
+                                    } else {
+                                        stepRelativeVodSeek(15_000L)
+                                    }
                                     return@onPreviewKeyEvent true
                                 }
                             }
@@ -2173,6 +2323,15 @@ fun Media3PlayerHost(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
+                        .then(
+                            if (isMobile) {
+                                Modifier.pointerInput(Unit) {
+                                    detectTapGestures { bumpOsd() }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(
                             horizontal = if (isMobile) 14.dp else 28.dp,
                             vertical = if (isMobile) 12.dp else 16.dp
@@ -2343,13 +2502,14 @@ fun Media3PlayerHost(
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(28.dp)
+                                            .height(if (isMobile) 44.dp else 32.dp)
                                             .testTag("vod_seekbar")
                                             .focusRequester(vodSeekbarFocusRequester)
                                             .focusProperties {
                                                 up = topPrimaryFocusRequester
                                                 down = vodPlayPauseFocusRequester
-                                                right = vodPlayPauseFocusRequester
+                                                left = vodSeekbarFocusRequester
+                                                right = vodSeekbarFocusRequester
                                             }
                                             .clip(RoundedCornerShape(8.dp))
                                             .border(
@@ -2423,7 +2583,12 @@ fun Media3PlayerHost(
                                     testTag = "player_play_pause_button",
                                     modifier = Modifier
                                         .focusRequester(vodPlayPauseFocusRequester)
-                                        .focusProperties { up = bottomUpTarget },
+                                        .focusProperties {
+                                            up = bottomUpTarget
+                                            if (!isNarrowPortrait && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
+                                                left = vodSeekbarFocusRequester
+                                            }
+                                        },
                                     fontSize = 12.sp,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
                                 )
@@ -3061,6 +3226,10 @@ fun Media3PlayerHost(
                                                     variantSelectionNonce = 0
                                                     selectedVodTrackIndex = null
                                                     userExplicitVideoOverride = false
+                                                    userExplicitAudioOverride = false
+                                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                                        .build()
                                                     resumeSeekTargetMs = 0L
                                                     isWaitingResumeSync = false
                                                     isWaitingSeekSync = false
@@ -3534,7 +3703,15 @@ fun Media3PlayerHost(
                 isLoadingTracks = isResolvingStream,
                 onUpdate = { audioLang, subEnabled, subLang, subSize, subColor, subBg ->
                     activePopupInteractionTick += 1L
-                    onUpdateAudioAndSubs(audioLang, subEnabled, subLang, subSize, subColor, subBg)
+                    onUpdateVodAudioAndSubs(
+                        baseVodOverlayItem.id,
+                        audioLang,
+                        subEnabled,
+                        subLang,
+                        subSize,
+                        subColor,
+                        subBg
+                    )
                     if (subEnabled != null || subLang != null) {
                         VodSubtitleSupport.applyTrackSelection(
                             player = exoPlayer,
