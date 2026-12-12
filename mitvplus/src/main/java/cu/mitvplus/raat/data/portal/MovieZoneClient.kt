@@ -472,10 +472,11 @@ class MovieZoneClient(
             }
         }
 
-        val rating = post.optDouble("rating", Double.NaN).takeIf { !it.isNaN() && it > 0 }
-            ?: post.optDouble("community_rating", Double.NaN).takeIf { !it.isNaN() && it > 0 }
+        val rating = post.optDouble("rating", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
+            ?: post.optDouble("community_rating", Double.NaN).takeIf { it.isFinite() && it > 0.0 }
             ?: 7.5
-        val runtime = post.optDouble("runtime", 95.0).toInt().coerceAtLeast(1)
+        val rawRuntime = post.optDouble("runtime", 95.0)
+        val runtime = (if (rawRuntime.isFinite()) rawRuntime.toInt() else 95).coerceAtLeast(1)
 
         val parsedGenres = buildList {
             val gArr = post.optJSONArray("genres") ?: post.optJSONArray("categories")

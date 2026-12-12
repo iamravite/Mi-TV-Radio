@@ -98,9 +98,18 @@ import kotlinx.coroutines.delay
  */
 object TvKeyBackGuard {
     private var lastHandledBackDownMs: Long = -1L
+    private var awaitingHandledBackUp: Boolean = false
 
     fun markBackHandledNow() {
         lastHandledBackDownMs = SystemClock.uptimeMillis()
+        awaitingHandledBackUp = true
+    }
+
+    fun consumeLeakedBackCallbackIfPending(): Boolean {
+        if (!awaitingHandledBackUp) return false
+        val delta = SystemClock.uptimeMillis() - lastHandledBackDownMs
+        awaitingHandledBackUp = false
+        return delta in 0L..4_500L
     }
 
     fun shouldConsumeFollowUpKeyEvent(nativeEvent: KeyEvent): Boolean {
@@ -108,16 +117,20 @@ object TvKeyBackGuard {
         if (code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
             return false
         }
-        if (nativeEvent.action == KeyEvent.ACTION_DOWN && nativeEvent.repeatCount > 0) {
-            return true
-        }
-        if (nativeEvent.action == KeyEvent.ACTION_UP && lastHandledBackDownMs >= 0L) {
-            val delta = SystemClock.uptimeMillis() - lastHandledBackDownMs
-            if (delta in 0L..800L) {
-                lastHandledBackDownMs = -1L
+        if (nativeEvent.action == KeyEvent.ACTION_DOWN) {
+            if (nativeEvent.repeatCount > 0) {
                 return true
             }
-            lastHandledBackDownMs = -1L
+            // A fresh non-repeat key press supersedes any unconsumed previous UP
+            awaitingHandledBackUp = false
+            return false
+        }
+        if (nativeEvent.action == KeyEvent.ACTION_UP && awaitingHandledBackUp) {
+            val delta = SystemClock.uptimeMillis() - lastHandledBackDownMs
+            awaitingHandledBackUp = false
+            if (delta in 0L..4_500L) {
+                return true
+            }
         }
         return false
     }
@@ -144,6 +157,27 @@ fun Modifier.tvHandleBackPress(
         return@onPreviewKeyEvent true
     }
     false
+}
+
+fun Modifier.tvSafeDirectionalFocus(
+    enabled: Boolean = true,
+    onUp: (() -> Boolean)? = null,
+    onDown: (() -> Boolean)? = null,
+    onLeft: (() -> Boolean)? = null,
+    onRight: (() -> Boolean)? = null
+): Modifier {
+    if (!enabled) return this
+    return onPreviewKeyEvent { keyEvent ->
+        val native = keyEvent.nativeKeyEvent
+        if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+        when (native.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> onUp?.invoke() ?: false
+            KeyEvent.KEYCODE_DPAD_DOWN -> onDown?.invoke() ?: false
+            KeyEvent.KEYCODE_DPAD_LEFT -> onLeft?.invoke() ?: false
+            KeyEvent.KEYCODE_DPAD_RIGHT -> onRight?.invoke() ?: false
+            else -> false
+        }
+    }
 }
 
 suspend fun FocusRequester.requestFocusReliable(maxAttempts: Int = 6): Boolean {

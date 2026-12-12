@@ -2095,7 +2095,7 @@ class MagisPortalClient(
         val year = rawDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
             ?: if (rowName.contains("2026")) 2026 else if (rowName.contains("2025")) 2025 else 2025
 
-        val rating = asset.optString("score", "").toDoubleOrNull()?.takeIf { it > 0 } ?: 7.5
+        val rating = asset.optString("score", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 7.5
         val durationMin = parseDurationMinutes(asset.optString("duration", ""))
         val genres = asset.optString("tags", "")
             .split(',')

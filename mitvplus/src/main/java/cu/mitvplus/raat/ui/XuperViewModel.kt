@@ -96,6 +96,18 @@ data class VodDownloadUiState(
     val isErrorFeedback: Boolean = false
 )
 
+data class PrecomputedSearchResults(
+    val query: String = "",
+    val exactChannels: List<M3uAndCatalogParser.RankedChannelMatch> = emptyList(),
+    val partialChannels: List<M3uAndCatalogParser.RankedChannelMatch> = emptyList(),
+    val exactVod: List<M3uAndCatalogParser.RankedVodMatch> = emptyList(),
+    val partialMovies: List<M3uAndCatalogParser.RankedVodMatch> = emptyList(),
+    val partialSeries: List<M3uAndCatalogParser.RankedVodMatch> = emptyList()
+) {
+    val totalCount: Int
+        get() = exactChannels.size + partialChannels.size + exactVod.size + partialMovies.size + partialSeries.size
+}
+
 data class XuperUiState(
     val backStack: List<AppScreen> = listOf(AppScreen.Welcome),
     val activeTab: HomeTab = HomeTab.FEATURED,
@@ -103,8 +115,10 @@ data class XuperUiState(
     val previousLiveChannel: LiveChannel? = null,
     val catalogState: CatalogLoadState = CatalogLoadState.Loading,
     val vodItems: List<MediaItem> = emptyList(),
+    val popularVodItems: List<MediaItem> = emptyList(),
     val portalLiveCategories: List<LiveCategoryInfo> = SampleCatalogProvider.defaultLiveCategories,
     val liveChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
+    val searchableChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
     val selectedLiveChannelId: String = SampleCatalogProvider.curatedExtraFeaturedChannels.first().id,
     val liveCategoryFilter: String = "Todos",
     val liveFavoritesOnly: Boolean = false,
@@ -116,7 +130,10 @@ data class XuperUiState(
     val searchQuery: String = "",
     val submittedSearchQuery: String = "",
     val searchSubmissionNonce: Int = 0,
+    val searchResultsResetNonce: Int = 0,
+    val pendingSearchAutoFocus: Boolean = false,
     val remoteSearchResults: List<MediaItem> = emptyList(),
+    val precomputedSearchResults: PrecomputedSearchResults = PrecomputedSearchResults(),
     val isSearchingRemote: Boolean = false,
     val isNumericSearchKeyboard: Boolean = false,
     val isNumericLiveSearchKeyboard: Boolean = false,
@@ -169,6 +186,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var activeSearchToken: Long = 0L
     private var userToggledLiveFavorites: Boolean = false
     private var searchJob: Job? = null
+    private var searchComputeJob: Job? = null
+    private var searchableChannelsJob: Job? = null
     private var liveCategoryLoadJob: Job? = null
     private var liveBootstrapJob: Job? = null
     private var m3uRefreshJob: Job? = null
@@ -233,8 +252,29 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun registerChannels(list: List<LiveChannel>) {
-        for (ch in list) {
-            knownChannelsById[ch.id] = ch
+        if (list.isEmpty()) return
+        synchronized(knownChannelsById) {
+            for (ch in list) {
+                knownChannelsById[ch.id] = ch
+            }
+        }
+        refreshSearchableChannelsAsync()
+    }
+
+    private fun refreshSearchableChannelsAsync() {
+        val knownSnap = synchronized(knownChannelsById) { knownChannelsById.values.toList() }
+        val stateChannels = _uiState.value.liveChannels
+        searchableChannelsJob?.cancel()
+        searchableChannelsJob = viewModelScope.launch(Dispatchers.Default) {
+            val filtered = (stateChannels + knownSnap)
+                .distinctBy { it.id }
+                .filter { ch ->
+                    !ch.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
+                }
+            _uiState.update { state ->
+                if (state.searchableChannels == filtered) state
+                else state.copy(searchableChannels = filtered)
+            }
         }
     }
 
@@ -319,8 +359,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val todosOrAny = portalChannelsByCatId["76182"]
                     ?: portalChannelsByCatId.values.firstOrNull { it.isNotEmpty() }
                     ?: emptyList()
+                val m3uSnap = m3uChannels.toList()
                 val mergedCached = withContext(Dispatchers.Default) {
-                    (todosOrAny + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                    (todosOrAny + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                         .distinctBy { it.id }
                 }
                 _uiState.update { state ->
@@ -512,7 +553,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (current.size <= 1) return false
         val popped = current.lastOrNull()
         if (popped is AppScreen.Detail && _uiState.value.activePlayback == null) {
-            cancelActivePlaybackConnections()
+            viewModelScope.launch(Dispatchers.IO) {
+                cancelActivePlaybackConnections()
+            }
         }
         _uiState.update {
             it.copy(
@@ -569,7 +612,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             cached to fresh
         }
 
-        val (initialBase, initialProjection) = withContext(Dispatchers.Default) {
+        val (initialBase, initialProjection, initialPopular) = withContext(Dispatchers.Default) {
             val snapshot = SampleCatalogProvider.loadPortalSnapshot(appContext)
             val combinedInitial = if (cachedRemote.isNotEmpty()) {
                 cachedRemote + snapshot
@@ -577,7 +620,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 snapshot
             }
             val normalized = M3uAndCatalogParser.normalizeCatalogItems(combinedInitial)
-            normalized to buildTabProjection(normalized, activeTab)
+            val featuredProj = buildTabProjection(normalized, HomeTab.FEATURED)
+            val projection = if (activeTab == HomeTab.FEATURED) featuredProj else buildTabProjection(normalized, activeTab)
+            val popular = computePopularVodItemsFromPool(featuredProj.filtered)
+            Triple(normalized, projection, popular)
         }
 
         projectedVodSource = initialBase
@@ -587,6 +633,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 vodItems = initialBase,
+                popularVodItems = initialPopular,
                 catalogState = CatalogLoadState.Ready("Mi TV + · ${initialBase.size} títulos")
             )
         }
@@ -640,17 +687,21 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             val shouldUpdate = combined.size != currentBase.size ||
                 combined.map { it.id } != currentBase.map { it.id } ||
                 forceUpdateProjection
-            combined to if (shouldUpdate) {
+            if (shouldUpdate) {
                 val active = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: tab
-                mapOf(
-                    tab to buildTabProjection(combined, tab),
-                    active to buildTabProjection(combined, active)
-                )
+                val featuredProj = buildTabProjection(combined, HomeTab.FEATURED)
+                val map = buildMap {
+                    put(HomeTab.FEATURED, featuredProj)
+                    if (tab != HomeTab.FEATURED) put(tab, buildTabProjection(combined, tab))
+                    if (active != HomeTab.FEATURED && active != tab) put(active, buildTabProjection(combined, active))
+                }
+                val popular = computePopularVodItemsFromPool(featuredProj.filtered)
+                Triple(combined, map, popular)
             } else {
-                null
+                Triple(combined, null, null)
             }
         }
-        val (combined, projections) = combinedResult
+        val (combined, projections, updatedPopular) = combinedResult
         withContext(Dispatchers.IO) {
             val portalToPersist = combined.filter { it.isPortal }.ifEmpty { fetched }
             writeRemoteCatalogCache(portalToPersist)
@@ -663,6 +714,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     vodItems = combined,
+                    popularVodItems = updatedPopular ?: it.popularVodItems,
                     catalogState = CatalogLoadState.Ready("Catálogo actualizado (${combined.size} títulos)")
                 )
             }
@@ -707,9 +759,23 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun replaceItemInState(updated: MediaItem) {
         _uiState.update { state ->
+            val inVod = state.vodItems.any { it.id == updated.id }
+            val inRemote = state.remoteSearchResults.any { it.id == updated.id }
+            val pre = state.precomputedSearchResults
+            val inPre = pre.exactVod.any { it.item.id == updated.id } ||
+                pre.partialMovies.any { it.item.id == updated.id } ||
+                pre.partialSeries.any { it.item.id == updated.id }
+            if (!inVod && !inRemote && !inPre) return@update state
             state.copy(
-                vodItems = state.vodItems.map { if (it.id == updated.id) updated else it },
-                remoteSearchResults = state.remoteSearchResults.map { if (it.id == updated.id) updated else it }
+                vodItems = if (inVod) state.vodItems.map { if (it.id == updated.id) updated else it } else state.vodItems,
+                remoteSearchResults = if (inRemote) state.remoteSearchResults.map { if (it.id == updated.id) updated else it } else state.remoteSearchResults,
+                precomputedSearchResults = if (inPre) {
+                    pre.copy(
+                        exactVod = pre.exactVod.map { if (it.item.id == updated.id) it.copy(item = updated) else it },
+                        partialMovies = pre.partialMovies.map { if (it.item.id == updated.id) it.copy(item = updated) else it },
+                        partialSeries = pre.partialSeries.map { if (it.item.id == updated.id) it.copy(item = updated) else it }
+                    )
+                } else pre
             )
         }
     }
@@ -798,11 +864,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unseenRotationPoolForTab(tab: HomeTab): List<MediaItem> = projectionForTab(tab).unseenPool
 
-    fun popularVodItems(): List<MediaItem> {
-        val pool = filteredVodForTab(HomeTab.FEATURED)
-        return M3uAndCatalogParser.rankNewestAndPopular(pool, HomeTab.FEATURED)
+    private fun computePopularVodItemsFromPool(pool: List<MediaItem>): List<MediaItem> =
+        M3uAndCatalogParser.rankNewestAndPopular(pool, HomeTab.FEATURED)
             .distinctBy { it.id }
             .take(12)
+
+    fun popularVodItems(): List<MediaItem> {
+        val precomputed = _uiState.value.popularVodItems
+        if (precomputed.isNotEmpty()) return precomputed
+        val pool = filteredVodForTab(HomeTab.FEATURED)
+        return computePopularVodItemsFromPool(pool)
     }
 
     fun railsForTab(tab: HomeTab): List<CatalogRail> = projectionForTab(tab).rails
@@ -1090,12 +1161,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         registerChannels(partialList)
                         seedDefaultFavoritesIfNeeded(partialList)
                         val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                        val m3uSnap = m3uChannels.toList()
                         val mergedForState = withContext(Dispatchers.Default) {
                             if (catInfo.id == "76182" || todosPortal.isEmpty()) {
-                                (partialList + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                (partialList + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                                     .distinctBy { it.id }
                             } else {
-                                (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                                (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                                     .distinctBy { it.id }
                             }
                         }
@@ -1123,12 +1195,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         CatalogDiskCache.writeLiveCategoryChannels(appContext.filesDir, catInfo.id, list, nowMs)
                     }
                     val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                    val m3uSnap = m3uChannels.toList()
                     val mergedFinal = withContext(Dispatchers.Default) {
                         if (catInfo.id == "76182" || todosPortal.isEmpty()) {
-                            (list + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                            (list + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                                 .distinctBy { it.id }
                         } else {
-                            (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                            (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                                 .distinctBy { it.id }
                         }
                     }
@@ -1311,14 +1384,25 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun consumeSearchAutoFocus() {
+        _uiState.update { state ->
+            if (!state.pendingSearchAutoFocus) state else state.copy(pendingSearchAutoFocus = false)
+        }
+    }
+
     fun clearSearchQuery() {
         searchJob?.cancel()
+        searchComputeJob?.cancel()
         ++activeSearchToken
+        lastSearchFocusKey = null
         _uiState.update {
             it.copy(
                 searchQuery = "",
                 submittedSearchQuery = "",
                 remoteSearchResults = emptyList(),
+                precomputedSearchResults = PrecomputedSearchResults(),
+                pendingSearchAutoFocus = false,
+                searchResultsResetNonce = it.searchResultsResetNonce + 1,
                 isSearchingRemote = false
             )
         }
@@ -1328,47 +1412,99 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(searchQuery = query) }
     }
 
+    private fun buildPrecomputedSearchResults(
+        query: String,
+        vodItems: List<MediaItem>,
+        remoteResults: List<MediaItem>,
+        channels: List<LiveChannel>
+    ): PrecomputedSearchResults {
+        val clean = query.trim()
+        if (clean.isEmpty()) return PrecomputedSearchResults()
+        val combinedPool = M3uAndCatalogParser.normalizeCatalogItems(remoteResults + vodItems)
+        val rankedVod = M3uAndCatalogParser.rankVodSearchResults(clean, combinedPool)
+        val rankedChannels = M3uAndCatalogParser.rankChannelSearchResults(clean, channels)
+        val exactChannels = rankedChannels.filter { it.isExact }
+        val partialChannels = rankedChannels.filterNot { it.isExact }
+        val exactVod = rankedVod.filter { it.isExact }
+        val partialVod = rankedVod.filterNot { it.isExact }
+        val partialMovies = partialVod.filter { !it.item.isSeriesLike && it.item.seasons.isEmpty() }
+        val partialSeries = partialVod.filter { it.item.isSeriesLike || it.item.seasons.isNotEmpty() }
+        return PrecomputedSearchResults(
+            query = clean,
+            exactChannels = exactChannels,
+            partialChannels = partialChannels,
+            exactVod = exactVod,
+            partialMovies = partialMovies,
+            partialSeries = partialSeries
+        )
+    }
+
     fun submitSearchQuery(query: String) {
         val clean = query.trim()
         searchJob?.cancel()
+        searchComputeJob?.cancel()
         val token = ++activeSearchToken
+        lastSearchFocusKey = null
         _uiState.update {
             it.copy(
                 searchQuery = query,
                 submittedSearchQuery = clean,
                 searchSubmissionNonce = it.searchSubmissionNonce + 1,
+                searchResultsResetNonce = it.searchResultsResetNonce + 1,
+                pendingSearchAutoFocus = false,
                 remoteSearchResults = emptyList(),
+                precomputedSearchResults = PrecomputedSearchResults(),
                 isSearchingRemote = clean.length >= 2
             )
         }
-        if (clean.length < 2) return
+        if (clean.isEmpty()) return
 
-        searchJob = viewModelScope.launch {
-            try {
-                val remote = networkRepo.searchRemote(clean)
+        if (clean.length < 2) {
+            searchComputeJob = viewModelScope.launch {
+                val stateSnap = _uiState.value
+                val channels = stateSnap.searchableChannels.ifEmpty { allKnownLiveChannels() }
+                val precomputed = withContext(Dispatchers.Default) {
+                    buildPrecomputedSearchResults(clean, stateSnap.vodItems, emptyList(), channels)
+                }
                 if (activeSearchToken == token) {
                     _uiState.update {
                         it.copy(
-                            remoteSearchResults = remote,
-                            isSearchingRemote = false,
+                            precomputedSearchResults = precomputed,
+                            pendingSearchAutoFocus = precomputed.totalCount > 0,
                             searchSubmissionNonce = it.searchSubmissionNonce + 1
                         )
                     }
                 }
+            }
+            return
+        }
+
+        searchJob = viewModelScope.launch {
+            var remote = emptyList<MediaItem>()
+            try {
+                remote = networkRepo.searchRemote(clean)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                if (activeSearchToken == token) {
-                    _uiState.update {
-                        it.copy(
-                            isSearchingRemote = false,
-                            searchSubmissionNonce = it.searchSubmissionNonce + 1
-                        )
-                    }
-                }
+                remote = emptyList()
             } finally {
                 if (activeSearchToken == token) {
-                    _uiState.update { it.copy(isSearchingRemote = false) }
+                    val stateSnap = _uiState.value
+                    val channels = stateSnap.searchableChannels.ifEmpty { allKnownLiveChannels() }
+                    val precomputed = withContext(Dispatchers.Default) {
+                        buildPrecomputedSearchResults(clean, stateSnap.vodItems, remote, channels)
+                    }
+                    if (activeSearchToken == token) {
+                        _uiState.update {
+                            it.copy(
+                                remoteSearchResults = remote,
+                                precomputedSearchResults = precomputed,
+                                isSearchingRemote = false,
+                                pendingSearchAutoFocus = precomputed.totalCount > 0,
+                                searchSubmissionNonce = it.searchSubmissionNonce + 1
+                            )
+                        }
+                    }
                 }
             }
         }

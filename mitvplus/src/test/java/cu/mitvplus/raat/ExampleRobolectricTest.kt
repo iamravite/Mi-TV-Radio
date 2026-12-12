@@ -1091,5 +1091,94 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("Canal Prueba HD").assertDoesNotExist()
     composeTestRule.onNodeWithText("Cargando", substring = true).assertDoesNotExist()
   }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvSearchSubmitAndDpadRightDuringRemoteLoadingDoesNotCrash`() {
+    if (BuildConfig.IS_MOBILE) return
+    val sampleChannel = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_espn_1",
+      number = 10,
+      name = "ESPN",
+      category = "Deportes",
+      logoUrl = "",
+      streamUrl = "https://example.com/espn.m3u8",
+      nowPlaying = "Fútbol",
+      nextProgram = "Resumen"
+    )
+    val sampleMovie = MediaItem(
+      id = "mv_espn_doc",
+      title = "ESPN 30 for 30",
+      year = 2025,
+      rating = 8.4,
+      durationMinutes = 95,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.FEATURED, HomeTab.MOVIES),
+      railName = "Documentales",
+      genres = listOf("Deportes"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = ""
+    )
+
+    var isSearchingState by mutableStateOf(false)
+    var submittedState by mutableStateOf("")
+    var nonceState by mutableIntStateOf(0)
+    var remoteResultsState by mutableStateOf<List<MediaItem>>(emptyList())
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        var query by remember { mutableStateOf("ESPN") }
+        SearchScreen(
+          query = query,
+          submittedQuery = submittedState,
+          searchSubmissionNonce = nonceState,
+          isNumericKeyboard = false,
+          popularItems = listOf(sampleMovie),
+          allVodItems = listOf(sampleMovie),
+          remoteSearchResults = remoteResultsState,
+          allChannels = listOf(sampleChannel),
+          favoriteIds = emptySet(),
+          isSearchingRemote = isSearchingState,
+          isCompactScale = false,
+          onQueryChange = { query = it },
+          onClearSearch = { query = ""; submittedState = ""; isSearchingState = false },
+          onSearchSubmit = { q ->
+            submittedState = q.trim()
+            nonceState++
+            isSearchingState = true
+          },
+          onToggleKeyboardMode = {},
+          onOpenDetail = {},
+          onPlayChannel = {},
+          onBack = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("kb_submit_search_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Cargando canales y catálogo completo").assertExists()
+
+    // Simulate user pressing DPAD_RIGHT on keyboard while "Cargando canales y catálogo completo" is visible
+    composeTestRule.onNodeWithTag("kb_submit_search_button").performKeyInput {
+      pressKey(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+
+    // Transition to completed remote search
+    remoteResultsState = listOf(
+      sampleMovie.copy(id = "mv_remote_hit", title = "ESPN Special")
+    )
+    isSearchingState = false
+    nonceState++
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("search_exact_channel_ch_espn_1").assertExists()
+  }
 }
 

@@ -1041,7 +1041,8 @@ object M3uAndCatalogParser {
                     else -> item.kind == MediaKind.MOVIE || HomeTab.MOVIES in item.sections
                 }
                 val tier = if (inPreferredTab) 1 else 2
-                val score = item.rating + if (item.is2026Release) 1.5 else 0.0
+                val safeRating = if (item.rating.isFinite()) item.rating else 0.0
+                val score = safeRating + if (item.is2026Release) 1.5 else 0.0
                 scored += Triple(item, tier, score)
                 continue
             }
@@ -1076,7 +1077,8 @@ object M3uAndCatalogParser {
                     railGenreHit -> 2
                     else -> 3
                 }
-                val score = item.rating + if (item.is2026Release) 1.5 else 0.0
+                val safeRating = if (item.rating.isFinite()) item.rating else 0.0
+                val score = safeRating + if (item.is2026Release) 1.5 else 0.0
                 scored += Triple(item, tier, score)
                 continue
             }
@@ -1109,7 +1111,8 @@ object M3uAndCatalogParser {
                 titleTokensHit -> 2
                 else -> 3
             }
-            val score = item.rating + if (item.is2026Release) 1.5 else 0.0
+            val safeRating = if (item.rating.isFinite()) item.rating else 0.0
+            val score = safeRating + if (item.is2026Release) 1.5 else 0.0
             scored += Triple(item, tier, score)
         }
 
@@ -1210,7 +1213,7 @@ object M3uAndCatalogParser {
         for (key in keys) {
             if (obj.has(key) && !obj.isNull(key)) {
                 val d = obj.optDouble(key, Double.NaN)
-                if (!d.isNaN() && d > 0.0) return d
+                if (d.isFinite() && d > 0.0) return d
             }
         }
         return default
