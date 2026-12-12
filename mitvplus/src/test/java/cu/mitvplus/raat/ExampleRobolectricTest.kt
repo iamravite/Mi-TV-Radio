@@ -1370,5 +1370,115 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("search_exact_result_mz_remote_show_1").assertIsFocused()
     assertEquals(0, backCount)
   }
+
+  @Test
+  fun `vod artwork loader renders circular program emblem with zero text`() {
+    val sampleVod = MediaItem(
+      id = "vod_loader_test",
+      title = "Película Prueba",
+      year = 2025,
+      rating = 8.4,
+      durationMinutes = 110,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Estrenos",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://example.com/movie.mp4"
+    )
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.VodArtworkLoader(item = sampleVod)
+      }
+    }
+    composeTestRule.mainClock.advanceTimeByFrame()
+    composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
+    composeTestRule.onNodeWithText("Película Prueba").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Cargando", substring = true).assertDoesNotExist()
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvLiveDpadUpDownWhenOsdHiddenKeepsOsdHiddenAndRightDrawerAutoClosesOnInactivity`() {
+    if (BuildConfig.IS_MOBILE) return
+    val ch1 = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_live_1",
+      number = 1,
+      name = "Canal Uno",
+      category = "Noticias",
+      logoUrl = "",
+      streamUrl = "https://example.com/1.m3u8",
+      nowPlaying = "Noticias",
+      nextProgram = "Debate"
+    )
+    val ch2 = ch1.copy(id = "ch_live_2", number = 2, name = "Canal Dos", streamUrl = "https://example.com/2.m3u8")
+    val ch3 = ch1.copy(id = "ch_live_3", number = 3, name = "Canal Tres", streamUrl = "https://example.com/3.m3u8")
+    var activeTarget by mutableStateOf<cu.mitvplus.raat.ui.PlayerTarget>(cu.mitvplus.raat.ui.PlayerTarget.Live(ch1))
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.Media3PlayerHost(
+          externalTarget = activeTarget,
+          isCompactScale = false,
+          allLiveChannels = listOf(ch1, ch2, ch3),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
+          preferences = cu.mitvplus.raat.data.model.UserPreferencesState(),
+          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          onTargetChanged = { activeTarget = it },
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            kotlinx.coroutines.delay(5_000L)
+            Result.success(
+              cu.mitvplus.raat.data.model.ResolvedStream(url = "https://example.com/live.m3u8")
+            )
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    // Initial OSD is visible; press Back once to hide OSD controls
+    composeTestRule.onNodeWithTag("player_channels_drawer_button").assertExists()
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_channels_drawer_button")).fetchSemanticsNodes().isEmpty()
+    }
+
+    // DPAD_DOWN with hidden OSD must switch to Canal Dos WITHOUT revealing OSD buttons
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+    composeTestRule.waitForIdle()
+    assertEquals("ch_live_2", (activeTarget as cu.mitvplus.raat.ui.PlayerTarget.Live).channel.id)
+    composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
+
+    // DPAD_UP with hidden OSD must switch back to Canal Uno WITHOUT revealing OSD buttons
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
+    composeTestRule.waitForIdle()
+    assertEquals("ch_live_1", (activeTarget as cu.mitvplus.raat.ui.PlayerTarget.Live).channel.id)
+    composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
+
+    // DPAD_RIGHT opens the channel drawer, which must auto-close after 5s of no movement
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_drawer_ch_ch_live_1")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 7_500L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_drawer_ch_ch_live_1")).fetchSemanticsNodes().isEmpty()
+    }
+  }
 }
+
 
