@@ -21,7 +21,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -137,6 +136,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
@@ -172,6 +172,7 @@ import cu.mitvplus.raat.ui.components.TvKeyBackGuard
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
+import cu.mitvplus.raat.ui.components.tvTrapFocusGroup
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
 import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
@@ -301,7 +302,8 @@ fun Media3PlayerHost(
     var osdInteractionTick by remember { mutableLongStateOf(0L) }
     var hideAfterSeekCommit by remember(activeTarget) { mutableStateOf(false) }
     var showChannelDrawer by remember { mutableStateOf(false) }
-    var channelDrawerInteractionTick by remember { mutableLongStateOf(0L) }
+    var activePopupInteractionTick by remember { mutableLongStateOf(0L) }
+    var activePopupScrolling by remember { mutableStateOf(false) }
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var liveAutoRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
     var showPlayerSettingsModal by remember { mutableStateOf(false) }
@@ -693,12 +695,15 @@ fun Media3PlayerHost(
         val shouldSyncVodResume = initialSeekMs > 0L
         isWaitingResumeSync = shouldSyncVodResume
         if (shouldSyncVodResume) {
-            // Preroll & decode up to initialSeekMs before playing audio so video never freezes while audio starts.
+            // Land cleanly on the nearest prior IDR keyframe, keep audio muted behind the loader,
+            // and only unmute/reveal once video frames are actively advancing in sync with audio.
+            exoPlayer.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
             exoPlayer.volume = 0f
             exoPlayer.setMediaSource(mediaSource, initialSeekMs)
             exoPlayer.prepare()
-            exoPlayer.playWhenReady = false
+            exoPlayer.playWhenReady = true
         } else {
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
             exoPlayer.volume = 1f
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.prepare()
@@ -752,13 +757,16 @@ fun Media3PlayerHost(
                             resumeSeekTargetMs
                         }
                         val delta = kotlin.math.abs(exoPlayer.currentPosition - clamped)
-                        if (delta <= 10_000L || resumeSeekAttempts >= 2) {
+                        val maxAllowedDelta = if (isWaitingResumeSync) 25_000L else 10_000L
+                        if (delta <= maxAllowedDelta || resumeSeekAttempts >= 2) {
                             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                             resumeSeekTargetMs = 0L
+                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                         } else {
                             hasRenderedCurrentStreamFrame = false
                             vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                             resumeSeekAttempts += 1
+                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                             exoPlayer.seekTo(clamped)
                             currentPosMs = clamped
                         }
@@ -992,56 +1000,44 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize VOD resume playback & keep loader visible until the post-seek video frame is actively playing
+    // Synchronize VOD resume playback & keep loader + mute active until multiple consecutive post-seek video frames render in sync
     LaunchedEffect(isWaitingResumeSync, activeTarget, resolvedStream, exoPlayer) {
         if (!isWaitingResumeSync || activeTarget !is PlayerTarget.Vod || resolvedStream == null) return@LaunchedEffect
 
         val waitStartMs = System.currentTimeMillis()
         while (isWaitingResumeSync && (exoPlayer.playbackState != Player.STATE_READY || resumeSeekTargetMs > 1000L)) {
             if (exoPlayer.playbackState == Player.STATE_ENDED || errorMessage != null) {
+                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 exoPlayer.volume = 1f
                 isWaitingResumeSync = false
                 return@LaunchedEffect
             }
             if (System.currentTimeMillis() - waitStartMs > 6_000L) break
-            delay(40L)
-        }
-
-        val prerollStartMs = System.currentTimeMillis()
-        while (isWaitingResumeSync &&
-            !hasRenderedCurrentStreamFrame &&
-            (exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0) <= vodBaselineRenderedFrames &&
-            exoPlayer.videoFormat != null &&
-            System.currentTimeMillis() - prerollStartMs < 650L
-        ) {
             delay(35L)
         }
 
-        val frameReadyWhilePaused = hasRenderedCurrentStreamFrame ||
-            (exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0) > vodBaselineRenderedFrames ||
-            exoPlayer.videoFormat == null
-        val framesBeforePlay = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-
-        if (frameReadyWhilePaused) {
-            exoPlayer.volume = 1f
-        }
-        exoPlayer.playWhenReady = true
-
-        val playVerifyStartMs = System.currentTimeMillis()
+        // Wait until the video decoder moves past any frozen initial frame and outputs >= 3 advancing frames
+        // while audio silently catches up to the video frame PTS.
+        val syncStartMs = System.currentTimeMillis()
         while (isWaitingResumeSync) {
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val videoAdvancing = renderedNow > framesBeforePlay ||
-                (frameReadyWhilePaused && hasRenderedCurrentStreamFrame && exoPlayer.isPlaying && System.currentTimeMillis() - playVerifyStartMs >= 80L) ||
-                exoPlayer.videoFormat == null
-            if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying && videoAdvancing) {
+            val framesAdvanced = renderedNow - vodBaselineRenderedFrames
+            val videoAdvancingSmoothly = exoPlayer.playbackState == Player.STATE_READY &&
+                exoPlayer.isPlaying &&
+                (framesAdvanced >= 3 || exoPlayer.videoFormat == null)
+            if (videoAdvancingSmoothly) {
                 break
             }
-            if (System.currentTimeMillis() - playVerifyStartMs > 1_100L) {
+            if (exoPlayer.playbackState == Player.STATE_ENDED ||
+                errorMessage != null ||
+                System.currentTimeMillis() - syncStartMs > 2_500L
+            ) {
                 break
             }
             delay(35L)
         }
 
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         isWaitingResumeSync = false
         if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream) {
@@ -1221,6 +1217,7 @@ fun Media3PlayerHost(
             val targetMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
             resumeSeekTargetMs = 0L
             isWaitingResumeSync = false
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
             exoPlayer.volume = 1f
             exoPlayer.seekTo(targetMs)
             currentPosMs = targetMs
@@ -1285,6 +1282,46 @@ fun Media3PlayerHost(
     }
 
     val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+
+    LaunchedEffect(anyModalOpenNow) {
+        if (!anyModalOpenNow) {
+            activePopupScrolling = false
+        }
+    }
+
+    LaunchedEffect(
+        showChannelDrawer,
+        showEpisodesDrawer,
+        showPlayerSettingsModal,
+        showSubtitleConfigModal,
+        activePopupInteractionTick,
+        activePopupScrolling
+    ) {
+        if (!isMobile && anyModalOpenNow && !activePopupScrolling) {
+            delay(5_000L)
+            when {
+                showSubtitleConfigModal -> {
+                    showSubtitleConfigModal = false
+                    pendingOsdFocusTarget = if (showOsd) "settings" else "none"
+                }
+                showPlayerSettingsModal -> {
+                    showPlayerSettingsModal = false
+                    pendingOsdFocusTarget = if (showOsd) "settings" else "none"
+                }
+                showEpisodesDrawer -> {
+                    showEpisodesDrawer = false
+                    pendingOsdFocusTarget = if (showOsd) "episodes" else "none"
+                }
+                showChannelDrawer -> {
+                    showChannelDrawer = false
+                    pendingOsdFocusTarget = if (showOsd) "primary" else "none"
+                }
+            }
+            if (showOsd) {
+                osdInteractionTick += 1L
+            }
+        }
+    }
 
     // Deterministic Fire TV D-pad focus handoff
     LaunchedEffect(showOsd, anyModalOpenNow, errorMessage, activeTarget) {
@@ -1434,7 +1471,7 @@ fun Media3PlayerHost(
         if (targetPrev != null) {
             switchLiveTarget(targetPrev)
         } else {
-            channelDrawerInteractionTick += 1L
+            activePopupInteractionTick += 1L
             showChannelDrawer = true
         }
     }
@@ -1558,10 +1595,10 @@ fun Media3PlayerHost(
                     return@onPreviewKeyEvent true
                 }
                 if (action == KeyEvent.ACTION_DOWN) {
-                    if (showChannelDrawer && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
-                        channelDrawerInteractionTick += 1L
-                    }
                     val anyModalOpen = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+                    if (anyModalOpen && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
+                        activePopupInteractionTick += 1L
+                    }
                     if (!anyModalOpen) {
                         if (showOsd && errorMessage == null && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_MENU) {
                             bumpOsd()
@@ -1626,7 +1663,7 @@ fun Media3PlayerHost(
                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                 if (!showOsd && errorMessage == null) {
                                     if (activeTarget is PlayerTarget.Live) {
-                                        channelDrawerInteractionTick += 1L
+                                        activePopupInteractionTick += 1L
                                         showChannelDrawer = true
                                     } else if (activeTarget is PlayerTarget.Vod && durationMs > 0L) {
                                         val base = if (isScrubbing) (scrubFraction * durationMs).toLong() else exoPlayer.currentPosition
@@ -1640,6 +1677,7 @@ fun Media3PlayerHost(
                                 }
                             }
                             KeyEvent.KEYCODE_MENU -> {
+                                activePopupInteractionTick += 1L
                                 showPlayerSettingsModal = true
                                 return@onPreviewKeyEvent true
                             }
@@ -1739,6 +1777,13 @@ fun Media3PlayerHost(
 
         // Buffering / Resolving / Resume-Sync Loader (identical circular emblem without text for both Live & VOD)
         if (isBuffering || isResolvingStream || isWaitingResumeSync) {
+            if (activeTarget is PlayerTarget.Vod && (isWaitingResumeSync || isResolvingStream)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PureBlack)
+                )
+            }
             when (val target = activeTarget) {
                 is PlayerTarget.Live -> {
                     LiveChannelLogoLoader(
@@ -1781,7 +1826,10 @@ fun Media3PlayerHost(
                     )
                     XuperTvPillButton(
                         text = "Ajustes",
-                        onClick = { showPlayerSettingsModal = true },
+                        onClick = {
+                            activePopupInteractionTick += 1L
+                            showPlayerSettingsModal = true
+                        },
                         testTag = "player_error_quality"
                     )
                 }
@@ -1790,7 +1838,7 @@ fun Media3PlayerHost(
 
         // Top & Bottom TV OSD Controls
         AnimatedVisibility(
-            visible = showOsd,
+            visible = showOsd && !anyModalOpenNow,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -2122,6 +2170,7 @@ fun Media3PlayerHost(
                                         icon = Icons.AutoMirrored.Filled.List,
                                         onClick = {
                                             pendingOsdFocusTarget = "episodes"
+                                            activePopupInteractionTick += 1L
                                             showEpisodesDrawer = true
                                         },
                                         testTag = "player_episodes_button",
@@ -2137,6 +2186,7 @@ fun Media3PlayerHost(
                                     icon = Icons.Filled.Settings,
                                     onClick = {
                                         pendingOsdFocusTarget = "settings"
+                                        activePopupInteractionTick += 1L
                                         showPlayerSettingsModal = true
                                     },
                                     testTag = "player_settings_button",
@@ -2275,7 +2325,10 @@ fun Media3PlayerHost(
                                 XuperTvPillButton(
                                     text = "Canales (${allLiveChannels.size})",
                                     icon = Icons.AutoMirrored.Filled.List,
-                                    onClick = { showChannelDrawer = true },
+                                    onClick = {
+                                        activePopupInteractionTick += 1L
+                                        showChannelDrawer = true
+                                    },
                                     testTag = "player_channels_drawer_button",
                                     modifier = Modifier
                                         .focusRequester(livePrimaryFocusRequester)
@@ -2288,6 +2341,7 @@ fun Media3PlayerHost(
                                     icon = Icons.Filled.Settings,
                                     onClick = {
                                         pendingOsdFocusTarget = "settings"
+                                        activePopupInteractionTick += 1L
                                         showPlayerSettingsModal = true
                                     },
                                     testTag = "player_settings_button",
@@ -2332,11 +2386,10 @@ fun Media3PlayerHost(
             }
             val drawerGridState = rememberLazyGridState()
             val currentChannelFocus = remember(currentChannelId) { FocusRequester() }
-            LaunchedEffect(showChannelDrawer, channelDrawerInteractionTick, drawerGridState.isScrollInProgress) {
-                if (!isMobile && showChannelDrawer && !drawerGridState.isScrollInProgress) {
-                    delay(5_000L)
-                    showChannelDrawer = false
-                    pendingOsdFocusTarget = if (showOsd) "primary" else "none"
+            LaunchedEffect(drawerGridState.isScrollInProgress) {
+                activePopupScrolling = drawerGridState.isScrollInProgress
+                if (drawerGridState.isScrollInProgress) {
+                    activePopupInteractionTick += 1L
                 }
             }
             LaunchedEffect(showChannelDrawer, currentChannelIdx, allLiveChannels.size) {
@@ -2399,7 +2452,7 @@ fun Media3PlayerHost(
                         .background(CinemaSurfaceElevated)
                         .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
                         .pointerInput(Unit) { detectTapGestures { } }
-                        .focusGroup()
+                        .tvTrapFocusGroup()
                         .padding(if (isLandscapeCompact) 12.dp else if (isMobile) 14.dp else 18.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 8.dp else 12.dp)
                 ) {
@@ -2475,7 +2528,7 @@ fun Media3PlayerHost(
                                             .onFocusChanged {
                                                 tileFocused = it.isFocused
                                                 if (it.isFocused) {
-                                                    channelDrawerInteractionTick += 1L
+                                                    activePopupInteractionTick += 1L
                                                 }
                                             }
                                             .clickable(
@@ -2572,6 +2625,12 @@ fun Media3PlayerHost(
             }
             val episodesGridState = rememberLazyGridState()
             val currentEpFocus = remember(vod.episode?.id, currentSeasonNumber) { FocusRequester() }
+            LaunchedEffect(episodesGridState.isScrollInProgress) {
+                activePopupScrolling = episodesGridState.isScrollInProgress
+                if (episodesGridState.isScrollInProgress) {
+                    activePopupInteractionTick += 1L
+                }
+            }
             LaunchedEffect(showEpisodesDrawer, currentEpIdx, seasonEpisodes.size) {
                 if (seasonEpisodes.isNotEmpty()) {
                     runCatching {
@@ -2619,7 +2678,8 @@ fun Media3PlayerHost(
                         .background(CinemaSurfaceElevated)
                         .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
                         .pointerInput(Unit) { detectTapGestures { } }
-                        .focusGroup()
+                        .tvTrapFocusGroup()
+                        .testTag("player_episodes_drawer")
                         .padding(if (isLandscapeCompact) 12.dp else if (isMobile) 16.dp else 22.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 8.dp else 14.dp)
                 ) {
@@ -2704,7 +2764,12 @@ fun Media3PlayerHost(
                                                 }
                                             )
                                             .testTag("player_ep_pick_${ep.id}")
-                                            .onFocusChanged { epFocused = it.isFocused }
+                                            .onFocusChanged {
+                                                epFocused = it.isFocused
+                                                if (it.isFocused) {
+                                                    activePopupInteractionTick += 1L
+                                                }
+                                            }
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null,
@@ -2842,6 +2907,13 @@ fun Media3PlayerHost(
         // Unified Scrollable Playback Options Modal (Quality, Audio, Aspect Ratio, Mode, Subtitles)
         if (showPlayerSettingsModal) {
             val settingsCloseFocus = remember { FocusRequester() }
+            val settingsScrollState = rememberScrollState()
+            LaunchedEffect(settingsScrollState.isScrollInProgress) {
+                activePopupScrolling = settingsScrollState.isScrollInProgress
+                if (settingsScrollState.isScrollInProgress) {
+                    activePopupInteractionTick += 1L
+                }
+            }
             LaunchedEffect(Unit) {
                 val freshTracks = exoPlayer.currentTracks
                 val freshVideo = extractVideoTracks(freshTracks)
@@ -2894,7 +2966,7 @@ fun Media3PlayerHost(
                         .background(CinemaSurfaceElevated)
                         .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
                         .pointerInput(Unit) { detectTapGestures { } }
-                        .focusGroup()
+                        .tvTrapFocusGroup()
                         .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 20.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 14.dp)
                 ) {
@@ -2931,7 +3003,7 @@ fun Media3PlayerHost(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(settingsScrollState),
                         verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 12.dp else 16.dp)
                     ) {
                         val showHlsTracks = detectedVideoTracks.size > 1
@@ -2957,7 +3029,7 @@ fun Media3PlayerHost(
                                             text = "Única disponible: $activeResolutionBadge",
                                             icon = Icons.Filled.Hd,
                                             isSelected = true,
-                                            onClick = {},
+                                            onClick = { activePopupInteractionTick += 1L },
                                             testTag = "quality_single_info",
                                             fontSize = 12.5.sp,
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -2980,7 +3052,10 @@ fun Media3PlayerHost(
                                                 XuperTvPillButton(
                                                     text = variant.label,
                                                     isSelected = idx == activeVariantIdx,
-                                                    onClick = { selectStreamVariant(variant, idx) },
+                                                    onClick = {
+                                                        activePopupInteractionTick += 1L
+                                                        selectStreamVariant(variant, idx)
+                                                    },
                                                     testTag = "quality_variant_${variant.heightPx}_$idx",
                                                     fontSize = 12.5.sp,
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3006,7 +3081,10 @@ fun Media3PlayerHost(
                                                 icon = Icons.Filled.Hd,
                                                 isSelected = manualAutoSelected,
                                                 isGoldAccent = true,
-                                                onClick = { selectHlsTrack(null) },
+                                                onClick = {
+                                                    activePopupInteractionTick += 1L
+                                                    selectHlsTrack(null)
+                                                },
                                                 testTag = "quality_track_auto",
                                                 fontSize = 12.5.sp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3023,7 +3101,10 @@ fun Media3PlayerHost(
                                                 XuperTvPillButton(
                                                     text = "${track.label}$mbps",
                                                     isSelected = !manualAutoSelected && track.isSelected,
-                                                    onClick = { selectHlsTrack(track) },
+                                                    onClick = {
+                                                        activePopupInteractionTick += 1L
+                                                        selectHlsTrack(track)
+                                                    },
                                                     testTag = "quality_track_${track.heightPx}_${track.trackIndex}",
                                                     fontSize = 12.5.sp,
                                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3050,7 +3131,10 @@ fun Media3PlayerHost(
                                                 text = if (audio.codecLabel.isNotEmpty()) "${audio.label} (${audio.codecLabel})" else audio.label,
                                                 icon = Icons.Filled.Audiotrack,
                                                 isSelected = audio.isSelected,
-                                                onClick = { selectAudioTrack(audio) },
+                                                onClick = {
+                                                    activePopupInteractionTick += 1L
+                                                    selectAudioTrack(audio)
+                                                },
                                                 testTag = "player_audio_${audio.groupIndex}_${audio.trackIndex}",
                                                 fontSize = 12.5.sp,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3075,7 +3159,10 @@ fun Media3PlayerHost(
                                             text = ratio.label,
                                             icon = Icons.Filled.AspectRatio,
                                             isSelected = preferences.aspectRatioMode == ratio,
-                                            onClick = { onUpdateAspectRatio(ratio) },
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                onUpdateAspectRatio(ratio)
+                                            },
                                             testTag = "player_aspect_${ratio.name.lowercase()}",
                                             fontSize = 12.5.sp,
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -3101,6 +3188,7 @@ fun Media3PlayerHost(
                                                 text = mode.label,
                                                 isSelected = currentPlaybackMode == mode,
                                                 onClick = {
+                                                    activePopupInteractionTick += 1L
                                                     resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                                                     onSetPerTitlePlaybackMode(itemId, mode)
                                                 },
@@ -3116,6 +3204,7 @@ fun Media3PlayerHost(
                                 text = "Audio y Subtítulos",
                                 onClick = {
                                     showPlayerSettingsModal = false
+                                    activePopupInteractionTick += 1L
                                     showSubtitleConfigModal = true
                                 },
                                 testTag = "player_open_audio_subs",
@@ -3134,8 +3223,12 @@ fun Media3PlayerHost(
             AudioAndSubtitlesOverlay(
                 item = (activeTarget as PlayerTarget.Vod).item,
                 preferences = preferences,
-                onUpdate = onUpdateAudioAndSubs,
+                onUpdate = { audioLang, subEnabled, subLang, subSize, subColor, subBg ->
+                    activePopupInteractionTick += 1L
+                    onUpdateAudioAndSubs(audioLang, subEnabled, subLang, subSize, subColor, subBg)
+                },
                 onClose = { showSubtitleConfigModal = false },
+                onUserInteraction = { activePopupInteractionTick += 1L },
                 modifier = Modifier.zIndex(60f)
             )
         }

@@ -112,6 +112,7 @@ import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
+import cu.mitvplus.raat.ui.components.tvTrapFocusGroup
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
@@ -1045,13 +1046,20 @@ fun AudioAndSubtitlesOverlay(
         subBg: SubtitleBackground?
     ) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUserInteraction: () -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val closeFocusRequester = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
     LaunchedEffect(Unit) {
         if (!isMobile) {
             closeFocusRequester.requestFocusReliable()
+        }
+    }
+    LaunchedEffect(scrollState.isScrollInProgress) {
+        if (scrollState.isScrollInProgress) {
+            onUserInteraction()
         }
     }
 
@@ -1092,7 +1100,7 @@ fun AudioAndSubtitlesOverlay(
                 .background(CinemaSurfaceElevated)
                 .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
                 .pointerInput(Unit) { detectTapGestures { } }
-                .focusGroup()
+                .tvTrapFocusGroup()
                 .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 14.dp)
         ) {
@@ -1129,7 +1137,7 @@ fun AudioAndSubtitlesOverlay(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 12.dp)
             ) {
                 OptionRow(

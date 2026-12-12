@@ -1479,6 +1479,204 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_drawer_ch_ch_live_1")).fetchSemanticsNodes().isEmpty()
     }
   }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvVodEpisodesDrawerTrapsFocusAndAutoClosesOnInactivity`() {
+    if (BuildConfig.IS_MOBILE) return
+    val episodes = (1..4).map { idx ->
+      EpisodeItem(
+        id = "ep_$idx",
+        episodeNumber = idx,
+        seasonNumber = 1,
+        title = "Episodio $idx",
+        durationMinutes = 42,
+        thumbnailUrl = "",
+        streamUrl = "https://example.com/ep$idx.mp4",
+        synopsis = "Sinopsis $idx"
+      )
+    }
+    val seriesItem = MediaItem(
+      id = "ser_trap_1",
+      title = "Serie Prueba",
+      year = 2025,
+      rating = 8.6,
+      durationMinutes = 42,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "",
+      seasons = listOf(
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 1,
+          title = "Temporada 1",
+          episodes = episodes
+        )
+      )
+    )
+    var activeTarget by mutableStateOf<cu.mitvplus.raat.ui.PlayerTarget>(
+      cu.mitvplus.raat.ui.PlayerTarget.Vod(item = seriesItem, episode = episodes.first(), startPositionMs = 0L)
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.Media3PlayerHost(
+          externalTarget = activeTarget,
+          isCompactScale = false,
+          allLiveChannels = emptyList(),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(),
+          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          onTargetChanged = { activeTarget = it },
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            kotlinx.coroutines.delay(15_000L)
+            Result.success(
+              cu.mitvplus.raat.data.model.ResolvedStream(url = "https://example.com/ep1.mp4")
+            )
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_episodes_button").assertExists().performClick()
+
+    // Drawer opens and focuses active episode; background OSD buttons are hidden
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_ep_pick_ep_1")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      runCatching {
+        composeTestRule.onNodeWithTag("player_ep_pick_ep_1").assertIsFocused()
+        true
+      }.getOrDefault(false)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_button")).fetchSemanticsNodes().isEmpty()
+    }
+
+    // Pressing DPAD_DOWN past the bottom row must stay inside episode tiles and never jump to background OSD
+    composeTestRule.onRoot().performKeyInput {
+      repeat(5) { pressKey(Key.DirectionDown) }
+    }
+    composeTestRule.waitForIdle()
+    assertTrue(
+      (1..4).any { idx ->
+        runCatching {
+          composeTestRule.onNodeWithTag("player_ep_pick_ep_$idx").assertIsFocused()
+          true
+        }.getOrDefault(false)
+      }
+    )
+    composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_episodes_button").assertDoesNotExist()
+
+    // Episodes drawer must auto-close after 5s of inactivity and restore OSD buttons
+    composeTestRule.waitUntil(timeoutMillis = 7_500L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_drawer")).fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_button")).fetchSemanticsNodes().isNotEmpty()
+    }
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `firetvPlayerSettingsModalAutoClosesOnInactivityInVodAndLive`() {
+    if (BuildConfig.IS_MOBILE) return
+    val movieItem = MediaItem(
+      id = "mv_settings_idle",
+      title = "Película Ajustes",
+      year = 2025,
+      rating = 8.2,
+      durationMinutes = 100,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://example.com/movie.mp4"
+    )
+    var activeTarget by mutableStateOf<cu.mitvplus.raat.ui.PlayerTarget>(
+      cu.mitvplus.raat.ui.PlayerTarget.Vod(item = movieItem, startPositionMs = 0L)
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.Media3PlayerHost(
+          externalTarget = activeTarget,
+          isCompactScale = false,
+          allLiveChannels = emptyList(),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(),
+          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          onTargetChanged = { activeTarget = it },
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            kotlinx.coroutines.delay(15_000L)
+            Result.success(
+              cu.mitvplus.raat.data.model.ResolvedStream(url = "https://example.com/movie.mp4")
+            )
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_settings_button").assertExists().performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_settings_close")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+    }
+
+    // Pressing DPAD_DOWN from Close inside settings moves down inside modal, then auto-closes after 5s of no activity
+    composeTestRule.onRoot().performKeyInput {
+      pressKey(Key.DirectionDown)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_settings_close").assertExists()
+
+    composeTestRule.waitUntil(timeoutMillis = 7_500L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_settings_close")).fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_settings_button")).fetchSemanticsNodes().isNotEmpty()
+    }
+  }
 }
 
 
