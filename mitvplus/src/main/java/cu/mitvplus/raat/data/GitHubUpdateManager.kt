@@ -59,7 +59,7 @@ data class AppUpdateUiState(
 object GitHubUpdateManager {
 
     const val GITHUB_RELEASES_API_URL =
-        "https://api.github.com/repos/iamravite/MiTV-APK/releases/latest"
+        "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/latest"
 
     fun parseVersionCode(tagOrVersion: String): Int {
         val cleaned = tagOrVersion.trim().removePrefix("v").removePrefix("V")
@@ -326,7 +326,7 @@ object GitHubUpdateManager {
                 .trim()
                 .takeIf { it.startsWith("https://", ignoreCase = true) }
                 ?: if (release.assetId > 0L) {
-                    "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/${release.assetId}"
+                    "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/${release.assetId}"
                 } else {
                     release.apkUrl
                 }

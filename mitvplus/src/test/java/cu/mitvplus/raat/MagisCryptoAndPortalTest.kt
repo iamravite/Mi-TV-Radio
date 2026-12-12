@@ -268,12 +268,12 @@ class MagisCryptoAndPortalTest {
                 {
                   "name": "MiTVPlus-TV-261212.apk",
                   "size": 5800000,
-                  "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+                  "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-TV-261212.apk"
                 },
                 {
                   "name": "MiTVPlus-Movil-261212.apk",
                   "size": 5900000,
-                  "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+                  "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-Movil-261212.apk"
                 }
               ]
             }

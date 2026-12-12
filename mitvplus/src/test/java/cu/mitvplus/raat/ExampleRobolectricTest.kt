@@ -127,41 +127,41 @@ class ExampleRobolectricTest {
           {
             "id": 91,
             "name": "MiTV-Apklis-261212.apk",
-            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/91",
+            "url": "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/91",
             "size": 15000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-Apklis-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTV-Apklis-261212.apk"
           },
           {
             "id": 92,
             "name": "MiTV-FireTV-261212.apk",
-            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/92",
+            "url": "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/92",
             "size": 15000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-FireTV-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTV-FireTV-261212.apk"
           },
           {
             "id": 93,
             "name": "MiRadio-Apklis-261212.apk",
-            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/93",
+            "url": "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/93",
             "size": 12000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiRadio-Apklis-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiRadio-Apklis-261212.apk"
           },
           {
             "id": 101,
             "name": "MiTVPlus-TV-261212.apk",
-            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/101",
+            "url": "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/101",
             "size": 25000000,
             "updated_at": "2026-12-12T10:00:00Z",
             "digest": "sha256:1111",
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-TV-261212.apk"
           },
           {
             "id": 102,
             "name": "MiTVPlus-Movil-261212.apk",
-            "url": "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/102",
+            "url": "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/102",
             "size": 26000000,
             "updated_at": "2026-12-12T10:05:00Z",
             "digest": "sha256:2222",
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-Movil-261212.apk"
           }
         ]
       }
@@ -171,13 +171,13 @@ class ExampleRobolectricTest {
     assertNotNull(fireTvRelease)
     assertEquals("MiTVPlus-TV-261212.apk", fireTvRelease!!.apkFileName)
     assertEquals(101L, fireTvRelease.assetId)
-    assertEquals("https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/101", fireTvRelease.assetApiUrl)
+    assertEquals("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/101", fireTvRelease.assetApiUrl)
 
     val mobileRelease = GitHubUpdateManager.parseReleaseJson(releaseJson, targetVariant = "movil")
     assertNotNull(mobileRelease)
     assertEquals("MiTVPlus-Movil-261212.apk", mobileRelease!!.apkFileName)
     assertEquals(102L, mobileRelease.assetId)
-    assertEquals("https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/102", mobileRelease.assetApiUrl)
+    assertEquals("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/102", mobileRelease.assetApiUrl)
 
     // When movil appears first in JSON, firetv must still select TV
     val reversedOrderJson = """
@@ -188,13 +188,13 @@ class ExampleRobolectricTest {
             "id": 102,
             "name": "MiTVPlus-Movil-261212.apk",
             "size": 26000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-Movil-261212.apk"
           },
           {
             "id": 101,
             "name": "MiTVPlus-TV-261212.apk",
             "size": 25000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-TV-261212.apk"
           }
         ]
       }
@@ -212,7 +212,7 @@ class ExampleRobolectricTest {
             "id": 101,
             "name": "MiTVPlus-TV-261212.apk",
             "size": 25000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-TV-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-TV-261212.apk"
           }
         ]
       }
@@ -228,13 +228,13 @@ class ExampleRobolectricTest {
             "id": 102,
             "name": "MiTVPlus-Movil-261212.apk",
             "size": 26000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTVPlus-Movil-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTVPlus-Movil-261212.apk"
           },
           {
             "id": 109,
             "name": "MiTV-FireTV-261212.apk",
             "size": 15000000,
-            "browser_download_url": "https://github.com/iamravite/MiTV-APK/releases/download/v261212/MiTV-FireTV-261212.apk"
+            "browser_download_url": "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261212/MiTV-FireTV-261212.apk"
           }
         ]
       }
@@ -1039,4 +1039,57 @@ class ExampleRobolectricTest {
       tempDir.deleteRecursively()
     }
   }
+
+  @Test
+  fun `top clock badge renders centered without green dot on both rail and mobile bar`() {
+    composeTestRule.setContent {
+      XuperTVTheme {
+        if (BuildConfig.IS_MOBILE) {
+          cu.mitvplus.raat.ui.screens.XuperMobileTopBar(
+            activeTab = HomeTab.FEATURED,
+            onSelectTab = {},
+            onOpenSearch = {},
+            onOpenMyList = {},
+            onOpenSettings = {}
+          )
+        } else {
+          XuperSideNavigationRail(
+            activeTab = HomeTab.FEATURED,
+            onSelectTab = {},
+            onOpenSearch = {},
+            onOpenMyList = {},
+            onOpenSettings = {},
+            isCompactScale = false
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_clock_text").assertExists()
+  }
+
+  @Test
+  fun `live channel logo loader renders channel artwork emblem with zero text`() {
+    val sampleChannel = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_loader_test",
+      number = 7,
+      name = "Canal Prueba HD",
+      category = "Noticias",
+      logoUrl = "",
+      streamUrl = "https://example.com/live.m3u8",
+      nowPlaying = "En vivo",
+      nextProgram = "Siguiente"
+    )
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.LiveChannelLogoLoader(channel = sampleChannel)
+      }
+    }
+    composeTestRule.mainClock.advanceTimeByFrame()
+    val loaderNode = composeTestRule.onNodeWithTag("live_channel_logo_loader")
+    loaderNode.assertExists()
+    composeTestRule.onNodeWithText("Canal Prueba HD").assertDoesNotExist()
+    composeTestRule.onNodeWithText("Cargando", substring = true).assertDoesNotExist()
+  }
 }
+

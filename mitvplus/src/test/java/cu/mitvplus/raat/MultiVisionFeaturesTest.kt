@@ -774,13 +774,13 @@ class MultiVisionFeaturesTest {
             versionCode = 261211,
             releaseName = "Mi TV + 261211",
             notes = "",
-            apkUrl = "https://github.com/iamravite/MiTV-APK/releases/download/v261211/MiTVPlus-Movil-261211.apk",
+            apkUrl = "https://github.com/iamravite/Mi-TV-Radio/releases/download/v261211/MiTVPlus-Movil-261211.apk",
             apkFileName = "MiTVPlus-Movil-261211.apk",
             apkSizeBytes = 26_000_000L,
             assetUpdatedAt = "2026-12-11T10:00:00Z",
             assetId = 222L,
             assetDigest = "",
-            assetApiUrl = "https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/222"
+            assetApiUrl = "https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/222"
         )
 
         val (publicUrl, useAuthPublic) = GitHubUpdateManager.resolveAssetDownloadTarget(release, "")
@@ -799,7 +799,7 @@ class MultiVisionFeaturesTest {
             "github_pat_example_readonly"
         )
         assertTrue(useAuthPrivate)
-        assertEquals("https://api.github.com/repos/iamravite/MiTV-APK/releases/assets/222", privateUrl)
+        assertEquals("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/assets/222", privateUrl)
     }
 
     @Test

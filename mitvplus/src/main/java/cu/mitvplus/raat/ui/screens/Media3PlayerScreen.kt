@@ -7,9 +7,17 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,8 +101,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -1551,18 +1564,26 @@ fun Media3PlayerHost(
 
         // Buffering / Resolving Loader
         if (isBuffering || isResolvingStream) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(CircleShape)
-                    .background(CinemaScrimDeep.copy(alpha = 0.72f))
-                    .padding(16.dp)
-            ) {
-                CircularProgressIndicator(
-                    color = XuperCrimsonBright,
-                    strokeWidth = 3.5.dp,
-                    modifier = Modifier.size(38.dp)
+            val liveChannel = (activeTarget as? PlayerTarget.Live)?.channel
+            if (liveChannel != null) {
+                LiveChannelLogoLoader(
+                    channel = liveChannel,
+                    modifier = Modifier.align(Alignment.Center)
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(CinemaScrimDeep.copy(alpha = 0.72f))
+                        .padding(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = XuperCrimsonBright,
+                        strokeWidth = 3.5.dp,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
             }
         }
 
@@ -3083,3 +3104,163 @@ private fun readableVideoCodec(mime: String?): String {
         else -> ""
     }
 }
+
+@Composable
+internal fun LiveChannelLogoLoader(
+    channel: LiveChannel,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val transition = rememberInfiniteTransition(label = "liveChannelLoader")
+    val orbitAngle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1350, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbitAngle"
+    )
+    val counterOrbitAngle by transition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "counterOrbitAngle"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse"
+    )
+
+    val emblemScale = 0.96f + 0.05f * pulse
+    val haloScale = 0.92f + 0.14f * pulse
+    val haloAlpha = 0.24f + 0.28f * pulse
+
+    var imageFailed by remember(channel.id, channel.logoUrl) { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .size(104.dp)
+            .testTag("live_channel_logo_loader"),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(98.dp)
+                .graphicsLayer {
+                    scaleX = haloScale
+                    scaleY = haloScale
+                    alpha = haloAlpha
+                }
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            XuperCrimsonBright.copy(alpha = 0.55f),
+                            XuperCrimsonDark.copy(alpha = 0.25f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .size(88.dp)
+                .clip(CircleShape)
+                .background(CinemaScrimDeep.copy(alpha = 0.84f))
+        )
+
+        Canvas(modifier = Modifier.size(88.dp)) {
+            val outerStroke = 3.2.dp.toPx()
+            val innerStroke = 1.8.dp.toPx()
+            val insetOuter = outerStroke / 2f + 1.dp.toPx()
+            val insetInner = insetOuter + 5.5.dp.toPx()
+
+            drawArc(
+                color = CinemaBorder.copy(alpha = 0.45f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(insetOuter, insetOuter),
+                size = Size(this.size.width - insetOuter * 2, this.size.height - insetOuter * 2),
+                style = Stroke(width = outerStroke)
+            )
+
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        XuperCrimsonDark,
+                        XuperCrimsonBright,
+                        XuperGold,
+                        XuperCrimsonBright
+                    )
+                ),
+                startAngle = orbitAngle,
+                sweepAngle = 125f,
+                useCenter = false,
+                topLeft = Offset(insetOuter, insetOuter),
+                size = Size(this.size.width - insetOuter * 2, this.size.height - insetOuter * 2),
+                style = Stroke(width = outerStroke, cap = StrokeCap.Round)
+            )
+
+            drawArc(
+                color = XuperGold.copy(alpha = 0.72f),
+                startAngle = counterOrbitAngle,
+                sweepAngle = 56f,
+                useCenter = false,
+                topLeft = Offset(insetInner, insetInner),
+                size = Size(this.size.width - insetInner * 2, this.size.height - insetInner * 2),
+                style = Stroke(width = innerStroke, cap = StrokeCap.Round)
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .graphicsLayer {
+                    scaleX = emblemScale
+                    scaleY = emblemScale
+                }
+                .clip(CircleShape)
+                .background(CinemaVoid.copy(alpha = 0.94f))
+                .border(1.dp, CinemaBorder.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (channel.logoUrl.isNotBlank() && !imageFailed) {
+                val logoReq = remember(channel.logoUrl) {
+                    ImageRequest.Builder(context)
+                        .data(channel.logoUrl)
+                        .size(144, 144)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = logoReq,
+                    contentDescription = channel.name,
+                    contentScale = ContentScale.Fit,
+                    onError = { imageFailed = true },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(9.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.LiveTv,
+                    contentDescription = channel.name,
+                    tint = XuperGold,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+    }
+}
+

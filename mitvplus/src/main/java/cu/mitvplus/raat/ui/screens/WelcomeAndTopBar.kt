@@ -74,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,7 +90,6 @@ import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
 import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaVoid
-import cu.mitvplus.raat.ui.theme.LiveEmerald
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.XuperCrimson
@@ -220,21 +220,15 @@ private fun CubaClockBadge(
             delay(10_000L)
         }
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
     ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(LiveEmerald)
-        )
         Text(
             text = currentTime,
             style = if (isMobile) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
             color = TextSecondary,
+            textAlign = TextAlign.Center,
             modifier = Modifier.testTag("top_clock_text")
         )
     }
@@ -398,7 +392,7 @@ fun XuperSideNavigationRail(
 
             CubaClockBadge(
                 isMobile = false,
-                modifier = Modifier.padding(start = 2.dp)
+                modifier = Modifier.fillMaxWidth()
             )
 
             HorizontalDivider(color = CinemaBorder.copy(alpha = 0.5f))
@@ -598,7 +592,10 @@ fun XuperMobileTopBar(
                         )
                     }
                 }
-                CubaClockBadge(isMobile = true)
+                CubaClockBadge(
+                    isMobile = true,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
             }
 
             Row(
