@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +63,7 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.DownloadFormatting
 import cu.mitvplus.raat.data.DownloadStatus
 import cu.mitvplus.raat.data.DownloadTaskRecord
+import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.theme.CinemaBackground
@@ -92,6 +94,7 @@ fun DownloadManagerScreen(
     onBack: () -> Unit,
     onCancelTask: (String) -> Unit,
     onRetryTask: (String) -> Unit,
+    onRetryAllFailed: () -> Unit = {},
     onRemoveTask: (String) -> Unit,
     onClearFinished: () -> Unit,
     onPlayCompleted: (DownloadTaskRecord) -> Unit
@@ -102,6 +105,7 @@ fun DownloadManagerScreen(
 
     val activeCount = remember(tasks) { tasks.count { it.isActive } }
     val completedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.COMPLETED } }
+    val failedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.FAILED } }
     val hasFinished = remember(tasks) { tasks.any { !it.isActive } }
 
     val filteredTasks = remember(tasks, activeFilter) {
@@ -164,15 +168,31 @@ fun DownloadManagerScreen(
                     )
                 }
             }
-            if (hasFinished) {
-                XuperTvPillButton(
-                    text = "Limpiar",
-                    icon = Icons.Filled.DeleteSweep,
-                    onClick = onClearFinished,
-                    testTag = "downloads_clear_finished_btn",
-                    fontSize = 12.sp,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (failedCount > 0) {
+                    XuperTvPillButton(
+                        text = "Reintentar ($failedCount)",
+                        icon = Icons.Filled.Refresh,
+                        isSelected = true,
+                        onClick = onRetryAllFailed,
+                        testTag = "downloads_retry_all_failed_btn",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+                if (hasFinished) {
+                    XuperTvPillButton(
+                        text = "Limpiar",
+                        icon = Icons.Filled.DeleteSweep,
+                        onClick = onClearFinished,
+                        testTag = "downloads_clear_finished_btn",
+                        fontSize = 12.sp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
 
@@ -411,6 +431,24 @@ private fun DownloadTaskCard(
                             maxLines = 1
                         )
                     }
+
+                    if (task.autoRetryCount > 0 && task.status == DownloadStatus.DOWNLOADING) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(StatusAmber.copy(alpha = 0.18f))
+                                .border(1.dp, StatusAmber.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "Reintento ${task.autoRetryCount}/${VodDownloadQueueManager.MAX_AUTO_RETRIES}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusAmber,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -421,11 +459,19 @@ private fun DownloadTaskCard(
             val downloaded = DownloadFormatting.formatSizeMb(task.downloadedBytes)
             val totalPart = if (task.totalBytes > 0L) " / ${DownloadFormatting.formatSizeMb(task.totalBytes)}" else ""
             val speed = if (task.status == DownloadStatus.DOWNLOADING) {
-                DownloadFormatting.formatSpeed(task.speedBytesPerSec)
+                if (!task.errorMessage.isNullOrBlank()) {
+                    task.errorMessage
+                } else {
+                    DownloadFormatting.formatSpeed(task.speedBytesPerSec)
+                }
             } else {
                 "Esperando turno…"
             }
-            val eta = DownloadFormatting.formatEta(task.etaSeconds).takeIf { it.isNotEmpty() }?.let { " · Restante ~$it" }.orEmpty()
+            val eta = if (task.status == DownloadStatus.DOWNLOADING && task.errorMessage.isNullOrBlank()) {
+                DownloadFormatting.formatEta(task.etaSeconds).takeIf { it.isNotEmpty() }?.let { " · Restante ~$it" }.orEmpty()
+            } else {
+                ""
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LinearProgressIndicator(
@@ -450,7 +496,13 @@ private fun DownloadTaskCard(
                     Text(
                         text = "$speed$eta",
                         style = MaterialTheme.typography.labelSmall,
-                        color = XuperGold
+                        color = if (!task.errorMessage.isNullOrBlank()) StatusAmber else XuperGold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(start = 8.dp)
                     )
                 }
             }
@@ -481,8 +533,13 @@ private fun DownloadTaskCard(
                 )
             }
         } else if (!task.errorMessage.isNullOrBlank()) {
+            val suffix = if (task.status == DownloadStatus.FAILED && task.autoRetryCount > 0) {
+                " (tras ${task.autoRetryCount} reintentos automáticos)"
+            } else {
+                ""
+            }
             Text(
-                text = task.errorMessage,
+                text = "${task.errorMessage}$suffix",
                 style = MaterialTheme.typography.bodySmall,
                 color = XuperCrimsonBright
             )

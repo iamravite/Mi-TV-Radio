@@ -1677,6 +1677,391 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_settings_button")).fetchSemanticsNodes().isNotEmpty()
     }
   }
+
+  @Test
+  fun `vodDownloadDirectSequentialRetriesAndResumesWithRangeHeader`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val payload = ByteArray(100) { idx -> (idx % 127).toByte() }
+    var callCount = 0
+    val seenRangeHeaders = mutableListOf<String?>()
+
+    val client = okhttp3.OkHttpClient.Builder()
+      .addInterceptor { chain ->
+        val req = chain.request()
+        val range = req.header("Range")
+        seenRangeHeaders += range
+        callCount += 1
+
+        if (range == "bytes=0-0") {
+          return@addInterceptor okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(okhttp3.ResponseBody.create(null, payload))
+            .build()
+        }
+
+        return@addInterceptor when (callCount) {
+          2 -> okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(503)
+            .message("Service Unavailable")
+            .body(okhttp3.ResponseBody.create(null, ByteArray(0)))
+            .build()
+          3 -> okhttp3.Response.Builder()
+            .request(req)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Length", payload.size.toString())
+            .body(object : okhttp3.ResponseBody() {
+              override fun contentType() = null
+              override fun contentLength() = payload.size.toLong()
+              override fun source() = okio.Buffer().write(payload.copyOfRange(0, 40))
+            })
+            .build()
+          else -> {
+            assertEquals("bytes=40-", range)
+            okhttp3.Response.Builder()
+              .request(req)
+              .protocol(okhttp3.Protocol.HTTP_1_1)
+              .code(206)
+              .message("Partial Content")
+              .header("Content-Range", "bytes 40-99/100")
+              .body(okhttp3.ResponseBody.create(null, payload.copyOfRange(40, payload.size)))
+              .build()
+          }
+        }
+      }
+      .build()
+
+    val out = java.io.ByteArrayOutputStream()
+    cu.mitvplus.raat.data.VodDownloadManager.downloadDirectStream(
+      cacheDir = context.cacheDir,
+      client = client,
+      url = "https://cdn.example.com/movie.mp4",
+      headers = emptyMap(),
+      identity = cu.mitvplus.raat.data.VodDownloadManager.generateUniqueIdentity(),
+      taskTag = "test_seq_resume",
+      outputStream = out,
+      isCancelled = { false },
+      onProgress = {}
+    )
+
+    val resultBytes = out.toByteArray()
+    assertEquals(payload.size, resultBytes.size)
+    assertTrue(payload.contentEquals(resultBytes))
+    assertTrue(seenRangeHeaders.contains("bytes=40-"))
+  }
+
+  @Test
+  fun `vodDownloadQueueAutoRetriesTransientFailureAndBulkRetriesFailed`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val queue = cu.mitvplus.raat.data.VodDownloadQueueManager(context).apply {
+      retryBackoffMs = 30L
+    }
+    val attemptsPerMedia = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    val seenIdentitiesForA = mutableListOf<cu.mitvplus.raat.data.DownloadIdentity>()
+    var allowPermanentFailurePass = false
+
+    queue.downloadRunner = { task, identity, _, _ ->
+      val attemptNum = attemptsPerMedia.merge(task.mediaId, 1, Int::plus) ?: 1
+      if (task.mediaId == "m_auto_recover") {
+        seenIdentitiesForA += identity
+        if (attemptNum <= 2) {
+          Result.failure(java.io.IOException("Error temporal"))
+        } else {
+          Result.success(cu.mitvplus.raat.data.VodDownloadCompleted("Descargas/a.mp4", "file:///a.mp4"))
+        }
+      } else {
+        if (!allowPermanentFailurePass) {
+          Result.failure(java.io.IOException("Servidor ocupado"))
+        } else {
+          Result.success(cu.mitvplus.raat.data.VodDownloadCompleted("Descargas/${task.mediaId}.mp4", "file:///${task.mediaId}.mp4"))
+        }
+      }
+    }
+
+    fun sampleMedia(id: String, title: String) = MediaItem(
+      id = id,
+      title = title,
+      year = 2026,
+      rating = 8.4,
+      durationMinutes = 95,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://cdn.example.com/$id.mp4"
+    )
+
+    val opt = cu.mitvplus.raat.data.VodDownloadOption("720p HD", 720, "https://cdn.example.com/v.mp4")
+    val recA = queue.enqueue(sampleMedia("m_auto_recover", "Recupera Auto"), null, opt)
+    val recB = queue.enqueue(sampleMedia("m_bulk_1", "Fallo Uno"), null, opt)
+    val recC = queue.enqueue(sampleMedia("m_bulk_2", "Fallo Dos"), null, opt)
+
+    val deadlineMs = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadlineMs) {
+      val list = queue.tasksFlow.value
+      val aDone = list.firstOrNull { it.id == recA.id }?.status == cu.mitvplus.raat.data.DownloadStatus.COMPLETED
+      val bFail = list.firstOrNull { it.id == recB.id }?.status == cu.mitvplus.raat.data.DownloadStatus.FAILED
+      val cFail = list.firstOrNull { it.id == recC.id }?.status == cu.mitvplus.raat.data.DownloadStatus.FAILED
+      if (aDone && bFail && cFail) break
+      kotlinx.coroutines.delay(25L)
+    }
+
+    val snapshot1 = queue.tasksFlow.value
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.COMPLETED, snapshot1.first { it.id == recA.id }.status)
+    assertEquals(2, snapshot1.first { it.id == recA.id }.autoRetryCount)
+    assertTrue(seenIdentitiesForA.map { it.macAddress }.distinct().size >= 2)
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.FAILED, snapshot1.first { it.id == recB.id }.status)
+    assertEquals(cu.mitvplus.raat.data.VodDownloadQueueManager.MAX_AUTO_RETRIES, snapshot1.first { it.id == recB.id }.autoRetryCount)
+    assertEquals(cu.mitvplus.raat.data.DownloadStatus.FAILED, snapshot1.first { it.id == recC.id }.status)
+
+    // Bulk retry all failed
+    allowPermanentFailurePass = true
+    val retriedCount = queue.retryAllFailed()
+    assertEquals(2, retriedCount)
+
+    val deadline2Ms = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadline2Ms) {
+      val list = queue.tasksFlow.value
+      if (list.all { it.status == cu.mitvplus.raat.data.DownloadStatus.COMPLETED }) break
+      kotlinx.coroutines.delay(25L)
+    }
+
+    assertTrue(queue.tasksFlow.value.all { it.status == cu.mitvplus.raat.data.DownloadStatus.COMPLETED })
+    queue.clearFinished()
+  }
+
+  @Test
+  fun `downloadManagerShowsBulkRetryFailedButtonAndAutoRetryBadge`() {
+    var bulkRetryClicked = false
+    val tasks = listOf(
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_retrying",
+        mediaId = "m1",
+        title = "Descarga Activa",
+        resolutionLabel = "720p HD",
+        heightPx = 720,
+        streamUrl = "https://example.com/1.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.DOWNLOADING,
+        progressFraction = 0.25f,
+        autoRetryCount = 1,
+        errorMessage = "Reintentando automáticamente (1/2)…"
+      ),
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_err1",
+        mediaId = "m2",
+        title = "Fallo 1",
+        resolutionLabel = "720p HD",
+        heightPx = 720,
+        streamUrl = "https://example.com/2.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.FAILED,
+        autoRetryCount = 2,
+        errorMessage = "Error de red"
+      ),
+      cu.mitvplus.raat.data.DownloadTaskRecord(
+        id = "dl_err2",
+        mediaId = "m3",
+        title = "Fallo 2",
+        resolutionLabel = "1080p",
+        heightPx = 1080,
+        streamUrl = "https://example.com/3.mp4",
+        status = cu.mitvplus.raat.data.DownloadStatus.FAILED,
+        errorMessage = "Tiempo agotado"
+      )
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.DownloadManagerScreen(
+          tasks = tasks,
+          onBack = {},
+          onCancelTask = {},
+          onRetryTask = {},
+          onRetryAllFailed = { bulkRetryClicked = true },
+          onRemoveTask = {},
+          onClearFinished = {},
+          onPlayCompleted = {}
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("Reintento 1/2").assertExists()
+    composeTestRule.onNodeWithTag("downloads_retry_all_failed_btn").assertExists().performClick()
+    assertTrue(bulkRetryClicked)
+  }
+
+  @Test
+  fun `mobileSearchResultsHidesExactPartialLabelsAndKeepsResults`() {
+    if (!BuildConfig.IS_MOBILE) return
+    val channelExact = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_exact",
+      number = 1,
+      name = "Matrix TV",
+      category = "Cine",
+      logoUrl = "",
+      streamUrl = "https://example.com/ch1.m3u8",
+      nowPlaying = "Matrix",
+      nextProgram = "Cine"
+    )
+    val channelPartial = cu.mitvplus.raat.data.model.LiveChannel(
+      id = "ch_partial",
+      number = 2,
+      name = "Cine Matrix Plus",
+      category = "Cine",
+      logoUrl = "",
+      streamUrl = "https://example.com/ch2.m3u8",
+      nowPlaying = "Película",
+      nextProgram = "Noticias"
+    )
+    val movieExact = MediaItem(
+      id = "mv_exact",
+      title = "Matrix",
+      year = 2026,
+      rating = 8.5,
+      durationMinutes = 120,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Acción"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://example.com/m1.mp4"
+    )
+    val moviePartial = movieExact.copy(id = "mv_partial", title = "Matrix Reloaded", rating = 7.9)
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SearchScreen(
+          query = "Matrix",
+          submittedQuery = "Matrix",
+          searchSubmissionNonce = 1,
+          isNumericKeyboard = false,
+          popularItems = emptyList(),
+          allVodItems = listOf(movieExact, moviePartial),
+          remoteSearchResults = emptyList(),
+          allChannels = listOf(channelExact, channelPartial),
+          favoriteIds = emptySet(),
+          isSearchingRemote = false,
+          isCompactScale = true,
+          onQueryChange = {},
+          onClearSearch = {},
+          onSearchSubmit = {},
+          onToggleKeyboardMode = {},
+          onOpenDetail = {},
+          onPlayChannel = {},
+          onBack = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Canales de TV", substring = true).assertExists()
+    composeTestRule.onNodeWithText("Películas", substring = true).assertExists()
+    composeTestRule.onNodeWithText("Coincidencias exactas", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Exacta", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("EXACTA", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("Otros canales", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("8.5", substring = true).assertExists()
+  }
+
+  @Test
+  fun `mobilePlayerEpisodesDrawerAutoClosesOnInactivity`() {
+    if (!BuildConfig.IS_MOBILE) return
+    val episodes = (1..3).map { idx ->
+      EpisodeItem(
+        id = "mob_ep_$idx",
+        seasonNumber = 1,
+        episodeNumber = idx,
+        title = "Episodio $idx",
+        durationMinutes = 40,
+        streamUrl = "https://example.com/ep_$idx.mp4",
+        synopsis = "",
+        thumbnailUrl = "",
+        seriesId = "mob_ser_1"
+      )
+    }
+    val seriesItem = MediaItem(
+      id = "mob_ser_1",
+      title = "Serie Móvil",
+      year = 2026,
+      rating = 8.6,
+      durationMinutes = 40,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "",
+      seasons = listOf(
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 1,
+          title = "Temporada 1",
+          episodes = episodes
+        )
+      )
+    )
+    var activeTarget by mutableStateOf<cu.mitvplus.raat.ui.PlayerTarget>(
+      cu.mitvplus.raat.ui.PlayerTarget.Vod(seriesItem, episodes.first(), startPositionMs = 0L)
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        cu.mitvplus.raat.ui.screens.Media3PlayerHost(
+          externalTarget = activeTarget,
+          isCompactScale = true,
+          allLiveChannels = emptyList(),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(),
+          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
+          onTargetChanged = { activeTarget = it },
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            kotlinx.coroutines.delay(15_000L)
+            Result.success(
+              cu.mitvplus.raat.data.model.ResolvedStream(url = "https://example.com/ep_1.mp4")
+            )
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_episodes_button").assertExists().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_drawer")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.waitUntil(timeoutMillis = 7_500L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_drawer")).fetchSemanticsNodes().isEmpty()
+    }
+  }
 }
+
 
 

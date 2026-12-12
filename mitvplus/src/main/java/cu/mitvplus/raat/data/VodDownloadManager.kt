@@ -661,7 +661,7 @@ object VodDownloadManager {
         }
     }
 
-    private fun downloadDirectSequential(
+    private suspend fun downloadDirectSequential(
         client: OkHttpClient,
         url: String,
         headers: Map<String, String>,
@@ -672,89 +672,144 @@ object VodDownloadManager {
         isCancelled: () -> Boolean,
         onProgress: (VodDownloadProgress) -> Unit
     ) {
-        val req = buildDownloadRequest(
-            url = url,
-            baseHeaders = headers,
-            identity = identity,
-            taskTag = taskTag,
-            preferOriginalUa = preferOriginalUa
-        )
-        client.newCall(req).execute().use { resp ->
-            if ((resp.code == 401 || resp.code == 403) && !preferOriginalUa &&
-                headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
-            ) {
-                resp.close()
-                downloadDirectSequential(
-                    client = client,
+        var effectivePreferOriginalUa = preferOriginalUa
+        var uaFallbackUsed = false
+        var downloaded = 0L
+        var expectedTotal = -1L
+        var lastEmitMs = System.currentTimeMillis()
+        var lastBytes = 0L
+        var smoothedSpeed = 0L
+        var attempt = 0
+        var lastError: Throwable? = null
+        val maxAttempts = 3
+
+        while (attempt < maxAttempts) {
+            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            if (attempt > 0) {
+                delay(450L * attempt)
+                if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            }
+
+            try {
+                val extraHeaders = if (downloaded > 0L) {
+                    mapOf("Range" to "bytes=$downloaded-")
+                } else {
+                    emptyMap()
+                }
+                val req = buildDownloadRequest(
                     url = url,
-                    headers = headers,
+                    baseHeaders = headers,
                     identity = identity,
                     taskTag = taskTag,
-                    preferOriginalUa = true,
-                    outputStream = outputStream,
-                    isCancelled = isCancelled,
-                    onProgress = onProgress
+                    preferOriginalUa = effectivePreferOriginalUa,
+                    extraHeaders = extraHeaders
                 )
-                return
-            }
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("No se pudo descargar el archivo en este momento")
-            }
-            val body = resp.body ?: throw IllegalStateException("Respuesta vacía al descargar")
-            val total = body.contentLength().coerceAtLeast(0L)
-            val buf = ByteArray(BUFFER_SIZE)
-            var downloaded = 0L
-            var lastEmitMs = System.currentTimeMillis()
-            var lastBytes = 0L
-            var smoothedSpeed = 0L
-            body.byteStream().use { input ->
-                while (true) {
-                    if (isCancelled()) throw InterruptedException("Descarga cancelada")
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    outputStream.write(buf, 0, read)
-                    downloaded += read
-                    val now = System.currentTimeMillis()
-                    val dt = now - lastEmitMs
-                    if (dt >= 350L) {
-                        val deltaBytes = downloaded - lastBytes
-                        val instantSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
-                        smoothedSpeed = if (smoothedSpeed == 0L) {
-                            instantSpeed
-                        } else {
-                            ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                var retryWithOriginalUa = false
+                client.newCall(req).execute().use { resp ->
+                    if ((resp.code == 401 || resp.code == 403) &&
+                        !effectivePreferOriginalUa &&
+                        !uaFallbackUsed &&
+                        headers.keys.any { it.equals("User-Agent", ignoreCase = true) }
+                    ) {
+                        effectivePreferOriginalUa = true
+                        uaFallbackUsed = true
+                        retryWithOriginalUa = true
+                        return@use
+                    }
+                    if (downloaded > 0L) {
+                        if (resp.code != 206) {
+                            throw IllegalStateException("El servidor no aceptó reanudar la descarga parcial")
                         }
-                        lastEmitMs = now
-                        lastBytes = downloaded
-                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                        val eta = if (total > downloaded && smoothedSpeed > 0L) {
-                            (total - downloaded) / smoothedSpeed
-                        } else {
-                            -1L
+                    } else if (!resp.isSuccessful) {
+                        throw IllegalStateException("No se pudo descargar el archivo en este momento (${resp.code})")
+                    }
+
+                    val body = resp.body ?: throw IllegalStateException("Respuesta vacía al descargar")
+                    if (resp.code == 206) {
+                        val rangeTotal = resp.header("Content-Range")
+                            .orEmpty()
+                            .substringAfter('/', "")
+                            .trim()
+                            .toLongOrNull()
+                        if (rangeTotal != null && rangeTotal > 0L) {
+                            expectedTotal = rangeTotal
+                        } else if (expectedTotal <= 0L) {
+                            val len = body.contentLength()
+                            if (len > 0L) expectedTotal = downloaded + len
                         }
-                        onProgress(
-                            VodDownloadProgress(
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                                fraction = frac,
-                                speedBytesPerSec = smoothedSpeed,
-                                etaSeconds = eta
-                            )
-                        )
+                    } else {
+                        val len = body.contentLength()
+                        if (len > 0L) expectedTotal = len
+                    }
+
+                    val buf = ByteArray(BUFFER_SIZE)
+                    body.byteStream().use { input ->
+                        while (true) {
+                            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            outputStream.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            val dt = now - lastEmitMs
+                            if (dt >= 350L) {
+                                val deltaBytes = (downloaded - lastBytes).coerceAtLeast(0L)
+                                val instantSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                                smoothedSpeed = if (smoothedSpeed == 0L) {
+                                    instantSpeed
+                                } else {
+                                    ((smoothedSpeed * 3L) + instantSpeed) / 4L
+                                }
+                                lastEmitMs = now
+                                lastBytes = downloaded
+                                val totalForUi = expectedTotal.coerceAtLeast(0L)
+                                val frac = if (totalForUi > 0L) (downloaded.toFloat() / totalForUi.toFloat()).coerceIn(0f, 0.99f) else 0f
+                                val eta = if (totalForUi > downloaded && smoothedSpeed > 0L) {
+                                    (totalForUi - downloaded) / smoothedSpeed
+                                } else {
+                                    -1L
+                                }
+                                onProgress(
+                                    VodDownloadProgress(
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalForUi,
+                                        fraction = frac,
+                                        speedBytesPerSec = smoothedSpeed,
+                                        etaSeconds = eta
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            outputStream.flush()
-            onProgress(
-                VodDownloadProgress(
-                    downloadedBytes = downloaded,
-                    totalBytes = if (total > 0L) total else downloaded,
-                    fraction = 1f,
-                    speedBytesPerSec = smoothedSpeed,
-                    etaSeconds = 0L
+                if (retryWithOriginalUa) {
+                    continue
+                }
+                if (expectedTotal > 0L && downloaded < expectedTotal) {
+                    throw java.io.IOException("Descarga incompleta ($downloaded / $expectedTotal)")
+                }
+                outputStream.flush()
+                onProgress(
+                    VodDownloadProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = if (expectedTotal > 0L) expectedTotal else downloaded,
+                        fraction = 1f,
+                        speedBytesPerSec = smoothedSpeed,
+                        etaSeconds = 0L
+                    )
                 )
-            )
+                return
+            } catch (t: Throwable) {
+                if (t is InterruptedException || t is CancellationException || isCancelled()) {
+                    throw t
+                }
+                lastError = t
+                attempt++
+                // If partial bytes were written and a non-206 failure occurs next time it fails fast;
+                // otherwise next iteration resumes seamlessly with Range: bytes=$downloaded-.
+            }
         }
+        throw (lastError ?: IllegalStateException("No se pudo descargar el archivo en este momento"))
     }
 
     private suspend fun downloadHlsPlaylist(
@@ -769,10 +824,10 @@ object VodDownloadManager {
     ) = coroutineScope {
         var preferOrigUa = false
         var resolvedPlaylistUrl = playlistUrl
-        var manifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa)
+        var manifest = fetchTextWithRetry(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
         if (manifest == null && headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
             preferOrigUa = true
-            manifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, true)
+            manifest = fetchTextWithRetry(client, resolvedPlaylistUrl, headers, identity, taskTag, true, isCancelled)
         }
         val manifestText = manifest
             ?: throw IllegalStateException("No se pudo obtener la lista de video")
@@ -781,7 +836,7 @@ object VodDownloadManager {
         var effectiveManifest = manifestText
         if (masterVariants.isNotEmpty()) {
             resolvedPlaylistUrl = masterVariants.first().url
-            effectiveManifest = fetchText(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa)
+            effectiveManifest = fetchTextWithRetry(client, resolvedPlaylistUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
                 ?: throw IllegalStateException("No se pudo obtener la calidad seleccionada")
         }
 
@@ -816,7 +871,7 @@ object VodDownloadManager {
                         val keyUriRaw = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
                         if (!keyUriRaw.isNullOrBlank()) {
                             val keyUrl = resolveRelativeUrl(resolvedPlaylistUrl, keyUriRaw)
-                            keyBytes = fetchBytes(client, keyUrl, headers, identity, taskTag, preferOrigUa)
+                            keyBytes = fetchBytesWithRetry(client, keyUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
                         }
                         val ivRaw = Regex("IV=0x([0-9a-fA-F]+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
                         explicitIv = ivRaw?.let { hexToBytes(it.padStart(32, '0')) }
@@ -850,7 +905,7 @@ object VodDownloadManager {
 
         var downloadedBytes = 0L
         if (!mapUrl.isNullOrBlank()) {
-            val initData = fetchBytes(client, mapUrl, headers, identity, taskTag, preferOrigUa)
+            val initData = fetchBytesWithRetry(client, mapUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
             if (initData != null && initData.isNotEmpty()) {
                 outputStream.write(initData)
                 downloadedBytes += initData.size
@@ -872,12 +927,12 @@ object VodDownloadManager {
                     try {
                         var rawBytes: ByteArray? = null
                         var attempt = 0
-                        while (attempt < 3 && rawBytes == null) {
+                        while (attempt < 4 && rawBytes == null) {
                             if (isCancelled()) throw InterruptedException("Descarga cancelada")
                             rawBytes = fetchBytes(client, seg.url, headers, identity, taskTag, preferOrigUa)
                             if (rawBytes == null) {
                                 attempt++
-                                if (attempt < 3) delay(250L * attempt)
+                                if (attempt < 4) delay(300L * attempt)
                             }
                         }
                         val payload = rawBytes
@@ -1127,6 +1182,44 @@ object VodDownloadManager {
                 if (!resp.isSuccessful) null else resp.body?.string()
             }
         }.getOrNull()
+    }
+
+    private suspend fun fetchTextWithRetry(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        isCancelled: () -> Boolean,
+        maxAttempts: Int = 3
+    ): String? {
+        repeat(maxAttempts) { attempt ->
+            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            val text = fetchText(client, url, headers, identity, taskTag, preferOriginalUa)
+            if (text != null) return text
+            if (attempt + 1 < maxAttempts) delay(300L * (attempt + 1))
+        }
+        return null
+    }
+
+    private suspend fun fetchBytesWithRetry(
+        client: OkHttpClient,
+        url: String,
+        headers: Map<String, String>,
+        identity: DownloadIdentity,
+        taskTag: String?,
+        preferOriginalUa: Boolean,
+        isCancelled: () -> Boolean,
+        maxAttempts: Int = 3
+    ): ByteArray? {
+        repeat(maxAttempts) { attempt ->
+            if (isCancelled()) throw InterruptedException("Descarga cancelada")
+            val bytes = fetchBytes(client, url, headers, identity, taskTag, preferOriginalUa)
+            if (bytes != null) return bytes
+            if (attempt + 1 < maxAttempts) delay(300L * (attempt + 1))
+        }
+        return null
     }
 
     private fun fetchBytes(

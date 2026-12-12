@@ -243,10 +243,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadInitialData()
         viewModelScope.launch {
-            if (!BuildConfig.IS_MOBILE) {
-                delay(4_500L)
-                awaitPlaybackYield()
-            }
+            delay(if (BuildConfig.IS_MOBILE) 1_500L else 4_500L)
+            awaitPlaybackYield()
             checkForUpdates(autoPrompt = true)
         }
     }
@@ -2144,6 +2142,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryDownloadTask(taskId: String) {
         downloadQueue.retry(taskId)
+    }
+
+    fun retryAllFailedDownloads() {
+        downloadQueue.retryAllFailed()
     }
 
     fun removeDownloadTask(taskId: String) {

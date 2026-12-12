@@ -1099,6 +1099,7 @@ fun AudioAndSubtitlesOverlay(
                 .clip(RoundedCornerShape(16.dp))
                 .background(CinemaSurfaceElevated)
                 .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                .trackModalTouchInteraction(onUserInteraction)
                 .pointerInput(Unit) { detectTapGestures { } }
                 .tvTrapFocusGroup()
                 .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 24.dp),

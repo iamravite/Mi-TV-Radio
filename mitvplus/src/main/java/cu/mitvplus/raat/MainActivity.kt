@@ -802,6 +802,7 @@ fun XuperTVApp(
                         onBack = { viewModel.navigateBack() },
                         onCancelTask = { viewModel.cancelDownloadTask(it) },
                         onRetryTask = { viewModel.retryDownloadTask(it) },
+                        onRetryAllFailed = { viewModel.retryAllFailedDownloads() },
                         onRemoveTask = { viewModel.removeDownloadTask(it) },
                         onClearFinished = { viewModel.clearFinishedDownloads() },
                         onPlayCompleted = { viewModel.playDownloadedTask(it) }

@@ -78,6 +78,7 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.ui.PrecomputedSearchResults
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperPosterCard
@@ -517,134 +518,66 @@ fun SearchScreen(
 
                 LazyVerticalGrid(
                     state = gridState,
-                    columns = GridCells.Adaptive(minSize = if (isMobile) 108.dp else 136.dp),
+                    columns = GridCells.Adaptive(minSize = if (isMobile) 114.dp else 136.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    if (exactChannels.isNotEmpty() || exactVod.isNotEmpty()) {
-                        item(key = "hdr_exact", span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                text = "★ Coincidencias exactas (${exactChannels.size + exactVod.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = XuperGold
-                            )
-                        }
-                        gridItems(
-                            items = exactChannels,
-                            key = { "exact_ch_${it.channel.id}" },
-                            span = { GridItemSpan(maxLineSpan) }
-                        ) { match ->
-                            val ch = match.channel
-                            val isFav = ch.id in favoriteIds
-                            val focusKey = "search_exact_ch_${ch.id}"
-                            XuperTvPillButton(
-                                text = "${ch.name} · Exacta",
-                                icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
-                                isSelected = true,
-                                isGoldAccent = true,
-                                onClick = {
-                                    onRememberFocus(focusKey)
-                                    onPlayChannel(ch)
-                                },
-                                testTag = "search_exact_channel_${ch.id}",
-                                fontSize = 13.5.sp,
-                                horizontalArrangement = Arrangement.Start,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(requesterFor(focusKey))
-                                    .tvSafeDirectionalFocus(
-                                        enabled = !isMobile,
-                                        onLeft = { focusKeyboardFallback() }
-                                    )
-                                    .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
-                            )
-                        }
-                        gridItems(exactVod, key = { "exact_vod_${it.item.id}" }) { match ->
-                            val item = match.item
-                            val focusKey = "search_exact_vod_${item.id}"
-                            XuperPosterCard(
-                                item = item,
-                                onClick = {
-                                    onRememberFocus(focusKey)
-                                    onOpenDetail(item)
-                                },
-                                width = androidx.compose.ui.unit.Dp.Unspecified,
-                                useGoldBorderOnFocus = true,
-                                topLeftBadgeOverride = "EXACTA",
-                                isVisibleInViewport = "exact_vod_${item.id}" in visibleGridKeys,
-                                isScrollSettled = isGridSettled,
-                                testTag = "search_exact_result_${item.id}",
-                                modifier = Modifier
-                                    .focusRequester(requesterFor(focusKey))
-                                    .tvLeftEdgeBackTo(enabled = !isMobile) {
-                                        runCatching { kbFirstAlphaRequester.requestFocus() }
-                                    }
-                                    .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
-                            )
-                        }
-                    }
+                    if (isMobile) {
+                        val allMatchedChannels = exactChannels + partialChannels
+                        val allMovies = exactVod.filter { it.item.kind == MediaKind.MOVIE } + moviesList
+                        val allSeries = exactVod.filter { it.item.kind != MediaKind.MOVIE } + seriesList
 
-                    if (partialChannels.isNotEmpty()) {
-                        item(key = "hdr_partial_ch", span = { GridItemSpan(maxLineSpan) }) {
-                            Text(
-                                text = if (exactChannels.isNotEmpty()) {
-                                    "Otros canales de TV (${partialChannels.size})"
-                                } else {
-                                    "Canales de TV (${partialChannels.size})"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = XuperGold,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                        gridItems(
-                            items = partialChannels,
-                            key = { "partial_ch_${it.channel.id}" },
-                            span = { GridItemSpan(maxLineSpan) }
-                        ) { match ->
-                            val ch = match.channel
-                            val isFav = ch.id in favoriteIds
-                            val focusKey = "search_ch_${ch.id}"
-                            XuperTvPillButton(
-                                text = ch.name,
-                                icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
-                                isSelected = isFav,
-                                isGoldAccent = isFav,
-                                onClick = {
-                                    onRememberFocus(focusKey)
-                                    onPlayChannel(ch)
-                                },
-                                testTag = "search_channel_${ch.id}",
-                                fontSize = 13.sp,
-                                horizontalArrangement = Arrangement.Start,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(requesterFor(focusKey))
-                                    .tvSafeDirectionalFocus(
-                                        enabled = !isMobile,
-                                        onLeft = { focusKeyboardFallback() }
-                                    )
-                                    .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
-                            )
-                        }
-                    }
-
-                    if (moviesList.isNotEmpty() || seriesList.isNotEmpty()) {
-                        if (moviesList.isNotEmpty()) {
-                            item(key = "hdr_movies_sec", span = { GridItemSpan(maxLineSpan) }) {
+                        if (allMatchedChannels.isNotEmpty()) {
+                            item(key = "hdr_mobile_ch", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
-                                    text = "Películas (${moviesList.size})",
+                                    text = "Canales de TV (${allMatchedChannels.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = XuperGold,
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
-                            gridItems(moviesList, key = { "movie_vod_${it.item.id}" }) { match ->
+                            gridItems(
+                                items = allMatchedChannels,
+                                key = { "mobile_ch_${it.channel.id}" },
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) { match ->
+                                val ch = match.channel
+                                val isFav = ch.id in favoriteIds
+                                val focusKey = "search_ch_${ch.id}"
+                                XuperTvPillButton(
+                                    text = ch.name,
+                                    icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
+                                    isSelected = isFav,
+                                    isGoldAccent = isFav,
+                                    onClick = {
+                                        onRememberFocus(focusKey)
+                                        onPlayChannel(ch)
+                                    },
+                                    testTag = "search_channel_${ch.id}",
+                                    fontSize = 13.sp,
+                                    horizontalArrangement = Arrangement.Start,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(requesterFor(focusKey))
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                )
+                            }
+                        }
+
+                        if (allMovies.isNotEmpty()) {
+                            item(key = "hdr_mobile_movies_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    text = "Películas (${allMovies.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = XuperGold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            gridItems(allMovies, key = { "mobile_movie_vod_${it.item.id}" }) { match ->
                                 val item = match.item
                                 val focusKey = "search_vod_${item.id}"
                                 XuperPosterCard(
@@ -655,9 +588,100 @@ fun SearchScreen(
                                     },
                                     width = androidx.compose.ui.unit.Dp.Unspecified,
                                     useGoldBorderOnFocus = true,
-                                    isVisibleInViewport = "movie_vod_${item.id}" in visibleGridKeys,
+                                    isVisibleInViewport = "mobile_movie_vod_${item.id}" in visibleGridKeys,
                                     isScrollSettled = isGridSettled,
                                     testTag = "search_result_${item.id}",
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor(focusKey))
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                )
+                            }
+                        }
+
+                        if (allSeries.isNotEmpty()) {
+                            item(key = "hdr_mobile_series_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    text = "Series y Novelas (${allSeries.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = XuperGold,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            gridItems(allSeries, key = { "mobile_series_vod_${it.item.id}" }) { match ->
+                                val item = match.item
+                                val focusKey = "search_vod_${item.id}"
+                                XuperPosterCard(
+                                    item = item,
+                                    onClick = {
+                                        onRememberFocus(focusKey)
+                                        onOpenDetail(item)
+                                    },
+                                    width = androidx.compose.ui.unit.Dp.Unspecified,
+                                    useGoldBorderOnFocus = true,
+                                    isVisibleInViewport = "mobile_series_vod_${item.id}" in visibleGridKeys,
+                                    isScrollSettled = isGridSettled,
+                                    testTag = "search_result_${item.id}",
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor(focusKey))
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                )
+                            }
+                        }
+                    } else {
+                        if (exactChannels.isNotEmpty() || exactVod.isNotEmpty()) {
+                            item(key = "hdr_exact", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    text = "★ Coincidencias exactas (${exactChannels.size + exactVod.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = XuperGold
+                                )
+                            }
+                            gridItems(
+                                items = exactChannels,
+                                key = { "exact_ch_${it.channel.id}" },
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) { match ->
+                                val ch = match.channel
+                                val isFav = ch.id in favoriteIds
+                                val focusKey = "search_exact_ch_${ch.id}"
+                                XuperTvPillButton(
+                                    text = "${ch.name} · Exacta",
+                                    icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
+                                    isSelected = true,
+                                    isGoldAccent = true,
+                                    onClick = {
+                                        onRememberFocus(focusKey)
+                                        onPlayChannel(ch)
+                                    },
+                                    testTag = "search_exact_channel_${ch.id}",
+                                    fontSize = 13.5.sp,
+                                    horizontalArrangement = Arrangement.Start,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(requesterFor(focusKey))
+                                        .tvSafeDirectionalFocus(
+                                            enabled = !isMobile,
+                                            onLeft = { focusKeyboardFallback() }
+                                        )
+                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                )
+                            }
+                            gridItems(exactVod, key = { "exact_vod_${it.item.id}" }) { match ->
+                                val item = match.item
+                                val focusKey = "search_exact_vod_${item.id}"
+                                XuperPosterCard(
+                                    item = item,
+                                    onClick = {
+                                        onRememberFocus(focusKey)
+                                        onOpenDetail(item)
+                                    },
+                                    width = androidx.compose.ui.unit.Dp.Unspecified,
+                                    useGoldBorderOnFocus = true,
+                                    topLeftBadgeOverride = "EXACTA",
+                                    isVisibleInViewport = "exact_vod_${item.id}" in visibleGridKeys,
+                                    isScrollSettled = isGridSettled,
+                                    testTag = "search_exact_result_${item.id}",
                                     modifier = Modifier
                                         .focusRequester(requesterFor(focusKey))
                                         .tvLeftEdgeBackTo(enabled = !isMobile) {
@@ -668,36 +692,117 @@ fun SearchScreen(
                             }
                         }
 
-                        if (seriesList.isNotEmpty()) {
-                            item(key = "hdr_series_sec", span = { GridItemSpan(maxLineSpan) }) {
+                        if (partialChannels.isNotEmpty()) {
+                            item(key = "hdr_partial_ch", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
-                                    text = "Series y Novelas (${seriesList.size})",
+                                    text = if (exactChannels.isNotEmpty()) {
+                                        "Otros canales de TV (${partialChannels.size})"
+                                    } else {
+                                        "Canales de TV (${partialChannels.size})"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = XuperGold,
-                                    modifier = Modifier.padding(top = 8.dp)
+                                    modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
-                            gridItems(seriesList, key = { "series_vod_${it.item.id}" }) { match ->
-                                val item = match.item
-                                val focusKey = "search_vod_${item.id}"
-                                XuperPosterCard(
-                                    item = item,
+                            gridItems(
+                                items = partialChannels,
+                                key = { "partial_ch_${it.channel.id}" },
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) { match ->
+                                val ch = match.channel
+                                val isFav = ch.id in favoriteIds
+                                val focusKey = "search_ch_${ch.id}"
+                                XuperTvPillButton(
+                                    text = ch.name,
+                                    icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
+                                    isSelected = isFav,
+                                    isGoldAccent = isFav,
                                     onClick = {
                                         onRememberFocus(focusKey)
-                                        onOpenDetail(item)
+                                        onPlayChannel(ch)
                                     },
-                                    width = androidx.compose.ui.unit.Dp.Unspecified,
-                                    useGoldBorderOnFocus = true,
-                                    isVisibleInViewport = "series_vod_${item.id}" in visibleGridKeys,
-                                    isScrollSettled = isGridSettled,
-                                    testTag = "search_result_${item.id}",
+                                    testTag = "search_channel_${ch.id}",
+                                    fontSize = 13.sp,
+                                    horizontalArrangement = Arrangement.Start,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .focusRequester(requesterFor(focusKey))
-                                        .tvLeftEdgeBackTo(enabled = !isMobile) {
-                                            runCatching { kbFirstAlphaRequester.requestFocus() }
-                                        }
+                                        .tvSafeDirectionalFocus(
+                                            enabled = !isMobile,
+                                            onLeft = { focusKeyboardFallback() }
+                                        )
                                         .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
                                 )
+                            }
+                        }
+
+                        if (moviesList.isNotEmpty() || seriesList.isNotEmpty()) {
+                            if (moviesList.isNotEmpty()) {
+                                item(key = "hdr_movies_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "Películas (${moviesList.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = XuperGold,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
+                                gridItems(moviesList, key = { "movie_vod_${it.item.id}" }) { match ->
+                                    val item = match.item
+                                    val focusKey = "search_vod_${item.id}"
+                                    XuperPosterCard(
+                                        item = item,
+                                        onClick = {
+                                            onRememberFocus(focusKey)
+                                            onOpenDetail(item)
+                                        },
+                                        width = androidx.compose.ui.unit.Dp.Unspecified,
+                                        useGoldBorderOnFocus = true,
+                                        isVisibleInViewport = "movie_vod_${item.id}" in visibleGridKeys,
+                                        isScrollSettled = isGridSettled,
+                                        testTag = "search_result_${item.id}",
+                                        modifier = Modifier
+                                            .focusRequester(requesterFor(focusKey))
+                                            .tvLeftEdgeBackTo(enabled = !isMobile) {
+                                                runCatching { kbFirstAlphaRequester.requestFocus() }
+                                            }
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                    )
+                                }
+                            }
+
+                            if (seriesList.isNotEmpty()) {
+                                item(key = "hdr_series_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "Series y Novelas (${seriesList.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = XuperGold,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                gridItems(seriesList, key = { "series_vod_${it.item.id}" }) { match ->
+                                    val item = match.item
+                                    val focusKey = "search_vod_${item.id}"
+                                    XuperPosterCard(
+                                        item = item,
+                                        onClick = {
+                                            onRememberFocus(focusKey)
+                                            onOpenDetail(item)
+                                        },
+                                        width = androidx.compose.ui.unit.Dp.Unspecified,
+                                        useGoldBorderOnFocus = true,
+                                        isVisibleInViewport = "series_vod_${item.id}" in visibleGridKeys,
+                                        isScrollSettled = isGridSettled,
+                                        testTag = "search_result_${item.id}",
+                                        modifier = Modifier
+                                            .focusRequester(requesterFor(focusKey))
+                                            .tvLeftEdgeBackTo(enabled = !isMobile) {
+                                                runCatching { kbFirstAlphaRequester.requestFocus() }
+                                            }
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                    )
+                                }
                             }
                         }
                     }

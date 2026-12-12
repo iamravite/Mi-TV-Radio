@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +73,7 @@ data class DownloadTaskRecord(
     val relativePath: String? = null,
     val localUri: String? = null,
     val errorMessage: String? = null,
+    val autoRetryCount: Int = 0,
     val deviceUserAgent: String = "",
     val deviceMacAddress: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
@@ -182,6 +184,7 @@ class VodDownloadQueueManager(private val context: Context) {
         const val CHANNEL_ID = "mitvplus_downloads"
         const val EXTRA_OPEN_DOWNLOADS = "extra_open_downloads"
         const val MAX_CONCURRENT_DOWNLOADS = 10
+        const val MAX_AUTO_RETRIES = 2
         private const val PERSISTENCE_FILE = "vod_downloads_queue.json"
         private const val NOTIFICATION_BASE_ID = 4100
     }
@@ -196,6 +199,27 @@ class VodDownloadQueueManager(private val context: Context) {
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val dispatchLock = Any()
     private var lastNotificationUpdateMs = ConcurrentHashMap<String, Long>()
+
+    internal var retryBackoffMs: Long = 2_000L
+    internal var downloadRunner: suspend (
+        task: DownloadTaskRecord,
+        identity: DownloadIdentity,
+        isCancelled: () -> Boolean,
+        onProgress: (VodDownloadProgress) -> Unit
+    ) -> Result<VodDownloadCompleted> = { task, identity, isCancelled, onProgress ->
+        VodDownloadManager.downloadVodToTarget(
+            context = appContext,
+            client = DnsXResolver.downloadOkHttpClient(),
+            appName = "Mi TV +",
+            item = task.toMediaItem(),
+            episode = task.toEpisodeItem(),
+            option = task.toVodDownloadOption(),
+            identity = identity,
+            taskTag = task.id,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+    }
 
     init {
         if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) {
@@ -259,6 +283,7 @@ class VodDownloadQueueManager(private val context: Context) {
             relativePath = null,
             localUri = null,
             errorMessage = null,
+            autoRetryCount = 0,
             deviceUserAgent = identity.userAgent,
             deviceMacAddress = identity.macAddress,
             createdAtMs = now,
@@ -307,6 +332,7 @@ class VodDownloadQueueManager(private val context: Context) {
                 speedBytesPerSec = 0L,
                 etaSeconds = -1L,
                 errorMessage = null,
+                autoRetryCount = 0,
                 deviceUserAgent = freshIdentity.userAgent,
                 deviceMacAddress = freshIdentity.macAddress,
                 updatedAtMs = System.currentTimeMillis()
@@ -315,6 +341,42 @@ class VodDownloadQueueManager(private val context: Context) {
         persistTasks()
         _tasks.value.firstOrNull { it.id == taskId }?.let { postProgressNotification(it) }
         dispatchQueuedTasks()
+    }
+
+    fun retryAllFailed(): Int {
+        val failedIds = _tasks.value
+            .filter { it.status == DownloadStatus.FAILED }
+            .map { it.id }
+        if (failedIds.isEmpty()) return 0
+        val failedSet = failedIds.toHashSet()
+        failedIds.forEach { cancelledIds.remove(it) }
+        val now = System.currentTimeMillis()
+        _tasks.update { list ->
+            list.map { rec ->
+                if (rec.id in failedSet && rec.status == DownloadStatus.FAILED) {
+                    val freshIdentity = VodDownloadManager.generateUniqueIdentity()
+                    rec.copy(
+                        status = DownloadStatus.QUEUED,
+                        progressFraction = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        speedBytesPerSec = 0L,
+                        etaSeconds = -1L,
+                        errorMessage = null,
+                        autoRetryCount = 0,
+                        deviceUserAgent = freshIdentity.userAgent,
+                        deviceMacAddress = freshIdentity.macAddress,
+                        updatedAtMs = now
+                    )
+                } else {
+                    rec
+                }
+            }
+        }
+        persistTasks()
+        _tasks.value.filter { it.id in failedSet }.forEach { postProgressNotification(it) }
+        dispatchQueuedTasks()
+        return failedIds.size
     }
 
     fun remove(taskId: String) {
@@ -358,48 +420,51 @@ class VodDownloadQueueManager(private val context: Context) {
 
     private suspend fun executeTask(task: DownloadTaskRecord) {
         if (cancelledIds.contains(task.id)) return
-        updateTask(task.id) {
-            it.copy(
-                status = DownloadStatus.DOWNLOADING,
-                errorMessage = null,
-                updatedAtMs = System.currentTimeMillis()
-            )
-        }
-        _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
+        var attempt = 0
+        var activeIdentity = task.resolveIdentity()
 
-        val result = VodDownloadManager.downloadVodToTarget(
-            context = appContext,
-            client = DnsXResolver.downloadOkHttpClient(),
-            appName = "Mi TV +",
-            item = task.toMediaItem(),
-            episode = task.toEpisodeItem(),
-            option = task.toVodDownloadOption(),
-            identity = task.resolveIdentity(),
-            taskTag = task.id,
-            isCancelled = { cancelledIds.contains(task.id) },
-            onProgress = { prog ->
-                updateTask(task.id) { cur ->
-                    if (cur.status != DownloadStatus.DOWNLOADING) cur
-                    else cur.copy(
-                        progressFraction = prog.fraction,
-                        downloadedBytes = prog.downloadedBytes,
-                        totalBytes = prog.totalBytes,
-                        speedBytesPerSec = prog.speedBytesPerSec,
-                        etaSeconds = prog.etaSeconds,
-                        updatedAtMs = System.currentTimeMillis()
-                    )
-                }
-                val now = System.currentTimeMillis()
-                val lastNotif = lastNotificationUpdateMs[task.id] ?: 0L
-                if (now - lastNotif >= 650L) {
-                    lastNotificationUpdateMs[task.id] = now
-                    _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
-                }
+        while (true) {
+            if (cancelledIds.contains(task.id)) return
+            updateTask(task.id) {
+                it.copy(
+                    status = DownloadStatus.DOWNLOADING,
+                    errorMessage = null,
+                    autoRetryCount = attempt,
+                    deviceUserAgent = activeIdentity.userAgent,
+                    deviceMacAddress = activeIdentity.macAddress,
+                    updatedAtMs = System.currentTimeMillis()
+                )
             }
-        )
+            _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
 
-        result.fold(
-            onSuccess = { completed ->
+            val snapshotTask = _tasks.value.firstOrNull { it.id == task.id } ?: task
+            val result = downloadRunner(
+                snapshotTask,
+                activeIdentity,
+                { cancelledIds.contains(task.id) },
+                { prog ->
+                    updateTask(task.id) { cur ->
+                        if (cur.status != DownloadStatus.DOWNLOADING) cur
+                        else cur.copy(
+                            progressFraction = prog.fraction,
+                            downloadedBytes = prog.downloadedBytes,
+                            totalBytes = prog.totalBytes,
+                            speedBytesPerSec = prog.speedBytesPerSec,
+                            etaSeconds = prog.etaSeconds,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                    val now = System.currentTimeMillis()
+                    val lastNotif = lastNotificationUpdateMs[task.id] ?: 0L
+                    if (now - lastNotif >= 650L) {
+                        lastNotificationUpdateMs[task.id] = now
+                        _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
+                    }
+                }
+            )
+
+            if (result.isSuccess) {
+                val completed = result.getOrThrow()
                 updateTask(task.id) {
                     it.copy(
                         status = DownloadStatus.COMPLETED,
@@ -415,32 +480,59 @@ class VodDownloadQueueManager(private val context: Context) {
                 }
                 _tasks.value.firstOrNull { it.id == task.id }?.let { postCompletedNotification(it) }
                 persistTasks()
-            },
-            onFailure = { err ->
-                val cancelled = cancelledIds.contains(task.id) ||
-                    err is InterruptedException ||
-                    err is CancellationException
-                val cleanErr = M3uAndCatalogParser.sanitizeUserErrorMessage(
-                    err.message,
-                    "Error al descargar el archivo. Verifica tu conexión."
-                )
+                return
+            }
+
+            val err = result.exceptionOrNull()
+            val cancelled = cancelledIds.contains(task.id) ||
+                err is InterruptedException ||
+                err is CancellationException
+
+            if (!cancelled && attempt < MAX_AUTO_RETRIES) {
+                attempt += 1
+                activeIdentity = VodDownloadManager.generateUniqueIdentity()
                 updateTask(task.id) {
                     it.copy(
-                        status = if (cancelled) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
+                        status = DownloadStatus.DOWNLOADING,
+                        progressFraction = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
                         speedBytesPerSec = 0L,
                         etaSeconds = -1L,
-                        errorMessage = if (cancelled) "Descarga cancelada." else cleanErr,
+                        autoRetryCount = attempt,
+                        errorMessage = "Reintentando automáticamente ($attempt/$MAX_AUTO_RETRIES)…",
+                        deviceUserAgent = activeIdentity.userAgent,
+                        deviceMacAddress = activeIdentity.macAddress,
                         updatedAtMs = System.currentTimeMillis()
                     )
                 }
-                if (cancelled) {
-                    NotificationManagerCompat.from(appContext).cancel(notificationIdFor(task.id))
-                } else {
-                    _tasks.value.firstOrNull { it.id == task.id }?.let { postFailedNotification(it) }
-                }
-                persistTasks()
+                _tasks.value.firstOrNull { it.id == task.id }?.let { postProgressNotification(it) }
+                delay(retryBackoffMs * attempt)
+                continue
             }
-        )
+
+            val cleanErr = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                err?.message,
+                "Error al descargar el archivo. Verifica tu conexión."
+            )
+            updateTask(task.id) {
+                it.copy(
+                    status = if (cancelled) DownloadStatus.CANCELLED else DownloadStatus.FAILED,
+                    speedBytesPerSec = 0L,
+                    etaSeconds = -1L,
+                    autoRetryCount = attempt,
+                    errorMessage = if (cancelled) "Descarga cancelada." else cleanErr,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            if (cancelled) {
+                NotificationManagerCompat.from(appContext).cancel(notificationIdFor(task.id))
+            } else {
+                _tasks.value.firstOrNull { it.id == task.id }?.let { postFailedNotification(it) }
+            }
+            persistTasks()
+            return
+        }
     }
 
     private fun updateTask(taskId: String, transform: (DownloadTaskRecord) -> DownloadTaskRecord) {
@@ -602,6 +694,7 @@ class VodDownloadQueueManager(private val context: Context) {
                         put("relativePath", t.relativePath ?: "")
                         put("localUri", t.localUri ?: "")
                         put("errorMessage", t.errorMessage ?: "")
+                        put("autoRetryCount", t.autoRetryCount)
                         put("deviceUserAgent", t.deviceUserAgent)
                         put("deviceMacAddress", t.deviceMacAddress)
                         put("createdAtMs", t.createdAtMs)
@@ -663,6 +756,7 @@ class VodDownloadQueueManager(private val context: Context) {
                     relativePath = obj.optString("relativePath", "").takeIf { it.isNotBlank() },
                     localUri = obj.optString("localUri", "").takeIf { it.isNotBlank() },
                     errorMessage = obj.optString("errorMessage", "").takeIf { it.isNotBlank() },
+                    autoRetryCount = obj.optInt("autoRetryCount", 0),
                     deviceUserAgent = obj.optString("deviceUserAgent", ""),
                     deviceMacAddress = obj.optString("deviceMacAddress", ""),
                     createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
