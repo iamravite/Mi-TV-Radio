@@ -59,7 +59,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -713,13 +712,15 @@ fun XuperTVApp(
                                 viewModel.navigateBack()
                             }
                         } else {
-                            val related by produceState(
-                                initialValue = viewModel.cachedRelatedMediaFor(item.id),
-                                key1 = item.id,
-                                key2 = uiState.vodItems.size + uiState.remoteSearchResults.size,
-                                key3 = item.genres.size * 31 + item.synopsis.hashCode()
+                            val related = remember(
+                                item.id,
+                                item.kind,
+                                item.genres,
+                                item.railName,
+                                uiState.vodItems.size,
+                                uiState.remoteSearchResults.size
                             ) {
-                                value = viewModel.computeRelatedMedia(item, limit = 10)
+                                viewModel.relatedMediaFor(item, limit = 10)
                             }
                             val detailListState = detailListStates.getOrPut(screen.mediaId) { LazyListState() }
                             VodDetailScreen(

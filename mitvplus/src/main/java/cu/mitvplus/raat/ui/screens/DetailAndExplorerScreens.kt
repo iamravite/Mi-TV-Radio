@@ -901,18 +901,8 @@ fun VodDetailScreen(
                 val relatedSectionKey = "detail_related_section_${item.id}"
                 item(key = relatedSectionKey) {
                     val relatedRowState = rememberLazyListState()
-                    val isRelatedSectionVisible by remember(listState, relatedSectionKey) {
-                        derivedStateOf {
-                            listState.layoutInfo.visibleItemsInfo.any { it.key == relatedSectionKey }
-                        }
-                    }
                     val isOuterSettled by remember(listState) {
                         derivedStateOf { !listState.isScrollInProgress }
-                    }
-                    val visibleRelatedKeys by remember(relatedRowState) {
-                        derivedStateOf {
-                            relatedRowState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
-                        }
                     }
                     val isRelatedRowSettled by remember(relatedRowState) {
                         derivedStateOf { !relatedRowState.isScrollInProgress }
@@ -933,7 +923,7 @@ fun VodDetailScreen(
                                     item = related,
                                     onClick = { onSelectRelated(related) },
                                     width = 148.dp,
-                                    isVisibleInViewport = isRelatedSectionVisible && (related.id in visibleRelatedKeys),
+                                    isVisibleInViewport = true,
                                     isScrollSettled = isOuterSettled && isRelatedRowSettled,
                                     testTag = relKey,
                                     modifier = Modifier

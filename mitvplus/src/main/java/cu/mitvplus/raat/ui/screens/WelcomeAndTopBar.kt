@@ -1,12 +1,6 @@
 package cu.mitvplus.raat.ui.screens
 
 import android.view.KeyEvent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,7 +38,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -62,7 +55,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -105,25 +97,23 @@ fun WelcomeScreen(
     onContinue: () -> Unit
 ) {
     val isMobile = BuildConfig.IS_MOBILE
-    val logoScale = if (isMobile) {
-        val pulseTransition = rememberInfiniteTransition(label = "welcomePulse")
-        val animated by pulseTransition.animateFloat(
-            initialValue = 0.96f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1200, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "logoScale"
-        )
-        animated
-    } else {
-        1f
-    }
+
+    var continued by remember { mutableStateOf(false) }
 
     LaunchedEffect(catalogState) {
-        if (catalogState !is CatalogLoadState.Loading) {
+        if (!continued && catalogState !is CatalogLoadState.Loading) {
             delay(if (isMobile) 850L else 450L)
+            if (!continued) {
+                continued = true
+                onContinue()
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(6_000L)
+        if (!continued) {
+            continued = true
             onContinue()
         }
     }
@@ -151,31 +141,15 @@ fun WelcomeScreen(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val badgeModifier = if (isMobile) {
-                Modifier
-                    .scale(logoScale)
-                    .size(104.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(CinemaVoid)
-                    .border(2.dp, XuperCrimsonBright.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
-            } else {
-                Modifier
-                    .size(104.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(CinemaVoid)
-                    .border(2.dp, XuperCrimsonBright.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
-            }
-            Box(
-                modifier = badgeModifier,
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.splash_mitvplus),
-                    contentDescription = stringResource(R.string.app_name),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            CircularArtworkLoader(
+                drawableResId = R.drawable.splash_mitvplus,
+                contentDescription = stringResource(R.string.app_name),
+                fallbackIcon = Icons.Filled.LiveTv,
+                contentScale = ContentScale.Crop,
+                imagePadding = 0.dp,
+                imageScale = 1.18f,
+                testTag = "welcome_progress_bar"
+            )
 
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -193,18 +167,6 @@ fun WelcomeScreen(
                 color = TextSecondary
             )
         }
-
-        LinearProgressIndicator(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (isMobile) 16.dp else 12.dp)
-                .width(240.dp)
-                .height(5.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .testTag("welcome_progress_bar"),
-            color = XuperCrimsonBright,
-            trackColor = CinemaSurface
-        )
     }
 }
 

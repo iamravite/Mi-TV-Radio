@@ -5,6 +5,7 @@ import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -19,6 +20,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -124,6 +126,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -4926,14 +4929,16 @@ internal fun VodArtworkLoader(
 }
 
 @Composable
-private fun CircularArtworkLoader(
-    imageUrl: String,
+internal fun CircularArtworkLoader(
+    imageUrl: String = "",
     contentDescription: String,
     fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
     contentScale: ContentScale,
     imagePadding: androidx.compose.ui.unit.Dp,
     testTag: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    @DrawableRes drawableResId: Int? = null,
+    imageScale: Float = 1f
 ) {
     val context = LocalContext.current
     val transition = rememberInfiniteTransition(label = "circularArtworkLoader")
@@ -5066,7 +5071,20 @@ private fun CircularArtworkLoader(
                 .border(1.dp, CinemaBorder.copy(alpha = 0.65f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (imageUrl.isNotBlank() && !imageFailed) {
+            if (drawableResId != null) {
+                Image(
+                    painter = painterResource(id = drawableResId),
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(imagePadding)
+                        .graphicsLayer {
+                            scaleX = imageScale
+                            scaleY = imageScale
+                        }
+                )
+            } else if (imageUrl.isNotBlank() && !imageFailed) {
                 val artReq = remember(imageUrl) {
                     ImageRequest.Builder(context)
                         .data(imageUrl)

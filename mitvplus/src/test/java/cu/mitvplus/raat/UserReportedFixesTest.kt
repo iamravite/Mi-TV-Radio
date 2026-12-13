@@ -20,6 +20,7 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadProgress
 import cu.mitvplus.raat.data.VodDownloadQueueManager
+import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
@@ -32,6 +33,7 @@ import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.XuperViewModel
 import cu.mitvplus.raat.ui.screens.Media3PlayerHost
 import cu.mitvplus.raat.ui.screens.VodDetailScreen
+import cu.mitvplus.raat.ui.screens.WelcomeScreen
 import cu.mitvplus.raat.ui.theme.XuperTVTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -187,6 +189,76 @@ class UserReportedFixesTest {
         assertEquals("sr_match", firstRun.first().id)
         assertEquals(firstRun.map { it.id }, secondRun.map { it.id })
         assertTrue("Expected fast execution even for 3000 items, took ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
+
+    @Test
+    fun `findRelatedMedia returns varied suggestions across untagged titles instead of identical top list`() {
+        val pool = (1..40).map { idx ->
+            makeMedia(
+                id = "mv_untagged_$idx",
+                title = "Película $idx",
+                genres = listOf("Cine"),
+                rating = 7.0 + (idx % 3) * 0.5
+            )
+        }
+        val targetA = makeMedia("mv_alpha", "Título Alfa", genres = listOf("Cine"))
+        val targetB = makeMedia("mv_beta_different", "Título Beta", genres = listOf("Cine"))
+
+        val relA = M3uAndCatalogParser.findRelatedMedia(targetA, pool + targetA + targetB, limit = 10)
+        val relB = M3uAndCatalogParser.findRelatedMedia(targetB, pool + targetA + targetB, limit = 10)
+
+        assertEquals(10, relA.size)
+        assertEquals(10, relB.size)
+        assertFalse("Expected varied ordering between unrelated targets", relA.map { it.id } == relB.map { it.id })
+    }
+
+    @Test
+    fun `welcome screen uses unified circular orb loader`() {
+        composeTestRule.setContent {
+            XuperTVTheme {
+                WelcomeScreen(
+                    catalogState = CatalogLoadState.Loading,
+                    onContinue = {}
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeByFrame()
+        composeTestRule.onNodeWithTag("welcome_progress_bar").assertExists()
+    }
+
+    @Test
+    fun `welcome screen exits automatically after bounded timeout even if catalogState stays Loading`() {
+        var continuedCount = 0
+        composeTestRule.setContent {
+            XuperTVTheme {
+                WelcomeScreen(
+                    catalogState = CatalogLoadState.Loading,
+                    onContinue = { continuedCount++ }
+                )
+            }
+        }
+        composeTestRule.mainClock.advanceTimeBy(6_500L)
+        composeTestRule.waitForIdle()
+        assertEquals(1, continuedCount)
+    }
+
+    @Test
+    fun `warmRelatedIndex precomputes catalog entries so subsequent related lookup is immediate`() {
+        val pool = List(2500) { idx ->
+            makeMedia(
+                id = "mv_warm_$idx",
+                title = "Película $idx",
+                genres = if (idx % 5 == 0) listOf("Comedia", "Romance") else listOf("Acción"),
+                synopsis = "Sinopsis de prueba $idx"
+            )
+        }
+        val target = makeMedia("mv_warm_target", "Título Prueba", genres = listOf("Comedia", "Romance"))
+        M3uAndCatalogParser.warmRelatedIndex(pool + target)
+        val startNs = System.nanoTime()
+        val related = M3uAndCatalogParser.findRelatedMedia(target, pool + target, limit = 10)
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertEquals(10, related.size)
+        assertTrue("Expected fast pre-warmed lookup (<150ms), took ${elapsedMs}ms", elapsedMs < 150L)
     }
 
     @Test

@@ -1240,17 +1240,7 @@ object M3uAndCatalogParser {
         "populares", "popular", "mas vistos", "tendencias", "trending", "recomendados",
         "peliculas", "pelicula", "movies", "movie", "series", "serie", "cine",
         "catalogo", "mi tv +", "xupertv", "hd", "uhd", "4k", "todos", "general",
-        "gratis", "nuevo", "nuevos", "2025", "2026", "teatral", "cartelera"
-    )
-
-    private val STOP_WORDS_RELATED = setOf(
-        "para", "como", "pero", "sobre", "entre", "desde", "hasta", "donde", "cuando",
-        "quien", "este", "esta", "estos", "estas", "esos", "esas", "unos", "unas",
-        "tienen", "tiene", "puede", "todo", "toda", "todos", "todas", "solo", "tras",
-        "junto", "hacia", "despues", "antes", "vida", "mundo", "historia", "pelicula",
-        "serie", "temporada", "episodio", "capitulo", "disponible", "with", "from",
-        "that", "this", "they", "their", "them", "what", "when", "where", "which",
-        "while", "about", "after", "before", "into", "over", "under", "more", "most"
+        "gratis", "nuevo", "nuevos", "2025", "2026", "teatral", "cartelera", "resultados"
     )
 
     private val KNOWN_LGBTQ_TITLES = setOf(
@@ -1283,127 +1273,169 @@ object M3uAndCatalogParser {
         "disobedience", "boys dont cry", "los chicos no lloran", "rustin", "nyad"
     )
 
-    private val LGBTQ_CONTENT_REGEX = Regex(
-        """\b(lgbt|lgtb|lgbti|lgtbi|lgbtq|lgtbq|queer|gay|gays|lesbian|lesbiana|lesbianas|lesbico|lesbica|homosexual|homosexualidad|bisexual|transgenero|transexual|drag queen|rupaul|orgullo gay|romance gay|comunidad lgbt|mismo sexo|salir del armario)\b""",
-        RegexOption.IGNORE_CASE
-    )
+    private const val BIT_ACTION = 1 shl 0
+    private const val BIT_ADVENTURE = 1 shl 1
+    private const val BIT_COMEDY = 1 shl 2
+    private const val BIT_DRAMA = 1 shl 3
+    private const val BIT_ROMANCE = 1 shl 4
+    private const val BIT_HORROR = 1 shl 5
+    private const val BIT_THRILLER = 1 shl 6
+    private const val BIT_SCIFI = 1 shl 7
+    private const val BIT_FANTASY = 1 shl 8
+    private const val BIT_CRIME = 1 shl 9
+    private const val BIT_ANIMATION = 1 shl 10
+    private const val BIT_ANIME = 1 shl 11
+    private const val BIT_FAMILY = 1 shl 12
+    private const val BIT_DOCUMENTARY = 1 shl 13
+    private const val BIT_MUSIC = 1 shl 14
+    private const val BIT_WAR = 1 shl 15
+    private const val BIT_SPORTS = 1 shl 16
+    private const val BIT_NOVELA = 1 shl 17
+    private const val BIT_HISTORY = 1 shl 18
+    private const val BIT_WESTERN = 1 shl 19
+    private const val BIT_LGBTQ = 1 shl 20
 
-    private val THEME_KEYWORDS: List<Pair<String, Regex>> = listOf(
-        "lgbtq" to LGBTQ_CONTENT_REGEX,
-        "romance" to Regex("""\b(romance|romantic|romantica|romantico|romcom|amor|love|pareja|boda|wedding|corazon|heart|crush|enamor)\w*""", RegexOption.IGNORE_CASE),
-        "comedy" to Regex("""\b(comedia|comedy|humor|divertid|risas|sitcom|parodia|satira|funny)\w*""", RegexOption.IGNORE_CASE),
-        "drama" to Regex("""\b(drama|dramat|biograf|biopic|emotiv|familia|family)\w*""", RegexOption.IGNORE_CASE),
-        "horror" to Regex("""\b(terror|horror|miedo|fantasma|demonio|poseid|zombie|vampiro|slasher|sangri|sobrenatural|supernatural|ocult)\w*""", RegexOption.IGNORE_CASE),
-        "scifi" to Regex("""\b(ciencia ficcion|sci fi|scifi|espacio|espacial|galax|futuro|futurist|robot|androide|alien|extraterrestre|cyberpunk|viaje en el tiempo|time travel|multiverso|distopia)\w*""", RegexOption.IGNORE_CASE),
-        "crime" to Regex("""\b(crimen|crime|policiac|police|detective|narco|mafia|cartel|banda|robo|heist|atraco|asesin|murder|gangster|criminal)\w*""", RegexOption.IGNORE_CASE),
-        "thriller" to Regex("""\b(suspenso|suspense|thriller|misterio|mystery|intriga|conspirac|psicologico|psychological|enigma|desaparic)\w*""", RegexOption.IGNORE_CASE),
-        "action" to Regex("""\b(accion|action|aventura|adventure|pelea|combate|artes marciales|espia|spy|agente|persecucion|supervivencia|survival)\w*""", RegexOption.IGNORE_CASE),
-        "animation" to Regex("""\b(animacion|animada|animado|animation|animated|anime|cartoon|caricatura|pixar|disney|dreamworks|shonen|isekai|seinen)\w*""", RegexOption.IGNORE_CASE),
-        "family" to Regex("""\b(infantil|infantiles|kids|children|ninos|familiar|family)\w*""", RegexOption.IGNORE_CASE),
-        "war" to Regex("""\b(belic|war|guerra|militar|soldado|ejercito|batalla)\w*""", RegexOption.IGNORE_CASE),
-        "sports" to Regex("""\b(deporte|deportiv|sports|sport|futbol|football|boxeo|boxing|baloncesto|basketball|racing|automovilismo)\w*""", RegexOption.IGNORE_CASE),
-        "music" to Regex("""\b(musical|musica|music|concierto|cantante|banda de rock|hip hop|baile|dance)\w*""", RegexOption.IGNORE_CASE),
-        "documentary" to Regex("""\b(documental|documentary|true crime|archivo|investigacion real|entrevista)\w*""", RegexOption.IGNORE_CASE),
-        "fantasy" to Regex("""\b(fantasia|fantasy|magia|magic|dragon|hechicero|bruj|mitolog|reino|espada)\w*""", RegexOption.IGNORE_CASE),
-        "superhero" to Regex("""\b(superheroe|superheroes|superhero|marvel|dc comics|avengers|batman|spider man|mutante)\w*""", RegexOption.IGNORE_CASE),
-        "novela" to Regex("""\b(telenovela|telenovelas|novela|novelas|melodrama|culebron|pasion|venganza)\w*""", RegexOption.IGNORE_CASE),
-        "historical" to Regex("""\b(historia|historico|historical|epico|epica|medieval|epoc|antigua roma|victoriano)\w*""", RegexOption.IGNORE_CASE)
-    )
+    private fun fastAsciiFoldLower(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val sb = StringBuilder(raw.length)
+        var lastWasSpace = true
+        for (i in 0 until raw.length) {
+            val mapped = when (val c = raw[i].lowercaseChar()) {
+                'á', 'à', 'ä', 'â' -> 'a'
+                'é', 'è', 'ë', 'ê' -> 'e'
+                'í', 'ì', 'ï', 'î' -> 'i'
+                'ó', 'ò', 'ö', 'ô' -> 'o'
+                'ú', 'ù', 'ü', 'û' -> 'u'
+                'ñ' -> 'n'
+                else -> c
+            }
+            if (mapped.isLetterOrDigit()) {
+                sb.append(mapped)
+                lastWasSpace = false
+            } else if (!lastWasSpace) {
+                sb.append(' ')
+                lastWasSpace = true
+            }
+        }
+        if (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        return sb.toString()
+    }
 
-    private fun canonicalGenre(raw: String): String {
-        val norm = normalizeForSearch(raw)
-        if (norm.isEmpty() || norm in GENERIC_DISCOVERY_TOKENS) return ""
+    private fun genreBitFor(raw: String): Int {
+        val norm = fastAsciiFoldLower(raw)
+        if (norm.isEmpty() || norm in GENERIC_DISCOVERY_TOKENS) return 0
         return when {
-            LGBTQ_CONTENT_REGEX.containsMatchIn(norm) -> "lgbtq"
-            "comedia" in norm || "comedy" in norm -> "comedy"
-            "romance" in norm || "romantic" in norm || "amor" in norm -> "romance"
-            "accion" in norm || "action" in norm -> "action"
-            "aventura" in norm || "adventure" in norm -> "action"
-            "ciencia ficcion" in norm || "sci fi" in norm || "scifi" in norm -> "scifi"
-            "fantasia" in norm || "fantasy" in norm -> "fantasy"
-            "terror" in norm || "horror" in norm -> "horror"
-            "suspenso" in norm || "thriller" in norm || "misterio" in norm || "mystery" in norm -> "thriller"
-            "crimen" in norm || "crime" in norm || "policiac" in norm || "mafia" in norm -> "crime"
-            "animacion" in norm || "animation" in norm || "anime" in norm -> "animation"
-            "infantil" in norm || "kids" in norm || "familiar" in norm || "family" in norm -> "family"
-            "documental" in norm || "documentary" in norm -> "documentary"
-            "musical" in norm || "music" in norm -> "music"
-            "belica" in norm || "war" in norm || "guerra" in norm -> "war"
-            "deporte" in norm || "sport" in norm -> "sports"
-            "novela" in norm -> "novela"
-            "historia" in norm || "historic" in norm -> "historical"
-            "drama" in norm -> "drama"
-            else -> norm
+            "lgbt" in norm || "lgtb" in norm || "queer" in norm -> BIT_LGBTQ
+            "comedia" in norm || "comedy" in norm -> BIT_COMEDY
+            "romance" in norm || "romantic" in norm || "amor" in norm -> BIT_ROMANCE
+            "accion" in norm || "action" in norm -> BIT_ACTION
+            "aventura" in norm || "adventure" in norm -> BIT_ADVENTURE
+            "ciencia ficcion" in norm || "sci fi" in norm || "scifi" in norm -> BIT_SCIFI
+            "fantasia" in norm || "fantasy" in norm -> BIT_FANTASY
+            "terror" in norm || "horror" in norm -> BIT_HORROR
+            "suspenso" in norm || "thriller" in norm || "misterio" in norm || "mystery" in norm || "suspense" in norm -> BIT_THRILLER
+            "crimen" in norm || "crime" in norm || "policiac" in norm || "mafia" in norm -> BIT_CRIME
+            "anime" in norm -> BIT_ANIME
+            "animacion" in norm || "animation" in norm -> BIT_ANIMATION
+            "infantil" in norm || "kids" in norm || "familiar" in norm || "family" in norm || "cartoon" in norm -> BIT_FAMILY
+            "documental" in norm || "documentary" in norm -> BIT_DOCUMENTARY
+            "musical" in norm || "music" in norm -> BIT_MUSIC
+            "belica" in norm || "war" in norm || "guerra" in norm -> BIT_WAR
+            "deporte" in norm || "sport" in norm -> BIT_SPORTS
+            "novela" in norm -> BIT_NOVELA
+            "historia" in norm || "history" in norm || "biograf" in norm -> BIT_HISTORY
+            "western" in norm || "vaquero" in norm -> BIT_WESTERN
+            "drama" in norm -> BIT_DRAMA
+            else -> 0
         }
     }
 
-    private data class SemanticProfile(
-        val normTitle: String,
-        val themes: Set<String>,
-        val genres: Set<String>,
+    private fun hasLgbtqMarker(lowerText: String): Boolean {
+        if (lowerText.isEmpty()) return false
+        return "lgbt" in lowerText ||
+            "lgtb" in lowerText ||
+            "queer" in lowerText ||
+            "gay" in lowerText ||
+            "lesbian" in lowerText ||
+            "homosexual" in lowerText
+    }
+
+    private data class FastRelatedIndex(
+        val baseTitle: String,
+        val genreMask: Int,
+        val primaryGenreBit: Int,
         val rail: String,
         val director: String,
         val cast: Set<String>,
-        val keywords: Set<String>
+        val isAnime: Boolean,
+        val isLgbtq: Boolean
     )
 
-    private val semanticProfileCache = ConcurrentHashMap<String, SemanticProfile>()
+    private val relatedIndexCache = ConcurrentHashMap<String, FastRelatedIndex>()
 
-    private fun semanticProfileFor(item: MediaItem): SemanticProfile {
+    private fun relatedIndexFor(item: MediaItem): FastRelatedIndex {
         val key = "${item.id}|${item.title}|${item.railName}|${item.genres.joinToString(",")}|${item.director}|${item.cast.size}|${item.synopsis.hashCode()}"
-        semanticProfileCache[key]?.let { return it }
-        if (semanticProfileCache.size > 4500) {
-            semanticProfileCache.clear()
+        relatedIndexCache[key]?.let { return it }
+        if (relatedIndexCache.size > 6500) {
+            relatedIndexCache.clear()
         }
-        return buildSemanticProfile(item).also { semanticProfileCache[key] = it }
-    }
-
-    private fun buildSemanticProfile(item: MediaItem): SemanticProfile {
         val cleanTitle = cleanVodProgramTitle(item.title)
-        val normTitle = normalizeForSearch(cleanTitle)
-        val normAlias = normalizeForSearch(item.alias)
-        val normRail = normalizeForSearch(item.railName).takeUnless { it in GENERIC_DISCOVERY_TOKENS }.orEmpty()
-        val normSynopsis = normalizeForSearch(item.synopsis)
-        val genres = item.genres.mapNotNull { canonicalGenre(it).takeIf { g -> g.isNotEmpty() } }.toMutableSet()
+        val baseTitle = fastAsciiFoldLower(cleanTitle)
+        val normAlias = fastAsciiFoldLower(item.alias)
+        val rail = fastAsciiFoldLower(item.railName).takeUnless { it in GENERIC_DISCOVERY_TOKENS }.orEmpty()
 
-        val themes = mutableSetOf<String>()
-        if (normTitle in KNOWN_LGBTQ_TITLES || normAlias in KNOWN_LGBTQ_TITLES) {
-            themes += "lgbtq"
-            genres += "lgbtq"
-        }
-        val combinedText = listOf(normTitle, normAlias, normRail, item.genres.joinToString(" ") { normalizeForSearch(it) }, normSynopsis)
-            .filter { it.isNotEmpty() }
-            .joinToString(" ")
-        for ((theme, pattern) in THEME_KEYWORDS) {
-            if (pattern.containsMatchIn(combinedText)) {
-                themes += theme
+        var genreMask = 0
+        var primaryGenreBit = 0
+        for (g in item.genres) {
+            val bit = genreBitFor(g)
+            if (bit != 0) {
+                if (primaryGenreBit == 0) primaryGenreBit = bit
+                genreMask = genreMask or bit
             }
         }
-        themes += genres
+        val isAnime = item.kind == MediaKind.ANIME ||
+            HomeTab.ANIME in item.sections ||
+            (genreMask and BIT_ANIME) != 0
+        val synFold = fastAsciiFoldLower(item.synopsis)
+        val isLgbtq = (genreMask and BIT_LGBTQ) != 0 ||
+            baseTitle in KNOWN_LGBTQ_TITLES ||
+            normAlias in KNOWN_LGBTQ_TITLES ||
+            hasLgbtqMarker(baseTitle) ||
+            hasLgbtqMarker(synFold)
+        if (isLgbtq) {
+            genreMask = genreMask or BIT_LGBTQ
+        }
 
-        val director = normalizeForSearch(item.director).takeIf {
-            it.length >= 4 && it != "mi tv +" && it != "xupertv" && it != "catalogo"
+        val director = fastAsciiFoldLower(item.director).takeIf {
+            it.length >= 4 && it != "mi tv +" && it != "mi tv" && it != "xupertv" && it != "catalogo"
         }.orEmpty()
-        val cast = item.cast
-            .map { normalizeForSearch(it) }
-            .filter { it.length >= 4 }
-            .toSet()
-        val keywords = normSynopsis
-            .split(' ')
-            .asSequence()
-            .filter { it.length >= 5 && it !in STOP_WORDS_RELATED && it !in GENERIC_DISCOVERY_TOKENS }
-            .take(28)
-            .toSet()
+        val cast = if (item.cast.isEmpty()) {
+            emptySet()
+        } else {
+            item.cast.mapNotNull { c -> fastAsciiFoldLower(c).takeIf { it.length >= 4 } }.toSet()
+        }
 
-        return SemanticProfile(
-            normTitle = normTitle,
-            themes = themes,
-            genres = genres,
-            rail = normRail,
+        return FastRelatedIndex(
+            baseTitle = baseTitle,
+            genreMask = genreMask,
+            primaryGenreBit = primaryGenreBit,
+            rail = rail,
             director = director,
             cast = cast,
-            keywords = keywords
-        )
+            isAnime = isAnime,
+            isLgbtq = isLgbtq
+        ).also { relatedIndexCache[key] = it }
+    }
+
+    fun warmRelatedIndex(items: Collection<MediaItem>) {
+        if (items.isEmpty()) return
+        for (item in items) {
+            if (!item.isAdultContent) {
+                relatedIndexFor(item)
+            }
+        }
     }
 
     fun findRelatedMedia(
@@ -1412,90 +1444,104 @@ object M3uAndCatalogParser {
         limit: Int = 12
     ): List<MediaItem> {
         if (pool.isEmpty() || limit <= 0) return emptyList()
-        val targetProfile = semanticProfileFor(target)
+        val targetIdx = relatedIndexFor(target)
         val seenIds = hashSetOf(target.id)
         val seenTitles = hashSetOf<String>().apply {
-            if (targetProfile.normTitle.isNotEmpty()) add(targetProfile.normTitle)
+            if (targetIdx.baseTitle.isNotEmpty()) add(targetIdx.baseTitle)
         }
 
-        val candidates = ArrayList<Pair<MediaItem, SemanticProfile>>(pool.size)
+        val scored = ArrayList<Pair<MediaItem, Double>>(minOf(pool.size, 512))
+        val targetHash = target.id.hashCode()
+
         for (candidate in pool) {
             if (candidate.id in seenIds) continue
             if (candidate.isAdultContent || isProhibitedAdultEntry(candidate.title, candidate.alias, candidate.railName)) {
                 continue
             }
-            val profile = semanticProfileFor(candidate)
-            if (profile.normTitle.isNotEmpty() && profile.normTitle in seenTitles) continue
+            val candIdx = relatedIndexFor(candidate)
+            if (candIdx.baseTitle.isNotEmpty() && candIdx.baseTitle in seenTitles) continue
             seenIds += candidate.id
-            if (profile.normTitle.isNotEmpty()) seenTitles += profile.normTitle
-            candidates += candidate to profile
-        }
-        if (candidates.isEmpty()) return emptyList()
+            if (candIdx.baseTitle.isNotEmpty()) seenTitles += candIdx.baseTitle
 
-        val targetIsLgbtq = "lgbtq" in targetProfile.themes
-        val scored = ArrayList<Pair<MediaItem, Double>>(candidates.size)
-        for ((candidate, prof) in candidates) {
             var score = 0.0
-            val sharedThemes = targetProfile.themes.intersect(prof.themes)
-            if (targetIsLgbtq && "lgbtq" in sharedThemes) {
-                score += 240.0
+            // 1. Format & category affinity (XuperTV style)
+            if (targetIdx.isAnime) {
+                score += when {
+                    candIdx.isAnime -> 600.0
+                    (candIdx.genreMask and (BIT_ANIMATION or BIT_FAMILY)) != 0 -> -100.0
+                    else -> -450.0
+                }
+            } else if (candIdx.isAnime) {
+                score -= 200.0
             }
-            for (theme in sharedThemes) {
-                score += when (theme) {
-                    "lgbtq" -> 220.0
-                    "drama", "comedy", "romance" -> 52.0
-                    else -> 88.0
+
+            if (target.kind == MediaKind.KIDS) {
+                score += if (candidate.kind == MediaKind.KIDS || HomeTab.KIDS in candidate.sections) 220.0 else -150.0
+            } else if (target.kind == MediaKind.NOVELA) {
+                score += when {
+                    candidate.kind == MediaKind.NOVELA || HomeTab.NOVELAS in candidate.sections -> 220.0
+                    candidate.isSeriesLike -> 60.0
+                    else -> -150.0
                 }
             }
-            val sharedGenres = targetProfile.genres.intersect(prof.genres)
-            score += sharedGenres.size * 42.0
 
-            if (targetProfile.director.isNotEmpty() && targetProfile.director == prof.director) {
-                score += 60.0
+            score += if (candidate.isSeriesLike == target.isSeriesLike) 250.0 else -250.0
+
+            // 2. Thematic & genre overlap (XuperTV + MultiVision genre matching)
+            var overlapScore = 0.0
+            if (targetIdx.isLgbtq && candIdx.isLgbtq) {
+                overlapScore += 400.0
             }
-            val sharedCastCount = targetProfile.cast.intersect(prof.cast).size
-            if (sharedCastCount > 0) {
-                score += sharedCastCount * 45.0
+            val sharedMask = targetIdx.genreMask and candIdx.genreMask
+            if (sharedMask != 0) {
+                val sharedCount = Integer.bitCount(sharedMask)
+                overlapScore += sharedCount * 110.0
+                if (targetIdx.primaryGenreBit != 0 && (candIdx.genreMask and targetIdx.primaryGenreBit) != 0) {
+                    overlapScore += 55.0
+                }
             }
-            if (targetProfile.rail.isNotEmpty() && targetProfile.rail == prof.rail) {
-                score += 28.0
+            if (targetIdx.rail.isNotEmpty() && targetIdx.rail == candIdx.rail) {
+                overlapScore += 140.0
             }
-            val sharedKeywords = targetProfile.keywords.intersect(prof.keywords).size
-            if (sharedKeywords > 0) {
-                score += minOf(sharedKeywords, 5) * 14.0
+            if (targetIdx.director.isNotEmpty() && targetIdx.director == candIdx.director) {
+                overlapScore += 75.0
+            }
+            if (targetIdx.cast.isNotEmpty() && candIdx.cast.isNotEmpty()) {
+                var sharedCast = 0
+                for (actor in targetIdx.cast) {
+                    if (actor in candIdx.cast) {
+                        sharedCast++
+                        if (sharedCast >= 2) break
+                    }
+                }
+                if (sharedCast > 0) overlapScore += sharedCast * 45.0
+            }
+            score += overlapScore
+
+            // 3. Quality + recency + deterministic per-target variety so titles don't show the exact same 10 items
+            val yearDiff = abs(candidate.year - target.year)
+            if (yearDiff <= 4) {
+                score += (5 - yearDiff) * 2.0
+            }
+            val safeRating = if (candidate.rating.isFinite() && candidate.rating > 0.0) candidate.rating else 0.0
+            score += safeRating.coerceAtMost(10.0) * 2.0
+
+            val pairMix = (((candidate.id.hashCode() * 31) xor (targetHash * 17)) and 0x7FFFFFFF) % 100
+            score += if (overlapScore > 0.0) {
+                (pairMix / 100.0) * 18.0
+            } else {
+                (pairMix / 100.0) * 100.0
             }
 
-            if (score > 0.0) {
-                if (candidate.kind == target.kind) score += 8.0
-                val yearDiff = abs(candidate.year - target.year)
-                if (yearDiff <= 5) score += (6 - yearDiff) * 1.5
-                val safeRating = if (candidate.rating.isFinite() && candidate.rating > 0.0) candidate.rating else 0.0
-                score += safeRating.coerceAtMost(10.0)
-                scored += candidate to score
-            }
+            scored += candidate to score
         }
 
-        val primary = scored
+        if (scored.isEmpty()) return emptyList()
+        return scored
             .sortedByDescending { it.second }
             .map { it.first }
             .take(limit)
-
-        if (primary.size >= limit) return primary
-
-        val chosenIds = primary.mapTo(HashSet()) { it.id }
-        val fallback = candidates
-            .asSequence()
-            .map { it.first }
-            .filter { it.id !in chosenIds }
-            .sortedWith(
-                compareByDescending<MediaItem> { it.kind == target.kind }
-                    .thenBy { abs(it.year - target.year) }
-                    .thenByDescending { if (it.rating.isFinite()) it.rating else 0.0 }
-            )
-            .take(limit - primary.size)
-            .toList()
-
-        return primary + fallback
     }
 }
+
 

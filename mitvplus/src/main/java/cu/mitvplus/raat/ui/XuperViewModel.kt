@@ -42,6 +42,8 @@ import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,6 +58,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppScreen {
     data object Welcome : AppScreen
@@ -754,19 +757,32 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val primaryVodTabs: List<HomeTab> = listOf(
+        HomeTab.FEATURED,
+        HomeTab.MOVIES,
+        HomeTab.SERIES,
+        HomeTab.ANIME,
+        HomeTab.KIDS,
+        HomeTab.NOVELAS
+    )
+
     private suspend fun loadCatalogInternal(
         allowLiveReplacement: Boolean = false
     ) {
         val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: HomeTab.FEATURED
         _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
 
-        val (cachedRemote, isActiveTabCacheFresh) = withContext(Dispatchers.IO) {
-            val cached = readRemoteCatalogCache()
-            val fresh = cached.isNotEmpty() && CatalogDiskCache.isVodTabFresh(appContext.filesDir, activeTab)
-            cached to fresh
+        val (cachedRemote, freshTabs, liveDiskResult) = coroutineScope {
+            val cachedDeferred = async(Dispatchers.IO) { readRemoteCatalogCache() }
+            val freshDeferred = async(Dispatchers.IO) {
+                primaryVodTabs.filter { CatalogDiskCache.isVodTabFresh(appContext.filesDir, it) }.toSet()
+            }
+            val liveDeferred = async { preloadLiveDiskCachesIfNeeded(publishToUi = true) }
+            Triple(cachedDeferred.await(), freshDeferred.await(), liveDeferred.await())
         }
+        val (liveSnap, hasFreshM3uDisk) = liveDiskResult
 
-        val (initialBase, initialProjection, initialPopular) = withContext(Dispatchers.Default) {
+        val (initialBase, initialProjections, initialPopular) = withContext(Dispatchers.Default) {
             val snapshot = SampleCatalogProvider.loadPortalSnapshot(appContext)
             val combinedInitial = if (cachedRemote.isNotEmpty()) {
                 cachedRemote + snapshot
@@ -774,35 +790,210 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 snapshot
             }
             val normalized = M3uAndCatalogParser.normalizeCatalogItems(combinedInitial)
-            val featuredProj = buildTabProjection(normalized, HomeTab.FEATURED)
-            val projection = if (activeTab == HomeTab.FEATURED) featuredProj else buildTabProjection(normalized, activeTab)
+            M3uAndCatalogParser.warmRelatedIndex(normalized)
+            val map = buildMap {
+                for (tab in primaryVodTabs) {
+                    put(tab, buildTabProjection(normalized, tab))
+                }
+            }
+            val featuredProj = map[HomeTab.FEATURED] ?: buildTabProjection(normalized, HomeTab.FEATURED)
             val popular = computePopularVodItemsFromPool(featuredProj.filtered)
-            Triple(normalized, projection, popular)
+            Triple(normalized, map, popular)
         }
 
         projectedVodSource = initialBase
         vodTabProjections.clear()
-        vodTabProjections[activeTab] = initialProjection
+        vodTabProjections.putAll(initialProjections)
+        if (cachedRemote.isNotEmpty()) {
+            loadedRemoteVodTabs += freshTabs
+        }
 
         _uiState.update {
             it.copy(
                 vodItems = initialBase,
-                popularVodItems = initialPopular,
-                catalogState = CatalogLoadState.Ready("Mi TV + · ${initialBase.size} títulos")
+                popularVodItems = initialPopular
             )
         }
 
-        if (!allowLiveReplacement && isActiveTabCacheFresh) {
-            loadedRemoteVodTabs += activeTab
+        val vodNeedsSync = allowLiveReplacement ||
+            cachedRemote.isEmpty() ||
+            activeTab !in freshTabs ||
+            primaryVodTabs.any { it !in freshTabs }
+        val liveCatsNeedSync = allowLiveReplacement ||
+            liveSnap.categories.isEmpty() ||
+            !CatalogDiskCache.isFresh(liveSnap.categoriesSavedAtMs)
+        val cachedDefaultCat = liveSnap.categories.firstOrNull { it.id == "76182" || it.name == "Todos" }
+            ?: liveSnap.categories.firstOrNull { !it.isAddon && !it.isDirectvEspn }
+        val mainTodosNeedsSync = allowLiveReplacement ||
+            portalChannelsByCatId.values.all { it.isEmpty() } ||
+            (cachedDefaultCat != null && (
+                portalChannelsByCatId[cachedDefaultCat.id].isNullOrEmpty() ||
+                    !CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[cachedDefaultCat.id] ?: 0L)
+                ))
+        val anyLiveCatNeedsSync = mainTodosNeedsSync || liveSnap.categories.any { cat ->
+            !cat.isAddon && !cat.isDirectvEspn && (
+                portalChannelsByCatId[cat.id].isNullOrEmpty() ||
+                    !CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[cat.id] ?: 0L)
+                )
+        }
+        val enabledM3u = preferences.value.installedM3uSources.filter { it.isEnabled }
+        val m3uNeedsSync = enabledM3u.isNotEmpty() && !hasFreshM3uDisk
+
+        if (!vodNeedsSync && !liveCatsNeedSync && !anyLiveCatNeedsSync && !m3uNeedsSync) {
+            _uiState.update {
+                it.copy(catalogState = CatalogLoadState.Ready("Mi TV + · ${initialBase.size} títulos"))
+            }
             return
         }
 
-        val remoteJob = viewModelScope.launch {
-            fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+        val splashSyncJob = viewModelScope.launch {
+            coroutineScope {
+                if (vodNeedsSync) {
+                    launch {
+                        val bundle = networkRepo.fetchPortalCatalogBundle().getOrElse { err ->
+                            if (err is CancellationException) throw err
+                            emptyList()
+                        }
+                        if (bundle.isNotEmpty()) {
+                            val nowMs = System.currentTimeMillis()
+                            bundle.take(120).forEach { cacheVodItem(it) }
+                            val currentBase = _uiState.value.vodItems
+                            val (combined, projections, updatedPopular) = withContext(Dispatchers.Default) {
+                                val merged = M3uAndCatalogParser.normalizeCatalogItems(bundle + currentBase)
+                                M3uAndCatalogParser.warmRelatedIndex(merged)
+                                val map = buildMap {
+                                    for (tab in primaryVodTabs) {
+                                        put(tab, buildTabProjection(merged, tab))
+                                    }
+                                }
+                                val featuredProj = map[HomeTab.FEATURED] ?: buildTabProjection(merged, HomeTab.FEATURED)
+                                val popular = computePopularVodItemsFromPool(featuredProj.filtered)
+                                Triple(merged, map, popular)
+                            }
+                            projectedVodSource = combined
+                            vodTabProjections.clear()
+                            vodTabProjections.putAll(projections)
+                            loadedRemoteVodTabs += primaryVodTabs
+                            _uiState.update {
+                                it.copy(
+                                    vodItems = combined,
+                                    popularVodItems = updatedPopular
+                                )
+                            }
+                            withContext(Dispatchers.IO) {
+                                val portalToPersist = combined.filter { it.isPortal }.ifEmpty { bundle }
+                                writeRemoteCatalogCache(portalToPersist)
+                                primaryVodTabs.forEach { tab ->
+                                    CatalogDiskCache.markVodTabUpdated(appContext.filesDir, tab, nowMs)
+                                }
+                            }
+                        } else {
+                            fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+                        }
+                    }
+                }
+                if (liveCatsNeedSync || anyLiveCatNeedsSync) {
+                    launch {
+                        val cats = if (liveCatsNeedSync) {
+                            val remoteCats = runCatching { networkRepo.fetchLiveCategories() }
+                                .onFailure { if (it is CancellationException) throw it }
+                                .getOrDefault(emptyList())
+                            if (remoteCats.isNotEmpty()) {
+                                hasBootstrappedLivePortal = true
+                                withContext(Dispatchers.IO) {
+                                    CatalogDiskCache.writeLivePortalCategories(appContext.filesDir, remoteCats)
+                                }
+                                _uiState.update { it.copy(portalLiveCategories = remoteCats) }
+                                scheduleLiveProjectionRecompute()
+                                remoteCats
+                            } else {
+                                liveSnap.categories.ifEmpty { _uiState.value.portalLiveCategories }
+                            }
+                        } else {
+                            liveSnap.categories.ifEmpty { _uiState.value.portalLiveCategories }
+                        }
+
+                        // Preload channels (metadata only, no logos downloaded) across ALL non-addon categories,
+                        // prioritizing "Todos" ("76182") first, then remaining categories with bounded concurrency.
+                        val orderedCats = cats
+                            .filter { !it.isAddon && !it.isDirectvEspn }
+                            .sortedByDescending { it.id == "76182" || it.name.equals("Todos", ignoreCase = true) }
+                        val liveSem = Semaphore(3)
+                        coroutineScope {
+                            for (cat in orderedCats) {
+                                val catFresh = !portalChannelsByCatId[cat.id].isNullOrEmpty() &&
+                                    CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[cat.id] ?: 0L)
+                                if (!allowLiveReplacement && catFresh) continue
+
+                                launch {
+                                    liveSem.withPermit {
+                                        val isMainTodos = cat.id == "76182" || cat.name.equals("Todos", ignoreCase = true)
+                                        val list = networkRepo.fetchLiveChannelsForCategory(
+                                            category = cat,
+                                            shouldPause = {
+                                                (isPlaybackActiveFlow.value && _uiState.value.activePlayback is PlayerTarget.Vod) ||
+                                                    (isPlaybackActiveFlow.value && isPlayerBufferingFlow.value)
+                                            }
+                                        ).getOrElse { err ->
+                                            if (err is CancellationException) throw err
+                                            emptyList()
+                                        }
+                                        if (list.isNotEmpty()) {
+                                            val nowMs = System.currentTimeMillis()
+                                            portalChannelsByCatId[cat.id] = list
+                                            portalCategoryFetchedAtMs[cat.id] = nowMs
+                                            registerChannels(list)
+                                            if (isMainTodos || portalChannelsByCatId["76182"].isNullOrEmpty()) {
+                                                seedDefaultFavoritesIfNeeded(list)
+                                            }
+                                            if (isMainTodos || BuildConfig.IS_MOBILE) {
+                                                withContext(Dispatchers.IO) {
+                                                    CatalogDiskCache.writeLiveCategoryChannels(appContext.filesDir, cat.id, list, nowMs)
+                                                }
+                                            }
+                                            if (isMainTodos || portalChannelsByCatId["76182"].isNullOrEmpty()) {
+                                                val todosOrCur = portalChannelsByCatId["76182"].orEmpty().ifEmpty { list }
+                                                val m3uSnap = m3uChannels.toList()
+                                                val mergedFinal = withContext(Dispatchers.Default) {
+                                                    (todosOrCur + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
+                                                        .distinctBy { it.id }
+                                                }
+                                                _uiState.update { it.copy(liveChannels = mergedFinal) }
+                                                ensureSelectedLiveChannelInVisibleList()
+                                            } else {
+                                                scheduleLiveProjectionRecompute()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (m3uNeedsSync) {
+                    launch {
+                        ensureM3uSourcesLoaded()
+                    }
+                }
+            }
         }
-        vodTabLoadJobs[activeTab] = remoteJob
-        initialCatalogSyncJob = remoteJob
-        remoteJob.join()
+        initialCatalogSyncJob = splashSyncJob
+
+        // Bounded splash network wait: give full window on cold start, short grace window if primary caches are warm,
+        // and let any remaining categories finish silently in the background without ever hanging splash.
+        val needsPrimarySync = vodNeedsSync || liveCatsNeedSync || mainTodosNeedsSync || m3uNeedsSync
+        val splashBudgetMs = when {
+            !needsPrimarySync -> 900L
+            BuildConfig.IS_MOBILE -> 4_500L
+            else -> 5_000L
+        }
+        withTimeoutOrNull(splashBudgetMs) {
+            splashSyncJob.join()
+        }
+
+        _uiState.update { state ->
+            state.copy(catalogState = CatalogLoadState.Ready("Mi TV + · ${state.vodItems.size} títulos"))
+        }
     }
 
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
@@ -843,6 +1034,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val currentBase = _uiState.value.vodItems
         val combinedResult = withContext(Dispatchers.Default) {
             val combined = M3uAndCatalogParser.normalizeCatalogItems(fetched + currentBase)
+            M3uAndCatalogParser.warmRelatedIndex(combined)
             val shouldUpdate = combined.size != currentBase.size ||
                 combined.map { it.id } != currentBase.map { it.id } ||
                 forceUpdateProjection
@@ -919,6 +1111,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLoadingDetail = true) }
             try {
                 val enriched = networkRepo.fetchMediaDetail(candidate)
+                withContext(Dispatchers.Default) {
+                    M3uAndCatalogParser.warmRelatedIndex(listOf(enriched))
+                }
                 detailCache[mediaId] = enriched
                 replaceItemInState(enriched)
             } catch (e: CancellationException) {
@@ -1081,36 +1276,29 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun cachedRelatedMediaFor(mediaId: String): List<MediaItem> =
         relatedMediaCache.entries.firstOrNull { it.key.startsWith("$mediaId|") }?.value.orEmpty()
 
-    suspend fun computeRelatedMedia(item: MediaItem, limit: Int = 10): List<MediaItem> {
+    suspend fun computeRelatedMedia(item: MediaItem, limit: Int = 10): List<MediaItem> =
+        relatedMediaFor(item, limit)
+
+    fun relatedMediaFor(item: MediaItem, limit: Int = 10): List<MediaItem> {
         val state = _uiState.value
         val catalogStamp = state.vodItems.size + state.remoteSearchResults.size
         if (relatedCacheCatalogSize != catalogStamp) {
             relatedMediaCache.clear()
             relatedCacheCatalogSize = catalogStamp
         }
-        val cacheKey = "${item.id}|${item.genres.size}|${item.synopsis.hashCode()}|$limit"
+        val cacheKey = "${item.id}|${item.kind.name}|${item.genres.hashCode()}|${item.railName}|$limit"
         relatedMediaCache[cacheKey]?.let { return it }
 
-        val computed = withContext(Dispatchers.Default) {
-            M3uAndCatalogParser.findRelatedMedia(
-                target = item,
-                pool = allAvailableVodItemsForRelated(),
-                limit = limit
-            )
-        }
-        if (relatedMediaCache.size > 80) {
-            relatedMediaCache.clear()
-        }
-        relatedMediaCache[cacheKey] = computed
-        return computed
-    }
-
-    fun relatedMediaFor(item: MediaItem, limit: Int = 10): List<MediaItem> {
-        return M3uAndCatalogParser.findRelatedMedia(
+        val computed = M3uAndCatalogParser.findRelatedMedia(
             target = item,
             pool = allAvailableVodItemsForRelated(),
             limit = limit
         )
+        if (relatedMediaCache.size > 120) {
+            relatedMediaCache.clear()
+        }
+        relatedMediaCache[cacheKey] = computed
+        return computed
     }
 
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
@@ -1823,6 +2011,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     val stateSnap = _uiState.value
                     val channels = stateSnap.searchableChannels.ifEmpty { allKnownLiveChannels() }
                     val precomputed = withContext(Dispatchers.Default) {
+                        M3uAndCatalogParser.warmRelatedIndex(remote)
                         buildPrecomputedSearchResults(clean, stateSnap.vodItems, remote, channels)
                     }
                     if (activeSearchToken == token) {
