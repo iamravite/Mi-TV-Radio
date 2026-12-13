@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -881,7 +882,8 @@ fun LiveTvHomeContent(
                 rememberedVisible && rememberedKey != null -> rememberedKey
                 selectedVisible -> "home_live_ch_$selectedChannelId"
                 visibleItems.isNotEmpty() -> {
-                    val firstVisIdx = visibleItems.minByOrNull { it.index }!!.index.coerceIn(0, channels.lastIndex)
+                    val firstVisIdx = (visibleItems.minByOrNull { it.index }?.index ?: 0)
+                        .coerceIn(0, channels.lastIndex)
                     "home_live_ch_${channels[firstVisIdx].id}"
                 }
                 else -> "home_live_ch_${channels.first().id}"
@@ -900,7 +902,8 @@ fun LiveTvHomeContent(
         coroutineScope.launch {
             runCatching { gridState.scrollToItem(0) }
             delay(40L)
-            val fallbackKey = "home_live_ch_${channels.first().id}"
+            val firstCh = channels.firstOrNull() ?: return@launch
+            val fallbackKey = "home_live_ch_${firstCh.id}"
             runCatching { requesterFor(fallbackKey).requestFocus() }
         }
         return true
@@ -1338,8 +1341,12 @@ fun LiveTvHomeContent(
                         maxWidth < 520.dp -> 2
                         else -> 3
                     }
-                    currentColCount = colCount
-                    val lastRowIndex = channels.lastIndex / colCount
+                    SideEffect {
+                        if (currentColCount != colCount) {
+                            currentColCount = colCount
+                        }
+                    }
+                    val lastRowIndex = if (channels.isEmpty()) 0 else channels.lastIndex / colCount
                     val visibleChannelIds by remember(gridState) {
                         derivedStateOf {
                             gridState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
@@ -1402,7 +1409,8 @@ fun LiveTvHomeContent(
                                                 KeyEvent.KEYCODE_DPAD_DOWN -> if (rowIdx >= lastRowIndex) {
                                                     return@onPreviewKeyEvent true
                                                 } else if (idx + colCount > channels.lastIndex) {
-                                                    val lastChKey = "home_live_ch_${channels.last().id}"
+                                                    val lastCh = channels.lastOrNull() ?: return@onPreviewKeyEvent true
+                                                    val lastChKey = "home_live_ch_${lastCh.id}"
                                                     runCatching { requesterFor(lastChKey).requestFocus() }
                                                     return@onPreviewKeyEvent true
                                                 }
@@ -1707,6 +1715,7 @@ private fun LiveCategoriesModal(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            val safeCategories = remember(categories) { categories.distinct() }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 155.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1716,7 +1725,10 @@ private fun LiveCategoriesModal(
                     .fillMaxWidth()
                     .focusGroup()
             ) {
-                itemsIndexed(categories) { index, cat ->
+                itemsIndexed(
+                    items = safeCategories,
+                    key = { _, cat -> cat }
+                ) { index, cat ->
                     val catRequester = categoryRequesters[cat] ?: remember(cat) { FocusRequester() }
                     XuperTvPillButton(
                         text = cat,

@@ -66,6 +66,8 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.LiveTv
@@ -3032,6 +3034,17 @@ fun Media3PlayerHost(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (isMobile) {
+                                    XuperTvPillButton(
+                                        text = "-15s",
+                                        icon = Icons.Filled.FastRewind,
+                                        onClick = { stepRelativeVodSeek(-15_000L, revealFullOsd = true) },
+                                        testTag = "vod_mobile_rewind_button",
+                                        fontSize = 12.5.sp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        minHeight = bottomActionMinHeight
+                                    )
+                                }
                                 XuperTvPillButton(
                                     text = if (isPlaying) "Pausa" else "Play",
                                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -3050,6 +3063,17 @@ fun Media3PlayerHost(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     minHeight = bottomActionMinHeight
                                 )
+                                if (isMobile) {
+                                    XuperTvPillButton(
+                                        text = "+15s",
+                                        icon = Icons.Filled.FastForward,
+                                        onClick = { stepRelativeVodSeek(15_000L, revealFullOsd = true) },
+                                        testTag = "vod_mobile_forward_button",
+                                        fontSize = 12.5.sp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        minHeight = bottomActionMinHeight
+                                    )
+                                }
                                 if (vodInfoItem.seasons.isNotEmpty()) {
                                     XuperTvPillButton(
                                         text = "Siguiente",

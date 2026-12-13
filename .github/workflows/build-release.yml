@@ -16,7 +16,6 @@ on:
         options:
           - all
           - apklis
-          - firetv
           - radio
           - mitvplus
 
@@ -54,7 +53,7 @@ jobs:
           HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if find app/src firetv/src radio/src mitvplus/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
+          if find app/src radio/src mitvplus/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
             echo "::error::Se detectó mipmap-anydpi-v26. Para compatibilidad con APKLIS solo deben existir iconos clásicos PNG."
             exit 1
           fi
@@ -65,17 +64,15 @@ jobs:
           fi
 
           BUILD_APP=false
-          BUILD_FIRETV=false
           BUILD_RADIO=false
           BUILD_MITVPLUS=false
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$MANUAL_VARIANT" in
               apklis)   BUILD_APP=true ;;
-              firetv)   BUILD_FIRETV=true ;;
               radio)    BUILD_RADIO=true ;;
               mitvplus) BUILD_MITVPLUS=true ;;
-              *)        BUILD_APP=true; BUILD_FIRETV=true; BUILD_RADIO=true; BUILD_MITVPLUS=true ;;
+              *)        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true ;;
             esac
           else
             CHANGED_FILES=""
@@ -84,14 +81,17 @@ jobs:
             fi
 
             if [ -z "$CHANGED_FILES" ] || echo "$CHANGED_FILES" | grep -qE '^(build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradlew|gradle/)'; then
-              BUILD_APP=true; BUILD_FIRETV=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
+              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
             else
               echo "$CHANGED_FILES" | grep -q '^app/' && BUILD_APP=true || true
-              echo "$CHANGED_FILES" | grep -q '^firetv/' && BUILD_FIRETV=true || true
               echo "$CHANGED_FILES" | grep -q '^radio/' && BUILD_RADIO=true || true
               echo "$CHANGED_FILES" | grep -q '^mitvplus/' && BUILD_MITVPLUS=true || true
-              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_FIRETV" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ]; then
-                BUILD_APP=true; BUILD_FIRETV=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
+              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ]; then
+                if echo "$CHANGED_FILES" | grep -q '^firetv/'; then
+                  echo "Solo cambió :firetv (excluido del flujo de compilación); se omite compilación."
+                else
+                  BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
+                fi
               fi
             fi
           fi
@@ -135,18 +135,17 @@ jobs:
               print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")
           PY
           else
-            echo "FireTV / Mi TV + seleccionado sin Apklis/Radio: se omite google-services.json."
+            echo "Mi TV + seleccionado sin Apklis/Radio: se omite google-services.json."
           fi
 
           APP_VER=$(TZ=America/Havana date +"%y%m%d")
           {
             echo "app_version=$APP_VER"
             echo "build_app=$BUILD_APP"
-            echo "build_firetv=$BUILD_FIRETV"
             echo "build_radio=$BUILD_RADIO"
             echo "build_mitvplus=$BUILD_MITVPLUS"
           } >> "$GITHUB_OUTPUT"
-          echo "OK: Versión $APP_VER | app=$BUILD_APP firetv=$BUILD_FIRETV radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS"
+          echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -190,13 +189,13 @@ jobs:
           fi
 
       - name: Build Release APKs (single parallel Gradle run + Mi TV + variants, skip lintVital)
+        if: steps.prepare.outputs.build_app == 'true' || steps.prepare.outputs.build_radio == 'true' || steps.prepare.outputs.build_mitvplus == 'true'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: tempbuild2026
           KEY_PASSWORD: tempbuild2026
           APP_VERSION: ${{ steps.prepare.outputs.app_version }}
           BUILD_APP: ${{ steps.prepare.outputs.build_app }}
-          BUILD_FIRETV: ${{ steps.prepare.outputs.build_firetv }}
           BUILD_RADIO: ${{ steps.prepare.outputs.build_radio }}
           BUILD_MITVPLUS: ${{ steps.prepare.outputs.build_mitvplus }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
@@ -215,7 +214,6 @@ jobs:
 
           TASKS=()
           [ "$BUILD_APP" = "true" ] && TASKS+=(:app:assembleRelease)
-          [ "$BUILD_FIRETV" = "true" ] && TASKS+=(:firetv:assembleRelease)
           [ "$BUILD_RADIO" = "true" ] && TASKS+=(:radio:assembleRelease)
           [ "$BUILD_MITVPLUS" = "true" ] && TASKS+=(:mitvplus:assembleRelease)
           echo "Ejecutando tareas: ${TASKS[*]}"
@@ -265,6 +263,7 @@ jobs:
           fi
 
       - name: Strip metadata, zipalign and sign APKs in parallel (V1 + V2 + V3)
+        if: steps.prepare.outputs.build_app == 'true' || steps.prepare.outputs.build_radio == 'true' || steps.prepare.outputs.build_mitvplus == 'true'
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           REAL_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
@@ -272,7 +271,6 @@ jobs:
           REAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           APP_VER: ${{ steps.prepare.outputs.app_version }}
           BUILD_APP: ${{ steps.prepare.outputs.build_app }}
-          BUILD_FIRETV: ${{ steps.prepare.outputs.build_firetv }}
           BUILD_RADIO: ${{ steps.prepare.outputs.build_radio }}
           BUILD_MITVPLUS: ${{ steps.prepare.outputs.build_mitvplus }}
         run: |
@@ -339,7 +337,6 @@ jobs:
 
           PIDS=()
           [ "$BUILD_APP" = "true" ] && { sign_variant "Apklis" "app/build/outputs/apk/release" "MiTV-Apklis" & PIDS+=($!); }
-          [ "$BUILD_FIRETV" = "true" ] && { sign_variant "FireTV" "firetv/build/outputs/apk/release" "MiTV-FireTV" & PIDS+=($!); }
           [ "$BUILD_RADIO" = "true" ] && { sign_variant "Radio" "radio/build/outputs/apk/release" "MiRadio-Apklis" & PIDS+=($!); }
           [ "$BUILD_MITVPLUS" = "true" ] && { sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV" & PIDS+=($!); }
           [ "$BUILD_MITVPLUS" = "true" ] && { sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil" & PIDS+=($!); }
@@ -352,6 +349,7 @@ jobs:
           [ "$FAILED" -eq 0 ]
 
       - name: Publish signed APKs to GitHub Releases
+        if: steps.prepare.outputs.build_app == 'true' || steps.prepare.outputs.build_radio == 'true' || steps.prepare.outputs.build_mitvplus == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           APP_VER: ${{ steps.prepare.outputs.app_version }}
@@ -359,7 +357,7 @@ jobs:
           ls -lh release-apks/
           TAG="v${APP_VER}"
           TITLE="Mi TV, Mi Radio & Mi TV + v${APP_VER}"
-          NOTES="Compilación Release firmada V1+V2+V3 (${APP_VER}) para **Mi TV (Apklis + FireTV - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)** y **Mi TV + (TV + Móvil - cu.mitvplus.raat)**."
+          NOTES="Compilación Release firmada V1+V2+V3 (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)** y **Mi TV + (TV + Móvil - cu.mitvplus.raat)**."
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" release-apks/*.apk \

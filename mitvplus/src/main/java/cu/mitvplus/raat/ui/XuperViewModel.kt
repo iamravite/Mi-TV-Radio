@@ -118,6 +118,8 @@ data class XuperUiState(
     val popularVodItems: List<MediaItem> = emptyList(),
     val portalLiveCategories: List<LiveCategoryInfo> = SampleCatalogProvider.defaultLiveCategories,
     val liveChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
+    val visibleLiveChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
+    val liveCategoryNames: List<String> = SampleCatalogProvider.defaultLiveCategories.map { it.name },
     val searchableChannels: List<LiveChannel> = SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels,
     val selectedLiveChannelId: String = SampleCatalogProvider.curatedExtraFeaturedChannels.first().id,
     val liveCategoryFilter: String = "Todos",
@@ -155,7 +157,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
-    private val downloadQueue = VodDownloadQueueManager(appContext)
+    private val downloadQueue = VodDownloadQueueManager.getInstance(appContext)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -175,11 +177,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val rails: List<CatalogRail>
     )
 
-    private val knownChannelsById = linkedMapOf<String, LiveChannel>()
-    private val portalChannelsByCatId = linkedMapOf<String, List<LiveChannel>>()
-    private val portalCategoryFetchedAtMs = linkedMapOf<String, Long>()
-    private val m3uChannels = mutableListOf<LiveChannel>()
-    private val detailCache = linkedMapOf<String, MediaItem>()
+    private val knownChannelsById = java.util.concurrent.ConcurrentHashMap<String, LiveChannel>()
+    private val portalChannelsByCatId = java.util.concurrent.ConcurrentHashMap<String, List<LiveChannel>>()
+    private val portalCategoryFetchedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val m3uChannels = java.util.concurrent.CopyOnWriteArrayList<LiveChannel>()
+    private val detailCache = java.util.concurrent.ConcurrentHashMap<String, MediaItem>()
     private val defaultFavSeedMutex = Mutex()
     private val vodTabProjections = mutableMapOf<HomeTab, TabVodProjection>()
     private var projectedVodSource: List<MediaItem>? = null
@@ -188,12 +190,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var searchComputeJob: Job? = null
     private var searchableChannelsJob: Job? = null
+    private var liveProjectionJob: Job? = null
     private var liveCategoryLoadJob: Job? = null
     private var liveBootstrapJob: Job? = null
     private var m3uRefreshJob: Job? = null
     private var initialCatalogSyncJob: Job? = null
-    private val loadedRemoteVodTabs = mutableSetOf<HomeTab>()
-    private val vodTabLoadJobs = mutableMapOf<HomeTab, Job>()
+    private val loadedRemoteVodTabs = java.util.concurrent.ConcurrentHashMap.newKeySet<HomeTab>()
+    private val vodTabLoadJobs = java.util.concurrent.ConcurrentHashMap<HomeTab, Job>()
     private var hasBootstrappedLivePortal = false
     private var hasRefreshedInitialM3u = false
     private val liveDiskCachePreloadMutex = Mutex()
@@ -229,6 +232,32 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         isPlayerBufferingFlow.value = isBuffering
     }
 
+    fun prepareForFullExit() {
+        initialCatalogSyncJob?.cancel()
+        initialCatalogSyncJob = null
+        vodTabLoadJobs.values.forEach { it.cancel() }
+        vodTabLoadJobs.clear()
+        liveCategoryLoadJob?.cancel()
+        liveCategoryLoadJob = null
+        liveBootstrapJob?.cancel()
+        liveBootstrapJob = null
+        m3uRefreshJob?.cancel()
+        m3uRefreshJob = null
+        searchJob?.cancel()
+        searchJob = null
+        searchComputeJob?.cancel()
+        searchComputeJob = null
+        searchableChannelsJob?.cancel()
+        searchableChannelsJob = null
+        liveProjectionJob?.cancel()
+        liveProjectionJob = null
+        isPlaybackActiveFlow.value = false
+        isPlayerBufferingFlow.value = false
+        _uiState.update { it.copy(activePlayback = null) }
+        cancelActivePlaybackConnections()
+        DnsXResolver.cancelCatalogSyncCalls()
+    }
+
     override fun onCleared() {
         super.onCleared()
         cancelActivePlaybackConnections()
@@ -249,7 +278,34 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        val repoForRefresh = networkRepo
+        downloadQueue.urlRefresher = { task ->
+            val media = detailCache[task.mediaId] ?: task.toMediaItem()
+            val ep = task.toEpisodeItem()
+            val resolved = repoForRefresh.resolveVodStream(
+                item = media,
+                episode = ep,
+                preferredHeight = task.heightPx.takeIf { it > 0 } ?: 720,
+                trackIndex = null
+            ).getOrNull()
+            if (resolved != null) {
+                val options = VodDownloadManager.resolveDownloadOptions(
+                    stream = resolved,
+                    client = DnsXResolver.playerStreamOkHttpClient()
+                )
+                options.firstOrNull { it.heightPx == task.heightPx && it.isHls == task.isHls }
+                    ?: VodDownloadManager.selectDefaultDownloadOption(options)
+            } else {
+                null
+            }
+        }
         registerChannels(SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
+        scheduleLiveProjectionRecompute()
+        viewModelScope.launch {
+            prefsRepo.preferencesFlow.collect { prefs ->
+                scheduleLiveProjectionRecompute(prefs)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             PosterRescueResolver.initDiskCache(appContext.filesDir)
             GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
@@ -288,18 +344,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun registerChannels(list: List<LiveChannel>) {
         if (list.isEmpty()) return
-        synchronized(knownChannelsById) {
-            for (ch in list) {
-                if (!ch.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)) {
-                    knownChannelsById[ch.id] = ch
-                }
+        for (ch in list) {
+            if (!ch.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)) {
+                knownChannelsById[ch.id] = ch
             }
         }
         refreshSearchableChannelsAsync()
     }
 
     private fun refreshSearchableChannelsAsync() {
-        val knownSnap = synchronized(knownChannelsById) { knownChannelsById.values.toList() }
+        val knownSnap = knownChannelsById.values.toList()
         val stateChannels = _uiState.value.liveChannels
         searchableChannelsJob?.cancel()
         searchableChannelsJob = viewModelScope.launch(Dispatchers.Default) {
@@ -466,6 +520,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 hasBootstrappedLivePortal = true
             }
             _uiState.update { it.copy(portalLiveCategories = cats) }
+            scheduleLiveProjectionRecompute()
 
             val activeName = _uiState.value.liveCategoryFilter
             val defaultCat = if (_uiState.value.liveFavoritesOnly) {
@@ -627,16 +682,37 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.backStack
         if (current.size <= 1) return false
         val popped = current.lastOrNull()
+        val isLeavingSearch = popped is AppScreen.Search || popped is AppScreen.LiveTvSearch
+        if (isLeavingSearch) {
+            searchJob?.cancel()
+            searchComputeJob?.cancel()
+            ++activeSearchToken
+            lastSearchFocusKey = null
+        }
         if (popped is AppScreen.Detail && _uiState.value.activePlayback == null) {
             viewModelScope.launch(Dispatchers.IO) {
                 cancelActivePlaybackConnections()
             }
         }
         _uiState.update {
-            it.copy(
-                backStack = current.dropLast(1),
-                focusRestoreNonce = it.focusRestoreNonce + 1
-            )
+            if (isLeavingSearch) {
+                it.copy(
+                    backStack = current.dropLast(1),
+                    focusRestoreNonce = it.focusRestoreNonce + 1,
+                    searchQuery = "",
+                    submittedSearchQuery = "",
+                    remoteSearchResults = emptyList(),
+                    precomputedSearchResults = PrecomputedSearchResults(),
+                    pendingSearchAutoFocus = false,
+                    searchResultsResetNonce = it.searchResultsResetNonce + 1,
+                    isSearchingRemote = false
+                )
+            } else {
+                it.copy(
+                    backStack = current.dropLast(1),
+                    focusRestoreNonce = it.focusRestoreNonce + 1
+                )
+            }
         }
         return true
     }
@@ -980,6 +1056,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             ?: preferences.value.watchHistory[mediaId]?.let { WatchHistoryHelper.toMediaItem(it) }
     }
 
+    fun allAvailableVodItemsForRelated(): List<MediaItem> {
+        val state = _uiState.value
+        return M3uAndCatalogParser.normalizeCatalogItems(
+            detailCache.values.toList() +
+                state.vodItems +
+                state.popularVodItems +
+                state.remoteSearchResults
+        )
+    }
+
+    fun relatedMediaFor(item: MediaItem, limit: Int = 10): List<MediaItem> {
+        return M3uAndCatalogParser.findRelatedMedia(
+            target = item,
+            pool = allAvailableVodItemsForRelated(),
+            limit = limit
+        )
+    }
+
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
         cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
@@ -1121,19 +1215,21 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun visibleLiveChannels(): List<LiveChannel> {
-        val prefs = preferences.value
-        val state = _uiState.value
+    private fun computeVisibleLiveChannelsSnapshot(
+        state: XuperUiState,
+        prefs: UserPreferencesState,
+        knownSnap: List<LiveChannel>,
+        m3uSnap: List<LiveChannel>,
+        portalCatsSnap: Map<String, List<LiveChannel>>
+    ): List<LiveChannel> {
         val query = state.liveSearchQuery.trim()
 
         if (state.liveFavoritesOnly) {
-            val favPool = synchronized(knownChannelsById) {
-                knownChannelsById.values.filter { ch ->
-                    ch.id in prefs.favoriteChannelIds &&
-                        (query.isBlank() ||
-                            ch.name.contains(query, ignoreCase = true) ||
-                            ch.category.contains(query, ignoreCase = true))
-                }
+            val favPool = knownSnap.filter { ch ->
+                ch.id in prefs.favoriteChannelIds &&
+                    (query.isBlank() ||
+                        ch.name.contains(query, ignoreCase = true) ||
+                        ch.category.contains(query, ignoreCase = true))
             }
             return when (prefs.favoriteSortOrder) {
                 FavoriteSortOrder.BY_NAME_ASC -> favPool.sortedBy { it.name.lowercase() }
@@ -1147,22 +1243,22 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val baseList: List<LiveChannel> = when {
-            activeCatInfo?.isAddon == true -> m3uChannels
+            activeCatInfo?.isAddon == true -> m3uSnap
             activeCatInfo?.isDirectvEspn == true -> SampleCatalogProvider.curatedDirectvEspnChannels
             state.liveCategoryFilter.equals("Todos", ignoreCase = true) -> {
-                val todosPortal = portalChannelsByCatId["76182"].orEmpty()
-                (todosPortal + state.liveChannels + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                val todosPortal = portalCatsSnap["76182"].orEmpty()
+                (todosPortal + state.liveChannels + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                     .distinctBy { it.id }
             }
             else -> {
-                val portalSpecific = activeCatInfo?.let { portalChannelsByCatId[it.id].orEmpty() }.orEmpty()
+                val portalSpecific = activeCatInfo?.let { portalCatsSnap[it.id].orEmpty() }.orEmpty()
                 val allPooled = (
-                    portalChannelsByCatId["76182"].orEmpty() +
+                    portalCatsSnap["76182"].orEmpty() +
                         state.liveChannels +
-                        knownChannelsById.values +
+                        knownSnap +
                         SampleCatalogProvider.curatedExtraFeaturedChannels +
                         SampleCatalogProvider.curatedDirectvEspnChannels +
-                        m3uChannels
+                        m3uSnap
                     ).distinctBy { it.id }
                 val inferredMatches = allPooled.filter { ch ->
                     M3uAndCatalogParser.channelMatchesCategory(ch, state.liveCategoryFilter)
@@ -1180,28 +1276,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun allKnownLiveChannels(): List<LiveChannel> {
-        return (visibleLiveChannels() + knownChannelsById.values)
-            .distinctBy { it.id }
-            .filter { ch ->
-                !ch.isAdult &&
-                    !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
-            }
-    }
-
-    private fun ensureSelectedLiveChannelInVisibleList() {
-        val visible = visibleLiveChannels()
-        if (visible.isNotEmpty() && visible.none { it.id == _uiState.value.selectedLiveChannelId }) {
-            _uiState.update { it.copy(selectedLiveChannelId = visible.first().id) }
-        }
-    }
-
-    fun liveCategories(): List<String> {
-        val portalCatNames = _uiState.value.portalLiveCategories
+    private fun computeLiveCategoriesSnapshot(
+        portalCategories: List<LiveCategoryInfo>,
+        knownSnap: List<LiveChannel>,
+        m3uSnap: List<LiveChannel>
+    ): List<String> {
+        val portalCatNames = portalCategories
             .filterNot { it.id == "76208" || M3uAndCatalogParser.isProhibitedAdultText(it.name) }
             .map { it.name }
         val knownExisting = portalCatNames.map { M3uAndCatalogParser.normalizeForSearch(it) }.toSet()
-        val extraChannelCats = (knownChannelsById.values + m3uChannels)
+        val extraChannelCats = (knownSnap + m3uSnap)
             .filterNot { it.isAdult || M3uAndCatalogParser.isProhibitedAdultEntry(it.name, it.category) }
             .map { M3uAndCatalogParser.inferChannelCategory(it.name, it.category) }
             .filter { cat ->
@@ -1212,6 +1296,83 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     !M3uAndCatalogParser.isProhibitedAdultText(cat)
             }
         return (portalCatNames + extraChannelCats).distinct()
+    }
+
+    private fun scheduleLiveProjectionRecompute(prefsOverride: UserPreferencesState? = null) {
+        liveProjectionJob?.cancel()
+        liveProjectionJob = viewModelScope.launch(Dispatchers.Default) {
+            val stateSnap = _uiState.value
+            val prefsSnap = prefsOverride ?: preferences.value
+            val knownSnap = knownChannelsById.values.toList()
+            val m3uSnap = m3uChannels.toList()
+            val portalCatsSnap = portalChannelsByCatId.toMap()
+            val visible = computeVisibleLiveChannelsSnapshot(
+                state = stateSnap,
+                prefs = prefsSnap,
+                knownSnap = knownSnap,
+                m3uSnap = m3uSnap,
+                portalCatsSnap = portalCatsSnap
+            )
+            val cats = computeLiveCategoriesSnapshot(
+                portalCategories = stateSnap.portalLiveCategories,
+                knownSnap = knownSnap,
+                m3uSnap = m3uSnap
+            )
+            _uiState.update { cur ->
+                val nextSelected = if (visible.isNotEmpty() && visible.none { it.id == cur.selectedLiveChannelId }) {
+                    visible.first().id
+                } else {
+                    cur.selectedLiveChannelId
+                }
+                if (cur.visibleLiveChannels == visible &&
+                    cur.liveCategoryNames == cats &&
+                    cur.selectedLiveChannelId == nextSelected
+                ) {
+                    cur
+                } else {
+                    cur.copy(
+                        visibleLiveChannels = visible,
+                        liveCategoryNames = cats,
+                        selectedLiveChannelId = nextSelected
+                    )
+                }
+            }
+        }
+    }
+
+    fun visibleLiveChannels(): List<LiveChannel> {
+        return computeVisibleLiveChannelsSnapshot(
+            state = _uiState.value,
+            prefs = preferences.value,
+            knownSnap = knownChannelsById.values.toList(),
+            m3uSnap = m3uChannels.toList(),
+            portalCatsSnap = portalChannelsByCatId.toMap()
+        )
+    }
+
+    fun allKnownLiveChannels(): List<LiveChannel> {
+        return (visibleLiveChannels() + knownChannelsById.values.toList())
+            .distinctBy { it.id }
+            .filter { ch ->
+                !ch.isAdult &&
+                    !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
+            }
+    }
+
+    private fun ensureSelectedLiveChannelInVisibleList() {
+        scheduleLiveProjectionRecompute()
+        val visible = visibleLiveChannels()
+        if (visible.isNotEmpty() && visible.none { it.id == _uiState.value.selectedLiveChannelId }) {
+            _uiState.update { it.copy(selectedLiveChannelId = visible.first().id) }
+        }
+    }
+
+    fun liveCategories(): List<String> {
+        return computeLiveCategoriesSnapshot(
+            portalCategories = _uiState.value.portalLiveCategories,
+            knownSnap = knownChannelsById.values.toList(),
+            m3uSnap = m3uChannels.toList()
+        )
     }
 
     fun setLiveCategoryFilter(category: String) {
@@ -1229,6 +1390,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             !catInfo.isDirectvEspn &&
             !isFresh
         ) {
+            scheduleLiveProjectionRecompute()
             startLiveCategoryLoad(catInfo, silent = false)
         } else {
             ensureSelectedLiveChannelInVisibleList()
@@ -1260,36 +1422,33 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             onPageLoaded = { partialList ->
                 if (partialList.isNotEmpty()) {
                     val isFirstBatch = lastEmittedSize == 0
-                    val enoughDelta = partialList.size - lastEmittedSize >= 350
-                    val isViewingLive = _uiState.value.activeTab == HomeTab.LIVE
-                    if (!isFirstBatch && !enoughDelta && !isViewingLive) {
+                    val enoughDelta = partialList.size - lastEmittedSize >= 400
+                    if (!isFirstBatch && !enoughDelta) {
                         return@fetchLiveChannelsForCategory
                     }
                     lastEmittedSize = partialList.size
-                    withContext(Dispatchers.Main) {
-                        portalChannelsByCatId[catInfo.id] = partialList
-                        registerChannels(partialList)
-                        seedDefaultFavoritesIfNeeded(partialList)
-                        val todosPortal = portalChannelsByCatId["76182"].orEmpty()
-                        val m3uSnap = m3uChannels.toList()
-                        val mergedForState = withContext(Dispatchers.Default) {
-                            if (catInfo.id == "76182" || todosPortal.isEmpty()) {
-                                (partialList + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
-                                    .distinctBy { it.id }
-                            } else {
-                                (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
-                                    .distinctBy { it.id }
-                            }
+                    portalChannelsByCatId[catInfo.id] = partialList
+                    registerChannels(partialList)
+                    seedDefaultFavoritesIfNeeded(partialList)
+                    val todosPortal = portalChannelsByCatId["76182"].orEmpty()
+                    val m3uSnap = m3uChannels.toList()
+                    val mergedForState = withContext(Dispatchers.Default) {
+                        if (catInfo.id == "76182" || todosPortal.isEmpty()) {
+                            (partialList + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
+                                .distinctBy { it.id }
+                        } else {
+                            (todosPortal + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
+                                .distinctBy { it.id }
                         }
-                        _uiState.update { state ->
-                            state.copy(
-                                liveChannels = mergedForState,
-                                isLoadingLiveCategory = false,
-                                livePortalStatusMessage = null
-                            )
-                        }
-                        ensureSelectedLiveChannelInVisibleList()
                     }
+                    _uiState.update { state ->
+                        state.copy(
+                            liveChannels = mergedForState,
+                            isLoadingLiveCategory = false,
+                            livePortalStatusMessage = null
+                        )
+                    }
+                    ensureSelectedLiveChannelInVisibleList()
                 }
             }
         )
@@ -1395,6 +1554,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLiveSearchQuery(query: String) {
         _uiState.update { it.copy(liveSearchQuery = query) }
+        scheduleLiveProjectionRecompute()
     }
 
     fun toggleNumericLiveSearchKeyboard() {
@@ -1727,6 +1887,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
                 .distinctBy { it.id }
             _uiState.update { it.copy(liveChannels = combined, isM3uBusy = false) }
+            scheduleLiveProjectionRecompute()
             return
         }
 
@@ -1743,15 +1904,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 registerChannels(diskM3u.channels)
                 seedDefaultFavoritesIfNeeded(diskM3u.channels)
                 val currentPortalTodos = portalChannelsByCatId["76182"].orEmpty()
-                val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+                val m3uSnap = m3uChannels.toList()
+                val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
                     .distinctBy { it.id }
                 _uiState.update {
                     it.copy(
                         liveChannels = combined,
                         isM3uBusy = false,
-                        m3uStatusMessage = "${m3uChannels.size} canales M3U en caché"
+                        m3uStatusMessage = "${m3uSnap.size} canales M3U en caché"
                     )
                 }
+                scheduleLiveProjectionRecompute()
                 return
             }
         }
@@ -1793,7 +1956,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val currentPortalTodos = portalChannelsByCatId["76182"].orEmpty()
-        val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uChannels)
+        val m3uSnap = m3uChannels.toList()
+        val combined = (currentPortalTodos + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
             .distinctBy { it.id }
 
         val safeError = lastError?.let {
@@ -1803,9 +1967,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 liveChannels = combined,
                 isM3uBusy = false,
-                m3uStatusMessage = safeError ?: "${m3uChannels.size} canales M3U activos"
+                m3uStatusMessage = safeError ?: "${m3uSnap.size} canales M3U activos"
             )
         }
+        scheduleLiveProjectionRecompute()
     }
 
     fun runNetworkDiagnostics() {

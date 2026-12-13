@@ -1233,4 +1233,257 @@ object M3uAndCatalogParser {
         }
         return emptyList()
     }
+
+    private val GENERIC_DISCOVERY_TOKENS = setOf(
+        "destacados", "destacado", "featured", "estrenos", "estreno", "novedades", "novedad",
+        "populares", "popular", "mas vistos", "tendencias", "trending", "recomendados",
+        "peliculas", "pelicula", "movies", "movie", "series", "serie", "cine",
+        "catalogo", "mi tv +", "xupertv", "hd", "uhd", "4k", "todos", "general",
+        "gratis", "nuevo", "nuevos", "2025", "2026", "teatral", "cartelera"
+    )
+
+    private val STOP_WORDS_RELATED = setOf(
+        "para", "como", "pero", "sobre", "entre", "desde", "hasta", "donde", "cuando",
+        "quien", "este", "esta", "estos", "estas", "esos", "esas", "unos", "unas",
+        "tienen", "tiene", "puede", "todo", "toda", "todos", "todas", "solo", "tras",
+        "junto", "hacia", "despues", "antes", "vida", "mundo", "historia", "pelicula",
+        "serie", "temporada", "episodio", "capitulo", "disponible", "with", "from",
+        "that", "this", "they", "their", "them", "what", "when", "where", "which",
+        "while", "about", "after", "before", "into", "over", "under", "more", "most"
+    )
+
+    private val KNOWN_LGBTQ_TITLES = setOf(
+        "bros", "smiley", "heartstopper", "young royals", "jovenes altezas",
+        "love simon", "con amor simon", "yo soy simon", "love victor",
+        "call me by your name", "llamame por tu nombre", "llamanos por tu nombre",
+        "moonlight", "luz de luna", "pose", "veneno", "its a sin", "it s a sin",
+        "red white royal blue", "red white and royal blue", "rojo blanco y sangre azul",
+        "all of us strangers", "todos somos extranos", "bottoms", "saltburn",
+        "fellow travelers", "companeros de ruta", "elite", "euphoria", "sex education",
+        "looking", "queer as folk", "sense8", "la casa de las flores", "merli",
+        "merli sapere aude", "skam", "portrait of a lady on fire", "retrato de una mujer en llamas",
+        "brokeback mountain", "secreto en la montana", "blue is the warmest color",
+        "la vida de adele", "the birdcage", "la jaula de las locas", "una jaula de grillos",
+        "priscilla", "tangerine", "fire island", "happiest season", "estacion de felicidad",
+        "la estacion de la felicidad", "boys in the band", "los chicos de la banda",
+        "the danish girl", "la chica danesa", "gods own country", "tierra de dios",
+        "dallas buyers club", "el club de los desahuciados", "the normal heart",
+        "un corazon normal", "angels in america", "angeles en america", "prayers for bobby",
+        "plegarias para bobby", "eastsiders", "please like me", "feel good", "transparent",
+        "glamorous", "uncoupled", "desparejados", "the half of it", "si supieras",
+        "una mujer fantastica", "a fantastic woman", "dolor y gloria", "pain and glory",
+        "la mala educacion", "bad education", "todo sobre mi madre", "all about my mother",
+        "summer of 85", "verano del 85", "extrana forma de vida", "strange way of life",
+        "our flag means death", "nuestra bandera significa muerte", "heated rivalry",
+        "overcompensating", "nimona", "kinky boots", "rupaul", "rupauls drag race",
+        "paris is burning", "everybodys talking about jamie", "schitts creek", "will grace",
+        "will y grace", "the l word", "queer eye", "interview with the vampire",
+        "entrevista con el vampiro", "la noche de las nerds", "booksmart", "ammonite",
+        "disobedience", "boys dont cry", "los chicos no lloran", "rustin", "nyad"
+    )
+
+    private val LGBTQ_CONTENT_REGEX = Regex(
+        """\b(lgbt|lgtb|lgbti|lgtbi|lgbtq|lgtbq|queer|gay|gays|lesbian|lesbiana|lesbianas|lesbico|lesbica|homosexual|homosexualidad|bisexual|transgenero|transexual|drag queen|rupaul|orgullo gay|romance gay|comunidad lgbt|mismo sexo|salir del armario)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val THEME_KEYWORDS: List<Pair<String, Regex>> = listOf(
+        "lgbtq" to LGBTQ_CONTENT_REGEX,
+        "romance" to Regex("""\b(romance|romantic|romantica|romantico|romcom|amor|love|pareja|boda|wedding|corazon|heart|crush|enamor)\w*""", RegexOption.IGNORE_CASE),
+        "comedy" to Regex("""\b(comedia|comedy|humor|divertid|risas|sitcom|parodia|satira|funny)\w*""", RegexOption.IGNORE_CASE),
+        "drama" to Regex("""\b(drama|dramat|biograf|biopic|emotiv|familia|family)\w*""", RegexOption.IGNORE_CASE),
+        "horror" to Regex("""\b(terror|horror|miedo|fantasma|demonio|poseid|zombie|vampiro|slasher|sangri|sobrenatural|supernatural|ocult)\w*""", RegexOption.IGNORE_CASE),
+        "scifi" to Regex("""\b(ciencia ficcion|sci fi|scifi|espacio|espacial|galax|futuro|futurist|robot|androide|alien|extraterrestre|cyberpunk|viaje en el tiempo|time travel|multiverso|distopia)\w*""", RegexOption.IGNORE_CASE),
+        "crime" to Regex("""\b(crimen|crime|policiac|police|detective|narco|mafia|cartel|banda|robo|heist|atraco|asesin|murder|gangster|criminal)\w*""", RegexOption.IGNORE_CASE),
+        "thriller" to Regex("""\b(suspenso|suspense|thriller|misterio|mystery|intriga|conspirac|psicologico|psychological|enigma|desaparic)\w*""", RegexOption.IGNORE_CASE),
+        "action" to Regex("""\b(accion|action|aventura|adventure|pelea|combate|artes marciales|espia|spy|agente|persecucion|supervivencia|survival)\w*""", RegexOption.IGNORE_CASE),
+        "animation" to Regex("""\b(animacion|animada|animado|animation|animated|anime|cartoon|caricatura|pixar|disney|dreamworks|shonen|isekai|seinen)\w*""", RegexOption.IGNORE_CASE),
+        "family" to Regex("""\b(infantil|infantiles|kids|children|ninos|familiar|family)\w*""", RegexOption.IGNORE_CASE),
+        "war" to Regex("""\b(belic|war|guerra|militar|soldado|ejercito|batalla)\w*""", RegexOption.IGNORE_CASE),
+        "sports" to Regex("""\b(deporte|deportiv|sports|sport|futbol|football|boxeo|boxing|baloncesto|basketball|racing|automovilismo)\w*""", RegexOption.IGNORE_CASE),
+        "music" to Regex("""\b(musical|musica|music|concierto|cantante|banda de rock|hip hop|baile|dance)\w*""", RegexOption.IGNORE_CASE),
+        "documentary" to Regex("""\b(documental|documentary|true crime|archivo|investigacion real|entrevista)\w*""", RegexOption.IGNORE_CASE),
+        "fantasy" to Regex("""\b(fantasia|fantasy|magia|magic|dragon|hechicero|bruj|mitolog|reino|espada)\w*""", RegexOption.IGNORE_CASE),
+        "superhero" to Regex("""\b(superheroe|superheroes|superhero|marvel|dc comics|avengers|batman|spider man|mutante)\w*""", RegexOption.IGNORE_CASE),
+        "novela" to Regex("""\b(telenovela|telenovelas|novela|novelas|melodrama|culebron|pasion|venganza)\w*""", RegexOption.IGNORE_CASE),
+        "historical" to Regex("""\b(historia|historico|historical|epico|epica|medieval|epoc|antigua roma|victoriano)\w*""", RegexOption.IGNORE_CASE)
+    )
+
+    private fun canonicalGenre(raw: String): String {
+        val norm = normalizeForSearch(raw)
+        if (norm.isEmpty() || norm in GENERIC_DISCOVERY_TOKENS) return ""
+        return when {
+            LGBTQ_CONTENT_REGEX.containsMatchIn(norm) -> "lgbtq"
+            "comedia" in norm || "comedy" in norm -> "comedy"
+            "romance" in norm || "romantic" in norm || "amor" in norm -> "romance"
+            "accion" in norm || "action" in norm -> "action"
+            "aventura" in norm || "adventure" in norm -> "action"
+            "ciencia ficcion" in norm || "sci fi" in norm || "scifi" in norm -> "scifi"
+            "fantasia" in norm || "fantasy" in norm -> "fantasy"
+            "terror" in norm || "horror" in norm -> "horror"
+            "suspenso" in norm || "thriller" in norm || "misterio" in norm || "mystery" in norm -> "thriller"
+            "crimen" in norm || "crime" in norm || "policiac" in norm || "mafia" in norm -> "crime"
+            "animacion" in norm || "animation" in norm || "anime" in norm -> "animation"
+            "infantil" in norm || "kids" in norm || "familiar" in norm || "family" in norm -> "family"
+            "documental" in norm || "documentary" in norm -> "documentary"
+            "musical" in norm || "music" in norm -> "music"
+            "belica" in norm || "war" in norm || "guerra" in norm -> "war"
+            "deporte" in norm || "sport" in norm -> "sports"
+            "novela" in norm -> "novela"
+            "historia" in norm || "historic" in norm -> "historical"
+            "drama" in norm -> "drama"
+            else -> norm
+        }
+    }
+
+    private data class SemanticProfile(
+        val normTitle: String,
+        val themes: Set<String>,
+        val genres: Set<String>,
+        val rail: String,
+        val director: String,
+        val cast: Set<String>,
+        val keywords: Set<String>
+    )
+
+    private fun buildSemanticProfile(item: MediaItem): SemanticProfile {
+        val cleanTitle = cleanVodProgramTitle(item.title)
+        val normTitle = normalizeForSearch(cleanTitle)
+        val normAlias = normalizeForSearch(item.alias)
+        val normRail = normalizeForSearch(item.railName).takeUnless { it in GENERIC_DISCOVERY_TOKENS }.orEmpty()
+        val normSynopsis = normalizeForSearch(item.synopsis)
+        val genres = item.genres.mapNotNull { canonicalGenre(it).takeIf { g -> g.isNotEmpty() } }.toMutableSet()
+
+        val themes = mutableSetOf<String>()
+        if (normTitle in KNOWN_LGBTQ_TITLES || normAlias in KNOWN_LGBTQ_TITLES) {
+            themes += "lgbtq"
+            genres += "lgbtq"
+        }
+        val combinedText = listOf(normTitle, normAlias, normRail, item.genres.joinToString(" ") { normalizeForSearch(it) }, normSynopsis)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        for ((theme, pattern) in THEME_KEYWORDS) {
+            if (pattern.containsMatchIn(combinedText)) {
+                themes += theme
+            }
+        }
+        themes += genres
+
+        val director = normalizeForSearch(item.director).takeIf {
+            it.length >= 4 && it != "mi tv +" && it != "xupertv" && it != "catalogo"
+        }.orEmpty()
+        val cast = item.cast
+            .map { normalizeForSearch(it) }
+            .filter { it.length >= 4 }
+            .toSet()
+        val keywords = normSynopsis
+            .split(' ')
+            .asSequence()
+            .filter { it.length >= 5 && it !in STOP_WORDS_RELATED && it !in GENERIC_DISCOVERY_TOKENS }
+            .take(28)
+            .toSet()
+
+        return SemanticProfile(
+            normTitle = normTitle,
+            themes = themes,
+            genres = genres,
+            rail = normRail,
+            director = director,
+            cast = cast,
+            keywords = keywords
+        )
+    }
+
+    fun findRelatedMedia(
+        target: MediaItem,
+        pool: List<MediaItem>,
+        limit: Int = 12
+    ): List<MediaItem> {
+        if (pool.isEmpty() || limit <= 0) return emptyList()
+        val targetProfile = buildSemanticProfile(target)
+        val seenIds = hashSetOf(target.id)
+        val seenTitles = hashSetOf<String>().apply {
+            if (targetProfile.normTitle.isNotEmpty()) add(targetProfile.normTitle)
+        }
+
+        val candidates = ArrayList<Pair<MediaItem, SemanticProfile>>(pool.size)
+        for (candidate in pool) {
+            if (candidate.id in seenIds) continue
+            if (candidate.isAdultContent || isProhibitedAdultEntry(candidate.title, candidate.alias, candidate.railName)) {
+                continue
+            }
+            val profile = buildSemanticProfile(candidate)
+            if (profile.normTitle.isNotEmpty() && profile.normTitle in seenTitles) continue
+            seenIds += candidate.id
+            if (profile.normTitle.isNotEmpty()) seenTitles += profile.normTitle
+            candidates += candidate to profile
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val targetIsLgbtq = "lgbtq" in targetProfile.themes
+        val scored = ArrayList<Pair<MediaItem, Double>>(candidates.size)
+        for ((candidate, prof) in candidates) {
+            var score = 0.0
+            val sharedThemes = targetProfile.themes.intersect(prof.themes)
+            if (targetIsLgbtq && "lgbtq" in sharedThemes) {
+                score += 240.0
+            }
+            for (theme in sharedThemes) {
+                score += when (theme) {
+                    "lgbtq" -> 220.0
+                    "drama", "comedy", "romance" -> 52.0
+                    else -> 88.0
+                }
+            }
+            val sharedGenres = targetProfile.genres.intersect(prof.genres)
+            score += sharedGenres.size * 42.0
+
+            if (targetProfile.director.isNotEmpty() && targetProfile.director == prof.director) {
+                score += 60.0
+            }
+            val sharedCastCount = targetProfile.cast.intersect(prof.cast).size
+            if (sharedCastCount > 0) {
+                score += sharedCastCount * 45.0
+            }
+            if (targetProfile.rail.isNotEmpty() && targetProfile.rail == prof.rail) {
+                score += 28.0
+            }
+            val sharedKeywords = targetProfile.keywords.intersect(prof.keywords).size
+            if (sharedKeywords > 0) {
+                score += minOf(sharedKeywords, 5) * 14.0
+            }
+
+            if (score > 0.0) {
+                if (candidate.kind == target.kind) score += 8.0
+                val yearDiff = abs(candidate.year - target.year)
+                if (yearDiff <= 5) score += (6 - yearDiff) * 1.5
+                val safeRating = if (candidate.rating.isFinite() && candidate.rating > 0.0) candidate.rating else 0.0
+                score += safeRating.coerceAtMost(10.0)
+                scored += candidate to score
+            }
+        }
+
+        val primary = scored
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(limit)
+
+        if (primary.size >= limit) return primary
+
+        val chosenIds = primary.mapTo(HashSet()) { it.id }
+        val fallback = candidates
+            .asSequence()
+            .map { it.first }
+            .filter { it.id !in chosenIds }
+            .sortedWith(
+                compareByDescending<MediaItem> { it.kind == target.kind }
+                    .thenBy { abs(it.year - target.year) }
+                    .thenByDescending { if (it.rating.isFinite()) it.rating else 0.0 }
+            )
+            .take(limit - primary.size)
+            .toList()
+
+        return primary + fallback
+    }
 }
+

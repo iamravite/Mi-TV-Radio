@@ -359,6 +359,7 @@ class ChannelRepository(private val context: Context) {
     val lines = rawText.lineSequence()
     val channels = ArrayList<TvChannel>(256)
     val seenUrls = HashSet<String>(excludedUrls)
+    val usedIds = HashSet<String>(512)
 
     var pendingName: String? = null
     var pendingLogo = ""
@@ -426,7 +427,13 @@ class ChannelRepository(private val context: Context) {
 
         seenUrls.add(urlLower)
         val prefix = if (isExtraServer) "co_" else "m3u_"
-        val stableId = "$prefix${urlLower.hashCode().toUInt().toString(16)}"
+        val baseId = "$prefix${urlLower.hashCode().toUInt().toString(16)}"
+        var stableId = baseId
+        var suffix = 1
+        while (!usedIds.add(stableId)) {
+          stableId = "${baseId}_$suffix"
+          suffix++
+        }
         channels.add(
           TvChannel(
             id = stableId,

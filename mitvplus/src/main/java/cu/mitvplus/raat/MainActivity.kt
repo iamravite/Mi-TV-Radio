@@ -3,15 +3,22 @@ package cu.mitvplus.raat
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
 import android.view.WindowManager
+import kotlin.system.exitProcess
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +127,22 @@ class MainActivity : ComponentActivity() {
 
     private var openDownloadsSignal by mutableIntStateOf(0)
     private var windowFocusSignal by mutableIntStateOf(0)
+    private var attachedViewModel: XuperViewModel? = null
+    private var screenOffReceiver: BroadcastReceiver? = null
+
+    fun exitTvAppCompletely() {
+        attachedViewModel?.prepareForFullExit()
+        runCatching { finishAndRemoveTask() }
+            .onFailure { runCatching { finish() } }
+        val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
+            Build.HARDWARE.equals("robolectric", ignoreCase = true)
+        if (!BuildConfig.IS_MOBILE && !isRobolectric) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching { Process.killProcess(Process.myPid()) }
+                runCatching { exitProcess(0) }
+            }, 120L)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,6 +153,24 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.getBooleanExtra(VodDownloadQueueManager.EXTRA_OPEN_DOWNLOADS, false) == true) {
             openDownloadsSignal++
+        }
+        if (!BuildConfig.IS_MOBILE && screenOffReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                        exitTvAppCompletely()
+                    }
+                }
+            }
+            screenOffReceiver = receiver
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    receiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }
         }
         enableEdgeToEdge()
         val isMobile = BuildConfig.IS_MOBILE
@@ -171,12 +213,37 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             XuperTVTheme {
+                val vm: XuperViewModel = viewModel()
+                attachedViewModel = vm
                 XuperTVApp(
                     openDownloadsSignal = openDownloadsSignal,
-                    windowFocusSignal = windowFocusSignal
+                    windowFocusSignal = windowFocusSignal,
+                    viewModel = vm,
+                    onExitTvAppCompletely = { exitTvAppCompletely() }
                 )
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!BuildConfig.IS_MOBILE && !isChangingConfigurations) {
+            val isInteractive = runCatching {
+                getSystemService(PowerManager::class.java)?.isInteractive ?: true
+            }.getOrDefault(true)
+            if (!isInteractive) {
+                exitTvAppCompletely()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        screenOffReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        screenOffReceiver = null
+        attachedViewModel = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -219,7 +286,8 @@ class MainActivity : ComponentActivity() {
 fun XuperTVApp(
     openDownloadsSignal: Int = 0,
     windowFocusSignal: Int = 0,
-    viewModel: XuperViewModel = viewModel()
+    viewModel: XuperViewModel = viewModel(),
+    onExitTvAppCompletely: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
@@ -406,7 +474,18 @@ fun XuperTVApp(
                             pendingExitConfirmation = true
                         } else {
                             pendingExitConfirmation = false
-                            activity?.finish()
+                            if (!isMobile) {
+                                val exitAction = onExitTvAppCompletely
+                                if (exitAction != null) {
+                                    exitAction()
+                                } else {
+                                    viewModel.prepareForFullExit()
+                                    (activity as? MainActivity)?.exitTvAppCompletely()
+                                        ?: activity?.finishAndRemoveTask()
+                                }
+                            } else {
+                                activity?.finish()
+                            }
                         }
                     }
 
@@ -422,6 +501,7 @@ fun XuperTVApp(
                         LaunchedEffect(
                             isFullscreenPlayer,
                             isHomeModalOpen,
+                            uiState.isLoadingLiveCategory,
                             uiState.updateState.showPromptDialog,
                             uiState.hasAppliedInitialHomeFocus,
                             uiState.activeTab,
@@ -432,6 +512,7 @@ fun XuperTVApp(
                             if (uiState.hasAppliedInitialHomeFocus &&
                                 !isFullscreenPlayer &&
                                 !isHomeModalOpen &&
+                                !uiState.isLoadingLiveCategory &&
                                 !uiState.updateState.showPromptDialog &&
                                 !homeRootHasFocus &&
                                 pendingHomeRestoreNonce == 0
@@ -441,6 +522,7 @@ fun XuperTVApp(
                                 if (!homeRootHasFocus &&
                                     !isFullscreenPlayer &&
                                     !isHomeModalOpen &&
+                                    !uiState.isLoadingLiveCategory &&
                                     !uiState.updateState.showPromptDialog
                                 ) {
                                     val savedKey = viewModel.currentHomeFocusKey(uiState.activeTab)
@@ -465,20 +547,8 @@ fun XuperTVApp(
                     fun HomeTabBody(modifier: Modifier = Modifier) {
                         Box(modifier = modifier) {
                             if (uiState.activeTab == HomeTab.LIVE) {
-                                val visibleChannels = remember(
-                                    uiState.liveChannels,
-                                    uiState.liveCategoryFilter,
-                                    uiState.liveFavoritesOnly,
-                                    uiState.liveSearchQuery,
-                                    uiState.selectedLiveChannelId,
-                                    preferences.favoriteChannelIds,
-                                    preferences.favoriteSortOrder,
-                                    uiState.portalLiveCategories
-                                ) { viewModel.visibleLiveChannels() }
-                                val liveCats = remember(
-                                    uiState.portalLiveCategories,
-                                    uiState.liveChannels
-                                ) { viewModel.liveCategories() }
+                                val visibleChannels = uiState.visibleLiveChannels
+                                val liveCats = uiState.liveCategoryNames
                                 LiveTvHomeContent(
                                     channels = visibleChannels,
                                     selectedChannelId = uiState.selectedLiveChannelId,
@@ -632,64 +702,64 @@ fun XuperTVApp(
                 }
 
                 is AppScreen.Detail -> {
-                    LaunchedEffect(screen.mediaId) {
-                        viewModel.loadDetailIfNeeded(screen.mediaId)
-                    }
-                    val item = viewModel.findMediaById(screen.mediaId)
-                    if (item == null) {
+                    key(screen.mediaId) {
                         LaunchedEffect(screen.mediaId) {
-                            viewModel.navigateBack()
+                            viewModel.loadDetailIfNeeded(screen.mediaId)
                         }
-                    } else {
-                        val related = remember(item.id, uiState.vodItems) {
-                            uiState.vodItems
-                                .filter { it.id != item.id && it.genres.any { g -> g in item.genres } }
-                                .ifEmpty { uiState.vodItems.filter { it.id != item.id } }
-                                .take(8)
-                        }
-                        val detailListState = detailListStates.getOrPut(screen.mediaId) { LazyListState() }
-                        VodDetailScreen(
-                            item = item,
-                            relatedItems = related,
-                            preferences = preferences,
-                            effectivePlaybackMode = viewModel.effectivePlaybackModeFor(item.id),
-                            isLoadingDetail = uiState.isLoadingDetail,
-                            pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
-                            isCompactScale = isCompactScale,
-                            listState = detailListState,
-                            lastFocusedKey = viewModel.currentDetailFocusKey(screen.mediaId),
-                            focusRestoreNonce = uiState.focusRestoreNonce,
-                            activeDownloadKeys = activeDownloadKeys,
-                            completedDownloadKeys = completedDownloadKeys,
-                            onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
-                            onBack = { viewModel.navigateBack() },
-                            onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },
-                            onOpenDownload = { media, episode -> triggerDirectDownload(media, episode) },
-                            onToggleMyList = { viewModel.toggleMyList(it) },
-                            onTogglePlaybackMode = { mode -> viewModel.setPerTitlePlaybackMode(item.id, mode) },
-                            onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
-                                viewModel.setPerTitleAudioAndSubtitles(
-                                    mediaId = item.id,
-                                    audioLanguage = audio,
-                                    subtitleEnabled = subEnabled,
-                                    subtitleLanguage = subLang,
-                                    subtitleSize = subSize,
-                                    subtitleColor = subColor,
-                                    subtitleBackground = subBg
-                                )
-                            },
-                            onSelectRelated = { relatedItem ->
-                                viewModel.navigateTo(AppScreen.Detail(relatedItem.id))
-                            },
-                            onResolvePreview = { media, episode, prefHeight ->
-                                viewModel.resolvePlayback(
-                                    target = PlayerTarget.Vod(media, episode, 0L),
-                                    preferredHeight = prefHeight,
-                                    trackIndex = null,
-                                    force = false
-                                )
+                        val item = viewModel.findMediaById(screen.mediaId)
+                        if (item == null) {
+                            LaunchedEffect(screen.mediaId) {
+                                viewModel.navigateBack()
                             }
-                        )
+                        } else {
+                            val related = remember(item.id, uiState.vodItems, uiState.remoteSearchResults) {
+                                viewModel.relatedMediaFor(item, limit = 10)
+                            }
+                            val detailListState = detailListStates.getOrPut(screen.mediaId) { LazyListState() }
+                            VodDetailScreen(
+                                item = item,
+                                relatedItems = related,
+                                preferences = preferences,
+                                effectivePlaybackMode = viewModel.effectivePlaybackModeFor(item.id),
+                                isLoadingDetail = uiState.isLoadingDetail,
+                                pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
+                                isCompactScale = isCompactScale,
+                                listState = detailListState,
+                                lastFocusedKey = viewModel.currentDetailFocusKey(screen.mediaId),
+                                focusRestoreNonce = uiState.focusRestoreNonce,
+                                activeDownloadKeys = activeDownloadKeys,
+                                completedDownloadKeys = completedDownloadKeys,
+                                onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
+                                onBack = { viewModel.navigateBack() },
+                                onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },
+                                onOpenDownload = { media, episode -> triggerDirectDownload(media, episode) },
+                                onToggleMyList = { viewModel.toggleMyList(it) },
+                                onTogglePlaybackMode = { mode -> viewModel.setPerTitlePlaybackMode(item.id, mode) },
+                                onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
+                                    viewModel.setPerTitleAudioAndSubtitles(
+                                        mediaId = item.id,
+                                        audioLanguage = audio,
+                                        subtitleEnabled = subEnabled,
+                                        subtitleLanguage = subLang,
+                                        subtitleSize = subSize,
+                                        subtitleColor = subColor,
+                                        subtitleBackground = subBg
+                                    )
+                                },
+                                onSelectRelated = { relatedItem ->
+                                    viewModel.cacheVodItem(relatedItem)
+                                    viewModel.navigateTo(AppScreen.Detail(relatedItem.id))
+                                },
+                                onResolvePreview = { media, episode, prefHeight ->
+                                    viewModel.resolvePlayback(
+                                        target = PlayerTarget.Vod(media, episode, 0L),
+                                        preferredHeight = prefHeight,
+                                        trackIndex = null,
+                                        force = false
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -830,15 +900,7 @@ fun XuperTVApp(
             val effectiveResHeight = (target as? PlayerTarget.Live)?.let {
                 viewModel.effectiveResolutionForChannel(it.channel.id)
             } ?: preferences.preferredResolutionHeight
-            val playerLiveChannels = remember(
-                uiState.liveChannels,
-                uiState.liveCategoryFilter,
-                uiState.liveFavoritesOnly,
-                uiState.liveSearchQuery,
-                preferences.favoriteChannelIds,
-                preferences.favoriteSortOrder,
-                uiState.portalLiveCategories
-            ) { viewModel.visibleLiveChannels() }
+            val playerLiveChannels = uiState.visibleLiveChannels
             Media3PlayerHost(
                 externalTarget = target,
                 isCompactScale = isCompactScale,

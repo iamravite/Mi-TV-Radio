@@ -194,6 +194,17 @@ class VodDownloadQueueManager(private val context: Context) {
         const val MAX_SCHEDULED_AUTO_RETRIES = 4
         private const val PERSISTENCE_FILE = "vod_downloads_queue.json"
         private const val NOTIFICATION_BASE_ID = 4100
+
+        @Volatile
+        private var sharedInstance: VodDownloadQueueManager? = null
+
+        fun getInstance(context: Context): VodDownloadQueueManager {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: VodDownloadQueueManager(context.applicationContext).also {
+                    sharedInstance = it
+                }
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -216,6 +227,7 @@ class VodDownloadQueueManager(private val context: Context) {
     internal var maxScheduledAutoRetries: Int? = if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) null else MAX_SCHEDULED_AUTO_RETRIES
     internal var retryBackoffMs: Long = 2_000L
     internal var scheduledRetryIntervalMs: Long = 15_000L
+    internal var urlRefresher: (suspend (DownloadTaskRecord) -> VodDownloadOption?)? = null
     internal var downloadRunner: suspend (
         task: DownloadTaskRecord,
         identity: DownloadIdentity,
@@ -241,6 +253,11 @@ class VodDownloadQueueManager(private val context: Context) {
             createNotificationChannel()
             restorePersistedQueueOnStartup()
         }
+    }
+
+    private fun syncForegroundService() {
+        val hasActive = _tasks.value.any { it.isActive }
+        VodDownloadForegroundService.syncServiceState(appContext, hasActive)
     }
 
     internal fun restorePersistedQueueOnStartup() {
@@ -277,6 +294,7 @@ class VodDownloadQueueManager(private val context: Context) {
         if (restored.any { it.status == DownloadStatus.FAILED && it.nextAutoRetryAtMs > 0L }) {
             ensureScheduledRetryMonitor()
         }
+        syncForegroundService()
     }
 
     private fun mergeCheckpoint(rec: DownloadTaskRecord): DownloadTaskRecord {
@@ -547,6 +565,7 @@ class VodDownloadQueueManager(private val context: Context) {
 
     private fun dispatchQueuedTasks() {
         synchronized(dispatchLock) {
+            syncForegroundService()
             val queued = _tasks.value.filter { it.status == DownloadStatus.QUEUED }
             for (candidate in queued.asReversed()) {
                 if (activeJobs.containsKey(candidate.id) || cancelledIds.contains(candidate.id) || pausedIds.contains(candidate.id)) continue
@@ -660,14 +679,32 @@ class VodDownloadQueueManager(private val context: Context) {
                 { prog ->
                     updateTask(task.id) { cur ->
                         if (cur.status != DownloadStatus.DOWNLOADING) cur
-                        else cur.copy(
-                            progressFraction = prog.fraction,
-                            downloadedBytes = prog.downloadedBytes,
-                            totalBytes = prog.totalBytes,
-                            speedBytesPerSec = prog.speedBytesPerSec,
-                            etaSeconds = prog.etaSeconds,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
+                        else {
+                            val keepFloor = cur.downloadedBytes > 0L &&
+                                prog.fraction < 1f &&
+                                prog.downloadedBytes < cur.downloadedBytes
+                            val safeBytes = if (keepFloor) cur.downloadedBytes else prog.downloadedBytes
+                            val safeTotal = maxOf(cur.totalBytes, prog.totalBytes)
+                            val safeFraction = if (prog.fraction >= 1f) {
+                                1f
+                            } else if (keepFloor) {
+                                if (safeTotal > 0L) {
+                                    (safeBytes.toFloat() / safeTotal.toFloat()).coerceIn(cur.progressFraction, 0.99f)
+                                } else {
+                                    cur.progressFraction.coerceIn(0f, 0.99f)
+                                }
+                            } else {
+                                maxOf(cur.progressFraction, prog.fraction).coerceIn(0f, 0.99f)
+                            }
+                            cur.copy(
+                                progressFraction = safeFraction,
+                                downloadedBytes = safeBytes,
+                                totalBytes = safeTotal,
+                                speedBytesPerSec = prog.speedBytesPerSec,
+                                etaSeconds = prog.etaSeconds,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        }
                     }
                     val now = System.currentTimeMillis()
                     val lastNotif = lastNotificationUpdateMs[task.id] ?: 0L
@@ -736,12 +773,19 @@ class VodDownloadQueueManager(private val context: Context) {
             if (!cancelled && (retryLimit == null || attempt < retryLimit)) {
                 attempt += 1
                 activeIdentity = VodDownloadManager.generateUniqueIdentity()
+                val currentSnap = _tasks.value.firstOrNull { it.id == task.id } ?: snapshotTask
+                val refreshedOption = urlRefresher?.let { refresher ->
+                    runCatching { refresher(currentSnap) }.getOrNull()
+                }
                 val ckpt = VodDownloadManager.inspectTaskCheckpoint(appContext, task.id)
                 updateTask(task.id) {
                     val bytes = maxOf(it.downloadedBytes, ckpt?.first ?: 0L)
                     val total = maxOf(it.totalBytes, ckpt?.second ?: 0L)
                     val frac = if (total > 0L) (bytes.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else it.progressFraction.coerceIn(0f, 0.99f)
                     it.copy(
+                        streamUrl = refreshedOption?.url ?: it.streamUrl,
+                        headers = refreshedOption?.headers ?: it.headers,
+                        isHls = refreshedOption?.isHls ?: it.isHls,
                         status = DownloadStatus.DOWNLOADING,
                         progressFraction = frac,
                         downloadedBytes = bytes,

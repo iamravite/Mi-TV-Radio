@@ -170,7 +170,7 @@ fun VodDetailScreen(
     }
 ) {
     val isMobile = BuildConfig.IS_MOBILE
-    var showAudioSubsModal by remember { mutableStateOf(false) }
+    var showAudioSubsModal by remember(item.id) { mutableStateOf(false) }
     var selectedSeasonIndex by remember(item.id) { mutableIntStateOf(0) }
     var resolvedModalStream by remember(item.id) { mutableStateOf<ResolvedStream?>(null) }
     var resolvedModalStreamKey by remember(item.id) { mutableStateOf<String?>(null) }
@@ -225,8 +225,8 @@ fun VodDetailScreen(
         }
     }
 
-    var prevAudioSubsModal by remember { mutableStateOf(showAudioSubsModal) }
-    LaunchedEffect(showAudioSubsModal) {
+    var prevAudioSubsModal by remember(item.id) { mutableStateOf(showAudioSubsModal) }
+    LaunchedEffect(item.id, showAudioSubsModal) {
         if (!isMobile && prevAudioSubsModal && !showAudioSubsModal) {
             val target = focusRequesters["detail_audio_subs_button"]
                 ?: lastFocusedKey?.let { focusRequesters[it] }
@@ -895,12 +895,14 @@ fun VodDetailScreen(
             }
 
             // Related Titles
-            if (relatedItems.isNotEmpty()) {
-                item(key = "detail_related_section") {
+            val uniqueRelated = relatedItems.distinctBy { it.id }.filter { it.id != item.id }
+            if (uniqueRelated.isNotEmpty()) {
+                val relatedSectionKey = "detail_related_section_${item.id}"
+                item(key = relatedSectionKey) {
                     val relatedRowState = rememberLazyListState()
-                    val isRelatedSectionVisible by remember(listState) {
+                    val isRelatedSectionVisible by remember(listState, relatedSectionKey) {
                         derivedStateOf {
-                            listState.layoutInfo.visibleItemsInfo.any { it.key == "detail_related_section" }
+                            listState.layoutInfo.visibleItemsInfo.any { it.key == relatedSectionKey }
                         }
                     }
                     val isOuterSettled by remember(listState) {
@@ -916,7 +918,7 @@ fun VodDetailScreen(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Títulos Relacionados",
+                            text = "Quizás te guste · Títulos Relacionados",
                             style = MaterialTheme.typography.headlineSmall,
                             color = TextPrimary
                         )
@@ -924,7 +926,7 @@ fun VodDetailScreen(
                             state = relatedRowState,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(relatedItems, key = { it.id }) { related ->
+                            items(uniqueRelated, key = { it.id }) { related ->
                                 val relKey = "detail_related_${related.id}"
                                 XuperPosterCard(
                                     item = related,

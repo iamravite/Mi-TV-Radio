@@ -355,8 +355,13 @@ object VodDownloadManager {
         if (hlsFile.exists() && hlsCkpt.exists()) {
             val lines = runCatching { hlsCkpt.readLines() }.getOrNull().orEmpty()
             val nextIdx = lines.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
-            val bytes = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: hlsFile.length()
+            val savedBytes = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
             val estTotal = lines.getOrNull(3)?.trim()?.toLongOrNull() ?: 0L
+            val bytes = when {
+                hlsFile.length() > 0L && savedBytes > 0L -> minOf(savedBytes, hlsFile.length())
+                hlsFile.length() > 0L -> hlsFile.length()
+                else -> savedBytes
+            }
             if (nextIdx > 0 && bytes > 0L) {
                 return bytes to estTotal.coerceAtLeast(0L)
             }
@@ -473,7 +478,8 @@ object VodDownloadManager {
     private data class DirectProbeInfo(
         val totalBytes: Long,
         val supportsRange: Boolean,
-        val preferOriginalUa: Boolean
+        val preferOriginalUa: Boolean,
+        val httpStatus: Int = 200
     )
 
     private fun probeDirectStream(
@@ -494,15 +500,15 @@ object VodDownloadManager {
             )
             return runCatching {
                 client.newCall(req).execute().use { resp ->
-                    if (resp.code == 401 || resp.code == 403) {
-                        return@use DirectProbeInfo(-1L, false, preferOriginalUa)
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                        return@use DirectProbeInfo(-1L, false, preferOriginalUa, httpStatus = resp.code)
                     }
                     if (resp.code == 206) {
                         val contentRange = resp.header("Content-Range").orEmpty()
                         val parsedTotal = contentRange.substringAfter('/', "")
                             .trim()
                             .toLongOrNull() ?: -1L
-                        return@use DirectProbeInfo(parsedTotal, parsedTotal > 0L, preferOriginalUa)
+                        return@use DirectProbeInfo(parsedTotal, parsedTotal > 0L, preferOriginalUa, httpStatus = 206)
                     }
                     if (resp.isSuccessful) {
                         val len = resp.body?.contentLength()?.coerceAtLeast(-1L) ?: -1L
@@ -510,10 +516,11 @@ object VodDownloadManager {
                         return@use DirectProbeInfo(
                             totalBytes = len,
                             supportsRange = acceptRanges.equals("bytes", ignoreCase = true) && len > 0L,
-                            preferOriginalUa = preferOriginalUa
+                            preferOriginalUa = preferOriginalUa,
+                            httpStatus = resp.code
                         )
                     }
-                    null
+                    DirectProbeInfo(-1L, false, preferOriginalUa, httpStatus = resp.code)
                 }
             }.getOrNull()
         }
@@ -523,7 +530,7 @@ object VodDownloadManager {
             val fallback = executeRangeProbe(preferOriginalUa = true)
             if (fallback != null && fallback.totalBytes >= 0L) return fallback
         }
-        return first ?: DirectProbeInfo(totalBytes = -1L, supportsRange = false, preferOriginalUa = false)
+        return first ?: DirectProbeInfo(totalBytes = -1L, supportsRange = false, preferOriginalUa = false, httpStatus = 0)
     }
 
     internal suspend fun downloadDirectStream(
@@ -886,22 +893,42 @@ object VodDownloadManager {
     ): List<File> {
         val probe = probeDirectStream(client, url, headers, identity, taskTag)
         if (isCancelled()) throw InterruptedException("Descarga cancelada")
+        if (probe.httpStatus == 401 || probe.httpStatus == 403 || probe.httpStatus == 404 || probe.httpStatus == 410) {
+            throw IllegalStateException("Enlace expirado o rechazado (${probe.httpStatus})")
+        }
 
         val totalMeta = File(stagingDir, "total.meta")
         val recordedTotal = runCatching {
             totalMeta.takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull()
         }.getOrNull() ?: -1L
 
+        val seqFile = File(stagingDir, "seq.part")
+        val existingSeqBytes = if (seqFile.exists()) seqFile.length().coerceAtLeast(0L) else 0L
+        val existingFragBytes = stagingDir.listFiles { f ->
+            f.isFile && f.name.startsWith("frag_") && f.name.endsWith(".part")
+        }?.sumOf { it.length().coerceAtLeast(0L) } ?: 0L
+        val existingPartialBytes = existingSeqBytes + existingFragBytes
+
+        if (recordedTotal > 65_536L && probe.totalBytes in 1L..65_535L) {
+            throw IllegalStateException("El servidor devolvió una respuesta temporal inesperada")
+        }
+
         if (probe.totalBytes > 0L) {
             if (recordedTotal > 0L && recordedTotal != probe.totalBytes) {
-                stagingDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+                if (existingPartialBytes == 0L || existingPartialBytes > probe.totalBytes) {
+                    stagingDir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+                } else {
+                    throw IllegalStateException("El tamaño remoto no coincide temporalmente al reanudar")
+                }
             }
             runCatching { totalMeta.writeText(probe.totalBytes.toString()) }
         }
         val effectiveTotal = if (probe.totalBytes > 0L) probe.totalBytes else recordedTotal
 
-        if (probe.supportsRange && effectiveTotal >= MIN_RANGE_SPLIT_BYTES) {
-            File(stagingDir, "seq.part").takeIf { it.exists() }?.delete()
+        if (probe.supportsRange && effectiveTotal >= MIN_RANGE_SPLIT_BYTES && (existingSeqBytes == 0L || existingFragBytes > 0L)) {
+            if (existingSeqBytes == 0L) {
+                seqFile.takeIf { it.exists() }?.delete()
+            }
             val multiResult = runCatching {
                 downloadDirectMultiFragmentStaged(
                     stagingDir = stagingDir,
@@ -920,6 +947,12 @@ object VodDownloadManager {
             val err = multiResult.exceptionOrNull()
             if (err !is RangeRejectedException) {
                 throw (err ?: IllegalStateException("Error al descargar el archivo"))
+            }
+            val currentFragBytes = stagingDir.listFiles { f ->
+                f.isFile && f.name.startsWith("frag_") && f.name.endsWith(".part")
+            }?.sumOf { it.length().coerceAtLeast(0L) } ?: 0L
+            if (currentFragBytes > 0L) {
+                throw err
             }
             stagingDir.listFiles { f -> f.isFile && f.name.startsWith("frag_") }?.forEach { it.delete() }
         }
@@ -1195,6 +1228,8 @@ object VodDownloadManager {
                             val len = body.contentLength()
                             if (len > 0L) expectedTotal = downloaded + len
                         }
+                    } else if (downloaded > 0L) {
+                        throw IllegalStateException("El servidor no aceptó reanudar la descarga (${resp.code})")
                     } else {
                         appendMode = false
                         downloaded = 0L
@@ -1294,16 +1329,22 @@ object VodDownloadManager {
             val lines = runCatching { ckptFile.readLines() }.getOrNull().orEmpty()
             val savedIdx = lines.getOrNull(0)?.trim()?.toIntOrNull() ?: 0
             val savedBytes = lines.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
-            if (savedIdx > 0 && savedBytes > 0L && hlsFile.length() >= savedBytes) {
-                if (hlsFile.length() > savedBytes) {
-                    runCatching {
-                        FileOutputStream(hlsFile, true).use { fos ->
-                            fos.channel.truncate(savedBytes)
+            val fileLen = hlsFile.length()
+            if (savedIdx > 0 && fileLen > 0L) {
+                if (savedBytes in 1L..fileLen) {
+                    if (fileLen > savedBytes) {
+                        runCatching {
+                            FileOutputStream(hlsFile, true).use { fos ->
+                                fos.channel.truncate(savedBytes)
+                            }
                         }
                     }
+                    resumeIndex = savedIdx
+                    resumeBytes = savedBytes
+                } else {
+                    resumeIndex = savedIdx
+                    resumeBytes = fileLen
                 }
-                resumeIndex = savedIdx
-                resumeBytes = savedBytes
             } else {
                 hlsFile.delete()
                 ckptFile.delete()

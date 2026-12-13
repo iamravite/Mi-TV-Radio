@@ -211,7 +211,7 @@ class MiTvViewModel(application: Application) : AndroidViewModel(application) {
     } else {
       f.spa.filter {
         matchesQuery(it) && matchesTab(it) && matchesCountry(it) && matchesCategory(it)
-      }
+      }.distinctBy { it.id }
     }
 
     HomeUiState(

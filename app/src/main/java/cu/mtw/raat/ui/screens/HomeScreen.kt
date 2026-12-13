@@ -51,6 +51,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,7 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import cu.mtw.raat.R
 import cu.mtw.raat.data.model.ChannelFilterTab
 import cu.mtw.raat.data.model.TvChannel
@@ -272,7 +276,7 @@ fun HomeScreen(
       if (uiState.catalogChannels.isNotEmpty()) {
         items(
           items = uiState.catalogChannels,
-          key = { it.id },
+          key = { "${it.id}_${it.url.hashCode()}" },
         ) { channel ->
           CatalogChannelCard(
             channel = channel,
@@ -991,41 +995,44 @@ private fun ChannelLogo(
   modifier: Modifier = Modifier,
   fallbackIconSize: androidx.compose.ui.unit.Dp = 28.dp,
 ) {
-  if (logoUrl.isBlank()) {
-    MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
+  var useFallback by remember(logoUrl, fallbackLogoUrl) { mutableStateOf(false) }
+  var showPlaceholder by remember(logoUrl, fallbackLogoUrl) { mutableStateOf(true) }
+  var allFailed by remember(logoUrl, fallbackLogoUrl) { mutableStateOf(false) }
+
+  val activeUrl = when {
+    logoUrl.isBlank() && fallbackLogoUrl.isBlank() -> ""
+    useFallback -> fallbackLogoUrl
+    logoUrl.isNotBlank() -> logoUrl
+    else -> fallbackLogoUrl
+  }
+
+  if (activeUrl.isBlank() || allFailed) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+      MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
+    }
   } else {
-    SubcomposeAsyncImage(
-      model = logoUrl,
-      imageLoader = imageLoader,
-      contentDescription = name,
-      contentScale = ContentScale.Fit,
-      modifier = modifier,
-      loading = {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-          MiTvBrandIcon(size = fallbackIconSize * 0.9f, tint = CrimsonDeep.copy(alpha = 0.45f))
-        }
-      },
-      error = {
-        if (fallbackLogoUrl.isNotBlank() && fallbackLogoUrl != logoUrl) {
-          SubcomposeAsyncImage(
-            model = fallbackLogoUrl,
-            imageLoader = imageLoader,
-            contentDescription = name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-            error = {
-              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
-              }
-            },
-          )
-        } else {
-          Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            MiTvBrandIcon(size = fallbackIconSize, tint = CrimsonDeep.copy(alpha = 0.85f))
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+      if (showPlaceholder) {
+        MiTvBrandIcon(size = fallbackIconSize * 0.9f, tint = CrimsonDeep.copy(alpha = 0.45f))
+      }
+      AsyncImage(
+        model = activeUrl,
+        imageLoader = imageLoader,
+        contentDescription = name,
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize(),
+        onLoading = { showPlaceholder = true },
+        onSuccess = { showPlaceholder = false },
+        onError = {
+          if (!useFallback && fallbackLogoUrl.isNotBlank() && fallbackLogoUrl != logoUrl) {
+            useFallback = true
+          } else {
+            showPlaceholder = false
+            allFailed = true
           }
-        }
-      },
-    )
+        },
+      )
+    }
   }
 }
 
