@@ -1489,7 +1489,7 @@ private fun MyListAndHistoryPanel(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Pulsa '+ Mi Lista' en cualquier título o inicia una reproducción para guardarlo aquí.",
+                        text = "Inicia una reproducción en cualquier título para guardarlo en tu historial.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )

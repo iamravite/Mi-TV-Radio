@@ -305,6 +305,7 @@ fun XuperSideNavigationRail(
     focusFeaturedTabSignal: Int = 0,
     lastFocusedKey: String? = null,
     focusRestoreNonce: Int = 0,
+    suppressPassiveFocusMemory: Boolean = false,
     focusBridge: HomeTvFocusBridge = remember { HomeTvFocusBridge() },
     onRememberFocus: (String) -> Unit = {},
     onConsumeRestoreNonce: (Int) -> Unit = {},
@@ -416,7 +417,7 @@ fun XuperSideNavigationRail(
                 testTag = "top_search_button",
                 modifier = Modifier
                     .focusRequester(focusBridge.railSearchRequester)
-                    .onFocusChanged { if (it.isFocused) onRememberFocus("rail_btn_search") }
+                    .onFocusChanged { if (it.isFocused && !suppressPassiveFocusMemory) onRememberFocus("rail_btn_search") }
                     .focusProperties {
                         up = focusBridge.railSearchRequester
                         left = focusBridge.railSearchRequester
@@ -435,7 +436,7 @@ fun XuperSideNavigationRail(
                 isGoldAccent = true,
                 modifier = Modifier
                     .focusRequester(focusBridge.railMyListRequester)
-                    .onFocusChanged { if (it.isFocused) onRememberFocus("rail_btn_mylist") }
+                    .onFocusChanged { if (it.isFocused && !suppressPassiveFocusMemory) onRememberFocus("rail_btn_mylist") }
                     .focusProperties {
                         up = focusBridge.railMyListRequester
                         left = focusBridge.railSearchRequester
@@ -453,7 +454,7 @@ fun XuperSideNavigationRail(
                 testTag = "top_settings_button",
                 modifier = Modifier
                     .focusRequester(focusBridge.railSettingsRequester)
-                    .onFocusChanged { if (it.isFocused) onRememberFocus("rail_btn_settings") }
+                    .onFocusChanged { if (it.isFocused && !suppressPassiveFocusMemory) onRememberFocus("rail_btn_settings") }
                     .focusProperties {
                         up = focusBridge.railSettingsRequester
                         left = focusBridge.railMyListRequester
@@ -515,7 +516,7 @@ fun XuperSideNavigationRail(
                         .fillMaxWidth()
                         .focusRequester(tabRequester)
                         .onFocusChanged { state ->
-                            if (state.isFocused) {
+                            if (state.isFocused && !suppressPassiveFocusMemory) {
                                 onRememberFocus(tabKey)
                             }
                             if (tab == HomeTab.FEATURED) {

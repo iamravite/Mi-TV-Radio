@@ -1,5 +1,6 @@
 package cu.mitvplus.raat.ui.screens
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,7 +37,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,8 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -70,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +78,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -153,7 +154,7 @@ fun VodDetailScreen(
     onBack: () -> Unit,
     onPlay: (MediaItem, EpisodeItem?) -> Unit,
     onOpenDownload: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
-    onToggleMyList: (String) -> Unit,
+    onToggleMyList: (String) -> Unit = {},
     onTogglePlaybackMode: (PlaybackMode) -> Unit,
     onUpdateAudioAndSubtitles: (
         audioLang: String?,
@@ -236,7 +237,6 @@ fun VodDetailScreen(
     }
 
     val historyEntry: WatchHistoryEntry? = preferences.watchHistory[item.id]
-    val inMyList = item.id in preferences.myListIds
     val resumeEpisode = remember(item, historyEntry) {
         WatchHistoryHelper.resolveResumeEpisode(item, historyEntry)
     }
@@ -808,22 +808,6 @@ fun VodDetailScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
-                    XuperTvPillButton(
-                        text = if (inMyList) stringResource(R.string.action_favorite_remove) else stringResource(R.string.action_favorite_add),
-                        icon = if (inMyList) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        isGoldAccent = inMyList && !isMobile,
-                        onClick = { onToggleMyList(item.id) },
-                        testTag = "detail_mylist_button",
-                        fontSize = 13.sp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .focusRequester(requesterFor("detail_mylist_button"))
-                            .tvSafeDirectionalFocus(
-                                enabled = !isMobile,
-                                onUp = { focusPreviewOrScrollTop() }
-                            )
-                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mylist_button") }
-                    )
                     val nextMode = if (effectivePlaybackMode == PlaybackMode.NORMAL) PlaybackMode.SMOOTH else PlaybackMode.NORMAL
                     XuperTvPillButton(
                         text = "Modo: ${effectivePlaybackMode.label}",
@@ -1556,6 +1540,7 @@ fun SectionExplorerScreen(
         else items.filter { selectedGenre in it.genres }
     }
 
+    val explorerScope = rememberCoroutineScope()
     val firstGenreRequester = remember { FocusRequester() }
     LaunchedEffect(focusRestoreNonce) {
         if (!isMobile) {
@@ -1564,8 +1549,9 @@ fun SectionExplorerScreen(
                 val idx = filtered.indexOfFirst { it.id == targetId }
                 if (idx >= 0 && gridState.layoutInfo.visibleItemsInfo.none { it.index == idx }) {
                     runCatching { gridState.scrollToItem(idx) }
+                    withFrameNanos { }
                 }
-                val focused = requesterFor(lastFocusedKey).requestFocusReliable()
+                val focused = requesterFor(lastFocusedKey).requestFocusReliable(maxAttempts = 6)
                 if (!focused) {
                     backFocusRequester.requestFocusReliable()
                 }
@@ -1576,6 +1562,22 @@ fun SectionExplorerScreen(
                 backFocusRequester.requestFocusReliable()
             }
         }
+    }
+
+    fun focusExplorerGridIndex(targetIdx: Int): Boolean {
+        if (targetIdx !in filtered.indices) return false
+        val targetKey = "explorer_${filtered[targetIdx].id}"
+        val immediate = runCatching {
+            focusRequesters[targetKey]?.requestFocus()
+            true
+        }.getOrDefault(false)
+        if (immediate) return true
+        explorerScope.launch {
+            runCatching { gridState.scrollToItem(targetIdx) }
+            withFrameNanos { }
+            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+        }
+        return true
     }
 
     Column(
@@ -1642,6 +1644,11 @@ fun SectionExplorerScreen(
                                     backFocusRequester.requestFocus()
                                     true
                                 }.getOrDefault(false)
+                            },
+                            onDown = {
+                                val firstVisIdx = gridState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.index
+                                    ?: gridState.firstVisibleItemIndex.coerceAtLeast(0)
+                                focusExplorerGridIndex(firstVisIdx)
                             }
                         )
                 )
@@ -1658,27 +1665,68 @@ fun SectionExplorerScreen(
         val isGridSettled by remember(gridState) {
             derivedStateOf { !gridState.isScrollInProgress }
         }
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Adaptive(minSize = if (isMobile) 108.dp else 152.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f)
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) {
-            items(filtered, key = { it.id }) { item ->
-                val itemKey = "explorer_${item.id}"
-                XuperPosterCard(
-                    item = item,
-                    onClick = { onOpenDetail(item) },
-                    width = androidx.compose.ui.unit.Dp.Unspecified,
-                    useGoldBorderOnFocus = true,
-                    isVisibleInViewport = item.id in visibleGridKeys,
-                    isScrollSettled = isGridSettled,
-                    testTag = "explorer_card_${item.id}",
-                    modifier = Modifier
-                        .focusRequester(requesterFor(itemKey))
-                        .onFocusChanged { if (it.isFocused) onRememberFocus(itemKey) }
-                )
+            val minCellWidth = if (isMobile) 108.dp else 152.dp
+            val colCount = ((maxWidth + 12.dp) / (minCellWidth + 12.dp)).toInt().coerceAtLeast(1)
+            val lastRowIndex = if (filtered.isEmpty()) 0 else filtered.lastIndex / colCount
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(colCount),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup()
+            ) {
+                itemsIndexed(filtered, key = { _, it -> it.id }) { idx, item ->
+                    val itemKey = "explorer_${item.id}"
+                    val colIdx = idx % colCount
+                    val rowIdx = idx / colCount
+                    XuperPosterCard(
+                        item = item,
+                        onClick = { onOpenDetail(item) },
+                        width = androidx.compose.ui.unit.Dp.Unspecified,
+                        useGoldBorderOnFocus = true,
+                        isVisibleInViewport = item.id in visibleGridKeys,
+                        isScrollSettled = isGridSettled,
+                        testTag = "explorer_card_${item.id}",
+                        modifier = Modifier
+                            .focusRequester(requesterFor(itemKey))
+                            .onFocusChanged { if (it.isFocused) onRememberFocus(itemKey) }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                    when (keyEvent.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> if (colIdx == 0) {
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_RIGHT -> if (colIdx == colCount - 1 || idx == filtered.lastIndex) {
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            if (rowIdx == 0) {
+                                                runCatching { firstGenreRequester.requestFocus() }
+                                            } else {
+                                                focusExplorerGridIndex((idx - colCount).coerceAtLeast(0))
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            if (rowIdx >= lastRowIndex) {
+                                                return@onPreviewKeyEvent true
+                                            }
+                                            focusExplorerGridIndex((idx + colCount).coerceAtMost(filtered.lastIndex))
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                }
+                                false
+                            }
+                    )
+                }
             }
         }
     }

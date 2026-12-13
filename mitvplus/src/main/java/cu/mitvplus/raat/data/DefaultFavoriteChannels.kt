@@ -71,13 +71,17 @@ object DefaultFavoriteChannels {
         PresetChannelRule("venevision_hd") { it.startsWith("venevision") }
     )
 
+    private val DIACRITICS_REGEX = Regex("""\p{Mn}+""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
     fun normalizeChannelName(raw: String): String {
         val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
         return decomposed
-            .replace(Regex("""\p{Mn}+"""), "")
+            .replace(DIACRITICS_REGEX, "")
             .replace('&', ' ')
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(NON_ALNUM_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
     }
 

@@ -298,7 +298,8 @@ fun XuperTVApp(
 
     LaunchedEffect(isFullscreenPlayer, isMobile) {
         if (!isMobile && isFullscreenPlayer) {
-            // Free poster/backdrop RAM immediately so low-RAM FireTV has full headroom for video buffers
+            // Defer poster/backdrop RAM clear slightly so the circular loader opens without main-thread frame stutter
+            delay(750L)
             runCatching { Coil.imageLoader(context.applicationContext).memoryCache?.clear() }
         }
         if (isMobile) {
@@ -474,6 +475,7 @@ fun XuperTVApp(
                                     uiState.liveCategoryFilter,
                                     uiState.liveFavoritesOnly,
                                     uiState.liveSearchQuery,
+                                    uiState.selectedLiveChannelId,
                                     preferences.favoriteChannelIds,
                                     preferences.favoriteSortOrder,
                                     uiState.portalLiveCategories
@@ -485,6 +487,7 @@ fun XuperTVApp(
                                 LiveTvHomeContent(
                                     channels = visibleChannels,
                                     selectedChannelId = uiState.selectedLiveChannelId,
+                                    epgByChannelId = uiState.epgByChannelId,
                                     favoriteIds = preferences.favoriteChannelIds,
                                     favoriteSortOrder = preferences.favoriteSortOrder,
                                     categories = liveCats,
@@ -506,7 +509,11 @@ fun XuperTVApp(
                                             handledHomeRestoreNonce = nonce
                                         }
                                     },
-                                    onRememberFocus = { viewModel.rememberHomeFocus(HomeTab.LIVE, it) },
+                                    onRememberFocus = {
+                                        if (pendingHomeRestoreNonce == 0 && !isFullscreenPlayer) {
+                                            viewModel.rememberHomeFocus(HomeTab.LIVE, it)
+                                        }
+                                    },
                                     onModalOpenChanged = { isHomeModalOpen = it },
                                     onOpenLiveSearch = { viewModel.navigateTo(AppScreen.Search) },
                                     onPlayFullscreen = { viewModel.openLivePlayback(it) },
@@ -610,6 +617,7 @@ fun XuperTVApp(
                                 focusFeaturedTabSignal = focusFeaturedTabSignal,
                                 lastFocusedKey = viewModel.currentHomeFocusKey(uiState.activeTab),
                                 focusRestoreNonce = pendingHomeRestoreNonce,
+                                suppressPassiveFocusMemory = isFullscreenPlayer || pendingHomeRestoreNonce > 0,
                                 focusBridge = homeFocusBridge,
                                 onRememberFocus = { viewModel.rememberHomeFocus(uiState.activeTab, it) },
                                 onConsumeRestoreNonce = { nonce ->
@@ -841,6 +849,7 @@ fun XuperTVApp(
                 isCompactScale = isCompactScale,
                 hydratedVodItem = hydratedVodItem,
                 allLiveChannels = playerLiveChannels,
+                epgByChannelId = uiState.epgByChannelId,
                 isLiveFavoritesMode = uiState.liveFavoritesOnly,
                 favoriteSortOrder = preferences.favoriteSortOrder,
                 preferences = preferences,

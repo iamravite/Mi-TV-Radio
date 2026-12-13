@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -67,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,6 +95,8 @@ import coil.compose.AsyncImage
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.epg.ChannelEpgGuide
+import cu.mitvplus.raat.data.epg.EpgNowNextSummary
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.CatalogRail
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
@@ -169,58 +173,6 @@ fun VodCategoryHomeContent(
     fun rowStateFor(key: String): LazyListState =
         rowListStates.getOrPut(key) { LazyListState() }
 
-    LaunchedEffect(focusRestoreNonce, tab) {
-        if (!isMobile && focusRestoreNonce > 0) {
-            if (lastFocusedKey?.startsWith("rail_") == true) {
-                return@LaunchedEffect
-            }
-            var restored = false
-            if (!lastFocusedKey.isNullOrBlank()) {
-                val bannerCount = if (catalogState is CatalogLoadState.Loading || catalogState is CatalogLoadState.Error) 1 else 0
-                val historyOffset = if (tab == HomeTab.FEATURED && watchHistory.isNotEmpty()) 1 else 0
-                when {
-                    lastFocusedKey.startsWith("home_history_${tab.name}_") -> {
-                        val targetId = lastFocusedKey.removePrefix("home_history_${tab.name}_")
-                        runCatching { listState.scrollToItem(bannerCount) }
-                        watchHistory.values.sortedByDescending { it.updatedAtMs }
-                            .indexOfFirst { it.mediaId == targetId }
-                            .takeIf { it >= 0 }
-                            ?.let { idx -> runCatching { rowStateFor("history_${tab.name}").scrollToItem(idx) } }
-                    }
-                    lastFocusedKey.startsWith("home_rail_${tab.name}_") -> {
-                        val rest = lastFocusedKey.removePrefix("home_rail_${tab.name}_")
-                        val railIdx = rails.indexOfFirst { rest.startsWith("${it.title}_") }
-                        if (railIdx >= 0) {
-                            val rail = rails[railIdx]
-                            val targetId = rest.removePrefix("${rail.title}_")
-                            runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
-                            val itemIdx = rail.items.take(10).indexOfFirst { it.id == targetId }
-                            if (itemIdx >= 0) {
-                                runCatching { rowStateFor("rail_${tab.name}_${rail.title}").scrollToItem(itemIdx) }
-                            }
-                        }
-                    }
-                    lastFocusedKey.startsWith("home_seemore_${tab.name}_") -> {
-                        val railTitle = lastFocusedKey.removePrefix("home_seemore_${tab.name}_")
-                        val railIdx = rails.indexOfFirst { it.title == railTitle }
-                        if (railIdx >= 0) {
-                            runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
-                        }
-                    }
-                }
-                restored = requesterFor(lastFocusedKey).requestFocusReliable()
-            }
-            if (!restored) {
-                if (focusBridge?.requestContentFocus() != true) {
-                    focusBridge?.requestTabFocus(tab)
-                }
-            }
-            onConsumeRestoreNonce(focusRestoreNonce)
-        } else if (focusRestoreNonce > 0) {
-            onConsumeRestoreNonce(focusRestoreNonce)
-        }
-    }
-
     val historyDisplayItems = remember(tab, watchHistory, allVodItems) {
         if (tab != HomeTab.FEATURED) return@remember emptyList()
         val byId = allVodItems.associateBy { it.id }
@@ -264,53 +216,161 @@ fun VodCategoryHomeContent(
         }
     }
 
+    val bannerCount = if (catalogState is CatalogLoadState.Loading || catalogState is CatalogLoadState.Error) 1 else 0
+    val hasHistoryRow = tab == HomeTab.FEATURED && historyDisplayItems.isNotEmpty()
+    val historyOffset = if (hasHistoryRow) 1 else 0
+
+    var lastContentFocusKey by remember(tab) {
+        mutableStateOf(lastFocusedKey?.takeUnless { it.startsWith("rail_") })
+    }
+    LaunchedEffect(lastFocusedKey, tab) {
+        if (!lastFocusedKey.isNullOrBlank() && !lastFocusedKey.startsWith("rail_")) {
+            lastContentFocusKey = lastFocusedKey
+        }
+    }
+
+    fun requestExistingFocus(key: String): Boolean {
+        val req = focusRequesters[key] ?: return false
+        return runCatching {
+            req.requestFocus()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun focusHistoryCard(preferredCol: Int): Boolean {
+        if (!hasHistoryRow) return false
+        val historyRowState = rowStateFor("history_${tab.name}")
+        val visStart = historyRowState.firstVisibleItemIndex.coerceIn(0, historyDisplayItems.lastIndex)
+        val targetIdx = (visStart + preferredCol).coerceIn(0, historyDisplayItems.lastIndex)
+        val targetKey = "home_history_${tab.name}_${historyDisplayItems[targetIdx].first.id}"
+        if (requestExistingFocus(targetKey)) return true
+        coroutineScope.launch {
+            runCatching { listState.scrollToItem(bannerCount) }
+            runCatching { historyRowState.scrollToItem(targetIdx) }
+            withFrameNanos { }
+            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+        }
+        return true
+    }
+
+    fun focusVodRailCard(targetRailIdx: Int, preferredCol: Int): Boolean {
+        if (targetRailIdx !in rails.indices) return false
+        val targetRail = rails[targetRailIdx]
+        val preview = targetRail.items.take(10)
+        if (preview.isEmpty()) return false
+        val targetRowState = rowStateFor("rail_${tab.name}_${targetRail.title}")
+        val visStart = targetRowState.firstVisibleItemIndex.coerceIn(0, preview.lastIndex)
+        val targetIdx = (visStart + preferredCol).coerceIn(0, preview.lastIndex)
+        val targetKey = "home_rail_${tab.name}_${targetRail.title}_${preview[targetIdx].id}"
+        if (requestExistingFocus(targetKey)) return true
+        coroutineScope.launch {
+            runCatching { listState.scrollToItem(bannerCount + historyOffset + targetRailIdx) }
+            withFrameNanos { }
+            val visibleRowItems = targetRowState.layoutInfo.visibleItemsInfo
+            val targetItemKey = "${targetRail.title}_${preview[targetIdx].id}"
+            if (visibleRowItems.none { it.key == targetItemKey }) {
+                runCatching { targetRowState.scrollToItem(targetIdx) }
+                withFrameNanos { }
+            }
+            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+        }
+        return true
+    }
+
+    suspend fun scrollAndFocusRememberedKey(targetKey: String): Boolean {
+        when {
+            targetKey.startsWith("home_history_${tab.name}_") -> {
+                val targetId = targetKey.removePrefix("home_history_${tab.name}_")
+                runCatching { listState.scrollToItem(bannerCount) }
+                historyDisplayItems.indexOfFirst { it.first.id == targetId }
+                    .takeIf { it >= 0 }
+                    ?.let { idx -> runCatching { rowStateFor("history_${tab.name}").scrollToItem(idx) } }
+                withFrameNanos { }
+            }
+            targetKey.startsWith("home_rail_${tab.name}_") -> {
+                val rest = targetKey.removePrefix("home_rail_${tab.name}_")
+                val railIdx = rails.indexOfFirst { rest.startsWith("${it.title}_") }
+                if (railIdx >= 0) {
+                    val rail = rails[railIdx]
+                    val targetId = rest.removePrefix("${rail.title}_")
+                    runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
+                    withFrameNanos { }
+                    val itemIdx = rail.items.take(10).indexOfFirst { it.id == targetId }
+                    if (itemIdx >= 0) {
+                        runCatching { rowStateFor("rail_${tab.name}_${rail.title}").scrollToItem(itemIdx) }
+                        withFrameNanos { }
+                    }
+                }
+            }
+            targetKey.startsWith("home_seemore_${tab.name}_") -> {
+                val railTitle = targetKey.removePrefix("home_seemore_${tab.name}_")
+                val railIdx = rails.indexOfFirst { it.title == railTitle }
+                if (railIdx >= 0) {
+                    runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
+                    withFrameNanos { }
+                }
+            }
+        }
+        return requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+    }
+
+    LaunchedEffect(focusRestoreNonce, tab) {
+        if (!isMobile && focusRestoreNonce > 0) {
+            if (lastFocusedKey?.startsWith("rail_") == true) {
+                return@LaunchedEffect
+            }
+            withFrameNanos { }
+            val restoreKey = lastFocusedKey?.takeUnless { it.startsWith("rail_") } ?: lastContentFocusKey
+            val restored = if (!restoreKey.isNullOrBlank()) {
+                scrollAndFocusRememberedKey(restoreKey)
+            } else {
+                false
+            }
+            if (!restored) {
+                if (focusBridge?.requestContentFocus() != true) {
+                    focusBridge?.requestTabFocus(tab)
+                }
+            }
+            onConsumeRestoreNonce(focusRestoreNonce)
+        } else if (focusRestoreNonce > 0) {
+            onConsumeRestoreNonce(focusRestoreNonce)
+        }
+    }
+
     // Deterministic entry focus when moving DPAD_RIGHT from the left navigation rail
-    DisposableEffect(focusBridge, tab, historyDisplayItems, rails, catalogState, lastFocusedKey) {
+    DisposableEffect(focusBridge, tab, historyDisplayItems, rails, catalogState, lastFocusedKey, lastContentFocusKey) {
         val bridge = focusBridge
         val handler: () -> Boolean = handler@{
-            val bannerCount = if (catalogState is CatalogLoadState.Loading || catalogState is CatalogLoadState.Error) 1 else 0
-            // 1. On Inicio, if at top and "Continuar viendo" exists, always focus its first item cleanly
-            if (tab == HomeTab.FEATURED && historyDisplayItems.isNotEmpty() && listState.firstVisibleItemIndex <= 1) {
-                val firstHistoryKey = "home_history_${tab.name}_${historyDisplayItems.first().first.id}"
-                val immediate = runCatching {
-                    focusRequesters[firstHistoryKey]?.requestFocus()
-                    true
-                }.getOrDefault(false)
-                if (immediate) return@handler true
+            val rememberedContentKey = lastFocusedKey?.takeUnless { it.startsWith("rail_") } ?: lastContentFocusKey
+            // 1. On Inicio, if at top and "Continuar viendo" exists (and user wasn't focused on a lower rail), focus first history card
+            if (tab == HomeTab.FEATURED &&
+                hasHistoryRow &&
+                listState.firstVisibleItemIndex <= 1 &&
+                (rememberedContentKey.isNullOrBlank() || rememberedContentKey.startsWith("home_history_"))
+            ) {
+                return@handler focusHistoryCard(0)
+            }
+            // 2. If a previously focused card/button on this tab is remembered, restore & scroll to it cleanly
+            if (!rememberedContentKey.isNullOrBlank()) {
+                if (requestExistingFocus(rememberedContentKey)) return@handler true
                 coroutineScope.launch {
-                    runCatching { listState.scrollToItem(bannerCount) }
-                    runCatching { rowStateFor("history_${tab.name}").scrollToItem(0) }
-                    delay(40L)
-                    runCatching { requesterFor(firstHistoryKey).requestFocus() }
+                    if (!scrollAndFocusRememberedKey(rememberedContentKey)) {
+                        val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset)
+                            .coerceIn(0, (rails.lastIndex).coerceAtLeast(0))
+                        if (!focusVodRailCard(visibleRailIdx, 0)) {
+                            focusBridge?.requestTabFocus(tab)
+                        }
+                    }
                 }
                 return@handler true
             }
-            // 2. If a previously focused card on this tab is currently composed/visible, focus it
-            if (!lastFocusedKey.isNullOrBlank()) {
-                val restored = runCatching {
-                    focusRequesters[lastFocusedKey]?.requestFocus()
-                    true
-                }.getOrDefault(false)
-                if (restored) return@handler true
-            }
-            // 3. Otherwise focus the first rail's first card (scrolling to it if needed)
-            val firstRail = rails.firstOrNull { it.items.isNotEmpty() }
-            if (firstRail != null) {
-                val firstRailItem = firstRail.items.first()
-                val firstKey = "home_rail_${tab.name}_${firstRail.title}_${firstRailItem.id}"
-                val immediate = runCatching {
-                    focusRequesters[firstKey]?.requestFocus()
-                    true
-                }.getOrDefault(false)
-                if (immediate) return@handler true
-                coroutineScope.launch {
-                    val historyOffset = if (tab == HomeTab.FEATURED && historyDisplayItems.isNotEmpty()) 1 else 0
-                    runCatching { listState.scrollToItem(bannerCount + historyOffset) }
-                    runCatching { rowStateFor("rail_${tab.name}_${firstRail.title}").scrollToItem(0) }
-                    delay(40L)
-                    runCatching { requesterFor(firstKey).requestFocus() }
-                }
-                return@handler true
+            // 3. Otherwise focus the currently visible rail (or first rail's first card)
+            val firstNonEmptyIdx = rails.indexOfFirst { it.items.isNotEmpty() }
+            if (firstNonEmptyIdx >= 0) {
+                val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset)
+                    .coerceIn(firstNonEmptyIdx, rails.lastIndex)
+                val targetRailIdx = if (rails[visibleRailIdx].items.isNotEmpty()) visibleRailIdx else firstNonEmptyIdx
+                return@handler focusVodRailCard(targetRailIdx, 0)
             }
             // 4. Error retry button fallback
             if (catalogState is CatalogLoadState.Error) {
@@ -474,10 +534,17 @@ fun VodCategoryHomeContent(
                                                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx == historyDisplayItems.lastIndex) {
                                                     return@onPreviewKeyEvent true
                                                 }
-                                                KeyEvent.KEYCODE_DPAD_UP -> if (catalogState !is CatalogLoadState.Error) {
+                                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                                    if (catalogState is CatalogLoadState.Error) {
+                                                        runCatching { retryFocusRequester.requestFocus() }
+                                                    }
                                                     return@onPreviewKeyEvent true
                                                 }
-                                                KeyEvent.KEYCODE_DPAD_DOWN -> if (rails.isEmpty()) {
+                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                    if (rails.isNotEmpty()) {
+                                                        val visualCol = (idx - historyRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                        focusVodRailCard(0, visualCol)
+                                                    }
                                                     return@onPreviewKeyEvent true
                                                 }
                                             }
@@ -545,18 +612,20 @@ fun VodCategoryHomeContent(
                                             return@onPreviewKeyEvent true
                                         }
                                         KeyEvent.KEYCODE_DPAD_RIGHT -> return@onPreviewKeyEvent true
+                                        KeyEvent.KEYCODE_DPAD_UP -> {
+                                            when {
+                                                railIdx > 0 -> focusVodRailCard(railIdx - 1, 0)
+                                                hasHistoryRow -> focusHistoryCard(0)
+                                                catalogState is CatalogLoadState.Error -> runCatching { retryFocusRequester.requestFocus() }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        }
                                         KeyEvent.KEYCODE_DPAD_DOWN -> if (railPreview.isNotEmpty()) {
                                             val firstVisibleIdx = railRowState.firstVisibleItemIndex.coerceIn(0, railPreview.lastIndex)
                                             val targetItem = railPreview[firstVisibleIdx]
                                             val targetKey = "home_rail_${tab.name}_${rail.title}_${targetItem.id}"
-                                            val ok = runCatching {
-                                                focusRequesters[targetKey]?.requestFocus()
-                                                true
-                                            }.getOrDefault(false)
-                                            if (!ok) {
-                                                runCatching {
-                                                    focusRequesters["home_rail_${tab.name}_${rail.title}_${railPreview.first().id}"]?.requestFocus()
-                                                }
+                                            if (!requestExistingFocus(targetKey)) {
+                                                focusVodRailCard(railIdx, 0)
                                             }
                                             return@onPreviewKeyEvent true
                                         }
@@ -605,17 +674,34 @@ fun VodCategoryHomeContent(
                                             KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx == railPreview.lastIndex) {
                                                 return@onPreviewKeyEvent true
                                             }
-                                            KeyEvent.KEYCODE_DPAD_UP -> if (railIdx == 0 &&
-                                                !(tab == HomeTab.FEATURED && historyDisplayItems.isNotEmpty()) &&
-                                                catalogState !is CatalogLoadState.Error
-                                            ) {
-                                                val seeMoreOk = runCatching {
-                                                    focusRequesters["home_seemore_${tab.name}_${rail.title}"]?.requestFocus()
-                                                    true
-                                                }.getOrDefault(false)
-                                                return@onPreviewKeyEvent seeMoreOk || true
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                val visualCol = (idx - railRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                when {
+                                                    railIdx > 0 -> {
+                                                        focusVodRailCard(railIdx - 1, visualCol)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    hasHistoryRow -> {
+                                                        focusHistoryCard(visualCol)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    catalogState !is CatalogLoadState.Error -> {
+                                                        runCatching {
+                                                            focusRequesters["home_seemore_${tab.name}_${rail.title}"]?.requestFocus()
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    else -> {
+                                                        runCatching { retryFocusRequester.requestFocus() }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
                                             }
-                                            KeyEvent.KEYCODE_DPAD_DOWN -> if (railIdx == rails.lastIndex) {
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                val visualCol = (idx - railRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                if (railIdx < rails.lastIndex) {
+                                                    focusVodRailCard(railIdx + 1, visualCol)
+                                                }
                                                 return@onPreviewKeyEvent true
                                             }
                                         }
@@ -688,6 +774,7 @@ private fun CatalogErrorBanner(
 fun LiveTvHomeContent(
     channels: List<LiveChannel>,
     selectedChannelId: String,
+    epgByChannelId: Map<String, ChannelEpgGuide> = emptyMap(),
     favoriteIds: Set<String>,
     favoriteSortOrder: FavoriteSortOrder,
     categories: List<String>,
@@ -737,6 +824,16 @@ fun LiveTvHomeContent(
     val liveResetFilterFocusRequester = remember { FocusRequester() }
     var currentColCount by remember { mutableIntStateOf(3) }
     val isBannerVisible = !favoritesOnly && !livePortalStatusMessage.isNullOrBlank()
+    var epgClockTickMs by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(epgByChannelId.isNotEmpty()) {
+        if (epgByChannelId.isNotEmpty()) {
+            epgClockTickMs = System.currentTimeMillis()
+            while (true) {
+                delay(30_000L)
+                epgClockTickMs = System.currentTimeMillis()
+            }
+        }
+    }
 
     fun requesterFor(key: String): FocusRequester =
         liveFocusRequesters.getOrPut(key) { FocusRequester() }
@@ -839,20 +936,36 @@ fun LiveTvHomeContent(
             if (lastFocusedKey?.startsWith("rail_") == true) {
                 return@LaunchedEffect
             }
+            withFrameNanos { }
             val preferredKey = lastFocusedKey?.takeIf { it.startsWith("home_live_ch_") }
-                ?: "home_live_ch_$selectedChannelId"
-            val targetChannelId = preferredKey.removePrefix("home_live_ch_")
-            val targetIdx = channels.indexOfFirst { it.id == targetChannelId }
+                ?: selectedChannelId.takeIf { it.isNotBlank() }?.let { "home_live_ch_$it" }
+            val targetChannelId = preferredKey?.removePrefix("home_live_ch_").orEmpty()
+            val targetIdx = if (targetChannelId.isNotBlank()) {
+                channels.indexOfFirst { it.id == targetChannelId }
+            } else {
+                -1
+            }
             if (targetIdx >= 0) {
                 val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                 if (!isVisible) {
                     runCatching { gridState.scrollToItem(targetIdx) }
+                    withFrameNanos { }
                 }
             }
-            var focused = requesterFor(preferredKey).requestFocusReliable()
+            var focused = preferredKey?.let { requesterFor(it).requestFocusReliable(maxAttempts = 8) } ?: false
+            if (!focused && selectedChannelId.isNotBlank()) {
+                val selectedIdx = channels.indexOfFirst { it.id == selectedChannelId }
+                if (selectedIdx >= 0) {
+                    runCatching { gridState.scrollToItem(selectedIdx) }
+                    withFrameNanos { }
+                    focused = requesterFor("home_live_ch_$selectedChannelId").requestFocusReliable(maxAttempts = 6)
+                }
+            }
             if (!focused && channels.isNotEmpty()) {
-                val firstKey = "home_live_ch_${channels.first().id}"
-                focused = requesterFor(firstKey).requestFocusReliable()
+                val firstVisibleKey = gridState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.let { info ->
+                    channels.getOrNull(info.index)?.let { "home_live_ch_${it.id}" }
+                } ?: "home_live_ch_${channels.first().id}"
+                focused = requesterFor(firstVisibleKey).requestFocusReliable(maxAttempts = 6)
             }
             if (!focused) {
                 focused = focusHeaderTarget(2)
@@ -1266,6 +1379,8 @@ fun LiveTvHomeContent(
                             LiveChannelCard(
                                 channel = channel,
                                 isSelected = isSelected,
+                                epgGuide = epgByChannelId[channel.id],
+                                epgClockMs = epgClockTickMs,
                                 isVisibleInViewport = channel.id in visibleChannelIds,
                                 isScrollSettled = isGridSettled,
                                 onOpenFullscreen = {
@@ -1362,6 +1477,8 @@ fun LiveTvHomeContent(
 private fun LiveChannelCard(
     channel: LiveChannel,
     isSelected: Boolean,
+    epgGuide: ChannelEpgGuide? = null,
+    epgClockMs: Long = System.currentTimeMillis(),
     isVisibleInViewport: Boolean = true,
     isScrollSettled: Boolean = true,
     onOpenFullscreen: () -> Unit,
@@ -1371,6 +1488,9 @@ private fun LiveChannelCard(
     var hasLoadedLogo by remember(channel.id, channel.logoUrl) { mutableStateOf(false) }
     val isTv = !BuildConfig.IS_MOBILE
     val shouldLoadLogo = isVisibleInViewport || hasLoadedLogo
+    val epgSummary = remember(epgGuide, epgClockMs) {
+        EpgNowNextSummary.fromGuide(epgGuide, epgClockMs)
+    }
 
     val bgModifier = if (isTv) {
         val solidColor = when {
@@ -1433,7 +1553,7 @@ private fun LiveChannelCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(82.dp)
+            .height(86.dp)
             .zIndex(if (isFocused) 2f else 0f)
             .then(scaleModifier)
             .testTag("live_channel_row_${channel.id}")
@@ -1450,7 +1570,7 @@ private fun LiveChannelCard(
                 indication = null,
                 onClick = onOpenFullscreen
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1497,7 +1617,7 @@ private fun LiveChannelCard(
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = channel.name,
@@ -1507,13 +1627,49 @@ private fun LiveChannelCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = channel.category.ifBlank { channel.nowPlaying },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isFocused) TextPrimary.copy(alpha = 0.88f) else TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (epgSummary != null) {
+                Text(
+                    text = epgSummary.nowTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isFocused) TextPrimary else XuperGold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (epgSummary.nowTimeRangeCuba.isNotBlank()) {
+                        Text(
+                            text = epgSummary.nowTimeRangeCuba,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = if (isFocused) TextPrimary.copy(alpha = 0.85f) else TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    epgSummary.progressFraction?.let { prog ->
+                        LinearProgressIndicator(
+                            progress = { prog },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = if (isFocused) TextPrimary else XuperGold,
+                            trackColor = CinemaBorder.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = channel.category.ifBlank { channel.nowPlaying },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isFocused) TextPrimary.copy(alpha = 0.88f) else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
