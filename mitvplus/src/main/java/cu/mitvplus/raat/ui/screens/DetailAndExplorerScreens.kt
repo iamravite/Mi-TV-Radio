@@ -872,8 +872,9 @@ fun VodDetailScreen(
                         }
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(currentSeason.episodes, key = { it.id }) { ep ->
-                                val epKey = "episode_${ep.id}"
+                            items(currentSeason.episodes.size, key = { idx -> "${currentSeason.episodes[idx].id}_$idx" }) { idx ->
+                                val ep = currentSeason.episodes[idx]
+                                val epKey = "episode_${ep.id}_$idx"
                                 val epDlKey = "${item.id}_${ep.id}"
                                 EpisodeCard(
                                     episode = ep,
@@ -918,7 +919,7 @@ fun VodDetailScreen(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Quizás te guste · Títulos Relacionados",
+                            text = "Títulos Relacionados",
                             style = MaterialTheme.typography.headlineSmall,
                             color = TextPrimary
                         )

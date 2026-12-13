@@ -8,6 +8,7 @@ import cu.mitvplus.raat.data.model.StreamQualityVariant
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 object M3uAndCatalogParser {
@@ -1346,6 +1347,17 @@ object M3uAndCatalogParser {
         val keywords: Set<String>
     )
 
+    private val semanticProfileCache = ConcurrentHashMap<String, SemanticProfile>()
+
+    private fun semanticProfileFor(item: MediaItem): SemanticProfile {
+        val key = "${item.id}|${item.title}|${item.railName}|${item.genres.joinToString(",")}|${item.director}|${item.cast.size}|${item.synopsis.hashCode()}"
+        semanticProfileCache[key]?.let { return it }
+        if (semanticProfileCache.size > 4500) {
+            semanticProfileCache.clear()
+        }
+        return buildSemanticProfile(item).also { semanticProfileCache[key] = it }
+    }
+
     private fun buildSemanticProfile(item: MediaItem): SemanticProfile {
         val cleanTitle = cleanVodProgramTitle(item.title)
         val normTitle = normalizeForSearch(cleanTitle)
@@ -1400,7 +1412,7 @@ object M3uAndCatalogParser {
         limit: Int = 12
     ): List<MediaItem> {
         if (pool.isEmpty() || limit <= 0) return emptyList()
-        val targetProfile = buildSemanticProfile(target)
+        val targetProfile = semanticProfileFor(target)
         val seenIds = hashSetOf(target.id)
         val seenTitles = hashSetOf<String>().apply {
             if (targetProfile.normTitle.isNotEmpty()) add(targetProfile.normTitle)
@@ -1412,7 +1424,7 @@ object M3uAndCatalogParser {
             if (candidate.isAdultContent || isProhibitedAdultEntry(candidate.title, candidate.alias, candidate.railName)) {
                 continue
             }
-            val profile = buildSemanticProfile(candidate)
+            val profile = semanticProfileFor(candidate)
             if (profile.normTitle.isNotEmpty() && profile.normTitle in seenTitles) continue
             seenIds += candidate.id
             if (profile.normTitle.isNotEmpty()) seenTitles += profile.normTitle

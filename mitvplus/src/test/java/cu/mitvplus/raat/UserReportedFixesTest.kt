@@ -156,6 +156,40 @@ class UserReportedFixesTest {
     }
 
     @Test
+    fun `findRelatedMedia across 3000 items runs fast using cached semantic profiles`() {
+        val target = makeMedia(
+            id = "mv_target",
+            title = "Bros",
+            genres = listOf("Comedia", "Romance"),
+            synopsis = "Historia romántica gay en Nueva York."
+        )
+        val match = makeMedia(
+            id = "sr_match",
+            title = "Smiley",
+            kind = MediaKind.SERIES,
+            genres = listOf("Comedia", "Romance"),
+            synopsis = "Comedia romántica queer."
+        )
+        val largePool = List(3000) { idx ->
+            makeMedia(
+                id = "mv_bulk_$idx",
+                title = "Película Genérica $idx",
+                genres = listOf("Acción", "Suspenso"),
+                synopsis = "Un agente enfrenta una misión secreta número $idx en la ciudad."
+            )
+        } + target + match
+
+        val startMs = System.currentTimeMillis()
+        val firstRun = M3uAndCatalogParser.findRelatedMedia(target, largePool, limit = 10)
+        val secondRun = M3uAndCatalogParser.findRelatedMedia(target, largePool, limit = 10)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals("sr_match", firstRun.first().id)
+        assertEquals(firstRun.map { it.id }, secondRun.map { it.id })
+        assertTrue("Expected fast execution even for 3000 items, took ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
+
+    @Test
     fun `navigating back from Search clears query and results while returning from Detail keeps Search intact`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = XuperViewModel(app)

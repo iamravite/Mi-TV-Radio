@@ -182,6 +182,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val portalCategoryFetchedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val m3uChannels = java.util.concurrent.CopyOnWriteArrayList<LiveChannel>()
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, MediaItem>()
+    private val relatedMediaCache = java.util.concurrent.ConcurrentHashMap<String, List<MediaItem>>()
+    @Volatile
+    private var relatedCacheCatalogSize: Int = 0
     private val defaultFavSeedMutex = Mutex()
     private val vodTabProjections = mutableMapOf<HomeTab, TabVodProjection>()
     private var projectedVodSource: List<MediaItem>? = null
@@ -1058,12 +1061,48 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun allAvailableVodItemsForRelated(): List<MediaItem> {
         val state = _uiState.value
-        return M3uAndCatalogParser.normalizeCatalogItems(
-            detailCache.values.toList() +
-                state.vodItems +
-                state.popularVodItems +
-                state.remoteSearchResults
+        val byId = LinkedHashMap<String, MediaItem>(
+            state.vodItems.size + state.popularVodItems.size + state.remoteSearchResults.size + detailCache.size
         )
+        fun addIfEligible(list: Collection<MediaItem>) {
+            for (entry in list) {
+                if (!entry.isAdultContent && entry.id !in byId) {
+                    byId[entry.id] = entry
+                }
+            }
+        }
+        addIfEligible(detailCache.values)
+        addIfEligible(state.vodItems)
+        addIfEligible(state.popularVodItems)
+        addIfEligible(state.remoteSearchResults)
+        return byId.values.toList()
+    }
+
+    fun cachedRelatedMediaFor(mediaId: String): List<MediaItem> =
+        relatedMediaCache.entries.firstOrNull { it.key.startsWith("$mediaId|") }?.value.orEmpty()
+
+    suspend fun computeRelatedMedia(item: MediaItem, limit: Int = 10): List<MediaItem> {
+        val state = _uiState.value
+        val catalogStamp = state.vodItems.size + state.remoteSearchResults.size
+        if (relatedCacheCatalogSize != catalogStamp) {
+            relatedMediaCache.clear()
+            relatedCacheCatalogSize = catalogStamp
+        }
+        val cacheKey = "${item.id}|${item.genres.size}|${item.synopsis.hashCode()}|$limit"
+        relatedMediaCache[cacheKey]?.let { return it }
+
+        val computed = withContext(Dispatchers.Default) {
+            M3uAndCatalogParser.findRelatedMedia(
+                target = item,
+                pool = allAvailableVodItemsForRelated(),
+                limit = limit
+            )
+        }
+        if (relatedMediaCache.size > 80) {
+            relatedMediaCache.clear()
+        }
+        relatedMediaCache[cacheKey] = computed
+        return computed
     }
 
     fun relatedMediaFor(item: MediaItem, limit: Int = 10): List<MediaItem> {
