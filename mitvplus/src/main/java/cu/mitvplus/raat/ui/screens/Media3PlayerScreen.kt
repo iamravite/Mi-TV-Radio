@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,8 +64,6 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.LiveTv
@@ -80,8 +80,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -158,8 +156,6 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.M3uAndCatalogParser
-import cu.mitvplus.raat.data.epg.ChannelEpgGuide
-import cu.mitvplus.raat.data.epg.EpgNowNextSummary
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.DetectedAudioTrack
 import cu.mitvplus.raat.data.model.DetectedVideoTrack
@@ -215,7 +211,6 @@ fun Media3PlayerHost(
     hydratedVodItem: MediaItem? = null,
     previousLiveChannel: LiveChannel? = null,
     allLiveChannels: List<LiveChannel>,
-    epgByChannelId: Map<String, ChannelEpgGuide> = emptyMap(),
     isLiveFavoritesMode: Boolean,
     favoriteSortOrder: FavoriteSortOrder,
     preferences: UserPreferencesState,
@@ -223,6 +218,7 @@ fun Media3PlayerHost(
     effectiveResolutionHeight: Int = preferences.preferredResolutionHeight,
     isMobileLandscape: Boolean = false,
     onToggleMobileOrientation: () -> Unit = {},
+    onPlaybackBufferingChanged: (Boolean) -> Unit = {},
     onTargetChanged: (PlayerTarget) -> Unit,
     onClosePlayer: () -> Unit,
     onSaveVodProgress: (item: MediaItem, episode: EpisodeItem?, positionMs: Long, durationMs: Long) -> Unit,
@@ -281,6 +277,7 @@ fun Media3PlayerHost(
         mutableStateOf(((activeTarget as? PlayerTarget.Vod)?.startPositionMs ?: 0L) > 1000L)
     }
     var isWaitingSeekSync by remember(activeTarget) { mutableStateOf(false) }
+    var shouldResumePlayAfterSync by remember(activeTarget) { mutableStateOf(true) }
     var seekSyncNonce by remember(activeTarget) { mutableIntStateOf(0) }
     var isInPlaceAudioSwitch by remember(activeTarget) { mutableStateOf(false) }
     var audioSwitchNonce by remember(activeTarget) { mutableIntStateOf(0) }
@@ -341,15 +338,12 @@ fun Media3PlayerHost(
         }
     }
 
-    var epgClockTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(activeTarget, epgByChannelId.isNotEmpty()) {
-        if (activeTarget is PlayerTarget.Live && epgByChannelId.isNotEmpty()) {
-            epgClockTickMs = System.currentTimeMillis()
-            while (true) {
-                delay(30_000L)
-                epgClockTickMs = System.currentTimeMillis()
-            }
-        }
+    // Notify ViewModel so heavy background M3U/portal network jobs pause while stream initializes
+    LaunchedEffect(isBuffering, isResolvingStream, isWaitingResumeSync, isWaitingSeekSync, activeTarget) {
+        onPlaybackBufferingChanged(isBuffering || isResolvingStream || isWaitingResumeSync || isWaitingSeekSync)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onPlaybackBufferingChanged(false) }
     }
 
     // Smooth debounced VOD scrubbing state (audio pauses during scrub, seeks only on final position)
@@ -358,7 +352,6 @@ fun Media3PlayerHost(
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var scrubTick by remember { mutableIntStateOf(0) }
     var pausedForScrub by remember { mutableStateOf(false) }
-    var isSeekbarFocused by remember { mutableStateOf(false) }
 
     var detectedVideoTracks by remember { mutableStateOf<List<DetectedVideoTrack>>(emptyList()) }
     var detectedAudioTracks by remember { mutableStateOf<List<DetectedAudioTrack>>(emptyList()) }
@@ -394,7 +387,6 @@ fun Media3PlayerHost(
     val topPrimaryFocusRequester = remember { FocusRequester() }
     val vodPlayPauseFocusRequester = remember { FocusRequester() }
     val livePrimaryFocusRequester = remember { FocusRequester() }
-    val vodSeekbarFocusRequester = remember { FocusRequester() }
     val episodesButtonFocusRequester = remember { FocusRequester() }
     val settingsButtonFocusRequester = remember { FocusRequester() }
     val errorRetryFocusRequester = remember { FocusRequester() }
@@ -587,9 +579,14 @@ fun Media3PlayerHost(
         DnsXResolver.cancelPlaybackResolutionCalls()
     }
 
-    fun prepareVodAntiFreezeSync(isResume: Boolean) {
+    fun prepareVodAntiFreezeSync(isResume: Boolean, playAfterSync: Boolean = true) {
+        shouldResumePlayAfterSync = playAfterSync
         vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
         hasRenderedCurrentStreamFrame = false
+        runCatching {
+            // Hold audio clock paused until keyframe seek + first Surface frame + forward buffer are ready
+            exoPlayer.playWhenReady = false
+        }
         exoPlayer.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
         exoPlayer.volume = 0f
         isBuffering = true
@@ -913,28 +910,27 @@ fun Media3PlayerHost(
         val initialSeekMs = if (resumeSeekTargetMs > 1000L && activeTarget is PlayerTarget.Vod) resumeSeekTargetMs else 0L
         if (isInPlaceVodSwitch && activeTarget is PlayerTarget.Vod) {
             if (initialSeekMs > 0L) {
-                prepareVodAntiFreezeSync(isResume = true)
+                prepareVodAntiFreezeSync(isResume = true, playAfterSync = true)
                 exoPlayer.setMediaSource(mediaSource, initialSeekMs)
+                exoPlayer.prepare()
             } else {
                 hasRenderedCurrentStreamFrame = true
                 isWaitingResumeSync = false
                 exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 exoPlayer.volume = 1f
                 exoPlayer.setMediaSource(mediaSource)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
             }
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
         } else {
             hasRenderedCurrentStreamFrame = false
             vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
             val shouldSyncVodResume = initialSeekMs > 0L
             if (shouldSyncVodResume) {
-                // Land cleanly on the nearest prior IDR keyframe, keep audio muted behind the black + artwork loader,
-                // and only unmute/reveal once multiple post-seek video frames & timeline advance in sync.
-                prepareVodAntiFreezeSync(isResume = true)
+                // Keep audio paused & muted behind loader until keyframe + first frame decode and video clock advances steadily
+                prepareVodAntiFreezeSync(isResume = true, playAfterSync = true)
                 exoPlayer.setMediaSource(mediaSource, initialSeekMs)
                 exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
             } else {
                 isWaitingResumeSync = false
                 exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
@@ -1007,6 +1003,8 @@ fun Media3PlayerHost(
                             hasRenderedCurrentStreamFrame = false
                             vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                             resumeSeekAttempts += 1
+                            shouldResumePlayAfterSync = true
+                            exoPlayer.playWhenReady = false
                             exoPlayer.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
                             exoPlayer.volume = 0f
                             isWaitingResumeSync = true
@@ -1270,7 +1268,9 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize VOD resume playback & keep black shield + loader + mute active until multiple post-seek video frames render in sync
+    // Step A + Step B VOD Anti-Freeze Sync for Resume:
+    // Keep audio clock paused (playWhenReady=false) while decoding from keyframe to target,
+    // wait for Surface frame + forward buffer, then start playback behind shield until video flows smoothly.
     LaunchedEffect(isWaitingResumeSync, activeTarget, resolvedStream, exoPlayer) {
         if (!isWaitingResumeSync || activeTarget !is PlayerTarget.Vod || resolvedStream == null) return@LaunchedEffect
 
@@ -1284,35 +1284,77 @@ fun Media3PlayerHost(
                 return@LaunchedEffect
             }
             if (System.currentTimeMillis() - waitStartMs > 7_000L) break
-            delay(35L)
+            delay(30L)
         }
 
-        // Wait briefly for ExoPlayer seek pipeline flush before taking post-seek frame baseline
-        delay(100L)
-        val postReadyFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-        val postReadyPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        // Step A: While playWhenReady=false, wait until post-seek frame reaches Surface & ahead buffer settles
+        val stepAStartMs = System.currentTimeMillis()
+        while (isWaitingResumeSync) {
+            val stepAElapsed = System.currentTimeMillis() - stepAStartMs
+            val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+            val frameDecoded = hasRenderedCurrentStreamFrame ||
+                exoPlayer.videoFormat == null ||
+                renderedNow > vodBaselineRenderedFrames
+            val aheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+            if (exoPlayer.playbackState == Player.STATE_READY &&
+                frameDecoded &&
+                (aheadMs >= 900L || stepAElapsed >= 450L)
+            ) {
+                break
+            }
+            if (exoPlayer.playbackState == Player.STATE_ENDED ||
+                errorMessage != null ||
+                stepAElapsed > 1_200L
+            ) {
+                break
+            }
+            delay(30L)
+        }
+
+        if (!shouldResumePlayAfterSync) {
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            exoPlayer.volume = 1f
+            isWaitingResumeSync = false
+            if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream && !isWaitingSeekSync) {
+                isBuffering = false
+            }
+            return@LaunchedEffect
+        }
+
+        // Step B: Start audio+video clock still muted behind black shield until multi-frame steady flow is verified
+        val postPlayBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        val postPlayBaselinePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        var lastSeenFrames = postPlayBaselineFrames
+        var advancingPolls = 0
+        exoPlayer.playWhenReady = true
         val syncStartMs = System.currentTimeMillis()
         while (isWaitingResumeSync) {
             val elapsedMs = System.currentTimeMillis() - syncStartMs
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val framesAdvanced = renderedNow - postReadyFrames
-            val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postReadyPosMs
+            if (renderedNow > lastSeenFrames) {
+                advancingPolls += 1
+                lastSeenFrames = renderedNow
+            }
+            val framesAdvanced = renderedNow - postPlayBaselineFrames
+            val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postPlayBaselinePosMs
             val videoAdvancingSmoothly = exoPlayer.playbackState == Player.STATE_READY &&
                 exoPlayer.isPlaying &&
-                elapsedMs >= 160L &&
-                (exoPlayer.videoFormat == null || (framesAdvanced >= 4 && posAdvancedMs >= 140L))
+                elapsedMs >= 220L &&
+                (exoPlayer.videoFormat == null ||
+                    (advancingPolls >= 2 && framesAdvanced >= 7 && posAdvancedMs >= 160L))
             if (videoAdvancingSmoothly) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsedMs > 4_200L
+                elapsedMs > 3_200L
             ) {
                 break
             }
             delay(35L)
         }
 
+        delay(32L)
         exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         isWaitingResumeSync = false
@@ -1321,12 +1363,12 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize manual VOD seeks (buttons, D-pad & seekbar) with keyframe alignment + black shield + muted pre-roll
+    // Synchronize manual VOD seeks (D-pad, touch swipe & double-tap) with Step A paused decode + Step B steady video flow
     LaunchedEffect(isWaitingSeekSync, seekSyncNonce, activeTarget, exoPlayer) {
         if (!isWaitingSeekSync || activeTarget !is PlayerTarget.Vod) return@LaunchedEffect
 
-        // Allow ExoPlayer to post internal seek buffering/flush before checking decoder progress
-        delay(90L)
+        // Allow ExoPlayer to post internal seek buffering/flush before checking pipeline
+        delay(80L)
         val readyWaitStartMs = System.currentTimeMillis()
         while (isWaitingSeekSync && exoPlayer.playbackState != Player.STATE_READY) {
             if (exoPlayer.playbackState == Player.STATE_ENDED || errorMessage != null) {
@@ -1337,39 +1379,77 @@ fun Media3PlayerHost(
                 return@LaunchedEffect
             }
             if (System.currentTimeMillis() - readyWaitStartMs > 7_000L) break
-            delay(35L)
+            delay(30L)
         }
 
-        val postReadyFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-        val postReadyPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val syncStartMs = System.currentTimeMillis()
+        // Step A: Decode target keyframe & preroll while playWhenReady=false
+        val stepAStartMs = System.currentTimeMillis()
         while (isWaitingSeekSync) {
-            val elapsedMs = System.currentTimeMillis() - syncStartMs
+            val stepAElapsed = System.currentTimeMillis() - stepAStartMs
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val framesAdvanced = renderedNow - postReadyFrames
-            val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postReadyPosMs
-            val ready = exoPlayer.playbackState == Player.STATE_READY
-            val pausedSeekReady = !exoPlayer.playWhenReady &&
-                ready &&
-                elapsedMs >= 160L &&
-                (framesAdvanced >= 1 || elapsedMs > 420L)
-            val playingSeekReady = exoPlayer.playWhenReady &&
-                ready &&
-                exoPlayer.isPlaying &&
-                elapsedMs >= 160L &&
-                (exoPlayer.videoFormat == null || (framesAdvanced >= 4 && posAdvancedMs >= 140L))
-            if (pausedSeekReady || playingSeekReady) {
+            val frameDecoded = hasRenderedCurrentStreamFrame ||
+                exoPlayer.videoFormat == null ||
+                renderedNow > vodBaselineRenderedFrames
+            val aheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+            if (exoPlayer.playbackState == Player.STATE_READY &&
+                frameDecoded &&
+                (aheadMs >= 900L || stepAElapsed >= 450L)
+            ) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsedMs > 4_200L
+                stepAElapsed > 1_200L
+            ) {
+                break
+            }
+            delay(30L)
+        }
+
+        if (!shouldResumePlayAfterSync) {
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            exoPlayer.volume = 1f
+            isWaitingSeekSync = false
+            if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream && !isWaitingResumeSync) {
+                isBuffering = false
+            }
+            return@LaunchedEffect
+        }
+
+        // Step B: Verify steady video frame progression behind black shield before unmuting/revealing
+        val postPlayBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        val postPlayBaselinePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        var lastSeenFrames = postPlayBaselineFrames
+        var advancingPolls = 0
+        exoPlayer.playWhenReady = true
+        val syncStartMs = System.currentTimeMillis()
+        while (isWaitingSeekSync) {
+            val elapsedMs = System.currentTimeMillis() - syncStartMs
+            val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+            if (renderedNow > lastSeenFrames) {
+                advancingPolls += 1
+                lastSeenFrames = renderedNow
+            }
+            val framesAdvanced = renderedNow - postPlayBaselineFrames
+            val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postPlayBaselinePosMs
+            val playingSeekReady = exoPlayer.playbackState == Player.STATE_READY &&
+                exoPlayer.isPlaying &&
+                elapsedMs >= 220L &&
+                (exoPlayer.videoFormat == null ||
+                    (advancingPolls >= 2 && framesAdvanced >= 7 && posAdvancedMs >= 160L))
+            if (playingSeekReady) {
+                break
+            }
+            if (exoPlayer.playbackState == Player.STATE_ENDED ||
+                errorMessage != null ||
+                elapsedMs > 3_200L
             ) {
                 break
             }
             delay(35L)
         }
 
+        delay(32L)
         exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         isWaitingSeekSync = false
@@ -1579,13 +1659,15 @@ fun Media3PlayerHost(
     }
 
     fun commitScrubSeek() {
-        val shouldAutoHideAfterSeek = pausedForScrub || exoPlayer.playWhenReady
+        val playAfter = pausedForScrub || exoPlayer.playWhenReady
         val didSeekVod = durationMs > 0L && activeTarget is PlayerTarget.Vod
-        val keepSilentMode = !showOsd && showSilentVodSeekOverlay && didSeekVod && !isMobile
+        val keepSilentMode = !showOsd && showSilentVodSeekOverlay && didSeekVod
         isTouchDraggingSeekbar = false
+        var startedSyncGate = false
         if (durationMs > 0L) {
             val targetMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
             if (didSeekVod && resolvedStream == null) {
+                shouldResumePlayAfterSync = playAfter
                 resumeSeekTargetMs = targetMs
                 if (targetMs > 1000L) {
                     isWaitingResumeSync = true
@@ -1596,7 +1678,8 @@ fun Media3PlayerHost(
                 val canSeekSynchronously = didSeekVod &&
                     (exoPlayer.isCurrentMediaItemSeekable || exoPlayer.playbackState != Player.STATE_READY)
                 if (canSeekSynchronously) {
-                    prepareVodAntiFreezeSync(isResume = false)
+                    startedSyncGate = true
+                    prepareVodAntiFreezeSync(isResume = false, playAfterSync = playAfter)
                 } else {
                     exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                     exoPlayer.volume = 1f
@@ -1609,17 +1692,17 @@ fun Media3PlayerHost(
             saveVodProgressSnapshot(targetMs, forceOnSeek = true)
         }
         isScrubbing = false
-        if (pausedForScrub) {
+        if (pausedForScrub && !startedSyncGate) {
             exoPlayer.play()
-            pausedForScrub = false
         }
+        pausedForScrub = false
         if (keepSilentMode) {
             hideAfterSeekCommit = false
             showOsd = false
             showSilentVodSeekOverlay = true
             silentVodSeekTick += 1L
         } else {
-            hideAfterSeekCommit = shouldAutoHideAfterSeek
+            hideAfterSeekCommit = playAfter
             bumpOsd(clearPostSeekFastHide = false)
         }
     }
@@ -1636,9 +1719,12 @@ fun Media3PlayerHost(
         val basePos = effectiveSeekBasePosMs()
         val rawTargetMs = (basePos + deltaMs).coerceAtLeast(0L)
         val targetMs = if (durationMs > 0L) rawTargetMs.coerceAtMost(durationMs) else rawTargetMs
+        val playAfter = pausedForScrub || exoPlayer.isPlaying || exoPlayer.playWhenReady
         isScrubbing = false
         isTouchDraggingSeekbar = false
+        pausedForScrub = false
         if (resolvedStream == null) {
+            shouldResumePlayAfterSync = playAfter
             resumeSeekTargetMs = targetMs
             if (targetMs > 1000L) {
                 isWaitingResumeSync = true
@@ -1646,13 +1732,13 @@ fun Media3PlayerHost(
             }
         } else {
             resumeSeekTargetMs = 0L
-            prepareVodAntiFreezeSync(isResume = false)
+            prepareVodAntiFreezeSync(isResume = false, playAfterSync = playAfter)
             exoPlayer.seekTo(targetMs)
         }
         currentPosMs = targetMs
         saveVodProgressSnapshot(targetMs, forceOnSeek = true)
         if (revealFullOsd) {
-            hideAfterSeekCommit = exoPlayer.playWhenReady || exoPlayer.isPlaying
+            hideAfterSeekCommit = playAfter
             bumpOsd(clearPostSeekFastHide = false)
         } else {
             hideAfterSeekCommit = false
@@ -1674,7 +1760,6 @@ fun Media3PlayerHost(
 
     LaunchedEffect(showOsd) {
         if (!showOsd) {
-            isSeekbarFocused = false
             hideAfterSeekCommit = false
             showLiveBottomActions = false
         } else {
@@ -2174,13 +2259,11 @@ fun Media3PlayerHost(
 
     val renderLiveBottomActions = isMobile || showLiveBottomActions
     val topDownTarget = when {
-        activeTarget is PlayerTarget.Vod && durationMs > 0L -> vodSeekbarFocusRequester
         activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
         renderLiveBottomActions -> livePrimaryFocusRequester
         else -> stageFocusRequester
     }
     val bottomUpTarget = when {
-        activeTarget is PlayerTarget.Vod && durationMs > 0L -> vodSeekbarFocusRequester
         activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
         else -> topPrimaryFocusRequester
     }
@@ -2234,7 +2317,11 @@ fun Media3PlayerHost(
                                 return@onPreviewKeyEvent true
                             }
                             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                if (!showOsd && errorMessage == null) {
+                                if (!showOsd && showSilentVodSeekOverlay && isScrubbing && errorMessage == null) {
+                                    suppressNextCenterActionUp = true
+                                    commitScrubSeek()
+                                    return@onPreviewKeyEvent true
+                                } else if (!showOsd && errorMessage == null) {
                                     // Consume matching ACTION_UP so Play/Pause button isn't triggered immediately on OSD reveal
                                     suppressNextCenterActionUp = true
                                     pendingOsdFocusTarget = if (activeTarget is PlayerTarget.Live) "none" else "primary"
@@ -2273,7 +2360,7 @@ fun Media3PlayerHost(
                                     recallPreviousChannel()
                                     return@onPreviewKeyEvent true
                                 } else if ((code == KeyEvent.KEYCODE_MEDIA_REWIND || !showOsd) && errorMessage == null && activeTarget is PlayerTarget.Vod) {
-                                    val revealFullOsd = isMobile || showOsd
+                                    val revealFullOsd = false
                                     if (durationMs > 0L) {
                                         val base = effectiveSeekBasePosMs()
                                         val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
@@ -2305,16 +2392,15 @@ fun Media3PlayerHost(
                                         activePopupInteractionTick += 1L
                                         showChannelDrawer = true
                                     } else if (activeTarget is PlayerTarget.Vod) {
-                                        val revealFullOsd = isMobile
                                         if (durationMs > 0L) {
                                             val base = effectiveSeekBasePosMs()
                                             val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
                                             beginOrStepScrub(
                                                 newFraction = (base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat(),
-                                                revealFullOsd = revealFullOsd
+                                                revealFullOsd = false
                                             )
                                         } else {
-                                            stepRelativeVodSeek(15_000L, revealFullOsd = revealFullOsd)
+                                            stepRelativeVodSeek(15_000L, revealFullOsd = false)
                                         }
                                     } else {
                                         pendingOsdFocusTarget = "settings"
@@ -2322,16 +2408,15 @@ fun Media3PlayerHost(
                                     }
                                     return@onPreviewKeyEvent true
                                 } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD && errorMessage == null && activeTarget is PlayerTarget.Vod) {
-                                    val revealFullOsd = isMobile || showOsd
                                     if (durationMs > 0L) {
                                         val base = effectiveSeekBasePosMs()
                                         val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
                                         beginOrStepScrub(
                                             newFraction = (base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat(),
-                                            revealFullOsd = revealFullOsd
+                                            revealFullOsd = false
                                         )
                                     } else {
-                                        stepRelativeVodSeek(15_000L, revealFullOsd = revealFullOsd)
+                                        stepRelativeVodSeek(15_000L, revealFullOsd = false)
                                     }
                                     return@onPreviewKeyEvent true
                                 }
@@ -2369,20 +2454,100 @@ fun Media3PlayerHost(
             )
         }
 
-        // Media3 Video Surface enforcing true aspect ratios (tap anywhere on mobile to toggle OSD)
+        // Media3 Video Surface enforcing true aspect ratios (mobile supports tap OSD toggle, double-tap -15s/+15s, and horizontal swipe quick-seek)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .testTag("player_touch_surface")
                 .then(
                     if (isMobile) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (!anyModalOpenNow && errorMessage == null) {
-                                if (showOsd) showOsd = false else bumpOsd()
+                        Modifier
+                            .pointerInput(activeTarget, anyModalOpenNow, errorMessage, showOsd) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (!anyModalOpenNow && errorMessage == null) {
+                                            if (showOsd) showOsd = false else bumpOsd()
+                                        }
+                                    },
+                                    onDoubleTap = { offset ->
+                                        if (!anyModalOpenNow && errorMessage == null && activeTarget is PlayerTarget.Vod) {
+                                            val deltaMs = if (offset.x < size.width / 2f) -15_000L else 15_000L
+                                            if (durationMs > 0L) {
+                                                val base = effectiveSeekBasePosMs()
+                                                val target = (base + deltaMs).coerceIn(0L, durationMs)
+                                                beginOrStepScrub(
+                                                    newFraction = target.toFloat() / durationMs.toFloat(),
+                                                    revealFullOsd = false
+                                                )
+                                            } else {
+                                                stepRelativeVodSeek(deltaMs, revealFullOsd = false)
+                                            }
+                                        }
+                                    }
+                                )
                             }
-                        }
+                            .pointerInput(activeTarget, durationMs, anyModalOpenNow, errorMessage) {
+                                if (activeTarget is PlayerTarget.Vod) {
+                                    var dragStartPosMs = 0L
+                                    var dragAccumX = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            if (!anyModalOpenNow && errorMessage == null) {
+                                                dragStartPosMs = effectiveSeekBasePosMs()
+                                                dragAccumX = 0f
+                                                isTouchDraggingSeekbar = true
+                                                showOsd = false
+                                                showSilentVodSeekOverlay = true
+                                                silentVodSeekTick += 1L
+                                            }
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            if (!anyModalOpenNow && errorMessage == null) {
+                                                change.consume()
+                                                dragAccumX += dragAmount
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                val windowMs = if (durationMs > 0L) {
+                                                    durationMs.coerceIn(60_000L, 480_000L)
+                                                } else {
+                                                    240_000L
+                                                }
+                                                val deltaMs = ((dragAccumX / w) * windowMs).toLong()
+                                                if (durationMs > 0L) {
+                                                    val target = (dragStartPosMs + deltaMs).coerceIn(0L, durationMs)
+                                                    beginOrStepScrub(
+                                                        newFraction = target.toFloat() / durationMs.toFloat(),
+                                                        revealFullOsd = false
+                                                    )
+                                                } else {
+                                                    showOsd = false
+                                                    showSilentVodSeekOverlay = true
+                                                    silentVodSeekTick += 1L
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            isTouchDraggingSeekbar = false
+                                            if (!anyModalOpenNow && errorMessage == null) {
+                                                if (durationMs > 0L && isScrubbing) {
+                                                    commitScrubSeek()
+                                                } else {
+                                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                                    val deltaMs = ((dragAccumX / w) * 240_000L).toLong()
+                                                    if (kotlin.math.abs(deltaMs) >= 1_500L) {
+                                                        stepRelativeVodSeek(deltaMs, revealFullOsd = false)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            isTouchDraggingSeekbar = false
+                                            if (isScrubbing && durationMs > 0L) {
+                                                commitScrubSeek()
+                                            }
+                                        }
+                                    )
+                                }
+                            }
                     } else {
                         Modifier
                     }
@@ -2667,7 +2832,7 @@ fun Media3PlayerHost(
                         fun VodTitleAndSeekbar(modifier: Modifier = Modifier) {
                             Column(
                                 modifier = modifier,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 val cleanedEpisodeSub = vodTarget.episode?.let { ep ->
                                     val epClean = M3uAndCatalogParser.cleanEpisodeTitle(
@@ -2683,151 +2848,83 @@ fun Media3PlayerHost(
                                     }
                                 }
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = cleanVodTitle,
-                                        style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                                        color = TextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (!cleanedEpisodeSub.isNullOrBlank()) {
-                                        Text(
-                                            text = "· $cleanedEpisodeSub",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = XuperGold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (activeResolutionBadge.isNotBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(CinemaSurfaceElevated)
-                                                .border(1.dp, CinemaBorder, RoundedCornerShape(5.dp))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = activeResolutionBadge,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = XuperGold
-                                            )
-                                        }
-                                    }
-                                    if (isScrubbing && durationMs > 0L) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(CinemaSurfaceElevated)
-                                                .border(1.dp, XuperGold, RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = "Ir a ${formatDuration(displayPosMs)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = XuperGold
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = formatDuration(displayPosMs),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isScrubbing) XuperGold else TextPrimary
-                                    )
-                                    Slider(
-                                        value = displayProgress,
-                                        onValueChange = { frac -> beginOrStepScrub(frac) },
-                                        onValueChangeFinished = { commitScrubSeek() },
-                                        enabled = durationMs > 0L,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = if (isSeekbarFocused) FocusRingWhite else XuperGold,
-                                            activeTrackColor = XuperCrimsonBright,
-                                            inactiveTrackColor = CinemaBorder,
-                                            disabledThumbColor = CinemaBorder,
-                                            disabledActiveTrackColor = CinemaBorder
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(if (isMobile) 44.dp else 32.dp)
-                                            .testTag("vod_seekbar")
-                                            .focusRequester(vodSeekbarFocusRequester)
-                                            .focusProperties {
-                                                up = vodSeekbarFocusRequester
-                                                down = vodPlayPauseFocusRequester
-                                                left = vodSeekbarFocusRequester
-                                                right = vodSeekbarFocusRequester
-                                            }
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .border(
-                                                width = if (isSeekbarFocused) 2.dp else 0.dp,
-                                                color = if (isSeekbarFocused) FocusRingWhite else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp)
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = cleanVodTitle,
+                                            style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                            color = TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (!cleanedEpisodeSub.isNullOrBlank()) {
+                                            Text(
+                                                text = "· $cleanedEpisodeSub",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = XuperGold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-                                            .padding(horizontal = 2.dp)
-                                            .onFocusChanged { isSeekbarFocused = it.isFocused }
-                                            .pointerInput(Unit) {
-                                                awaitPointerEventScope {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                        val anyPressed = event.changes.any { it.pressed }
-                                                        isTouchDraggingSeekbar = anyPressed
-                                                        if (anyPressed) {
-                                                            bumpOsd(clearPostSeekFastHide = true)
-                                                        }
-                                                    }
-                                                }
+                                        }
+                                        if (activeResolutionBadge.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(CinemaVoid.copy(alpha = 0.72f))
+                                                    .border(1.dp, CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = activeResolutionBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = XuperGold
+                                                )
                                             }
-                                            .onPreviewKeyEvent { keyEvent ->
-                                                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && durationMs > 0L) {
-                                                    when (keyEvent.nativeKeyEvent.keyCode) {
-                                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                            val base = effectiveSeekBasePosMs()
-                                                            val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
-                                                            beginOrStepScrub((base - step).coerceAtLeast(0L).toFloat() / durationMs.toFloat())
-                                                            return@onPreviewKeyEvent true
-                                                        }
-                                                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                            val base = effectiveSeekBasePosMs()
-                                                            val step = (durationMs / 60L).coerceIn(10_000L, 30_000L)
-                                                            beginOrStepScrub((base + step).coerceAtMost(durationMs).toFloat() / durationMs.toFloat())
-                                                            return@onPreviewKeyEvent true
-                                                        }
-                                                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                                            if (isScrubbing) {
-                                                                commitScrubSeek()
-                                                                return@onPreviewKeyEvent true
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                false
-                                            }
-                                    )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = formatDuration(durationMs),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextSecondary
+                                        text = if (durationMs > 0L) {
+                                            "${formatDuration(displayPosMs)} / ${formatDuration(durationMs)}"
+                                        } else {
+                                            formatDuration(displayPosMs)
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = XuperGold,
+                                        maxLines = 1
                                     )
                                 }
+
+                                // Non-selectable indicator matching the silent quick-seek bar (scrubbing happens via quick-seek bar only)
+                                LinearProgressIndicator(
+                                    progress = { displayProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .focusProperties { canFocus = false }
+                                        .testTag("vod_osd_progress_bar"),
+                                    color = XuperCrimsonBright,
+                                    trackColor = CinemaBorder
+                                )
                             }
                         }
 
                         @Composable
                         fun VodActionButtons() {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 XuperTvPillButton(
                                     text = if (isPlaying) "Pausa" else "Play",
@@ -2840,32 +2937,10 @@ fun Media3PlayerHost(
                                     testTag = "player_play_pause_button",
                                     modifier = Modifier
                                         .focusRequester(vodPlayPauseFocusRequester)
-                                        .focusProperties {
-                                            up = bottomUpTarget
-                                            if (!isNarrowPortrait && activeTarget is PlayerTarget.Vod && durationMs > 0L) {
-                                                left = vodSeekbarFocusRequester
-                                            }
-                                        },
-                                    fontSize = 12.sp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
-                                )
-                                XuperTvPillButton(
-                                    text = "-15s",
-                                    icon = Icons.Filled.FastRewind,
-                                    onClick = { stepRelativeVodSeek(-15_000L, revealFullOsd = true) },
-                                    testTag = "player_rewind_15s_button",
-                                    modifier = Modifier.focusProperties { up = bottomUpTarget },
-                                    fontSize = 12.sp,
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp)
-                                )
-                                XuperTvPillButton(
-                                    text = "+15s",
-                                    icon = Icons.Filled.FastForward,
-                                    onClick = { stepRelativeVodSeek(+15_000L, revealFullOsd = true) },
-                                    testTag = "player_forward_15s_button",
-                                    modifier = Modifier.focusProperties { up = bottomUpTarget },
-                                    fontSize = 12.sp,
-                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp)
+                                        .focusProperties { up = vodPlayPauseFocusRequester },
+                                    fontSize = 13.sp,
+                                    minHeight = 48.dp,
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                                 )
                                 if (vodInfoItem.seasons.isNotEmpty()) {
                                     XuperTvPillButton(
@@ -2873,9 +2948,10 @@ fun Media3PlayerHost(
                                         icon = Icons.Filled.SkipNext,
                                         onClick = { playNextEpisode() },
                                         testTag = "player_next_episode_button",
-                                        modifier = Modifier.focusProperties { up = bottomUpTarget },
-                                        fontSize = 12.sp,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                        modifier = Modifier.focusProperties { up = vodPlayPauseFocusRequester },
+                                        fontSize = 13.sp,
+                                        minHeight = 48.dp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                                     )
                                     XuperTvPillButton(
                                         text = "Episodios",
@@ -2888,9 +2964,10 @@ fun Media3PlayerHost(
                                         testTag = "player_episodes_button",
                                         modifier = Modifier
                                             .focusRequester(episodesButtonFocusRequester)
-                                            .focusProperties { up = bottomUpTarget },
-                                        fontSize = 12.sp,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                            .focusProperties { up = vodPlayPauseFocusRequester },
+                                        fontSize = 13.sp,
+                                        minHeight = 48.dp,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                                     )
                                 }
                                 XuperTvPillButton(
@@ -2904,36 +2981,49 @@ fun Media3PlayerHost(
                                     testTag = "player_settings_button",
                                     modifier = Modifier
                                         .focusRequester(settingsButtonFocusRequester)
-                                        .focusProperties { up = bottomUpTarget },
-                                    fontSize = 12.sp,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                                        .focusProperties { up = vodPlayPauseFocusRequester },
+                                    fontSize = 13.sp,
+                                    minHeight = 48.dp,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                                 )
                             }
                         }
 
-                        if (isNarrowPortrait) {
+                        // Modern floating frosted glass dock matching the quick-seek bar visual language
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                                .testTag("vod_modern_osd_dock"),
+                            shape = RoundedCornerShape(20.dp),
+                            color = CinemaScrimDeep.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.72f))
+                        ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                CinemaSurfaceElevated.copy(alpha = 0.55f),
+                                                CinemaSurface.copy(alpha = 0.45f)
+                                            )
+                                        )
+                                    )
+                                    .padding(
+                                        horizontal = if (isNarrowPortrait) 14.dp else 18.dp,
+                                        vertical = if (isNarrowPortrait) 12.dp else 14.dp
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     VodBottomPhoto()
                                     VodTitleAndSeekbar(modifier = Modifier.weight(1f))
                                 }
-                                VodActionButtons()
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                VodBottomPhoto()
-                                VodTitleAndSeekbar(modifier = Modifier.weight(1f))
                                 VodActionButtons()
                             }
                         }
@@ -2986,13 +3076,16 @@ fun Media3PlayerHost(
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("player_live_tech_container"),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
-                                    val techH = if (!manualAutoSelected && selectedTrack != null && selectedTrack.heightPx > 0) {
-                                        selectedTrack.heightPx
-                                    } else {
-                                        detectedVideoHeight.takeIf { it > 0 } ?: selectedTrack?.heightPx ?: 0
+                                    val techH = when {
+                                        manualAutoSelected -> (selectedTrack?.heightPx ?: 0).takeIf { it > 0 } ?: detectedVideoHeight
+                                        detectedVideoTracks.size > 1 -> selectedTrack?.heightPx ?: detectedVideoHeight
+                                        qualityVariants.size > 1 && activeVariantIdx in qualityVariants.indices ->
+                                            qualityVariants[activeVariantIdx].heightPx.takeIf { it > 0 } ?: detectedVideoHeight
+                                        selectedTrack != null && selectedTrack.heightPx > 0 -> selectedTrack.heightPx
+                                        else -> detectedVideoHeight
                                     }
                                     val qualityTier = when {
                                         techH >= 2160 -> "4K UHD"
@@ -3001,82 +3094,58 @@ fun Media3PlayerHost(
                                         techH > 0 -> "SD"
                                         else -> ""
                                     }
-                                    val liveEpgSummary = remember(liveChannel.id, epgByChannelId[liveChannel.id], epgClockTickMs) {
-                                        EpgNowNextSummary.fromGuide(epgByChannelId[liveChannel.id], epgClockTickMs)
+                                    val countryOrCategory = remember(liveChannel.name, liveChannel.category) {
+                                        M3uAndCatalogParser.inferChannelCategory(liveChannel.name, liveChannel.category)
+                                            .ifBlank { liveChannel.category }
                                     }
+                                    val techBadgeText = when {
+                                        techH > 0 && qualityTier.isNotEmpty() ->
+                                            if (manualAutoSelected) "Auto · ${techH}p · $qualityTier" else "${techH}p · $qualityTier"
+                                        activeResolutionBadge.isNotBlank() &&
+                                            !activeResolutionBadge.equals("Automático", ignoreCase = true) -> activeResolutionBadge
+                                        else -> "En vivo"
+                                    }
+
+                                    Text(
+                                        text = liveChannel.name,
+                                        style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = liveChannel.name,
-                                            style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (techH > 0 && qualityTier.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(5.dp))
-                                                    .background(CinemaSurfaceElevated)
-                                                    .border(1.dp, XuperGold.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = "${techH}p · $qualityTier",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = XuperGold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    if (liveEpgSummary != null) {
-                                        Text(
-                                            text = if (liveEpgSummary.nowTimeRangeCuba.isNotBlank()) {
-                                                "${liveEpgSummary.nowTimeRangeCuba} · ${liveEpgSummary.nowTitle}"
-                                            } else {
-                                                liveEpgSummary.nowTitle
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = XuperGold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        liveEpgSummary.progressFraction?.let { prog ->
-                                            LinearProgressIndicator(
-                                                progress = { prog },
-                                                modifier = Modifier
-                                                    .fillMaxWidth(0.75f)
-                                                    .height(3.dp)
-                                                    .clip(RoundedCornerShape(2.dp)),
-                                                color = XuperCrimsonBright,
-                                                trackColor = CinemaBorder
-                                            )
-                                        }
-                                        if (liveEpgSummary.nextTitle.isNotBlank()) {
+                                        if (countryOrCategory.isNotBlank()) {
                                             Text(
-                                                text = "A continuación: ${liveEpgSummary.nextTitle}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = countryOrCategory,
+                                                style = MaterialTheme.typography.bodySmall,
                                                 color = TextSecondary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                    } else if (techH <= 0 || qualityTier.isEmpty()) {
-                                        Text(
-                                            text = "${liveChannel.category} · En vivo",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(CinemaSurfaceElevated)
+                                                .border(
+                                                    1.dp,
+                                                    if (techH > 0) XuperGold.copy(alpha = 0.65f) else CinemaBorder,
+                                                    RoundedCornerShape(5.dp)
+                                                )
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = techBadgeText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (techH > 0) XuperGold else TextSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -3148,7 +3217,7 @@ fun Media3PlayerHost(
             }
         }
 
-        // Compact non-focusable VOD seek indicator during silent DPAD Left/Right scrubbing
+        // Compact non-focusable VOD seek indicator during silent DPAD Left/Right or mobile touch swipe/double-tap
         AnimatedVisibility(
             visible = showSilentVodSeekOverlay && !showOsd && !anyModalOpenNow && errorMessage == null && activeTarget is PlayerTarget.Vod,
             enter = fadeIn(),
@@ -3156,6 +3225,8 @@ fun Media3PlayerHost(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                .padding(horizontal = if (isMobile) 14.dp else 28.dp, vertical = if (isMobile) 12.dp else 18.dp)
         ) {
             val vodInfoItem = effectiveVodItem ?: (activeTarget as PlayerTarget.Vod).item
             val cleanVodTitle = M3uAndCatalogParser.cleanVodProgramTitle(vodInfoItem.title)
@@ -3171,15 +3242,26 @@ fun Media3PlayerHost(
             } else {
                 currentPosMs
             }
-            Box(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
-                    .padding(horizontal = 28.dp, vertical = 18.dp)
-                    .testTag("vod_silent_seek_indicator")
+                    .testTag("vod_silent_seek_indicator"),
+                shape = RoundedCornerShape(20.dp),
+                color = CinemaScrimDeep.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.72f))
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    CinemaSurfaceElevated.copy(alpha = 0.55f),
+                                    CinemaSurface.copy(alpha = 0.45f)
+                                )
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -3231,10 +3313,13 @@ fun Media3PlayerHost(
         ) {
             val zapChannel = (activeTarget as PlayerTarget.Live).channel
             val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
-            val techH = if (!manualAutoSelected && selectedTrack != null && selectedTrack.heightPx > 0) {
-                selectedTrack.heightPx
-            } else {
-                detectedVideoHeight.takeIf { it > 0 } ?: selectedTrack?.heightPx ?: 0
+            val techH = when {
+                manualAutoSelected -> (selectedTrack?.heightPx ?: 0).takeIf { it > 0 } ?: detectedVideoHeight
+                detectedVideoTracks.size > 1 -> selectedTrack?.heightPx ?: detectedVideoHeight
+                qualityVariants.size > 1 && activeVariantIdx in qualityVariants.indices ->
+                    qualityVariants[activeVariantIdx].heightPx.takeIf { it > 0 } ?: detectedVideoHeight
+                selectedTrack != null && selectedTrack.heightPx > 0 -> selectedTrack.heightPx
+                else -> detectedVideoHeight
             }
             val qualityTier = when {
                 techH >= 2160 -> "4K UHD"
@@ -3242,6 +3327,17 @@ fun Media3PlayerHost(
                 techH >= 720 -> "HD"
                 techH > 0 -> "SD"
                 else -> ""
+            }
+            val zapCountryOrCategory = remember(zapChannel.name, zapChannel.category) {
+                M3uAndCatalogParser.inferChannelCategory(zapChannel.name, zapChannel.category)
+                    .ifBlank { zapChannel.category }
+            }
+            val zapTechBadgeText = when {
+                techH > 0 && qualityTier.isNotEmpty() ->
+                    if (manualAutoSelected) "Auto · ${techH}p · $qualityTier" else "${techH}p · $qualityTier"
+                activeResolutionBadge.isNotBlank() &&
+                    !activeResolutionBadge.equals("Automático", ignoreCase = true) -> activeResolutionBadge
+                else -> "En vivo"
             }
             Box(
                 modifier = Modifier
@@ -3288,84 +3384,49 @@ fun Media3PlayerHost(
                             )
                         }
                     }
-                    val zapEpgSummary = remember(zapChannel.id, epgByChannelId[zapChannel.id], epgClockTickMs) {
-                        EpgNowNextSummary.fromGuide(epgByChannelId[zapChannel.id], epgClockTickMs)
-                    }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Text(
+                            text = zapChannel.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = zapChannel.name,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (techH > 0 && qualityTier.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(CinemaSurfaceElevated)
-                                        .border(1.dp, XuperGold.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "${techH}p · $qualityTier",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = XuperGold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                        if (zapEpgSummary != null) {
-                            Text(
-                                text = if (zapEpgSummary.nowTimeRangeCuba.isNotBlank()) {
-                                    "${zapEpgSummary.nowTimeRangeCuba} · ${zapEpgSummary.nowTitle}"
-                                } else {
-                                    zapEpgSummary.nowTitle
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = XuperGold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            zapEpgSummary.progressFraction?.let { prog ->
-                                LinearProgressIndicator(
-                                    progress = { prog },
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.65f)
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp)),
-                                    color = XuperCrimsonBright,
-                                    trackColor = CinemaBorder
-                                )
-                            }
-                            if (zapEpgSummary.nextTitle.isNotBlank()) {
+                            if (zapCountryOrCategory.isNotBlank()) {
                                 Text(
-                                    text = "Sig: ${zapEpgSummary.nextTitle}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = zapCountryOrCategory,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        } else if (techH <= 0 || qualityTier.isEmpty()) {
-                            Text(
-                                text = "${zapChannel.category} · En vivo",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(CinemaSurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (techH > 0) XuperGold.copy(alpha = 0.65f) else CinemaBorder,
+                                        RoundedCornerShape(5.dp)
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = zapTechBadgeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (techH > 0) XuperGold else TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     PlayerTopClockBadge()
@@ -3589,26 +3650,14 @@ fun Media3PlayerHost(
                                                     )
                                                 }
                                             }
-                                            val drawerEpgSummary = EpgNowNextSummary.fromGuide(epgByChannelId[ch.id], epgClockTickMs)
                                             Text(
                                                 text = ch.name,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = TextPrimary,
-                                                maxLines = if (drawerEpgSummary != null) 1 else 2,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 textAlign = TextAlign.Center
                                             )
-                                            if (drawerEpgSummary != null) {
-                                                Text(
-                                                    text = drawerEpgSummary.nowTitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontSize = 10.sp,
-                                                    color = XuperGold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    textAlign = TextAlign.Center
-                                                )
-                                            }
                                         }
                                     }
                                 }

@@ -95,8 +95,6 @@ import coil.compose.AsyncImage
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.WatchHistoryHelper
-import cu.mitvplus.raat.data.epg.ChannelEpgGuide
-import cu.mitvplus.raat.data.epg.EpgNowNextSummary
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.CatalogRail
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
@@ -774,7 +772,6 @@ private fun CatalogErrorBanner(
 fun LiveTvHomeContent(
     channels: List<LiveChannel>,
     selectedChannelId: String,
-    epgByChannelId: Map<String, ChannelEpgGuide> = emptyMap(),
     favoriteIds: Set<String>,
     favoriteSortOrder: FavoriteSortOrder,
     categories: List<String>,
@@ -786,6 +783,7 @@ fun LiveTvHomeContent(
     isLoadingCategory: Boolean = false,
     isSyncingMoreChannels: Boolean = false,
     livePortalStatusMessage: String? = null,
+    suppressImageLoads: Boolean = false,
     isCompactScale: Boolean,
     gridState: LazyGridState = rememberLazyGridState(),
     lastFocusedKey: String? = null,
@@ -824,16 +822,6 @@ fun LiveTvHomeContent(
     val liveResetFilterFocusRequester = remember { FocusRequester() }
     var currentColCount by remember { mutableIntStateOf(3) }
     val isBannerVisible = !favoritesOnly && !livePortalStatusMessage.isNullOrBlank()
-    var epgClockTickMs by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(epgByChannelId.isNotEmpty()) {
-        if (epgByChannelId.isNotEmpty()) {
-            epgClockTickMs = System.currentTimeMillis()
-            while (true) {
-                delay(30_000L)
-                epgClockTickMs = System.currentTimeMillis()
-            }
-        }
-    }
 
     fun requesterFor(key: String): FocusRequester =
         liveFocusRequesters.getOrPut(key) { FocusRequester() }
@@ -1379,9 +1367,7 @@ fun LiveTvHomeContent(
                             LiveChannelCard(
                                 channel = channel,
                                 isSelected = isSelected,
-                                epgGuide = epgByChannelId[channel.id],
-                                epgClockMs = epgClockTickMs,
-                                isVisibleInViewport = channel.id in visibleChannelIds,
+                                isVisibleInViewport = !suppressImageLoads && (channel.id in visibleChannelIds),
                                 isScrollSettled = isGridSettled,
                                 onOpenFullscreen = {
                                     onRememberFocus(focusKey)
@@ -1477,8 +1463,6 @@ fun LiveTvHomeContent(
 private fun LiveChannelCard(
     channel: LiveChannel,
     isSelected: Boolean,
-    epgGuide: ChannelEpgGuide? = null,
-    epgClockMs: Long = System.currentTimeMillis(),
     isVisibleInViewport: Boolean = true,
     isScrollSettled: Boolean = true,
     onOpenFullscreen: () -> Unit,
@@ -1488,9 +1472,6 @@ private fun LiveChannelCard(
     var hasLoadedLogo by remember(channel.id, channel.logoUrl) { mutableStateOf(false) }
     val isTv = !BuildConfig.IS_MOBILE
     val shouldLoadLogo = isVisibleInViewport || hasLoadedLogo
-    val epgSummary = remember(epgGuide, epgClockMs) {
-        EpgNowNextSummary.fromGuide(epgGuide, epgClockMs)
-    }
 
     val bgModifier = if (isTv) {
         val solidColor = when {
@@ -1627,49 +1608,13 @@ private fun LiveChannelCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (epgSummary != null) {
-                Text(
-                    text = epgSummary.nowTitle,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isFocused) TextPrimary else XuperGold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (epgSummary.nowTimeRangeCuba.isNotBlank()) {
-                        Text(
-                            text = epgSummary.nowTimeRangeCuba,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            color = if (isFocused) TextPrimary.copy(alpha = 0.85f) else TextSecondary,
-                            maxLines = 1
-                        )
-                    }
-                    epgSummary.progressFraction?.let { prog ->
-                        LinearProgressIndicator(
-                            progress = { prog },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(2.5.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = if (isFocused) TextPrimary else XuperGold,
-                            trackColor = CinemaBorder.copy(alpha = 0.6f)
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    text = channel.category.ifBlank { channel.nowPlaying },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isFocused) TextPrimary.copy(alpha = 0.88f) else TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = channel.category.ifBlank { channel.nowPlaying },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isFocused) TextPrimary.copy(alpha = 0.88f) else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

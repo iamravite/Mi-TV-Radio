@@ -4,21 +4,23 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.swipeRight
 import androidx.media3.common.C
 import androidx.test.core.app.ApplicationProvider
 import cu.mitvplus.raat.data.AppUpdateUiState
@@ -125,10 +127,10 @@ class VodSeekbarAndPerTitlePrefsTest {
 
   @OptIn(ExperimentalTestApi::class)
   @Test
-  fun `vod seekbar is enabled selectable and scrubbable even before container duration is probed`() {
+  fun `vod modern osd has non selectable progress bar no 15s buttons and quick seeks via hidden overlay`() {
     val movie = bringHerBackSample()
-    var savedPositions = mutableListOf<Long>()
-    var savedDurations = mutableListOf<Long>()
+    val savedPositions = mutableListOf<Long>()
+    val savedDurations = mutableListOf<Long>()
 
     composeTestRule.setContent {
       XuperTVTheme {
@@ -163,11 +165,16 @@ class VodSeekbarAndPerTitlePrefsTest {
     }
 
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("vod_seekbar").assertExists().assertIsEnabled()
-    composeTestRule.onNodeWithText("01:44:00").assertExists()
+    // Modern VOD OSD dock shows non-selectable progress bar and drops -15s/+15s buttons
+    composeTestRule.onNodeWithTag("vod_modern_osd_dock").assertExists()
+    composeTestRule.onNodeWithTag("vod_osd_progress_bar").assertExists()
+    composeTestRule.onNodeWithTag("vod_seekbar").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_rewind_15s_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_forward_15s_button").assertDoesNotExist()
+    composeTestRule.onAllNodes(hasText("01:44:00", substring = true))[0].assertExists()
 
     if (!BuildConfig.IS_MOBILE) {
-      // TV: Play/Pause starts focused; pressing DPAD_UP selects vod_seekbar, and DPAD_RIGHT stays on seekbar and scrubs
+      // TV: Play/Pause starts focused; pressing DPAD_UP must NOT focus the OSD progress bar
       composeTestRule.waitUntil(timeoutMillis = 2_000L) {
         runCatching {
           composeTestRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
@@ -178,31 +185,49 @@ class VodSeekbarAndPerTitlePrefsTest {
         pressKey(Key.DirectionUp)
       }
       composeTestRule.waitForIdle()
-      composeTestRule.onNodeWithTag("vod_seekbar").assertIsFocused()
+      composeTestRule.onNodeWithTag("vod_osd_progress_bar").assertIsNotFocused()
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
 
-      composeTestRule.onNodeWithTag("vod_seekbar").performKeyInput {
+      // Dismiss OSD, then seek using hidden quick-seek bar via DPAD_RIGHT + Enter
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+      }
+      composeTestRule.onRoot().performKeyInput {
         pressKey(Key.DirectionRight)
       }
-      composeTestRule.waitForIdle()
-      composeTestRule.onNodeWithTag("vod_seekbar").assertIsFocused()
-
-      // Committing scrub via center/enter updates VOD progress using the 104-min fallback duration
-      composeTestRule.onNodeWithTag("vod_seekbar").performKeyInput {
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("vod_silent_seek_indicator")).fetchSemanticsNodes().isNotEmpty()
+      }
+      composeTestRule.onRoot().performKeyInput {
         pressKey(Key.Enter)
       }
       composeTestRule.waitForIdle()
       assertTrue(savedPositions.any { it > 0L })
       assertTrue(savedDurations.any { it == 6_240_000L })
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
     } else {
-      // Mobile: Slider accepts progress scrubbing even when stream duration hasn't been probed yet
-      composeTestRule.onNodeWithTag("vod_seekbar").performSemanticsAction(SemanticsActions.SetProgress) { setProgress ->
-        setProgress(0.25f)
+      // Mobile: Swipe right or double-tap right side triggers hidden quick-seek overlay without opening button OSD
+      composeTestRule.onNodeWithTag("player_touch_surface").performTouchInput {
+        doubleClick(Offset(width * 0.8f, height * 0.5f))
       }
       composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-        savedPositions.any { it > 1_000_000L }
+        composeTestRule.onAllNodes(hasTestTag("vod_silent_seek_indicator")).fetchSemanticsNodes().isNotEmpty()
       }
-      assertTrue(savedPositions.any { it >= 1_500_000L })
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
+      composeTestRule.mainClock.advanceTimeBy(900L)
+      composeTestRule.waitForIdle()
+      assertTrue(savedPositions.any { it > 0L })
       assertTrue(savedDurations.any { it == 6_240_000L })
+
+      // Horizontal touch swipe scrub also works smoothly
+      composeTestRule.onNodeWithTag("player_touch_surface").performTouchInput {
+        swipeRight(startX = width * 0.2f, endX = width * 0.7f)
+      }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        savedPositions.size >= 2
+      }
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
     }
   }
 

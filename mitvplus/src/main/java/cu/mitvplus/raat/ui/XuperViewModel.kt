@@ -17,8 +17,6 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.data.WatchHistoryHelper
-import cu.mitvplus.raat.data.epg.ChannelEpgGuide
-import cu.mitvplus.raat.data.epg.EpgRepository
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
@@ -145,7 +143,6 @@ data class XuperUiState(
     val isM3uBusy: Boolean = false,
     val focusRestoreNonce: Int = 0,
     val hasAppliedInitialHomeFocus: Boolean = false,
-    val epgByChannelId: Map<String, ChannelEpgGuide> = emptyMap(),
     val updateState: AppUpdateUiState = AppUpdateUiState(),
     val vodDownloadState: VodDownloadUiState = VodDownloadUiState()
 ) {
@@ -158,7 +155,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
-    private val epgRepo = EpgRepository(appContext.filesDir)
     private val downloadQueue = VodDownloadQueueManager(appContext)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
@@ -195,16 +191,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var liveCategoryLoadJob: Job? = null
     private var liveBootstrapJob: Job? = null
     private var m3uRefreshJob: Job? = null
-    private var vodEpgSyncJob: Job? = null
-    private var singleChannelEpgJob: Job? = null
     private val loadedRemoteVodTabs = mutableSetOf<HomeTab>()
     private val vodTabLoadJobs = mutableMapOf<HomeTab, Job>()
     private var hasBootstrappedLivePortal = false
     private var hasRefreshedInitialM3u = false
+    private val liveDiskCachePreloadMutex = Mutex()
+    private var hasPreloadedLiveDiskCache = false
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var lastUpdateCheckMs: Long = 0L
     private var lastInstallerLaunchMs: Long = 0L
     private val isPlaybackActiveFlow = MutableStateFlow(false)
+    private val isPlayerBufferingFlow = MutableStateFlow(false)
     private val homeFocusByTab = java.util.concurrent.ConcurrentHashMap<HomeTab, String>()
     private val detailFocusByMediaId = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile
@@ -217,82 +214,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         DnsXResolver.cancelPlaybackResolutionCalls()
     }
 
-    private fun cancelVodEpgSync() {
-        vodEpgSyncJob?.cancel()
-        vodEpgSyncJob = null
-    }
-
-    private fun scheduleEpgPreloadIfWatchingVod() {
-        singleChannelEpgJob?.cancel()
-        vodEpgSyncJob?.cancel()
-        vodEpgSyncJob = viewModelScope.launch {
-            // Prioritize VOD stream resolution & initial playback buffer first
-            delay(2_500L)
-            if (_uiState.value.activePlayback !is PlayerTarget.Vod) return@launch
-
-            val favoriteIds = preferences.value.favoriteChannelIds
-            if (favoriteIds.isEmpty()) return@launch
-
-            val diskCachedChannels = withContext(Dispatchers.IO) {
-                val portalDisk = CatalogDiskCache.readLivePortalCache(appContext.filesDir)
-                    .channelsByCatId.values.flatMap { it.channels }
-                val m3uDisk = CatalogDiskCache.readM3uCache(appContext.filesDir).channels
-                portalDisk + m3uDisk
-            }
-            val candidateChannels = synchronized(knownChannelsById) {
-                (knownChannelsById.values + _uiState.value.liveChannels + diskCachedChannels)
-                    .distinctBy { it.id }
-            }
-            if (candidateChannels.isEmpty()) return@launch
-
-            val updatedGuides = epgRepo.syncFavoriteChannelsWhileWatchingVod(
-                channels = candidateChannels,
-                favoriteChannelIds = favoriteIds,
-                shouldContinue = { _uiState.value.activePlayback is PlayerTarget.Vod },
-                onProgress = { partial ->
-                    if (_uiState.value.activePlayback is PlayerTarget.Vod) {
-                        _uiState.update { state ->
-                            if (state.epgByChannelId == partial) state
-                            else state.copy(epgByChannelId = partial)
-                        }
-                    }
-                }
-            )
-            _uiState.update { state ->
-                if (state.epgByChannelId == updatedGuides) state
-                else state.copy(epgByChannelId = updatedGuides)
-            }
-        }
-    }
-
-    private fun loadNonFavoriteChannelEpgIfNeeded(channel: LiveChannel) {
-        if (channel.id in preferences.value.favoriteChannelIds) {
-            singleChannelEpgJob?.cancel()
-            return
-        }
-        singleChannelEpgJob?.cancel()
-        singleChannelEpgJob = viewModelScope.launch {
-            // Let Live video stream stabilize before querying single-channel EPG
-            delay(1_500L)
-            val currentLiveId = (_uiState.value.activePlayback as? PlayerTarget.Live)?.channel?.id
-            if (currentLiveId != channel.id) return@launch
-            val guide = epgRepo.loadSingleChannelOnDemand(
-                channel = channel,
-                shouldContinue = { (_uiState.value.activePlayback as? PlayerTarget.Live)?.channel?.id == channel.id }
-            )
-            if (guide != null) {
-                val snap = epgRepo.currentSnapshot()
-                _uiState.update { state ->
-                    if (state.epgByChannelId == snap) state else state.copy(epgByChannelId = snap)
-                }
-            }
-        }
+    fun reportPlayerBufferingChanged(isBuffering: Boolean) {
+        isPlayerBufferingFlow.value = isBuffering
     }
 
     override fun onCleared() {
         super.onCleared()
-        cancelVodEpgSync()
-        singleChannelEpgJob?.cancel()
         cancelActivePlaybackConnections()
     }
 
@@ -302,16 +229,21 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun awaitInitialStreamSettled() {
+        var waitedMs = 0L
+        while (isPlaybackActiveFlow.value && isPlayerBufferingFlow.value && waitedMs < 4_500L) {
+            delay(150L)
+            waitedMs += 150L
+        }
+    }
+
     init {
         registerChannels(SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
         viewModelScope.launch(Dispatchers.IO) {
             PosterRescueResolver.initDiskCache(appContext.filesDir)
-            val cachedEpg = epgRepo.loadDiskCache()
-            if (cachedEpg.isNotEmpty()) {
-                _uiState.update { state -> state.copy(epgByChannelId = cachedEpg) }
-            }
             GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
             runCatching {
+                java.io.File(appContext.filesDir, "epg_cache_v1.json").takeIf { it.exists() }?.delete()
                 appContext.cacheDir.listFiles()?.forEach { f ->
                     if (f.isFile && (f.name.startsWith("mv_frag_") || f.name.endsWith(".apk"))) {
                         f.delete()
@@ -323,6 +255,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         java.io.File(appContext.cacheDir, "image_cache").deleteRecursively()
                     }
                 }
+            }
+            // Pre-warm MediaCodecList & OkHttp pool off the main thread so first TV launch never stutters
+            runCatching {
+                android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            }
+            runCatching { DnsXResolver.playerStreamOkHttpClient() }
+            delay(650L)
+            if (!hasPreloadedLiveDiskCache) {
+                preloadLiveDiskCachesIfNeeded(publishToUi = true)
             }
         }
         loadInitialData()
@@ -337,7 +278,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (list.isEmpty()) return
         synchronized(knownChannelsById) {
             for (ch in list) {
-                knownChannelsById[ch.id] = ch
+                if (!ch.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)) {
+                    knownChannelsById[ch.id] = ch
+                }
             }
         }
         refreshSearchableChannelsAsync()
@@ -423,48 +366,73 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun preloadLiveDiskCachesIfNeeded(
+        publishToUi: Boolean
+    ): Pair<CatalogDiskCache.LivePortalCacheSnapshot, Boolean> = liveDiskCachePreloadMutex.withLock {
+        val diskSnap = withContext(Dispatchers.IO) {
+            CatalogDiskCache.readLivePortalCache(appContext.filesDir)
+        }
+        val m3uSnap = withContext(Dispatchers.IO) {
+            CatalogDiskCache.readM3uCache(appContext.filesDir)
+        }
+        val cachedChannelsBatch = mutableListOf<LiveChannel>()
+        if (diskSnap.categories.isNotEmpty() || diskSnap.channelsByCatId.isNotEmpty()) {
+            for ((catId, entry) in diskSnap.channelsByCatId) {
+                if (portalChannelsByCatId[catId].isNullOrEmpty() && entry.channels.isNotEmpty()) {
+                    portalChannelsByCatId[catId] = entry.channels
+                    portalCategoryFetchedAtMs[catId] = entry.savedAtMs
+                    cachedChannelsBatch += entry.channels
+                } else if ((portalCategoryFetchedAtMs[catId] ?: 0L) == 0L && entry.savedAtMs > 0L) {
+                    portalCategoryFetchedAtMs[catId] = entry.savedAtMs
+                }
+            }
+        }
+        val signature = CatalogDiskCache.computeM3uSignature(preferences.value.installedM3uSources)
+        val hasFreshM3uDisk = m3uSnap.channels.isNotEmpty() &&
+            m3uSnap.sourceSignature == signature &&
+            CatalogDiskCache.isFresh(m3uSnap.savedAtMs)
+        if (hasFreshM3uDisk && m3uChannels.isEmpty()) {
+            m3uChannels += m3uSnap.channels
+            cachedChannelsBatch += m3uSnap.channels
+        }
+        if (cachedChannelsBatch.isNotEmpty()) {
+            registerChannels(cachedChannelsBatch)
+            seedDefaultFavoritesIfNeeded(cachedChannelsBatch)
+        }
+        if (publishToUi && (cachedChannelsBatch.isNotEmpty() || diskSnap.categories.isNotEmpty())) {
+            val todosOrAny = portalChannelsByCatId["76182"]
+                ?: portalChannelsByCatId.values.firstOrNull { it.isNotEmpty() }
+                ?: emptyList()
+            val m3uList = m3uChannels.toList()
+            val mergedCached = withContext(Dispatchers.Default) {
+                (todosOrAny + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uList)
+                    .distinctBy { it.id }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    portalLiveCategories = if (diskSnap.categories.isNotEmpty()) diskSnap.categories else state.portalLiveCategories,
+                    liveChannels = if (mergedCached.isNotEmpty()) mergedCached else state.liveChannels,
+                    livePortalStatusMessage = null
+                )
+            }
+            ensureSelectedLiveChannelInVisibleList()
+        }
+        hasPreloadedLiveDiskCache = true
+        diskSnap to hasFreshM3uDisk
+    }
+
     private fun bootstrapLivePortal(forceRefresh: Boolean = false) {
         liveBootstrapJob?.cancel()
         liveBootstrapJob = viewModelScope.launch {
-            val diskSnap = withContext(Dispatchers.IO) {
-                CatalogDiskCache.readLivePortalCache(appContext.filesDir)
-            }
-            if (diskSnap.categories.isNotEmpty() || diskSnap.channelsByCatId.isNotEmpty()) {
-                val cachedChannelsBatch = mutableListOf<LiveChannel>()
-                for ((catId, entry) in diskSnap.channelsByCatId) {
-                    if (portalChannelsByCatId[catId].isNullOrEmpty() && entry.channels.isNotEmpty()) {
-                        portalChannelsByCatId[catId] = entry.channels
-                        portalCategoryFetchedAtMs[catId] = entry.savedAtMs
-                        cachedChannelsBatch += entry.channels
-                    } else if ((portalCategoryFetchedAtMs[catId] ?: 0L) == 0L && entry.savedAtMs > 0L) {
-                        portalCategoryFetchedAtMs[catId] = entry.savedAtMs
-                    }
-                }
-                if (cachedChannelsBatch.isNotEmpty()) {
-                    registerChannels(cachedChannelsBatch)
-                    seedDefaultFavoritesIfNeeded(cachedChannelsBatch)
-                }
-                val todosOrAny = portalChannelsByCatId["76182"]
-                    ?: portalChannelsByCatId.values.firstOrNull { it.isNotEmpty() }
-                    ?: emptyList()
-                val m3uSnap = m3uChannels.toList()
-                val mergedCached = withContext(Dispatchers.Default) {
-                    (todosOrAny + SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels + m3uSnap)
-                        .distinctBy { it.id }
-                }
-                _uiState.update { state ->
-                    state.copy(
-                        portalLiveCategories = if (diskSnap.categories.isNotEmpty()) diskSnap.categories else state.portalLiveCategories,
-                        liveChannels = if (mergedCached.isNotEmpty()) mergedCached else state.liveChannels,
-                        livePortalStatusMessage = null
-                    )
-                }
-                ensureSelectedLiveChannelInVisibleList()
-            }
+            val (diskSnap, _) = preloadLiveDiskCachesIfNeeded(publishToUi = true)
 
             val categoriesAreFresh = !forceRefresh &&
                 diskSnap.categories.isNotEmpty() &&
                 CatalogDiskCache.isFresh(diskSnap.categoriesSavedAtMs)
+            if (!categoriesAreFresh) {
+                // Prioritize the very first Live channel playback/loader animation before remote portal sync
+                awaitInitialStreamSettled()
+            }
             val cats = if (categoriesAreFresh) {
                 diskSnap.categories
             } else {
@@ -500,7 +468,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 !defaultCat.isDirectvEspn &&
                 (forceRefresh || !cachedChannelsFresh)
             ) {
-                startLiveCategoryLoad(defaultCat, silent = false)
+                awaitInitialStreamSettled()
+                startLiveCategoryLoad(defaultCat, silent = _uiState.value.activePlayback != null)
             }
         }
     }
@@ -1016,15 +985,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        scheduleEpgPreloadIfWatchingVod()
     }
 
     fun openLivePlayback(channel: LiveChannel) {
-        cancelVodEpgSync()
         val currentOpen = _uiState.value.activePlayback
         if (currentOpen != null && (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
             cancelActivePlaybackConnections()
         }
+        isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
         knownChannelsById[channel.id] = channel
         homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${channel.id}"
@@ -1045,7 +1013,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.recordLiveChannelWatched(channel)
         }
-        loadNonFavoriteChannelEpgIfNeeded(channel)
     }
 
     fun updateActivePlaybackTarget(target: PlayerTarget) {
@@ -1054,7 +1021,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         isPlaybackActiveFlow.value = true
         if (target is PlayerTarget.Live) {
-            cancelVodEpgSync()
             knownChannelsById[target.channel.id] = target.channel
             homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${target.channel.id}"
             val fallbackRecent = preferences.value.recentLiveChannels.firstOrNull { it.id != target.channel.id }
@@ -1074,20 +1040,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 prefsRepo.recordLiveChannelWatched(target.channel)
             }
-            loadNonFavoriteChannelEpgIfNeeded(target.channel)
         } else {
             _uiState.update { state ->
                 state.copy(activePlayback = target)
             }
-            scheduleEpgPreloadIfWatchingVod()
         }
     }
 
     fun closePlayer() {
         val closingLiveChannel = (_uiState.value.activePlayback as? PlayerTarget.Live)?.channel
         isPlaybackActiveFlow.value = false
-        cancelVodEpgSync()
-        singleChannelEpgJob?.cancel()
+        isPlayerBufferingFlow.value = false
         cancelActivePlaybackConnections()
         if (closingLiveChannel != null) {
             knownChannelsById[closingLiveChannel.id] = closingLiveChannel
@@ -1138,13 +1101,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val query = state.liveSearchQuery.trim()
 
         if (state.liveFavoritesOnly) {
-            val favPool = knownChannelsById.values.filter { ch ->
-                !ch.isAdult &&
-                    !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category) &&
+            val favPool = synchronized(knownChannelsById) {
+                knownChannelsById.values.filter { ch ->
                     ch.id in prefs.favoriteChannelIds &&
-                    (query.isBlank() ||
-                        ch.name.contains(query, ignoreCase = true) ||
-                        ch.category.contains(query, ignoreCase = true))
+                        (query.isBlank() ||
+                            ch.name.contains(query, ignoreCase = true) ||
+                            ch.category.contains(query, ignoreCase = true))
+                }
             }
             return when (prefs.favoriteSortOrder) {
                 FavoriteSortOrder.BY_NAME_ASC -> favPool.sortedBy { it.name.lowercase() }
@@ -1264,7 +1227,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         var lastEmittedSize = 0
         val res = networkRepo.fetchLiveChannelsForCategory(
             category = catInfo,
-            shouldPause = { isPlaybackActiveFlow.value && _uiState.value.activePlayback is PlayerTarget.Vod },
+            shouldPause = {
+                (isPlaybackActiveFlow.value && _uiState.value.activePlayback is PlayerTarget.Vod) ||
+                    (isPlaybackActiveFlow.value && isPlayerBufferingFlow.value)
+            },
             onPageLoaded = { partialList ->
                 if (partialList.isNotEmpty()) {
                     val isFirstBatch = lastEmittedSize == 0
@@ -1764,6 +1730,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        awaitInitialStreamSettled()
         _uiState.update { it.copy(isM3uBusy = true, m3uStatusMessage = "Actualizando listas M3U…") }
         var nextNumber = 700
         val updatedCounts = mutableMapOf<String, Int>()
@@ -2305,6 +2272,5 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        scheduleEpgPreloadIfWatchingVod()
     }
 }

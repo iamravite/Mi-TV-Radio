@@ -297,11 +297,6 @@ fun XuperTVApp(
     var wasFullscreenPlayback by remember { mutableStateOf(false) }
 
     LaunchedEffect(isFullscreenPlayer, isMobile) {
-        if (!isMobile && isFullscreenPlayer) {
-            // Defer poster/backdrop RAM clear slightly so the circular loader opens without main-thread frame stutter
-            delay(750L)
-            runCatching { Coil.imageLoader(context.applicationContext).memoryCache?.clear() }
-        }
         if (isMobile) {
             if (!isFullscreenPlayer) {
                 isPlayerLandscape = false
@@ -487,7 +482,6 @@ fun XuperTVApp(
                                 LiveTvHomeContent(
                                     channels = visibleChannels,
                                     selectedChannelId = uiState.selectedLiveChannelId,
-                                    epgByChannelId = uiState.epgByChannelId,
                                     favoriteIds = preferences.favoriteChannelIds,
                                     favoriteSortOrder = preferences.favoriteSortOrder,
                                     categories = liveCats,
@@ -499,6 +493,7 @@ fun XuperTVApp(
                                     isLoadingCategory = uiState.isLoadingLiveCategory,
                                     isSyncingMoreChannels = uiState.isSyncingMoreLiveChannels,
                                     livePortalStatusMessage = uiState.livePortalStatusMessage,
+                                    suppressImageLoads = isFullscreenPlayer,
                                     isCompactScale = isCompactScale,
                                     gridState = liveGridState,
                                     lastFocusedKey = viewModel.currentHomeFocusKey(HomeTab.LIVE),
@@ -849,7 +844,6 @@ fun XuperTVApp(
                 isCompactScale = isCompactScale,
                 hydratedVodItem = hydratedVodItem,
                 allLiveChannels = playerLiveChannels,
-                epgByChannelId = uiState.epgByChannelId,
                 isLiveFavoritesMode = uiState.liveFavoritesOnly,
                 favoriteSortOrder = preferences.favoriteSortOrder,
                 preferences = preferences,
@@ -858,6 +852,7 @@ fun XuperTVApp(
                 previousLiveChannel = uiState.previousLiveChannel,
                 isMobileLandscape = isPlayerLandscape,
                 onToggleMobileOrientation = { isPlayerLandscape = !isPlayerLandscape },
+                onPlaybackBufferingChanged = { viewModel.reportPlayerBufferingChanged(it) },
                 onTargetChanged = { viewModel.updateActivePlaybackTarget(it) },
                 onClosePlayer = {
                     isPlayerLandscape = false
