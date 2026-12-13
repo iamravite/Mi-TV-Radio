@@ -712,15 +712,11 @@ fun XuperTVApp(
                                 viewModel.navigateBack()
                             }
                         } else {
-                            val related = remember(
-                                item.id,
-                                item.kind,
-                                item.genres,
-                                item.railName,
-                                uiState.vodItems.size,
-                                uiState.remoteSearchResults.size
-                            ) {
-                                viewModel.relatedMediaFor(item, limit = 10)
+                            val related = remember(item.id, uiState.vodItems) {
+                                uiState.vodItems
+                                    .filter { it.id != item.id && it.genres.any { g -> g in item.genres } }
+                                    .ifEmpty { uiState.vodItems.filter { it.id != item.id } }
+                                    .take(8)
                             }
                             val detailListState = detailListStates.getOrPut(screen.mediaId) { LazyListState() }
                             VodDetailScreen(

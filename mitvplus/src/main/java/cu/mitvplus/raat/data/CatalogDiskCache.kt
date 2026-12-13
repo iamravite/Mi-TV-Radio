@@ -99,16 +99,12 @@ object CatalogDiskCache {
 
     // ---- Live TV categories + channels 24h cache ----
 
-    private val liveCacheLock = Any()
-
     fun readLivePortalCache(filesDir: File): LivePortalCacheSnapshot {
-        return synchronized(liveCacheLock) {
-            runCatching {
-                val file = File(filesDir, LIVE_PORTAL_FILE)
-                if (!file.exists()) return@runCatching LivePortalCacheSnapshot()
-                parseLivePortalCacheJson(file.readText())
-            }.getOrDefault(LivePortalCacheSnapshot())
-        }
+        return runCatching {
+            val file = File(filesDir, LIVE_PORTAL_FILE)
+            if (!file.exists()) return@runCatching LivePortalCacheSnapshot()
+            parseLivePortalCacheJson(file.readText())
+        }.getOrDefault(LivePortalCacheSnapshot())
     }
 
     fun writeLivePortalCategories(
@@ -117,17 +113,14 @@ object CatalogDiskCache {
         nowMs: Long = System.currentTimeMillis()
     ) {
         if (categories.isEmpty()) return
-        synchronized(liveCacheLock) {
-            runCatching {
-                if (!hasSafeDiskSpace(filesDir)) return@runCatching
-                val file = File(filesDir, LIVE_PORTAL_FILE)
-                val current = if (file.exists()) parseLivePortalCacheJson(file.readText()) else LivePortalCacheSnapshot()
-                val updated = current.copy(
-                    categoriesSavedAtMs = nowMs,
-                    categories = categories
-                )
-                file.writeText(serializeLivePortalCacheJson(updated))
-            }
+        runCatching {
+            if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val current = readLivePortalCache(filesDir)
+            val updated = current.copy(
+                categoriesSavedAtMs = nowMs,
+                categories = categories
+            )
+            File(filesDir, LIVE_PORTAL_FILE).writeText(serializeLivePortalCacheJson(updated))
         }
     }
 
@@ -138,29 +131,27 @@ object CatalogDiskCache {
         nowMs: Long = System.currentTimeMillis()
     ) {
         if (catId.isBlank() || channels.isEmpty()) return
-        synchronized(liveCacheLock) {
-            runCatching {
-                val file = File(filesDir, LIVE_PORTAL_FILE)
-                if (!hasSafeDiskSpace(filesDir)) {
-                    if (file.exists() && !BuildConfig.IS_MOBILE) file.delete()
-                    return@runCatching
-                }
-                val current = if (file.exists()) parseLivePortalCacheJson(file.readText()) else LivePortalCacheSnapshot()
-                val updatedMap = current.channelsByCatId.toMutableMap()
-                val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels
-                updatedMap[catId] = LiveCategoryCacheEntry(savedAtMs = nowMs, channels = capped)
-                // On Fire TV, keep only the 4 most recent categories on disk to keep storage tiny
-                if (!BuildConfig.IS_MOBILE && updatedMap.size > 4) {
-                    val toEvict = updatedMap.entries
-                        .filter { it.key != "76182" && it.key != catId }
-                        .sortedBy { it.value.savedAtMs }
-                        .take((updatedMap.size - 4).coerceAtLeast(0))
-                        .map { it.key }
-                    toEvict.forEach { updatedMap.remove(it) }
-                }
-                val updated = current.copy(channelsByCatId = updatedMap)
-                file.writeText(serializeLivePortalCacheJson(updated))
+        runCatching {
+            val file = File(filesDir, LIVE_PORTAL_FILE)
+            if (!hasSafeDiskSpace(filesDir)) {
+                if (file.exists() && !BuildConfig.IS_MOBILE) file.delete()
+                return@runCatching
             }
+            val current = readLivePortalCache(filesDir)
+            val updatedMap = current.channelsByCatId.toMutableMap()
+            val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels
+            updatedMap[catId] = LiveCategoryCacheEntry(savedAtMs = nowMs, channels = capped)
+            // On Fire TV, keep only the 4 most recent categories on disk to keep storage tiny
+            if (!BuildConfig.IS_MOBILE && updatedMap.size > 4) {
+                val toEvict = updatedMap.entries
+                    .filter { it.key != "76182" && it.key != catId }
+                    .sortedBy { it.value.savedAtMs }
+                    .take((updatedMap.size - 4).coerceAtLeast(0))
+                    .map { it.key }
+                toEvict.forEach { updatedMap.remove(it) }
+            }
+            val updated = current.copy(channelsByCatId = updatedMap)
+            file.writeText(serializeLivePortalCacheJson(updated))
         }
     }
 

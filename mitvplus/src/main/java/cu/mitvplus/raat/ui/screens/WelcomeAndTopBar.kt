@@ -98,22 +98,9 @@ fun WelcomeScreen(
 ) {
     val isMobile = BuildConfig.IS_MOBILE
 
-    var continued by remember { mutableStateOf(false) }
-
     LaunchedEffect(catalogState) {
-        if (!continued && catalogState !is CatalogLoadState.Loading) {
+        if (catalogState !is CatalogLoadState.Loading) {
             delay(if (isMobile) 850L else 450L)
-            if (!continued) {
-                continued = true
-                onContinue()
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        delay(6_000L)
-        if (!continued) {
-            continued = true
             onContinue()
         }
     }
