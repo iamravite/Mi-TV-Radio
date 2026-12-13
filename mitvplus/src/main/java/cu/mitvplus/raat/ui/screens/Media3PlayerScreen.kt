@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Hd
@@ -74,7 +76,10 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -169,6 +174,7 @@ import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
+import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
@@ -380,7 +386,6 @@ fun Media3PlayerHost(
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var liveAutoRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
     var showPlayerSettingsModal by remember { mutableStateOf(false) }
-    var showSubtitleConfigModal by remember { mutableStateOf(false) }
     var stageIsFocused by remember { mutableStateOf(false) }
     var suppressNextCenterActionUp by remember { mutableStateOf(false) }
 
@@ -636,7 +641,6 @@ fun Media3PlayerHost(
             showChannelDrawer = false
             showEpisodesDrawer = false
             showPlayerSettingsModal = false
-            showSubtitleConfigModal = false
             activeTarget = externalTarget
         }
     }
@@ -1824,7 +1828,6 @@ fun Media3PlayerHost(
         showChannelDrawer,
         showEpisodesDrawer,
         showPlayerSettingsModal,
-        showSubtitleConfigModal,
         isScrubbing,
         hideAfterSeekCommit,
         isBuffering,
@@ -1835,7 +1838,6 @@ fun Media3PlayerHost(
             !showChannelDrawer &&
             !showEpisodesDrawer &&
             !showPlayerSettingsModal &&
-            !showSubtitleConfigModal &&
             !isScrubbing
         ) {
             if (hideAfterSeekCommit) {
@@ -1851,7 +1853,7 @@ fun Media3PlayerHost(
         }
     }
 
-    val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+    val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal
 
     LaunchedEffect(
         showSilentVodSeekOverlay,
@@ -1906,17 +1908,12 @@ fun Media3PlayerHost(
         showChannelDrawer,
         showEpisodesDrawer,
         showPlayerSettingsModal,
-        showSubtitleConfigModal,
         activePopupInteractionTick,
         activePopupScrolling
     ) {
         if (anyModalOpenNow && !activePopupScrolling) {
             delay(5_000L)
             when {
-                showSubtitleConfigModal -> {
-                    showSubtitleConfigModal = false
-                    if (!isMobile) pendingOsdFocusTarget = if (showOsd) "settings" else "none"
-                }
                 showPlayerSettingsModal -> {
                     showPlayerSettingsModal = false
                     if (!isMobile) pendingOsdFocusTarget = if (showOsd) "settings" else "none"
@@ -2057,16 +2054,18 @@ fun Media3PlayerHost(
         }
     }
 
-    fun selectAudioTrack(track: DetectedAudioTrack) {
+    fun selectAudioTrack(track: DetectedAudioTrack, preferredChoiceLabel: String? = null) {
         val groups = exoPlayer.currentTracks.groups
         if (track.groupIndex in groups.indices) {
             userExplicitAudioOverride = true
             val vodTarget = activeTarget as? PlayerTarget.Vod
             if (vodTarget != null) {
-                VodSubtitleSupport.resolveAudioPreferenceChoice(track.label)?.let { chosenAudio ->
+                val chosenAudio = preferredChoiceLabel?.takeIf { it.isNotBlank() }
+                    ?: VodSubtitleSupport.resolveAudioPreferenceChoice(track.label)
+                chosenAudio?.let { chosen ->
                     onUpdateVodAudioAndSubs(
                         vodTarget.item.id,
-                        chosenAudio,
+                        chosen,
                         null,
                         null,
                         null,
@@ -2291,10 +2290,6 @@ fun Media3PlayerHost(
 
     fun handlePlayerBackPress() {
         when {
-            showSubtitleConfigModal -> {
-                showSubtitleConfigModal = false
-                pendingOsdFocusTarget = "settings"
-            }
             showPlayerSettingsModal -> {
                 showPlayerSettingsModal = false
                 pendingOsdFocusTarget = "settings"
@@ -2358,7 +2353,7 @@ fun Media3PlayerHost(
                     return@onPreviewKeyEvent true
                 }
                 if (action == KeyEvent.ACTION_DOWN) {
-                    val anyModalOpen = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showSubtitleConfigModal
+                    val anyModalOpen = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal
                     if (anyModalOpen && code != KeyEvent.KEYCODE_BACK && code != KeyEvent.KEYCODE_ESCAPE) {
                         activePopupInteractionTick += 1L
                     }
@@ -4067,10 +4062,70 @@ fun Media3PlayerHost(
             }
         }
 
-        // Unified Scrollable Playback Options Modal (Quality, Audio, Aspect Ratio, Mode, Subtitles)
+        // Unified Single-Screen Playback Settings Modal (Quality, Unified Audio, Subtitles, Screen Fit, Smoothness)
         if (showPlayerSettingsModal) {
             val settingsCloseFocus = remember { FocusRequester() }
             val settingsScrollState = rememberScrollState()
+            val optionMinHeight = if (isMobile) 48.dp else 40.dp
+            val activeTargetTitle = when (val t = activeTarget) {
+                is PlayerTarget.Live -> t.channel.name
+                is PlayerTarget.Vod -> {
+                    val baseTitle = M3uAndCatalogParser.cleanVodProgramTitle((effectiveVodItem ?: t.item).title)
+                    val ep = t.episode
+                    if (ep != null) "$baseTitle · T${ep.seasonNumber} E${ep.episodeNumber}" else baseTitle
+                }
+            }
+            val unifiedQualityOptions = remember(
+                detectedVideoTracks,
+                qualityVariants,
+                activeVariantIdx,
+                manualAutoSelected,
+                detectedVideoHeight,
+                activeVariantLabel
+            ) {
+                PlayerSettingsSupport.buildUnifiedQualityOptions(
+                    detectedVideoTracks = detectedVideoTracks,
+                    qualityVariants = qualityVariants,
+                    activeVariantIdx = activeVariantIdx,
+                    manualAutoSelected = manualAutoSelected,
+                    detectedVideoHeight = detectedVideoHeight,
+                    activeVariantLabel = activeVariantLabel
+                )
+            }
+            val qualitySummary = remember(
+                unifiedQualityOptions,
+                detectedVideoHeight,
+                manualAutoSelected
+            ) {
+                PlayerSettingsSupport.activeQualitySummary(
+                    qualityOptions = unifiedQualityOptions,
+                    detectedVideoHeight = detectedVideoHeight,
+                    manualAutoSelected = manualAutoSelected
+                )
+            }
+            val vodItemForSettings = (activeTarget as? PlayerTarget.Vod)?.let { effectiveVodItem ?: it.item }
+            val unifiedAudioOptions = remember(
+                activeTarget,
+                detectedAudioTracks,
+                qualityVariants,
+                activeVariantIdx,
+                vodItemForSettings?.audioTracks,
+                effectiveVodPrefs.audioLanguage,
+                isResolvingStream
+            ) {
+                PlayerSettingsSupport.buildUnifiedAudioOptions(
+                    isVod = activeTarget is PlayerTarget.Vod,
+                    detectedAudioTracks = detectedAudioTracks,
+                    qualityVariants = qualityVariants,
+                    activeVariantIdx = activeVariantIdx,
+                    itemAudioTracks = if (resolvedStream != null) emptyList() else vodItemForSettings?.audioTracks.orEmpty(),
+                    preferredAudioLanguage = effectiveVodPrefs.audioLanguage,
+                    isResolvingStream = isResolvingStream
+                )
+            }
+            val audioSummary = unifiedAudioOptions.firstOrNull { it.isSelected }?.label
+                ?: if (isResolvingStream) "Cargando…" else "Audio original"
+
             LaunchedEffect(settingsScrollState.isScrollInProgress) {
                 activePopupScrolling = settingsScrollState.isScrollInProgress
                 if (settingsScrollState.isScrollInProgress) {
@@ -4093,7 +4148,15 @@ fun Media3PlayerHost(
                     .pointerInput(Unit) {
                         detectTapGestures { showPlayerSettingsModal = false }
                     }
-                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier)
+                    .then(
+                        if (isMobile) {
+                            Modifier
+                                .windowInsetsPadding(WindowInsets.displayCutout)
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(
                         horizontal = if (isMobile) 12.dp else 24.dp,
                         vertical = if (isMobile) 8.dp else 18.dp
@@ -4102,9 +4165,9 @@ fun Media3PlayerHost(
             ) {
                 val isLandscapeCompact = isMobile && maxHeight < 480.dp
                 val cardMaxWidth = if (isMobile) {
-                    (maxWidth - 16.dp).coerceAtMost(640.dp)
+                    (maxWidth - 12.dp).coerceAtMost(680.dp)
                 } else {
-                    (maxWidth * 0.84f).coerceAtMost(860.dp)
+                    (maxWidth * 0.86f).coerceAtMost(880.dp)
                 }
                 val cardMaxHeight = if (isLandscapeCompact) {
                     (maxHeight - 8.dp).coerceAtLeast(220.dp)
@@ -4117,13 +4180,14 @@ fun Media3PlayerHost(
                         .widthIn(max = cardMaxWidth)
                         .fillMaxWidth()
                         .heightIn(max = cardMaxHeight)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(CinemaSurfaceElevated)
-                        .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
                         .trackModalTouchInteraction { activePopupInteractionTick += 1L }
                         .pointerInput(Unit) { detectTapGestures { } }
                         .tvTrapFocusGroup()
-                        .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 20.dp),
+                        .testTag("player_settings_modal")
+                        .padding(if (isLandscapeCompact) 14.dp else if (isMobile) 16.dp else 22.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 14.dp)
                 ) {
                     Row(
@@ -4131,24 +4195,56 @@ fun Media3PlayerHost(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Opciones de Reproducción",
-                            style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 8.dp)
-                        )
+                                .padding(end = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isLandscapeCompact) 34.dp else 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(XuperCrimsonDark.copy(alpha = 0.6f))
+                                    .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    tint = XuperGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "Ajustes",
+                                    style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (activeTargetTitle.isNotBlank()) {
+                                    Text(
+                                        text = activeTargetTitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                         XuperTvPillButton(
-                            text = "Cerrar",
-                            icon = Icons.Filled.Close,
+                            text = "Listo",
+                            icon = Icons.Filled.Check,
                             onClick = { showPlayerSettingsModal = false },
                             testTag = "player_settings_close",
                             fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                            minHeight = optionMinHeight,
                             contentPadding = PaddingValues(
-                                horizontal = 12.dp,
+                                horizontal = 14.dp,
                                 vertical = if (isLandscapeCompact) 6.dp else 8.dp
                             ),
                             modifier = Modifier.focusRequester(settingsCloseFocus)
@@ -4160,299 +4256,500 @@ fun Media3PlayerHost(
                             .weight(1f, fill = false)
                             .fillMaxWidth()
                             .verticalScroll(settingsScrollState),
-                        verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 12.dp else 16.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (isLandscapeCompact) 10.dp else 12.dp)
                     ) {
-                        val showHlsTracks = detectedVideoTracks.size > 1
-                        val showStreamVariants = qualityVariants.size > 1
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Calidad ($activeResolutionBadge)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = XuperGold
-                                )
-                                if (detectedVideoTracks.isEmpty() && !showStreamVariants && (isResolvingStream || isBuffering)) {
+                        // 1. Calidad de imagen
+                        PlayerSettingsSectionCard(
+                            title = "Calidad de imagen",
+                            summary = qualitySummary,
+                            icon = Icons.Filled.Hd
+                        ) {
+                            if (detectedVideoTracks.isEmpty() && qualityVariants.size <= 1 && (isResolvingStream || isBuffering)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     CircularProgressIndicator(
                                         color = XuperCrimsonBright,
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.5.dp
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
                                     )
-                                } else if (!showHlsTracks && !showStreamVariants) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        XuperTvPillButton(
-                                            text = "Única disponible: $activeResolutionBadge",
-                                            icon = Icons.Filled.Hd,
-                                            isSelected = true,
-                                            onClick = { activePopupInteractionTick += 1L },
-                                            testTag = "quality_single_info",
-                                            fontSize = 12.5.sp,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                        )
-                                    }
-                                } else {
-                                    if (showStreamVariants) {
-                                        if (showHlsTracks) {
-                                            Text(
-                                                text = "Señal del canal",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = TextSecondary
-                                            )
-                                        }
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            qualityVariants.forEachIndexed { idx, variant ->
-                                                XuperTvPillButton(
-                                                    text = variant.label,
-                                                    isSelected = idx == activeVariantIdx,
-                                                    onClick = {
-                                                        activePopupInteractionTick += 1L
-                                                        selectStreamVariant(variant, idx)
-                                                    },
-                                                    testTag = "quality_variant_${variant.heightPx}_$idx",
-                                                    fontSize = 12.5.sp,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (showHlsTracks) {
-                                        if (showStreamVariants) {
-                                            Text(
-                                                text = "Resolución de video",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = TextSecondary,
-                                                modifier = Modifier.padding(top = 4.dp)
-                                            )
-                                        }
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            XuperTvPillButton(
-                                                text = "Automático",
-                                                icon = Icons.Filled.Hd,
-                                                isSelected = manualAutoSelected,
-                                                isGoldAccent = true,
-                                                onClick = {
-                                                    activePopupInteractionTick += 1L
-                                                    selectHlsTrack(null)
-                                                },
-                                                testTag = "quality_track_auto",
-                                                fontSize = 12.5.sp,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                            )
-                                            detectedVideoTracks.forEach { track ->
-                                                val hasDupHeight = detectedVideoTracks.count { it.heightPx == track.heightPx } > 1
-                                                val mbps = if (track.bitrateBps > 0 && (hasDupHeight || track.heightPx <= 0)) {
-                                                    String.format(java.util.Locale.US, " · %.1f Mbps", track.bitrateBps / 1_000_000f)
-                                                } else if (track.bitrateBps > 0) {
-                                                    String.format(java.util.Locale.US, " · %.1f Mbps", track.bitrateBps / 1_000_000f)
-                                                } else {
-                                                    ""
-                                                }
-                                                XuperTvPillButton(
-                                                    text = "${track.label}$mbps",
-                                                    isSelected = !manualAutoSelected && track.isSelected,
-                                                    onClick = {
-                                                        activePopupInteractionTick += 1L
-                                                        selectHlsTrack(track)
-                                                    },
-                                                    testTag = "quality_track_${track.heightPx}_${track.trackIndex}",
-                                                    fontSize = 12.5.sp,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                        }
-
-                        if (detectedAudioTracks.size > 1) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = "Pista de Audio",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = "Comprobando calidades disponibles…",
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
                                     )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        detectedAudioTracks.forEach { audio ->
-                                            XuperTvPillButton(
-                                                text = if (audio.codecLabel.isNotEmpty()) "${audio.label} (${audio.codecLabel})" else audio.label,
-                                                icon = Icons.Filled.Audiotrack,
-                                                isSelected = audio.isSelected,
-                                                onClick = {
-                                                    activePopupInteractionTick += 1L
-                                                    selectAudioTrack(audio)
-                                                },
-                                                testTag = "player_audio_${audio.groupIndex}_${audio.trackIndex}",
-                                                fontSize = 12.5.sp,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                            )
-                                        }
-                                    }
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Relación de Aspecto (Pantalla)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextSecondary
-                                )
+                                }
+                            } else {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    AspectRatioMode.entries.forEach { ratio ->
+                                    unifiedQualityOptions.forEach { opt ->
                                         XuperTvPillButton(
-                                            text = ratio.label,
-                                            icon = Icons.Filled.AspectRatio,
-                                            isSelected = preferences.aspectRatioMode == ratio,
+                                            text = opt.label,
+                                            icon = if (opt.isAuto) Icons.Filled.Hd else null,
+                                            isSelected = opt.isSelected,
+                                            isGoldAccent = opt.isAuto,
                                             onClick = {
                                                 activePopupInteractionTick += 1L
-                                                onUpdateAspectRatio(ratio)
+                                                when {
+                                                    opt.isAuto -> selectHlsTrack(null)
+                                                    opt.hlsTrack != null -> selectHlsTrack(opt.hlsTrack)
+                                                    opt.variantIndex != null -> {
+                                                        qualityVariants.getOrNull(opt.variantIndex)?.let { variant ->
+                                                            selectStreamVariant(variant, opt.variantIndex)
+                                                        }
+                                                    }
+                                                }
                                             },
-                                            testTag = "player_aspect_${ratio.name.lowercase()}",
+                                            testTag = opt.testTag,
                                             fontSize = 12.5.sp,
+                                            minHeight = optionMinHeight,
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                         )
                                     }
                                 }
                             }
+                        }
 
-                        if (activeTarget is PlayerTarget.Vod) {
-                            val itemId = (activeTarget as PlayerTarget.Vod).item.id
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 2. Audio unificado (sin duplicados ni tecnicismos)
+                        PlayerSettingsSectionCard(
+                            title = "Audio",
+                            summary = audioSummary,
+                            icon = Icons.Filled.Audiotrack
+                        ) {
+                            if (unifiedAudioOptions.isEmpty() && isResolvingStream) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = XuperCrimsonBright,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
                                     Text(
-                                        text = "Modo de Reproducción",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = "Comprobando audios disponibles…",
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = TextSecondary
                                     )
+                                }
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    unifiedAudioOptions.forEach { audioOpt ->
+                                        XuperTvPillButton(
+                                            text = audioOpt.label,
+                                            icon = Icons.Filled.Audiotrack,
+                                            isSelected = audioOpt.isSelected,
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                when {
+                                                    audioOpt.track != null -> {
+                                                        selectAudioTrack(audioOpt.track, audioOpt.preferenceLanguageValue)
+                                                    }
+                                                    audioOpt.variantIndex != null -> {
+                                                        qualityVariants.getOrNull(audioOpt.variantIndex)?.let { variant ->
+                                                            selectStreamVariant(variant, audioOpt.variantIndex)
+                                                        }
+                                                    }
+                                                    activeTarget is PlayerTarget.Vod -> {
+                                                        val vodId = (activeTarget as PlayerTarget.Vod).item.id
+                                                        onUpdateVodAudioAndSubs(
+                                                            vodId,
+                                                            audioOpt.preferenceLanguageValue,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            null,
+                                                            null
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            testTag = audioOpt.testTag,
+                                            fontSize = 12.5.sp,
+                                            minHeight = optionMinHeight,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. Subtítulos (VOD únicamente, en esta misma pantalla)
+                        if (activeTarget is PlayerTarget.Vod) {
+                            val vodItem = (activeTarget as PlayerTarget.Vod).item
+                            val mergedSubLangs = remember(
+                                vodItem.subtitleLanguages,
+                                resolvedStream,
+                                tracksRevision
+                            ) {
+                                VodSubtitleSupport.mergeSubtitleLanguageOptions(
+                                    itemLanguages = if (resolvedStream != null) emptyList() else vodItem.subtitleLanguages,
+                                    streamSubtitles = resolvedStream?.subtitles.orEmpty(),
+                                    tracks = exoPlayer.currentTracks
+                                )
+                            }
+                            val realSubLangs = remember(mergedSubLangs) {
+                                mergedSubLangs
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() && !it.equals("Desactivado", ignoreCase = true) }
+                            }
+                            val selectedSubLang = remember(
+                                realSubLangs,
+                                effectiveVodPrefs.subtitleEnabled,
+                                effectiveVodPrefs.subtitleLanguage
+                            ) {
+                                if (!effectiveVodPrefs.subtitleEnabled || realSubLangs.isEmpty()) {
+                                    ""
+                                } else {
+                                    val prefCode = VodSubtitleSupport.normalizeLanguageCode(effectiveVodPrefs.subtitleLanguage)
+                                    realSubLangs.firstOrNull {
+                                        it.equals(effectiveVodPrefs.subtitleLanguage, ignoreCase = true)
+                                    } ?: realSubLangs.firstOrNull {
+                                        prefCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(it) == prefCode
+                                    } ?: realSubLangs.first()
+                                }
+                            }
+                            val subSummary = when {
+                                realSubLangs.isEmpty() -> if (isResolvingStream) "Comprobando…" else "No disponibles"
+                                effectiveVodPrefs.subtitleEnabled -> selectedSubLang
+                                else -> "Desactivados"
+                            }
+
+                            PlayerSettingsSectionCard(
+                                title = "Subtítulos",
+                                summary = subSummary,
+                                icon = Icons.Filled.Subtitles,
+                                modifier = Modifier.animateContentSize()
+                            ) {
+                                if (realSubLangs.isEmpty()) {
+                                    Text(
+                                        text = if (isResolvingStream) {
+                                            "Buscando subtítulos disponibles…"
+                                        } else {
+                                            "No hay subtítulos disponibles para este título"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        modifier = Modifier.testTag("audio_subs_unavailable")
+                                    )
+                                } else {
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        PlaybackMode.entries.forEach { mode ->
+                                        XuperTvPillButton(
+                                            text = if (effectiveVodPrefs.subtitleEnabled) "Activados" else "Desactivados",
+                                            isSelected = effectiveVodPrefs.subtitleEnabled,
+                                            isGoldAccent = effectiveVodPrefs.subtitleEnabled,
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                val nextEnabled = !effectiveVodPrefs.subtitleEnabled
+                                                val prefCode = VodSubtitleSupport.normalizeLanguageCode(effectiveVodPrefs.subtitleLanguage)
+                                                val matchingRealLang = realSubLangs.firstOrNull {
+                                                    it.equals(effectiveVodPrefs.subtitleLanguage, ignoreCase = true)
+                                                } ?: realSubLangs.firstOrNull {
+                                                    prefCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(it) == prefCode
+                                                }
+                                                val nextLang = if (nextEnabled &&
+                                                    (effectiveVodPrefs.subtitleLanguage.equals("Desactivado", ignoreCase = true) ||
+                                                        matchingRealLang == null)
+                                                ) {
+                                                    matchingRealLang ?: realSubLangs.first()
+                                                } else {
+                                                    null
+                                                }
+                                                onUpdateVodAudioAndSubs(
+                                                    vodItem.id,
+                                                    null,
+                                                    nextEnabled,
+                                                    nextLang,
+                                                    null,
+                                                    null,
+                                                    null
+                                                )
+                                                VodSubtitleSupport.applyTrackSelection(
+                                                    player = exoPlayer,
+                                                    target = activeTarget,
+                                                    subtitleEnabled = nextEnabled,
+                                                    subtitleLanguage = nextLang ?: effectiveVodPrefs.subtitleLanguage
+                                                )
+                                            },
+                                            testTag = "audio_subs_toggle",
+                                            fontSize = 12.5.sp,
+                                            minHeight = optionMinHeight,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                        realSubLangs.forEach { lang ->
                                             XuperTvPillButton(
-                                                text = mode.label,
-                                                isSelected = currentPlaybackMode == mode,
+                                                text = lang,
+                                                isSelected = effectiveVodPrefs.subtitleEnabled && lang == selectedSubLang,
                                                 onClick = {
                                                     activePopupInteractionTick += 1L
-                                                    resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                                                    onSetPerTitlePlaybackMode(itemId, mode)
+                                                    onUpdateVodAudioAndSubs(
+                                                        vodItem.id,
+                                                        null,
+                                                        true,
+                                                        lang,
+                                                        null,
+                                                        null,
+                                                        null
+                                                    )
+                                                    VodSubtitleSupport.applyTrackSelection(
+                                                        player = exoPlayer,
+                                                        target = activeTarget,
+                                                        subtitleEnabled = true,
+                                                        subtitleLanguage = lang
+                                                    )
                                                 },
-                                                testTag = "player_mode_${mode.name.lowercase()}",
+                                                testTag = "player_sub_lang_${PlayerSettingsSupport.toTestTagSlug(lang)}",
                                                 fontSize = 12.5.sp,
+                                                minHeight = optionMinHeight,
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                             )
                                         }
                                     }
-                            }
 
-                            XuperTvPillButton(
-                                text = "Audio y Subtítulos",
-                                onClick = {
-                                    showPlayerSettingsModal = false
-                                    activePopupInteractionTick += 1L
-                                    showSubtitleConfigModal = true
-                                },
-                                testTag = "player_open_audio_subs",
-                                fontSize = 13.sp,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)
-                            )
+                                    if (effectiveVodPrefs.subtitleEnabled) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            PlayerSettingsSubRow(label = "Tamaño") {
+                                                SubtitleSize.entries.forEach { size ->
+                                                    XuperTvPillButton(
+                                                        text = size.label,
+                                                        isSelected = effectiveVodPrefs.subtitleSize == size,
+                                                        onClick = {
+                                                            activePopupInteractionTick += 1L
+                                                            onUpdateVodAudioAndSubs(
+                                                                vodItem.id,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                size,
+                                                                null,
+                                                                null
+                                                            )
+                                                        },
+                                                        testTag = "player_sub_size_${size.name.lowercase()}",
+                                                        fontSize = 12.sp,
+                                                        minHeight = optionMinHeight,
+                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                            PlayerSettingsSubRow(label = "Color") {
+                                                SubtitleColor.entries.forEach { color ->
+                                                    XuperTvPillButton(
+                                                        text = color.label,
+                                                        isSelected = effectiveVodPrefs.subtitleColor == color,
+                                                        onClick = {
+                                                            activePopupInteractionTick += 1L
+                                                            onUpdateVodAudioAndSubs(
+                                                                vodItem.id,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                color,
+                                                                null
+                                                            )
+                                                        },
+                                                        testTag = "player_sub_color_${color.name.lowercase()}",
+                                                        fontSize = 12.sp,
+                                                        minHeight = optionMinHeight,
+                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                            PlayerSettingsSubRow(label = "Fondo") {
+                                                SubtitleBackground.entries.forEach { bg ->
+                                                    XuperTvPillButton(
+                                                        text = PlayerSettingsSupport.subtitleBackgroundFriendlyLabel(bg),
+                                                        isSelected = effectiveVodPrefs.subtitleBackground == bg,
+                                                        onClick = {
+                                                            activePopupInteractionTick += 1L
+                                                            onUpdateVodAudioAndSubs(
+                                                                vodItem.id,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                bg
+                                                            )
+                                                        },
+                                                        testTag = "player_sub_bg_${bg.name.lowercase()}",
+                                                        fontSize = 12.sp,
+                                                        minHeight = optionMinHeight,
+                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+                        // 4. Tamaño de pantalla
+                        PlayerSettingsSectionCard(
+                            title = "Tamaño de pantalla",
+                            summary = PlayerSettingsSupport.aspectRatioFriendlyLabel(preferences.aspectRatioMode),
+                            icon = Icons.Filled.AspectRatio
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AspectRatioMode.entries.forEach { ratio ->
+                                    XuperTvPillButton(
+                                        text = PlayerSettingsSupport.aspectRatioFriendlyLabel(ratio),
+                                        icon = Icons.Filled.AspectRatio,
+                                        isSelected = preferences.aspectRatioMode == ratio,
+                                        onClick = {
+                                            activePopupInteractionTick += 1L
+                                            onUpdateAspectRatio(ratio)
+                                        },
+                                        testTag = "player_aspect_${ratio.name.lowercase()}",
+                                        fontSize = 12.5.sp,
+                                        minHeight = optionMinHeight,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 5. Fluidez de video (VOD)
+                        if (activeTarget is PlayerTarget.Vod) {
+                            val itemId = (activeTarget as PlayerTarget.Vod).item.id
+                            PlayerSettingsSectionCard(
+                                title = "Fluidez de video",
+                                summary = PlayerSettingsSupport.playbackModeFriendlyLabel(currentPlaybackMode),
+                                icon = Icons.Filled.SlowMotionVideo
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    PlaybackMode.entries.forEach { mode ->
+                                        XuperTvPillButton(
+                                            text = PlayerSettingsSupport.playbackModeFriendlyLabel(mode),
+                                            isSelected = currentPlaybackMode == mode,
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                onSetPerTitlePlaybackMode(itemId, mode)
+                                            },
+                                            testTag = "player_mode_${mode.name.lowercase()}",
+                                            fontSize = 12.5.sp,
+                                            minHeight = optionMinHeight,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
             }
         }
+    }
+}
 
-        if (showSubtitleConfigModal && activeTarget is PlayerTarget.Vod) {
-            val baseVodOverlayItem = (activeTarget as PlayerTarget.Vod).item
-            val mergedSubLangs = remember(
-                baseVodOverlayItem.subtitleLanguages,
-                resolvedStream,
-                tracksRevision
+@Composable
+private fun PlayerSettingsSectionCard(
+    title: String,
+    summary: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CinemaSurface.copy(alpha = 0.72f))
+            .border(1.dp, CinemaBorder.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                VodSubtitleSupport.mergeSubtitleLanguageOptions(
-                    itemLanguages = if (resolvedStream != null) emptyList() else baseVodOverlayItem.subtitleLanguages,
-                    streamSubtitles = resolvedStream?.subtitles.orEmpty(),
-                    tracks = exoPlayer.currentTracks
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = XuperGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            val mergedAudioTracks = remember(
-                baseVodOverlayItem.audioTracks,
-                qualityVariants,
-                detectedAudioTracks,
-                resolvedStream,
-                tracksRevision
-            ) {
-                VodSubtitleSupport.mergeAudioLanguageOptions(
-                    itemAudioTracks = if (resolvedStream != null) emptyList() else baseVodOverlayItem.audioTracks,
-                    qualityVariants = qualityVariants,
-                    detectedAudioTracks = detectedAudioTracks
-                )
-            }
-            AudioAndSubtitlesOverlay(
-                item = baseVodOverlayItem.copy(
-                    audioTracks = mergedAudioTracks,
-                    subtitleLanguages = mergedSubLangs
-                ),
-                preferences = effectiveVodPrefs,
-                isLoadingTracks = isResolvingStream,
-                onUpdate = { audioLang, subEnabled, subLang, subSize, subColor, subBg ->
-                    activePopupInteractionTick += 1L
-                    onUpdateVodAudioAndSubs(
-                        baseVodOverlayItem.id,
-                        audioLang,
-                        subEnabled,
-                        subLang,
-                        subSize,
-                        subColor,
-                        subBg
+            if (summary.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CinemaVoid.copy(alpha = 0.78f))
+                        .border(1.dp, CinemaBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = XuperGold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (subEnabled != null || subLang != null) {
-                        VodSubtitleSupport.applyTrackSelection(
-                            player = exoPlayer,
-                            target = activeTarget,
-                            subtitleEnabled = subEnabled ?: effectiveVodPrefs.subtitleEnabled,
-                            subtitleLanguage = subLang ?: effectiveVodPrefs.subtitleLanguage
-                        )
-                    }
-                    if (audioLang != null) {
-                        val targetCode = VodSubtitleSupport.normalizeLanguageCode(audioLang)
-                        val matchingTrack = detectedAudioTracks.firstOrNull { tr ->
-                            val lbl = VodSubtitleSupport.formatAudioOptionLabel(tr.label)
-                            lbl.equals(audioLang, ignoreCase = true) ||
-                                (targetCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(lbl) == targetCode)
-                        }
-                        if (matchingTrack != null) {
-                            selectAudioTrack(matchingTrack)
-                        } else {
-                            val matchingVariantIdx = qualityVariants.indexOfFirst { v ->
-                                val lbl = VodSubtitleSupport.formatAudioOptionLabel(v.audioInfo)
-                                lbl.equals(audioLang, ignoreCase = true) ||
-                                    v.label.contains(audioLang, ignoreCase = true) ||
-                                    (targetCode.isNotEmpty() && VodSubtitleSupport.normalizeLanguageCode(lbl) == targetCode)
-                            }
-                            if (matchingVariantIdx >= 0 && matchingVariantIdx != selectedVariantIndex) {
-                                selectStreamVariant(qualityVariants[matchingVariantIdx], matchingVariantIdx)
-                            }
-                        }
-                    }
-                },
-                onClose = { showSubtitleConfigModal = false },
-                onUserInteraction = { activePopupInteractionTick += 1L },
-                modifier = Modifier.zIndex(60f)
-            )
+                }
+            }
+        }
+        content()
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlayerSettingsSubRow(
+    label: String,
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            content()
         }
     }
 }

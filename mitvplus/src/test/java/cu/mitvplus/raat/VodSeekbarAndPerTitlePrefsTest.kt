@@ -25,8 +25,11 @@ import androidx.media3.common.C
 import androidx.test.core.app.ApplicationProvider
 import cu.mitvplus.raat.data.AppUpdateUiState
 import cu.mitvplus.raat.data.PreferencesRepository
+import cu.mitvplus.raat.data.model.DetectedAudioTrack
+import cu.mitvplus.raat.data.model.DetectedVideoTrack
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.PlaybackMode
@@ -37,6 +40,7 @@ import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.SettingsPanel
 import cu.mitvplus.raat.ui.screens.Media3PlayerHost
+import cu.mitvplus.raat.ui.screens.PlayerSettingsSupport
 import cu.mitvplus.raat.ui.screens.SettingsScreen
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
 import cu.mitvplus.raat.ui.theme.XuperTVTheme
@@ -386,6 +390,13 @@ class VodSeekbarAndPerTitlePrefsTest {
     val movie = bringHerBackSample()
     var globalUpdates = 0
     val vodUpdates = mutableListOf<Triple<String, String?, Boolean?>>()
+    var prefs by mutableStateOf(
+      UserPreferencesState(
+        subtitleEnabled = false,
+        subtitleLanguage = "Español",
+        audioLanguage = "Español Latino"
+      )
+    )
 
     composeTestRule.setContent {
       XuperTVTheme {
@@ -395,11 +406,7 @@ class VodSeekbarAndPerTitlePrefsTest {
           allLiveChannels = emptyList(),
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
-          preferences = UserPreferencesState(
-            subtitleEnabled = false,
-            subtitleLanguage = "Español",
-            audioLanguage = "Español Latino"
-          ),
+          preferences = prefs,
           effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
@@ -410,8 +417,21 @@ class VodSeekbarAndPerTitlePrefsTest {
           onUpdateAspectRatio = {},
           onUpdatePreferredResolution = {},
           onUpdateAudioAndSubs = { _, _, _, _, _, _ -> globalUpdates += 1 },
-          onUpdateVodAudioAndSubs = { mediaId, audio, subEnabled, _, _, _, _ ->
+          onUpdateVodAudioAndSubs = { mediaId, audio, subEnabled, subLang, subSize, subColor, subBg ->
             vodUpdates += Triple(mediaId, audio, subEnabled)
+            val prevOv = prefs.perTitleAudioSubOverrides[mediaId] ?: cu.mitvplus.raat.data.model.VodTitleAudioSubOverride()
+            prefs = prefs.copy(
+              perTitleAudioSubOverrides = prefs.perTitleAudioSubOverrides + (
+                mediaId to prevOv.copy(
+                  audioLanguage = audio ?: prevOv.audioLanguage,
+                  subtitleEnabled = subEnabled ?: prevOv.subtitleEnabled,
+                  subtitleLanguage = subLang ?: prevOv.subtitleLanguage
+                )
+              ),
+              subtitleSize = subSize ?: prefs.subtitleSize,
+              subtitleColor = subColor ?: prefs.subtitleColor,
+              subtitleBackground = subBg ?: prefs.subtitleBackground
+            )
           },
           onResolvePlayback = { _, _, _, _ ->
             Result.success(
@@ -443,25 +463,220 @@ class VodSeekbarAndPerTitlePrefsTest {
     }
     composeTestRule.onNodeWithTag("player_settings_button").performClick()
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_open_audio_subs")).fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_settings_modal")).fetchSemanticsNodes().isNotEmpty()
     }
+    // Single-screen Settings: no secondary Audio & Subtitles screen button; subtitles toggle & audio live here
+    composeTestRule.onNodeWithTag("player_open_audio_subs").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("audio_subs_toggle").assertExists()
 
-    // Switching multi-audio stream variant inside player settings saves Inglés per-VOD without touching global callback
-    composeTestRule.onNodeWithTag("quality_variant_720_1").performScrollTo().performClick()
+    // Pure multi-audio variants at the same height unify under Audio without duplicating Calidad
+    composeTestRule.onNodeWithTag("quality_single_info").assertExists()
+    composeTestRule.onNodeWithTag("player_audio_ingles").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     assertEquals(0, globalUpdates)
     assertTrue(vodUpdates.any { it.first == movie.id && it.second == "Inglés" })
 
-    // Toggling subtitles ON inside Audio y Subtítulos saves subtitleEnabled=true ONLY for this VOD
-    composeTestRule.onNodeWithTag("player_open_audio_subs").performScrollTo().performClick()
-    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("audio_subs_toggle")).fetchSemanticsNodes().isNotEmpty()
-    }
+    // Toggling subtitles ON directly inside the same Settings modal reveals style controls and saves per-VOD
     composeTestRule.onNodeWithTag("audio_subs_toggle").performScrollTo().performClick()
     composeTestRule.waitForIdle()
 
     assertEquals(0, globalUpdates)
     assertTrue(vodUpdates.any { it.first == movie.id && it.third == true })
+    composeTestRule.onNodeWithTag("player_sub_size_big").performScrollTo().assertExists()
+    composeTestRule.onNodeWithTag("player_sub_color_yellow").performScrollTo().assertExists()
+    composeTestRule.onNodeWithTag("player_sub_bg_box").performScrollTo().assertExists()
+  }
+
+  @Test
+  fun `player settings support unifies audio tracks and quality variants without technical jargon`() {
+    val embedded = listOf(
+      DetectedAudioTrack(
+        id = "0_0",
+        label = "ESPAÑOL 6.0",
+        codecLabel = "E-AC3",
+        groupIndex = 0,
+        trackIndex = 0,
+        isSelected = true
+      ),
+      DetectedAudioTrack(
+        id = "0_1",
+        label = "ESPAÑOL 2.0",
+        codecLabel = "AAC",
+        groupIndex = 0,
+        trackIndex = 1,
+        isSelected = false
+      ),
+      DetectedAudioTrack(
+        id = "0_2",
+        label = "ENG 5.1",
+        codecLabel = "AC3",
+        groupIndex = 0,
+        trackIndex = 2,
+        isSelected = false
+      )
+    )
+    val variants = listOf(
+      StreamQualityVariant(
+        label = "720p · H264 (Latino)",
+        heightPx = 720,
+        streamUrl = "https://example.com/lat.mp4",
+        audioInfo = "Español Latino",
+        codec = "H264",
+        trackIndex = 0
+      ),
+      StreamQualityVariant(
+        label = "720p · H264 (Inglés)",
+        heightPx = 720,
+        streamUrl = "https://example.com/en.mp4",
+        audioInfo = "Inglés",
+        codec = "H264",
+        trackIndex = 1
+      )
+    )
+
+    val audioOptions = PlayerSettingsSupport.buildUnifiedAudioOptions(
+      isVod = true,
+      detectedAudioTracks = embedded,
+      qualityVariants = variants,
+      activeVariantIdx = 0,
+      itemAudioTracks = listOf("Español Latino", "Inglés"),
+      preferredAudioLanguage = "Español Latino",
+      isResolvingStream = false
+    )
+    assertEquals(listOf("Español Latino", "Inglés"), audioOptions.map { it.label })
+    assertTrue(audioOptions.none { opt ->
+      opt.label.contains("E-AC3", ignoreCase = true) ||
+        opt.label.contains("AAC", ignoreCase = true) ||
+        opt.label.contains("AC3", ignoreCase = true) ||
+        opt.label.contains("6.0") ||
+        opt.label.contains("5.1")
+    })
+
+    val qualityOptions = PlayerSettingsSupport.buildUnifiedQualityOptions(
+      detectedVideoTracks = emptyList(),
+      qualityVariants = variants,
+      activeVariantIdx = 0,
+      manualAutoSelected = false,
+      detectedVideoHeight = 720,
+      activeVariantLabel = variants.first().label
+    )
+    assertEquals(1, qualityOptions.size)
+    assertEquals("HD (720p)", qualityOptions.first().label)
+
+    val hlsTracks = listOf(
+      DetectedVideoTrack("0_0_1080", "1080p", 1080, 1920, 5_400_000, 0, 0, isSelected = false),
+      DetectedVideoTrack("0_1_720", "720p", 720, 1280, 2_800_000, 0, 1, isSelected = true),
+      DetectedVideoTrack("0_2_720", "720p", 720, 1280, 1_400_000, 0, 2, isSelected = false)
+    )
+    val hlsQuality = PlayerSettingsSupport.buildUnifiedQualityOptions(
+      detectedVideoTracks = hlsTracks,
+      qualityVariants = emptyList(),
+      activeVariantIdx = -1,
+      manualAutoSelected = false,
+      detectedVideoHeight = 720,
+      activeVariantLabel = null
+    )
+    assertEquals(listOf("Automático", "Alta (1080p)", "HD (720p) · Mejor", "HD (720p) · Ahorro"), hlsQuality.map { it.label })
+    assertTrue(hlsQuality.none { it.label.contains("Mbps", ignoreCase = true) })
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `live tv unified settings renders clean quality audio and screen fit without technical jargon or vod sections`() {
+    val channel = LiveChannel(
+      id = "live_clean_settings",
+      number = 7,
+      name = "Cine Canal HD",
+      category = "Cine",
+      logoUrl = "",
+      streamUrl = "https://example.com/live.m3u8"
+    )
+    val liveVariants = listOf(
+      StreamQualityVariant(
+        label = "1080p · H264 · Español",
+        heightPx = 1080,
+        streamUrl = "https://example.com/live_1080.m3u8",
+        audioInfo = "Español",
+        codec = "H264",
+        trackIndex = 0
+      ),
+      StreamQualityVariant(
+        label = "720p · H264 · Español",
+        heightPx = 720,
+        streamUrl = "https://example.com/live_720.m3u8",
+        audioInfo = "Español",
+        codec = "H264",
+        trackIndex = 1
+      ),
+      StreamQualityVariant(
+        label = "720p · H264 · Inglés",
+        heightPx = 720,
+        streamUrl = "https://example.com/live_720_en.m3u8",
+        audioInfo = "Inglés",
+        codec = "H264",
+        trackIndex = 2
+      )
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        Media3PlayerHost(
+          externalTarget = PlayerTarget.Live(channel),
+          isCompactScale = false,
+          allLiveChannels = listOf(channel),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(preferredResolutionHeight = 720),
+          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
+          onTargetChanged = {},
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            Result.success(
+              ResolvedStream(
+                url = "https://example.com/live_720.m3u8",
+                qualityVariants = liveVariants,
+                selectedTrackIndex = 1
+              )
+            )
+          },
+          onToggleChannelFavorite = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    if (!BuildConfig.IS_MOBILE) {
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("player_settings_button")).fetchSemanticsNodes().isNotEmpty()
+      }
+    }
+    composeTestRule.onNodeWithTag("player_settings_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(hasTestTag("player_settings_modal")).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Unified single-screen sections in plain Spanish without technical jargon
+    composeTestRule.onNodeWithTag("player_settings_modal").assertExists()
+    composeTestRule.onAllNodes(hasText("Calidad de imagen"))[0].assertExists()
+    composeTestRule.onAllNodes(hasText("Audio"))[0].assertExists()
+    composeTestRule.onAllNodes(hasText("Tamaño de pantalla"))[0].assertExists()
+    composeTestRule.onNodeWithTag("player_audio_espanol").assertExists()
+    composeTestRule.onNodeWithTag("player_audio_ingles").assertExists()
+    composeTestRule.onNodeWithTag("quality_variant_1080_0").assertExists()
+    composeTestRule.onNodeWithTag("quality_variant_720_1").assertExists()
+    // VOD-only options must stay hidden on Live TV, and no codec/bitrate jargon appears
+    composeTestRule.onNodeWithTag("audio_subs_toggle").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_mode_normal").assertDoesNotExist()
+    assertTrue(composeTestRule.onAllNodes(hasText("H264", substring = true)).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodes(hasText("Mbps", substring = true)).fetchSemanticsNodes().isEmpty())
   }
 
   @Test
