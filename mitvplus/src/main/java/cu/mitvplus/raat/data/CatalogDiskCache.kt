@@ -294,15 +294,11 @@ object CatalogDiskCache {
             obj.put("category", ch.category)
             obj.put("logoUrl", ch.logoUrl)
             obj.put("streamUrl", ch.streamUrl)
-            obj.put("nowPlaying", ch.nowPlaying)
-            obj.put("nextProgram", ch.nextProgram)
             obj.put("is247", ch.is247)
             obj.put("sourceId", ch.sourceId)
             obj.put("channelCode", ch.channelCode)
             obj.put("isPortal", ch.isPortal)
             obj.put("isTvPlus", ch.isTvPlus)
-            obj.put("tvgId", ch.tvgId)
-            obj.put("tvgName", ch.tvgName)
             if (ch.httpHeaders.isNotEmpty()) {
                 val headersObj = JSONObject()
                 for ((k, v) in ch.httpHeaders) {
@@ -376,8 +372,6 @@ object CatalogDiskCache {
                 category = category,
                 logoUrl = obj.optString("logoUrl", ""),
                 streamUrl = streamUrl,
-                nowPlaying = obj.optString("nowPlaying", "En vivo"),
-                nextProgram = obj.optString("nextProgram", "Programación continua"),
                 is247 = obj.optBoolean("is247", false),
                 sourceId = obj.optString("sourceId", "portal"),
                 isAdult = false,
@@ -385,9 +379,7 @@ object CatalogDiskCache {
                 channelCode = obj.optString("channelCode", ""),
                 isPortal = obj.optBoolean("isPortal", false),
                 isTvPlus = obj.optBoolean("isTvPlus", false),
-                httpHeaders = headersMap,
-                tvgId = obj.optString("tvgId", ""),
-                tvgName = obj.optString("tvgName", "")
+                httpHeaders = headersMap
             )
         }
         return list

@@ -191,6 +191,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var liveCategoryLoadJob: Job? = null
     private var liveBootstrapJob: Job? = null
     private var m3uRefreshJob: Job? = null
+    private var initialCatalogSyncJob: Job? = null
     private val loadedRemoteVodTabs = mutableSetOf<HomeTab>()
     private val vodTabLoadJobs = mutableMapOf<HomeTab, Job>()
     private var hasBootstrappedLivePortal = false
@@ -212,6 +213,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun cancelActivePlaybackConnections() {
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         DnsXResolver.cancelPlaybackResolutionCalls()
+    }
+
+    private fun cancelBackgroundCatalogSyncForPlayback() {
+        initialCatalogSyncJob?.cancel()
+        initialCatalogSyncJob = null
+        vodTabLoadJobs.values.forEach { it.cancel() }
+        vodTabLoadJobs.clear()
+        viewModelScope.launch(Dispatchers.IO) {
+            DnsXResolver.cancelCatalogSyncCalls()
+        }
     }
 
     fun reportPlayerBufferingChanged(isBuffering: Boolean) {
@@ -262,6 +273,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching { DnsXResolver.playerStreamOkHttpClient() }
             delay(650L)
+            awaitInitialStreamSettled()
             if (!hasPreloadedLiveDiskCache) {
                 preloadLiveDiskCachesIfNeeded(publishToUi = true)
             }
@@ -337,7 +349,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             seedDefaultFavoritesIfNeeded(
                 SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels
             )
-            launch { loadCatalogInternal() }
+            initialCatalogSyncJob?.cancel()
+            initialCatalogSyncJob = viewModelScope.launch { loadCatalogInternal() }
         }
     }
 
@@ -424,6 +437,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun bootstrapLivePortal(forceRefresh: Boolean = false) {
         liveBootstrapJob?.cancel()
         liveBootstrapJob = viewModelScope.launch {
+            if (!forceRefresh) {
+                awaitInitialStreamSettled()
+            }
             val (diskSnap, _) = preloadLiveDiskCachesIfNeeded(publishToUi = true)
 
             val categoriesAreFresh = !forceRefresh &&
@@ -537,7 +553,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (tab == HomeTab.LIVE) {
-            ensureLiveMenuOpened()
+            cancelBackgroundCatalogSyncForPlayback()
             val prefs = preferences.value
             val lastId = prefs.lastWatchedChannelId
             val lastChannel = if (lastId.isNotBlank()) {
@@ -558,6 +574,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 ensureSelectedLiveChannelInVisibleList()
             }
+            ensureLiveMenuOpened()
         } else {
             ensureVodTabLoaded(tab)
         }
@@ -701,7 +718,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+        val remoteJob = viewModelScope.launch {
+            fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+        }
+        vodTabLoadJobs[activeTab] = remoteJob
+        initialCatalogSyncJob = remoteJob
+        remoteJob.join()
     }
 
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
@@ -959,9 +981,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
+        cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
             cancelActivePlaybackConnections()
         }
+        isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
         cacheVodItem(item)
         val effectiveItem = findMediaById(item.id)?.let { known ->
@@ -988,6 +1012,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLivePlayback(channel: LiveChannel) {
+        cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
         if (currentOpen != null && (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
             cancelActivePlaybackConnections()
@@ -1018,6 +1043,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun updateActivePlaybackTarget(target: PlayerTarget) {
         if (_uiState.value.activePlayback != target) {
             cancelActivePlaybackConnections()
+            isPlayerBufferingFlow.value = true
         }
         isPlaybackActiveFlow.value = true
         if (target is PlayerTarget.Live) {

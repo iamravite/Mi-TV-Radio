@@ -86,9 +86,7 @@ class FireTvNavigationAndUxFixesTest {
     name = name,
     category = "Entretenimiento",
     logoUrl = "",
-    streamUrl = "https://example.com/$id.m3u8",
-    nowPlaying = "En vivo",
-    nextProgram = "Siguiente"
+    streamUrl = "https://example.com/$id.m3u8"
   )
 
   @OptIn(ExperimentalTestApi::class)

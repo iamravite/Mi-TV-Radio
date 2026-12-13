@@ -1,6 +1,7 @@
 package cu.mitvplus.raat.data.portal
 
 import cu.mitvplus.raat.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -47,9 +48,14 @@ object DnsXResolver : Dns {
     private const val SYSTEM_TTL_MS = 60_000L
     private const val PROVIDER_COOLDOWN_MS = 45_000L
     const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
+    const val CATALOG_SYNC_TAG = "catalog_sync"
 
     class PlaybackResolveTag : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<PlaybackResolveTag>
+    }
+
+    class CatalogSyncTag : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<CatalogSyncTag>
     }
 
     val providers: List<DohProvider> = listOf(
@@ -270,6 +276,23 @@ object DnsXResolver : Dns {
         evictIdleConnections()
     }
 
+    /**
+     * Immediately cancels in-flight background VOD/M3U catalog sync calls so first-time
+     * Live TV or VOD playback can acquire the portal session and stream without waiting.
+     */
+    fun cancelCatalogSyncCalls() {
+        if (portalClientInit.get()) {
+            val d = portalClient.dispatcher
+            d.queuedCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
+            d.runningCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
+        }
+        if (sharedClientInit.get()) {
+            val d = sharedClient.dispatcher
+            d.queuedCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
+            d.runningCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
+        }
+    }
+
     fun cancelDownloadTaskCalls(taskId: String) {
         if (!downloadClientInit.get()) return
         val dispatcher = downloadClient.dispatcher
@@ -436,20 +459,25 @@ object DnsXResolver : Dns {
     }
 
     suspend fun executeCancellable(httpClient: OkHttpClient, request: Request): Response {
-        val taggedRequest = if (
-            currentCoroutineContext()[PlaybackResolveTag] != null &&
-            request.tag() == null
-        ) {
-            request.newBuilder().tag(PLAYBACK_RESOLVE_TAG).build()
-        } else {
-            request
+        val ctx = currentCoroutineContext()
+        val taggedRequest = when {
+            request.tag() != null -> request
+            ctx[PlaybackResolveTag] != null -> request.newBuilder().tag(PLAYBACK_RESOLVE_TAG).build()
+            ctx[CatalogSyncTag] != null -> request.newBuilder().tag(CATALOG_SYNC_TAG).build()
+            else -> request
         }
         return suspendCancellableCoroutine { cont ->
             val call = httpClient.newCall(taggedRequest)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
+                    if (cont.isActive) {
+                        if (call.isCanceled()) {
+                            cont.resumeWithException(CancellationException("HTTP call canceled", e))
+                        } else {
+                            cont.resumeWithException(e)
+                        }
+                    }
                 }
 
                 override fun onResponse(call: Call, response: Response) {

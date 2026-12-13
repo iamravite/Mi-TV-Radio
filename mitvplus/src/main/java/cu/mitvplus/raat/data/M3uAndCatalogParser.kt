@@ -245,8 +245,7 @@ object M3uAndCatalogParser {
             "full hd" -> name.contains("FHD", ignoreCase = true) ||
                 name.contains("1080", ignoreCase = true) ||
                 name.contains("UHD", ignoreCase = true) ||
-                name.contains("4K", ignoreCase = true) ||
-                channel.nowPlaying.equals("UHD", ignoreCase = true)
+                name.contains("4K", ignoreCase = true)
             "centroamerica" -> inferred in setOf("costa rica", "panama", "honduras", "el salvador") ||
                 name.contains("GUATEMALA", ignoreCase = true) ||
                 name.contains("NICARAGUA", ignoreCase = true)
@@ -353,8 +352,6 @@ object M3uAndCatalogParser {
         var pendingName = ""
         var pendingGroup = "General"
         var pendingLogo = ""
-        var pendingTvgId = ""
-        var pendingTvgName = ""
         var nextNum = startingChannelNumber
 
         for (line in lines) {
@@ -362,8 +359,6 @@ object M3uAndCatalogParser {
                 pendingName = line.substringAfterLast(',', "").trim().ifEmpty { "Canal $nextNum" }
                 pendingGroup = extractAttr(line, "group-title").ifEmpty { "General" }
                 pendingLogo = extractAttr(line, "tvg-logo")
-                pendingTvgId = extractAttr(line, "tvg-id")
-                pendingTvgName = extractAttr(line, "tvg-name")
             } else if (!line.startsWith("#")) {
                 if (line.startsWith("http://", ignoreCase = true) ||
                     line.startsWith("https://", ignoreCase = true)
@@ -378,21 +373,15 @@ object M3uAndCatalogParser {
                             category = resolvedCategory,
                             logoUrl = pendingLogo,
                             streamUrl = line,
-                            nowPlaying = resolvedCategory,
-                            nextProgram = "Programación continua",
                             is247 = resolvedCategory.contains("24/7", ignoreCase = true) || safeName.contains("24/7"),
                             sourceId = sourceId,
-                            isAdult = false,
-                            tvgId = pendingTvgId,
-                            tvgName = pendingTvgName.ifBlank { safeName }
+                            isAdult = false
                         )
                     }
                     nextNum++
                     pendingName = ""
                     pendingGroup = "General"
                     pendingLogo = ""
-                    pendingTvgId = ""
-                    pendingTvgName = ""
                 }
             }
         }

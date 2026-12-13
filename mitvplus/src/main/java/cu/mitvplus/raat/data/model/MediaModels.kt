@@ -202,8 +202,6 @@ data class LiveChannel(
     val category: String,
     val logoUrl: String,
     val streamUrl: String,
-    val nowPlaying: String,
-    val nextProgram: String,
     val is247: Boolean = false,
     val sourceId: String = "builtin",
     val isAdult: Boolean = false,
@@ -211,9 +209,7 @@ data class LiveChannel(
     val channelCode: String = "",
     val isPortal: Boolean = false,
     val isTvPlus: Boolean = false,
-    val httpHeaders: Map<String, String> = emptyMap(),
-    val tvgId: String = "",
-    val tvgName: String = ""
+    val httpHeaders: Map<String, String> = emptyMap()
 )
 
 data class M3uAddonSource(

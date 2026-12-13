@@ -78,9 +78,7 @@ class VodAntiFreezeAndResolutionTest {
             name = "Caracol HD COL",
             category = "Todos",
             logoUrl = "",
-            streamUrl = "https://example.com/caracol.m3u8",
-            nowPlaying = "En vivo",
-            nextProgram = "Siguiente"
+            streamUrl = "https://example.com/caracol.m3u8"
         )
         val ch2 = LiveChannel(
             id = "azteca_mx",
@@ -88,9 +86,7 @@ class VodAntiFreezeAndResolutionTest {
             name = "Azteca 1 HD",
             category = "Todos",
             logoUrl = "",
-            streamUrl = "https://example.com/azteca.m3u8",
-            nowPlaying = "En vivo",
-            nextProgram = "Siguiente"
+            streamUrl = "https://example.com/azteca.m3u8"
         )
         val variants = listOf(
             StreamQualityVariant(label = "720p HD", heightPx = 720, streamUrl = "https://example.com/720.m3u8", trackIndex = 0),
@@ -200,6 +196,59 @@ class VodAntiFreezeAndResolutionTest {
                     onResolvePlayback = { _, _, _, _ ->
                         delay(10_000L)
                         Result.success(ResolvedStream(url = "https://example.com/ep1.mp4"))
+                    },
+                    onToggleChannelFavorite = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
+        composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
+    }
+
+    @Test
+    fun `fresh vod at zero start position also engages antifreeze shield and loader immediately`() {
+        val movie = MediaItem(
+            id = "mov_fresh_test_1",
+            title = "Película Demo",
+            year = 2025,
+            rating = 8.4,
+            durationMinutes = 112,
+            kind = MediaKind.MOVIE,
+            sections = setOf(HomeTab.MOVIES),
+            railName = "Películas",
+            genres = listOf("Acción"),
+            director = "",
+            cast = emptyList(),
+            synopsis = "",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://example.com/movie1.mp4"
+        )
+
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Media3PlayerHost(
+                    externalTarget = PlayerTarget.Vod(item = movie, startPositionMs = 0L),
+                    isCompactScale = false,
+                    allLiveChannels = emptyList(),
+                    isLiveFavoritesMode = false,
+                    favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
+                    preferences = UserPreferencesState(),
+                    effectiveVodPlaybackMode = PlaybackMode.NORMAL,
+                    onTargetChanged = {},
+                    onClosePlayer = {},
+                    onSaveVodProgress = { _, _, _, _ -> },
+                    onSetPerTitlePlaybackMode = { _, _ -> },
+                    onToggleLiveFavoritesMode = {},
+                    onCycleFavoriteSortOrder = {},
+                    onUpdateAspectRatio = {},
+                    onUpdatePreferredResolution = {},
+                    onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+                    onResolvePlayback = { _, _, _, _ ->
+                        delay(10_000L)
+                        Result.success(ResolvedStream(url = "https://example.com/movie1.mp4"))
                     },
                     onToggleChannelFavorite = {}
                 )

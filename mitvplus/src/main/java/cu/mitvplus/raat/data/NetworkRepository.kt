@@ -37,7 +37,8 @@ class NetworkRepository(
     val tvPlusResolver = TvPlusResolver(client)
     val movieZoneClient = MovieZoneClient(client)
 
-    suspend fun fetchPortalCatalogForTab(tab: HomeTab): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchPortalCatalogForTab(tab: HomeTab): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO + DnsXResolver.CatalogSyncTag()) {
         if (tab == HomeTab.LIVE) return@withContext Result.success(emptyList())
         val roots = when (tab) {
             HomeTab.FEATURED -> listOf("featured")
@@ -91,7 +92,8 @@ class NetworkRepository(
         }
     }
 
-    suspend fun fetchPortalCatalogBundle(): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchPortalCatalogBundle(): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO + DnsXResolver.CatalogSyncTag()) {
         runCatching {
             val sessionReady = portalClient.ensureSession()
             if (sessionReady) {
@@ -399,7 +401,7 @@ class NetworkRepository(
     suspend fun fetchM3uChannels(
         source: M3uAddonSource,
         startingChannelNumber: Int
-    ): Result<List<LiveChannel>> = withContext(Dispatchers.IO) {
+    ): Result<List<LiveChannel>> = withContext(Dispatchers.IO + DnsXResolver.CatalogSyncTag()) {
         if (source.url == "curated://directv_espn" || source.id == "directv_espn") {
             return@withContext Result.success(SampleCatalogProvider.curatedDirectvEspnChannels)
         }

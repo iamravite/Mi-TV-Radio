@@ -178,8 +178,6 @@ class PreferencesRepository(private val context: Context) {
                         put("category", ch.category)
                         put("logoUrl", ch.logoUrl)
                         put("streamUrl", ch.streamUrl)
-                        put("nowPlaying", ch.nowPlaying)
-                        put("nextProgram", ch.nextProgram)
                         put("is247", ch.is247)
                         put("sourceId", ch.sourceId)
                         put("isAdult", ch.isAdult)
@@ -453,8 +451,6 @@ class PreferencesRepository(private val context: Context) {
                     category = category,
                     logoUrl = obj.optString("logoUrl", ""),
                     streamUrl = streamUrl,
-                    nowPlaying = obj.optString("nowPlaying", ""),
-                    nextProgram = obj.optString("nextProgram", "Programación continua"),
                     is247 = obj.optBoolean("is247", false),
                     sourceId = obj.optString("sourceId", "recent"),
                     isAdult = false,

@@ -779,9 +779,7 @@ class ExampleRobolectricTest {
       name = "Canal Deportes HD",
       category = "Deportes",
       logoUrl = "",
-      streamUrl = "https://example.com/deportes.m3u8",
-      nowPlaying = "Partido",
-      nextProgram = "Resumen"
+      streamUrl = "https://example.com/deportes.m3u8"
     )
 
     composeTestRule.setContent {
@@ -965,8 +963,6 @@ class ExampleRobolectricTest {
         category = "Deportes",
         logoUrl = "https://img.example.com/espn.png",
         streamUrl = "portal:ch_55",
-        nowPlaying = "Fútbol en vivo",
-        nextProgram = "Resumen",
         isPortal = true,
         httpHeaders = mapOf("Referer" to "https://portal.example.com/")
       )
@@ -1080,9 +1076,7 @@ class ExampleRobolectricTest {
       name = "Canal Prueba HD",
       category = "Noticias",
       logoUrl = "",
-      streamUrl = "https://example.com/live.m3u8",
-      nowPlaying = "En vivo",
-      nextProgram = "Siguiente"
+      streamUrl = "https://example.com/live.m3u8"
     )
     composeTestRule.setContent {
       XuperTVTheme {
@@ -1106,9 +1100,7 @@ class ExampleRobolectricTest {
       name = "ESPN",
       category = "Deportes",
       logoUrl = "",
-      streamUrl = "https://example.com/espn.m3u8",
-      nowPlaying = "Fútbol",
-      nextProgram = "Resumen"
+      streamUrl = "https://example.com/espn.m3u8"
     )
     val sampleMovie = MediaItem(
       id = "mv_espn_doc",
@@ -1413,9 +1405,7 @@ class ExampleRobolectricTest {
       name = "Canal Uno",
       category = "Noticias",
       logoUrl = "",
-      streamUrl = "https://example.com/1.m3u8",
-      nowPlaying = "Noticias",
-      nextProgram = "Debate"
+      streamUrl = "https://example.com/1.m3u8"
     )
     val ch2 = ch1.copy(id = "ch_live_2", number = 2, name = "Canal Dos", streamUrl = "https://example.com/2.m3u8")
     val ch3 = ch1.copy(id = "ch_live_3", number = 3, name = "Canal Tres", streamUrl = "https://example.com/3.m3u8")
@@ -1933,9 +1923,7 @@ class ExampleRobolectricTest {
       name = "Matrix TV",
       category = "Cine",
       logoUrl = "",
-      streamUrl = "https://example.com/ch1.m3u8",
-      nowPlaying = "Matrix",
-      nextProgram = "Cine"
+      streamUrl = "https://example.com/ch1.m3u8"
     )
     val channelPartial = cu.mitvplus.raat.data.model.LiveChannel(
       id = "ch_partial",
@@ -1943,9 +1931,7 @@ class ExampleRobolectricTest {
       name = "Cine Matrix Plus",
       category = "Cine",
       logoUrl = "",
-      streamUrl = "https://example.com/ch2.m3u8",
-      nowPlaying = "Película",
-      nextProgram = "Noticias"
+      streamUrl = "https://example.com/ch2.m3u8"
     )
     val movieExact = MediaItem(
       id = "mv_exact",
@@ -2760,9 +2746,7 @@ class ExampleRobolectricTest {
         name = "Canal CC",
         category = "TV",
         logoUrl = "",
-        streamUrl = "https://cdn.example.com/live.m3u8",
-        nowPlaying = "Programa",
-        nextProgram = "Siguiente"
+        streamUrl = "https://cdn.example.com/live.m3u8"
       )
 
       // 1. Live TV must keep text/CC tracks strictly disabled regardless of user VOD subtitle preference

@@ -1609,7 +1609,7 @@ private fun LiveChannelCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = channel.category.ifBlank { channel.nowPlaying },
+                text = channel.category.ifBlank { "TV en vivo" },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (isFocused) TextPrimary.copy(alpha = 0.88f) else TextSecondary,
                 maxLines = 1,

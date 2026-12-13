@@ -71,8 +71,6 @@ class MultiVisionFeaturesTest {
                 category = "Todos",
                 logoUrl = "",
                 streamUrl = "portal:ch_${idx + 3}",
-                nowPlaying = "En vivo",
-                nextProgram = "Programación continua",
                 isPortal = true
             )
         }
@@ -469,9 +467,7 @@ class MultiVisionFeaturesTest {
             name = "TELEMUNDO 51",
             category = "Noticias",
             logoUrl = "",
-            streamUrl = "https://example.com/51.m3u8",
-            nowPlaying = "Noticias",
-            nextProgram = "Deportes"
+            streamUrl = "https://example.com/51.m3u8"
         )
         val exactCh = partialCh.copy(
             id = "ch_tm",
@@ -662,9 +658,7 @@ class MultiVisionFeaturesTest {
             name = "CARACOL HD COL",
             category = M3uAndCatalogParser.inferChannelCategory("CARACOL HD COL", "Todos"),
             logoUrl = "",
-            streamUrl = "https://example.com/caracol.m3u8",
-            nowPlaying = "En vivo",
-            nextProgram = "Noticias"
+            streamUrl = "https://example.com/caracol.m3u8"
         )
         assertEquals("Colombia", caracol.category)
         assertTrue(M3uAndCatalogParser.channelMatchesCategory(caracol, "Colombia"))

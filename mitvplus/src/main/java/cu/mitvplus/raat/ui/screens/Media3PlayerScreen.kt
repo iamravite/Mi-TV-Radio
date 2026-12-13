@@ -274,7 +274,7 @@ fun Media3PlayerHost(
     }
     var resumeSeekAttempts by remember(activeTarget) { mutableIntStateOf(0) }
     var isWaitingResumeSync by remember(activeTarget) {
-        mutableStateOf(((activeTarget as? PlayerTarget.Vod)?.startPositionMs ?: 0L) > 1000L)
+        mutableStateOf(activeTarget is PlayerTarget.Vod)
     }
     var isWaitingSeekSync by remember(activeTarget) { mutableStateOf(false) }
     var shouldResumePlayAfterSync by remember(activeTarget) { mutableStateOf(true) }
@@ -454,8 +454,8 @@ fun Media3PlayerHost(
                     .setEnableAudioTrackPlaybackParams(false)
                     .setAudioTrackBufferSizeProvider(
                         DefaultAudioTrackBufferSizeProvider.Builder()
-                            .setMinPcmBufferDurationUs(250_000)
-                            .setMaxPcmBufferDurationUs(450_000)
+                            .setMinPcmBufferDurationUs(200_000)
+                            .setMaxPcmBufferDurationUs(350_000)
                             .setPcmBufferMultiplicationFactor(2)
                             .build()
                     )
@@ -627,6 +627,9 @@ fun Media3PlayerHost(
             isScrubbing = false
             isTouchDraggingSeekbar = false
             isWaitingSeekSync = false
+            isWaitingResumeSync = externalTarget is PlayerTarget.Vod
+            isInPlaceAudioSwitch = false
+            isInPlaceVodSwitch = false
             pausedForScrub = false
             showChannelDrawer = false
             showEpisodesDrawer = false
@@ -925,11 +928,14 @@ fun Media3PlayerHost(
         } else {
             hasRenderedCurrentStreamFrame = false
             vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val shouldSyncVodResume = initialSeekMs > 0L
-            if (shouldSyncVodResume) {
-                // Keep audio paused & muted behind loader until keyframe + first frame decode and video clock advances steadily
+            if (activeTarget is PlayerTarget.Vod) {
+                // Keep audio paused & muted behind loader until frame 1 + forward buffer + steady clock flow
                 prepareVodAntiFreezeSync(isResume = true, playAfterSync = true)
-                exoPlayer.setMediaSource(mediaSource, initialSeekMs)
+                if (initialSeekMs > 0L) {
+                    exoPlayer.setMediaSource(mediaSource, initialSeekMs)
+                } else {
+                    exoPlayer.setMediaSource(mediaSource)
+                }
                 exoPlayer.prepare()
             } else {
                 isWaitingResumeSync = false
@@ -951,6 +957,12 @@ fun Media3PlayerHost(
                     !isWaitingResumeSync &&
                     !isWaitingSeekSync &&
                     resumeSeekTargetMs <= 1000L &&
+                    exoPlayer.playbackState == Player.STATE_READY
+                ) {
+                    isBuffering = false
+                } else if (latestTargetState is PlayerTarget.Live &&
+                    !isResolvingStream &&
+                    errorMessage == null &&
                     exoPlayer.playbackState == Player.STATE_READY
                 ) {
                     isBuffering = false
@@ -1068,6 +1080,13 @@ fun Media3PlayerHost(
                     isInPlaceAudioSwitch = false
                     isInPlaceVodSwitch = false
                     exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                    isBuffering = false
+                } else if (playing &&
+                    latestTargetState is PlayerTarget.Live &&
+                    !isResolvingStream &&
+                    errorMessage == null &&
+                    exoPlayer.playbackState == Player.STATE_READY
+                ) {
                     isBuffering = false
                 }
             }
@@ -1287,7 +1306,7 @@ fun Media3PlayerHost(
             delay(30L)
         }
 
-        // Step A: While playWhenReady=false, wait until post-seek frame reaches Surface & ahead buffer settles
+        // Step A: While playWhenReady=false, wait until decoded frame reaches Surface & ahead buffer settles
         val stepAStartMs = System.currentTimeMillis()
         while (isWaitingResumeSync) {
             val stepAElapsed = System.currentTimeMillis() - stepAStartMs
@@ -1298,13 +1317,13 @@ fun Media3PlayerHost(
             val aheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
             if (exoPlayer.playbackState == Player.STATE_READY &&
                 frameDecoded &&
-                (aheadMs >= 900L || stepAElapsed >= 450L)
+                (aheadMs >= 1_200L || stepAElapsed >= 900L)
             ) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                stepAElapsed > 1_200L
+                stepAElapsed > 2_400L
             ) {
                 break
             }
@@ -1321,7 +1340,7 @@ fun Media3PlayerHost(
             return@LaunchedEffect
         }
 
-        // Step B: Start audio+video clock still muted behind black shield until multi-frame steady flow is verified
+        // Step B: Roll A/V clock muted behind black shield past AudioTrack PCM buffer until video flows smoothly
         val postPlayBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
         val postPlayBaselinePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         var lastSeenFrames = postPlayBaselineFrames
@@ -1339,22 +1358,22 @@ fun Media3PlayerHost(
             val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postPlayBaselinePosMs
             val videoAdvancingSmoothly = exoPlayer.playbackState == Player.STATE_READY &&
                 exoPlayer.isPlaying &&
-                elapsedMs >= 220L &&
+                elapsedMs >= 420L &&
                 (exoPlayer.videoFormat == null ||
-                    (advancingPolls >= 2 && framesAdvanced >= 7 && posAdvancedMs >= 160L))
+                    (advancingPolls >= 4 && framesAdvanced >= 10 && posAdvancedMs >= 300L))
             if (videoAdvancingSmoothly) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsedMs > 3_200L
+                elapsedMs > 3_400L
             ) {
                 break
             }
             delay(35L)
         }
 
-        delay(32L)
+        delay(48L)
         exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         isWaitingResumeSync = false
@@ -1393,13 +1412,13 @@ fun Media3PlayerHost(
             val aheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
             if (exoPlayer.playbackState == Player.STATE_READY &&
                 frameDecoded &&
-                (aheadMs >= 900L || stepAElapsed >= 450L)
+                (aheadMs >= 1_200L || stepAElapsed >= 900L)
             ) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                stepAElapsed > 1_200L
+                stepAElapsed > 2_400L
             ) {
                 break
             }
@@ -1416,7 +1435,7 @@ fun Media3PlayerHost(
             return@LaunchedEffect
         }
 
-        // Step B: Verify steady video frame progression behind black shield before unmuting/revealing
+        // Step B: Verify steady video frame progression behind black shield past AudioTrack buffer before unmuting
         val postPlayBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
         val postPlayBaselinePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         var lastSeenFrames = postPlayBaselineFrames
@@ -1434,22 +1453,22 @@ fun Media3PlayerHost(
             val posAdvancedMs = exoPlayer.currentPosition.coerceAtLeast(0L) - postPlayBaselinePosMs
             val playingSeekReady = exoPlayer.playbackState == Player.STATE_READY &&
                 exoPlayer.isPlaying &&
-                elapsedMs >= 220L &&
+                elapsedMs >= 420L &&
                 (exoPlayer.videoFormat == null ||
-                    (advancingPolls >= 2 && framesAdvanced >= 7 && posAdvancedMs >= 160L))
+                    (advancingPolls >= 4 && framesAdvanced >= 10 && posAdvancedMs >= 300L))
             if (playingSeekReady) {
                 break
             }
             if (exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsedMs > 3_200L
+                elapsedMs > 3_400L
             ) {
                 break
             }
             delay(35L)
         }
 
-        delay(32L)
+        delay(48L)
         exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         isWaitingSeekSync = false
@@ -1458,7 +1477,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Safety fallback for fresh VOD streams if decoder doesn't emit onRenderedFirstFrame reliably
+    // Safety fallback so initial Live TV and VOD streams never get stuck behind loader once ready/playing
     LaunchedEffect(isBuffering, isWaitingResumeSync, isWaitingSeekSync, isResolvingStream, activeTarget, resolvedStream, exoPlayer) {
         if (activeTarget is PlayerTarget.Vod &&
             isBuffering &&
@@ -1482,6 +1501,33 @@ fun Media3PlayerHost(
             }
             if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
                 isBuffering = false
+            }
+        } else if (activeTarget is PlayerTarget.Live &&
+            isBuffering &&
+            !isResolvingStream &&
+            resolvedStream != null &&
+            errorMessage == null
+        ) {
+            val startWaitMs = System.currentTimeMillis()
+            var nudgedPrepare = false
+            while (isBuffering && !isResolvingStream && errorMessage == null && System.currentTimeMillis() - startWaitMs < 2_500L) {
+                val elapsed = System.currentTimeMillis() - startWaitMs
+                if (!nudgedPrepare && elapsed >= 350L && exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.mediaItemCount > 0) {
+                    nudgedPrepare = true
+                    runCatching {
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                }
+                if (exoPlayer.playbackState == Player.STATE_READY &&
+                    (exoPlayer.isPlaying ||
+                        hasRenderedCurrentStreamFrame ||
+                        (exoPlayer.videoFormat == null && exoPlayer.playWhenReady))
+                ) {
+                    isBuffering = false
+                    return@LaunchedEffect
+                }
+                delay(50L)
             }
         }
     }
@@ -2185,8 +2231,12 @@ fun Media3PlayerHost(
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .build()
         resumeSeekTargetMs = 0L
-        isWaitingResumeSync = false
-        exoPlayer.volume = 1f
+        isInPlaceVodSwitch = false
+        isInPlaceAudioSwitch = false
+        isWaitingResumeSync = true
+        isWaitingSeekSync = false
+        isBuffering = true
+        exoPlayer.volume = 0f
         val nextTarget = PlayerTarget.Vod(baseItem, next, 0L)
         activeTarget = nextTarget
         onTargetChanged(nextTarget)
@@ -2905,31 +2955,46 @@ fun Media3PlayerHost(
                                     )
                                 }
 
-                                // Non-selectable indicator matching the silent quick-seek bar (scrubbing happens via quick-seek bar only)
-                                LinearProgressIndicator(
-                                    progress = { displayProgress },
+                                // Strictly non-selectable frosted progress bar (seeking uses the silent quick-seek bar when OSD is closed)
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(5.dp)
+                                        .height(6.dp)
                                         .clip(RoundedCornerShape(3.dp))
+                                        .background(CinemaBorder.copy(alpha = 0.72f))
                                         .focusProperties { canFocus = false }
-                                        .testTag("vod_osd_progress_bar"),
-                                    color = XuperCrimsonBright,
-                                    trackColor = CinemaBorder
-                                )
+                                        .focusable()
+                                        .testTag("vod_osd_progress_bar")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(displayProgress.coerceIn(0f, 1f))
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(
+                                                        XuperCrimson,
+                                                        XuperCrimsonBright,
+                                                        XuperGold.copy(alpha = 0.90f)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                }
                             }
                         }
 
                         @Composable
                         fun VodActionButtons() {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (isNarrowPortrait) 8.dp else 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                XuperTvPillButton(
+                                VodOsdModernButton(
                                     text = if (isPlaying) "Pausa" else "Play",
                                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    isSelected = true,
+                                    isPrimary = true,
                                     onClick = {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                         bumpOsd()
@@ -2937,23 +3002,17 @@ fun Media3PlayerHost(
                                     testTag = "player_play_pause_button",
                                     modifier = Modifier
                                         .focusRequester(vodPlayPauseFocusRequester)
-                                        .focusProperties { up = vodPlayPauseFocusRequester },
-                                    fontSize = 13.sp,
-                                    minHeight = 48.dp,
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                                        .focusProperties { up = vodPlayPauseFocusRequester }
                                 )
                                 if (vodInfoItem.seasons.isNotEmpty()) {
-                                    XuperTvPillButton(
+                                    VodOsdModernButton(
                                         text = "Sig.",
                                         icon = Icons.Filled.SkipNext,
                                         onClick = { playNextEpisode() },
                                         testTag = "player_next_episode_button",
-                                        modifier = Modifier.focusProperties { up = vodPlayPauseFocusRequester },
-                                        fontSize = 13.sp,
-                                        minHeight = 48.dp,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                        modifier = Modifier.focusProperties { up = vodPlayPauseFocusRequester }
                                     )
-                                    XuperTvPillButton(
+                                    VodOsdModernButton(
                                         text = "Episodios",
                                         icon = Icons.AutoMirrored.Filled.List,
                                         onClick = {
@@ -2964,13 +3023,10 @@ fun Media3PlayerHost(
                                         testTag = "player_episodes_button",
                                         modifier = Modifier
                                             .focusRequester(episodesButtonFocusRequester)
-                                            .focusProperties { up = vodPlayPauseFocusRequester },
-                                        fontSize = 13.sp,
-                                        minHeight = 48.dp,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                            .focusProperties { up = vodPlayPauseFocusRequester }
                                     )
                                 }
-                                XuperTvPillButton(
+                                VodOsdModernButton(
                                     text = "Ajustes",
                                     icon = Icons.Filled.Settings,
                                     onClick = {
@@ -2981,10 +3037,7 @@ fun Media3PlayerHost(
                                     testTag = "player_settings_button",
                                     modifier = Modifier
                                         .focusRequester(settingsButtonFocusRequester)
-                                        .focusProperties { up = vodPlayPauseFocusRequester },
-                                    fontSize = 13.sp,
-                                    minHeight = 48.dp,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                        .focusProperties { up = vodPlayPauseFocusRequester }
                                 )
                             }
                         }
@@ -2995,9 +3048,18 @@ fun Media3PlayerHost(
                                 .fillMaxWidth()
                                 .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
                                 .testTag("vod_modern_osd_dock"),
-                            shape = RoundedCornerShape(20.dp),
-                            color = CinemaScrimDeep.copy(alpha = 0.88f),
-                            border = BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.72f))
+                            shape = RoundedCornerShape(22.dp),
+                            color = CinemaScrimDeep.copy(alpha = 0.90f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                brush = Brush.horizontalGradient(
+                                    listOf(
+                                        CinemaBorder.copy(alpha = 0.72f),
+                                        XuperCrimsonBright.copy(alpha = 0.45f),
+                                        CinemaBorder.copy(alpha = 0.72f)
+                                    )
+                                )
+                            )
                         ) {
                             Column(
                                 modifier = Modifier
@@ -3005,8 +3067,9 @@ fun Media3PlayerHost(
                                     .background(
                                         Brush.horizontalGradient(
                                             listOf(
-                                                CinemaSurfaceElevated.copy(alpha = 0.55f),
-                                                CinemaSurface.copy(alpha = 0.45f)
+                                                CinemaSurfaceElevated.copy(alpha = 0.56f),
+                                                CinemaSurface.copy(alpha = 0.44f),
+                                                CinemaScrimDark.copy(alpha = 0.52f)
                                             )
                                         )
                                     )
@@ -3343,7 +3406,8 @@ fun Media3PlayerHost(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
-                    .padding(horizontal = 28.dp, vertical = 16.dp)
+                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                    .padding(horizontal = if (isMobile) 14.dp else 28.dp, vertical = if (isMobile) 12.dp else 16.dp)
                     .testTag("player_live_zap_banner")
             ) {
                 Row(
@@ -3353,7 +3417,7 @@ fun Media3PlayerHost(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(58.dp)
+                            .size(if (isMobile) 52.dp else 58.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(CinemaSurfaceElevated)
                             .border(1.5.dp, CinemaBorder, RoundedCornerShape(12.dp)),
@@ -3846,9 +3910,12 @@ fun Media3PlayerHost(
                                                         .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                                                         .build()
                                                     resumeSeekTargetMs = 0L
-                                                    isWaitingResumeSync = false
+                                                    isInPlaceVodSwitch = false
+                                                    isInPlaceAudioSwitch = false
+                                                    isWaitingResumeSync = true
                                                     isWaitingSeekSync = false
-                                                    exoPlayer.volume = 1f
+                                                    isBuffering = true
+                                                    exoPlayer.volume = 0f
                                                     val nextTarget = PlayerTarget.Vod(baseVodItem, ep, 0L)
                                                     activeTarget = nextTarget
                                                     onTargetChanged(nextTarget)
@@ -4448,6 +4515,94 @@ private fun PlayerTopClockBadge() {
         color = XuperGold,
         modifier = Modifier.testTag("player_top_clock")
     )
+}
+
+@Composable
+private fun VodOsdModernButton(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    isPrimary: Boolean = false
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val isTv = !BuildConfig.IS_MOBILE
+    val containerBrush = when {
+        isFocused -> Brush.horizontalGradient(
+            listOf(XuperCrimsonBright.copy(alpha = 0.96f), XuperCrimsonDark.copy(alpha = 0.92f))
+        )
+        isPrimary -> Brush.horizontalGradient(
+            listOf(XuperCrimson.copy(alpha = 0.90f), XuperCrimsonDark.copy(alpha = 0.84f))
+        )
+        else -> Brush.horizontalGradient(
+            listOf(CinemaSurfaceElevated.copy(alpha = 0.74f), CinemaSurface.copy(alpha = 0.60f))
+        )
+    }
+    val borderStroke = when {
+        isFocused -> BorderStroke(2.dp, FocusRingWhite)
+        isPrimary -> BorderStroke(1.2.dp, XuperCrimsonBright.copy(alpha = 0.82f))
+        else -> BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.76f))
+    }
+
+    Box(
+        modifier = modifier
+            .testTag(testTag)
+            .zIndex(if (isFocused) 2f else 0f)
+            .then(
+                if (isTv && isFocused) {
+                    Modifier.graphicsLayer {
+                        scaleX = 1.04f
+                        scaleY = 1.04f
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerBrush)
+            .border(borderStroke, RoundedCornerShape(14.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (isPrimary) 16.dp else 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isFocused || isPrimary -> PureBlack.copy(alpha = 0.24f)
+                            else -> CinemaScrimDeep.copy(alpha = 0.72f)
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isFocused || isPrimary) TextPrimary else XuperGold,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = if (isFocused || isPrimary) TextPrimary else TextPrimary.copy(alpha = 0.92f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
 }
 
 private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()

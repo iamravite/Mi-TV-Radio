@@ -752,6 +752,7 @@ class MagisPortalClient(
                 } catch (pe: PortalException) {
                     throw pe
                 } catch (ex: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastException = ex
                 }
             }
@@ -880,6 +881,7 @@ class MagisPortalClient(
                         break // Immediate fallback to shared login / seed rescue
                     }
                 } catch (ex: Exception) {
+                    currentCoroutineContext().ensureActive()
                     activationErr = ex
                     lastError = ex.message.orEmpty()
                 }
@@ -1511,23 +1513,10 @@ class MagisPortalClient(
                     if (logo.isEmpty()) {
                         logo = ch.optJSONArray("posterList")?.optJSONObject(0)?.optString("fileUrl", "").orEmpty().trim()
                     }
-                    val isUhd = ch.optString("quality", "") == "3"
                     val isAdultItem = columnId == "76208" ||
                         ch.optInt("isAdult", 0) == 1 ||
                         cu.mitvplus.raat.data.M3uAndCatalogParser.isProhibitedAdultEntry(name, categoryLabel)
                     if (isAdultItem) continue
-                    val qualityLabel = if (isUhd) "UHD" else "HD"
-                    val curProg = ch.optString("curProgram", "").ifBlank {
-                        ch.optString("currentProgram", "").ifBlank {
-                            ch.optString("programName", "").ifBlank {
-                                ch.optString("epgName", "")
-                            }
-                        }
-                    }.trim()
-                    val nextProg = ch.optString("nextProgram", "").trim()
-                    val tvgId = ch.optString("tvgId", "").ifBlank {
-                        ch.optString("epgCode", "").ifBlank { code }
-                    }.trim()
                     liveChannelNameCache[code] = name
                     val resolvedCategory = cu.mitvplus.raat.data.M3uAndCatalogParser.inferChannelCategory(name, categoryLabel)
                     out += LiveChannel(
@@ -1537,15 +1526,11 @@ class MagisPortalClient(
                         category = resolvedCategory,
                         logoUrl = logo,
                         streamUrl = "portal:$code",
-                        nowPlaying = curProg.ifBlank { qualityLabel },
-                        nextProgram = nextProg.ifBlank { "Transmisión continua" },
                         is247 = resolvedCategory.contains("24/7") || name.contains("24/7"),
                         sourceId = "portal",
                         isAdult = false,
                         channelCode = code,
-                        isPortal = true,
-                        tvgId = tvgId,
-                        tvgName = name
+                        isPortal = true
                     )
                 }
             }
