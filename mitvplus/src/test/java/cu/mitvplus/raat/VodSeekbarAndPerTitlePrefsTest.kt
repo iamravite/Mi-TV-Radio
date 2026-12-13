@@ -127,7 +127,7 @@ class VodSeekbarAndPerTitlePrefsTest {
 
   @OptIn(ExperimentalTestApi::class)
   @Test
-  fun `vod modern osd has non selectable progress bar no 15s buttons and quick seeks via hidden overlay`() {
+  fun `vod unified osd matches live bar hides actions until dpad right on tv and quick seeks via background free overlay`() {
     val movie = bringHerBackSample()
     val savedPositions = mutableListOf<Long>()
     val savedDurations = mutableListOf<Long>()
@@ -165,16 +165,31 @@ class VodSeekbarAndPerTitlePrefsTest {
     }
 
     composeTestRule.waitForIdle()
-    // Modern VOD OSD dock shows non-selectable progress bar and drops -15s/+15s buttons
-    composeTestRule.onNodeWithTag("vod_modern_osd_dock").assertExists()
+    // Unified VOD bottom bar shows poster, info, non-selectable progress bar, and elapsed/total times
+    composeTestRule.onNodeWithTag("player_bottom_vod_photo").assertExists()
+    composeTestRule.onNodeWithTag("player_vod_info_container").assertExists()
     composeTestRule.onNodeWithTag("vod_osd_progress_bar").assertExists()
+    composeTestRule.onNodeWithTag("vod_modern_osd_dock").assertDoesNotExist()
     composeTestRule.onNodeWithTag("vod_seekbar").assertDoesNotExist()
     composeTestRule.onNodeWithTag("player_rewind_15s_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("player_forward_15s_button").assertDoesNotExist()
     composeTestRule.onAllNodes(hasText("01:44:00", substring = true))[0].assertExists()
 
     if (!BuildConfig.IS_MOBILE) {
-      // TV: Play/Pause starts focused; pressing DPAD_UP must NOT focus the OSD progress bar
+      // TV: Action buttons remain hidden initially just like Live TV until DPAD_RIGHT
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
+      composeTestRule.onNodeWithTag("player_settings_button").assertDoesNotExist()
+
+      composeTestRule.onRoot().performKeyInput {
+        pressKey(Key.DirectionRight)
+      }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isNotEmpty()
+      }
+      composeTestRule.onNodeWithTag("player_settings_button").assertExists()
+      composeTestRule.onNodeWithTag("player_next_episode_button").assertDoesNotExist()
+      composeTestRule.onNodeWithTag("player_episodes_button").assertDoesNotExist()
+
       composeTestRule.waitUntil(timeoutMillis = 2_000L) {
         runCatching {
           composeTestRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
@@ -188,10 +203,10 @@ class VodSeekbarAndPerTitlePrefsTest {
       composeTestRule.onNodeWithTag("vod_osd_progress_bar").assertIsNotFocused()
       composeTestRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
 
-      // Dismiss OSD, then seek using hidden quick-seek bar via DPAD_RIGHT + Enter
+      // Dismiss OSD, then seek using background-free hidden quick-seek bar via DPAD_RIGHT + Enter
       composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
       composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-        composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+        composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isEmpty()
       }
       composeTestRule.onRoot().performKeyInput {
         pressKey(Key.DirectionRight)
@@ -207,7 +222,11 @@ class VodSeekbarAndPerTitlePrefsTest {
       assertTrue(savedDurations.any { it == 6_240_000L })
       composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
     } else {
-      // Mobile: Swipe right or double-tap right side triggers hidden quick-seek overlay without opening button OSD
+      // Mobile: Action buttons appear directly in touch OSD
+      composeTestRule.onNodeWithTag("player_play_pause_button").assertExists()
+      composeTestRule.onNodeWithTag("player_settings_button").assertExists()
+
+      // Swipe right or double-tap right side triggers background-free quick-seek overlay without opening button OSD
       composeTestRule.onNodeWithTag("player_touch_surface").performTouchInput {
         doubleClick(Offset(width * 0.8f, height * 0.5f))
       }
@@ -229,6 +248,94 @@ class VodSeekbarAndPerTitlePrefsTest {
       }
       composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
     }
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `series vod osd shows season and episode label and reveals next episodes settings on dpad right`() {
+    val ep3 = cu.mitvplus.raat.data.model.EpisodeItem(
+      id = "ser_ep_3",
+      seasonNumber = 2,
+      episodeNumber = 3,
+      title = "El Regreso",
+      durationMinutes = 48,
+      streamUrl = "https://example.com/s2e3.mp4",
+      synopsis = "Capítulo 3"
+    )
+    val series = MediaItem(
+      id = "ser_osd_1",
+      title = "Mi Serie Favorita",
+      year = 2025,
+      rating = 8.5,
+      durationMinutes = 48,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "",
+      seasons = listOf(
+        cu.mitvplus.raat.data.model.SeasonInfo(
+          seasonNumber = 2,
+          title = "Temporada 2",
+          episodes = listOf(ep3)
+        )
+      )
+    )
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        Media3PlayerHost(
+          externalTarget = PlayerTarget.Vod(item = series, episode = ep3, startPositionMs = 0L),
+          isCompactScale = false,
+          allLiveChannels = emptyList(),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(),
+          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
+          onTargetChanged = {},
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, _, _ -> },
+          onSetPerTitlePlaybackMode = { _, _ -> },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            delay(15_000L)
+            Result.success(ResolvedStream(url = ep3.streamUrl))
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("player_bottom_vod_photo").assertExists()
+    composeTestRule.onNodeWithTag("player_vod_info_container").assertExists()
+    composeTestRule.onNodeWithTag("vod_osd_progress_bar").assertExists()
+    composeTestRule.onAllNodes(hasText("Mi Serie Favorita", substring = true))[0].assertExists()
+    composeTestRule.onAllNodes(hasText("T2 · E3", substring = true))[0].assertExists()
+    composeTestRule.onAllNodes(hasText("48:00", substring = true))[0].assertExists()
+
+    if (!BuildConfig.IS_MOBILE) {
+      composeTestRule.onNodeWithTag("player_next_episode_button").assertDoesNotExist()
+      composeTestRule.onNodeWithTag("player_episodes_button").assertDoesNotExist()
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isNotEmpty()
+      }
+    }
+    composeTestRule.onNodeWithTag("player_play_pause_button").assertExists()
+    composeTestRule.onNodeWithTag("player_next_episode_button").assertExists()
+    composeTestRule.onNodeWithTag("player_episodes_button").assertExists()
+    composeTestRule.onNodeWithTag("player_settings_button").assertExists()
   }
 
   @Test
@@ -273,6 +380,7 @@ class VodSeekbarAndPerTitlePrefsTest {
     assertEquals("Español Latino", otherEffective.audioLanguage)
   }
 
+  @OptIn(ExperimentalTestApi::class)
   @Test
   fun `in player subtitle and audio variant switches persist only via per vod callback`() {
     val movie = bringHerBackSample()
@@ -327,6 +435,12 @@ class VodSeekbarAndPerTitlePrefsTest {
     }
 
     composeTestRule.waitForIdle()
+    if (!BuildConfig.IS_MOBILE) {
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(hasTestTag("player_settings_button")).fetchSemanticsNodes().isNotEmpty()
+      }
+    }
     composeTestRule.onNodeWithTag("player_settings_button").performClick()
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
       composeTestRule.onAllNodes(hasTestTag("player_open_audio_subs")).fetchSemanticsNodes().isNotEmpty()

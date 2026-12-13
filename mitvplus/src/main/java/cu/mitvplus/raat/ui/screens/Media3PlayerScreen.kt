@@ -105,6 +105,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -370,6 +371,7 @@ fun Media3PlayerHost(
     var showLiveZapBanner by remember { mutableStateOf(false) }
     var liveZapBannerTick by remember { mutableLongStateOf(0L) }
     var showLiveBottomActions by remember(activeTarget) { mutableStateOf(false) }
+    var showVodBottomActions by remember(activeTarget) { mutableStateOf(false) }
     var osdInteractionTick by remember { mutableLongStateOf(0L) }
     var hideAfterSeekCommit by remember(activeTarget) { mutableStateOf(false) }
     var showChannelDrawer by remember { mutableStateOf(false) }
@@ -1808,6 +1810,7 @@ fun Media3PlayerHost(
         if (!showOsd) {
             hideAfterSeekCommit = false
             showLiveBottomActions = false
+            showVodBottomActions = false
         } else {
             showSilentVodSeekOverlay = false
             showLiveZapBanner = false
@@ -1934,7 +1937,7 @@ fun Media3PlayerHost(
     }
 
     // Deterministic Fire TV D-pad focus handoff
-    LaunchedEffect(showOsd, showLiveBottomActions, anyModalOpenNow, errorMessage, activeTarget) {
+    LaunchedEffect(showOsd, showLiveBottomActions, showVodBottomActions, anyModalOpenNow, errorMessage, activeTarget) {
         if (isMobile || anyModalOpenNow) return@LaunchedEffect
         if (errorMessage != null) {
             errorRetryFocusRequester.requestFocusReliable()
@@ -1942,23 +1945,30 @@ fun Media3PlayerHost(
             val targetMode = pendingOsdFocusTarget
             pendingOsdFocusTarget = "primary"
             val liveActionsAvailable = isMobile || showLiveBottomActions
+            val vodActionsAvailable = isMobile || showVodBottomActions
             when (targetMode) {
                 "none" -> stageFocusRequester.requestFocusReliable()
-                "episodes" -> if (!episodesButtonFocusRequester.requestFocusReliable()) {
-                    vodPlayPauseFocusRequester.requestFocusReliable()
+                "episodes" -> if (!(vodActionsAvailable && episodesButtonFocusRequester.requestFocusReliable())) {
+                    if (vodActionsAvailable) vodPlayPauseFocusRequester.requestFocusReliable()
+                    else stageFocusRequester.requestFocusReliable()
                 }
-                "settings" -> if (!settingsButtonFocusRequester.requestFocusReliable()) {
+                "settings" -> if (!(
+                        (activeTarget is PlayerTarget.Vod && vodActionsAvailable ||
+                            activeTarget is PlayerTarget.Live && liveActionsAvailable) &&
+                            settingsButtonFocusRequester.requestFocusReliable()
+                        )
+                ) {
                     val fallback = when {
-                        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
-                        liveActionsAvailable -> livePrimaryFocusRequester
+                        activeTarget is PlayerTarget.Vod && vodActionsAvailable -> vodPlayPauseFocusRequester
+                        activeTarget is PlayerTarget.Live && liveActionsAvailable -> livePrimaryFocusRequester
                         else -> stageFocusRequester
                     }
                     fallback.requestFocusReliable()
                 }
                 else -> {
                     val targetRequester = when {
-                        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
-                        liveActionsAvailable -> livePrimaryFocusRequester
+                        activeTarget is PlayerTarget.Vod && vodActionsAvailable -> vodPlayPauseFocusRequester
+                        activeTarget is PlayerTarget.Live && liveActionsAvailable -> livePrimaryFocusRequester
                         else -> stageFocusRequester
                     }
                     targetRequester.requestFocusReliable()
@@ -2308,13 +2318,14 @@ fun Media3PlayerHost(
     }
 
     val renderLiveBottomActions = isMobile || showLiveBottomActions
+    val renderVodBottomActions = isMobile || showVodBottomActions
     val topDownTarget = when {
-        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
-        renderLiveBottomActions -> livePrimaryFocusRequester
+        activeTarget is PlayerTarget.Vod && renderVodBottomActions -> vodPlayPauseFocusRequester
+        activeTarget is PlayerTarget.Live && renderLiveBottomActions -> livePrimaryFocusRequester
         else -> stageFocusRequester
     }
     val bottomUpTarget = when {
-        activeTarget is PlayerTarget.Vod -> vodPlayPauseFocusRequester
+        activeTarget is PlayerTarget.Vod -> if (renderVodBottomActions) vodPlayPauseFocusRequester else stageFocusRequester
         else -> topPrimaryFocusRequester
     }
 
@@ -2374,7 +2385,7 @@ fun Media3PlayerHost(
                                 } else if (!showOsd && errorMessage == null) {
                                     // Consume matching ACTION_UP so Play/Pause button isn't triggered immediately on OSD reveal
                                     suppressNextCenterActionUp = true
-                                    pendingOsdFocusTarget = if (activeTarget is PlayerTarget.Live) "none" else "primary"
+                                    pendingOsdFocusTarget = if (isMobile) "primary" else "none"
                                     bumpOsd()
                                     return@onPreviewKeyEvent true
                                 } else if (showOsd && stageIsFocused && errorMessage == null) {
@@ -2388,7 +2399,7 @@ fun Media3PlayerHost(
                                     if (activeTarget is PlayerTarget.Live) {
                                         switchChannel(-1, revealOsd = false)
                                     } else {
-                                        pendingOsdFocusTarget = "primary"
+                                        pendingOsdFocusTarget = if (isMobile) "primary" else "none"
                                         bumpOsd()
                                     }
                                     return@onPreviewKeyEvent true
@@ -2399,7 +2410,7 @@ fun Media3PlayerHost(
                                     if (activeTarget is PlayerTarget.Live) {
                                         switchChannel(+1, revealOsd = false)
                                     } else {
-                                        pendingOsdFocusTarget = "primary"
+                                        pendingOsdFocusTarget = if (isMobile) "primary" else "none"
                                         bumpOsd()
                                     }
                                     return@onPreviewKeyEvent true
@@ -2427,13 +2438,17 @@ fun Media3PlayerHost(
                             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                                 if (code == KeyEvent.KEYCODE_DPAD_RIGHT &&
                                     !isMobile &&
-                                    activeTarget is PlayerTarget.Live &&
                                     showOsd &&
-                                    !showLiveBottomActions &&
-                                    errorMessage == null
+                                    errorMessage == null &&
+                                    ((activeTarget is PlayerTarget.Live && !showLiveBottomActions) ||
+                                        (activeTarget is PlayerTarget.Vod && !showVodBottomActions))
                                 ) {
                                     pendingOsdFocusTarget = "primary"
-                                    showLiveBottomActions = true
+                                    if (activeTarget is PlayerTarget.Live) {
+                                        showLiveBottomActions = true
+                                    } else {
+                                        showVodBottomActions = true
+                                    }
                                     bumpOsd()
                                     return@onPreviewKeyEvent true
                                 } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !showOsd && errorMessage == null) {
@@ -2493,10 +2508,19 @@ fun Media3PlayerHost(
                             if (activeTarget is PlayerTarget.Live) {
                                 up = topPrimaryFocusRequester
                             }
-                            if (activeTarget is PlayerTarget.Vod || renderLiveBottomActions) {
+                            if ((activeTarget is PlayerTarget.Vod && renderVodBottomActions) ||
+                                (activeTarget is PlayerTarget.Live && renderLiveBottomActions)
+                            ) {
                                 down = topDownTarget
                                 left = topDownTarget
                                 right = settingsButtonFocusRequester
+                            } else {
+                                down = stageFocusRequester
+                                left = stageFocusRequester
+                                right = stageFocusRequester
+                                if (activeTarget is PlayerTarget.Vod) {
+                                    up = stageFocusRequester
+                                }
                             }
                         }
                     }
@@ -2789,7 +2813,7 @@ fun Media3PlayerHost(
                     PlayerTopClockBadge()
                 }
 
-                // Bottom Control Bar
+                // Bottom Control Bar (shared uniform aesthetic between Live TV and VOD)
                 BoxWithConstraints(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -2797,9 +2821,11 @@ fun Media3PlayerHost(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
                         .then(
                             if (isMobile) {
-                                Modifier.pointerInput(Unit) {
-                                    detectTapGestures { bumpOsd() }
-                                }
+                                Modifier
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { bumpOsd() }
+                                    }
                             } else {
                                 Modifier
                             }
@@ -2810,6 +2836,7 @@ fun Media3PlayerHost(
                         )
                 ) {
                     val isNarrowPortrait = maxWidth < 600.dp
+                    val bottomActionMinHeight = if (isMobile) 48.dp else 40.dp
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2844,12 +2871,20 @@ fun Media3PlayerHost(
                             Box(
                                 modifier = Modifier
                                     .size(
-                                        width = if (isLandscapePhoto) 78.dp else 46.dp,
-                                        height = if (isLandscapePhoto) 50.dp else 64.dp
+                                        width = if (isLandscapePhoto) {
+                                            if (isNarrowPortrait) 68.dp else 80.dp
+                                        } else {
+                                            if (isNarrowPortrait) 44.dp else 48.dp
+                                        },
+                                        height = if (isLandscapePhoto) {
+                                            if (isNarrowPortrait) 46.dp else 54.dp
+                                        } else {
+                                            if (isNarrowPortrait) 60.dp else 66.dp
+                                        }
                                     )
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(CinemaSurfaceElevated)
-                                    .border(1.5.dp, CinemaBorder, RoundedCornerShape(10.dp))
+                                    .border(1.5.dp, CinemaBorder, RoundedCornerShape(12.dp))
                                     .testTag("player_bottom_vod_photo"),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2872,38 +2907,43 @@ fun Media3PlayerHost(
                                         imageVector = Icons.Filled.Movie,
                                         contentDescription = cleanVodTitle,
                                         tint = XuperGold,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
                             }
                         }
 
                         @Composable
-                        fun VodTitleAndSeekbar(modifier: Modifier = Modifier) {
-                            Column(
+                        fun VodBottomInfoRow(modifier: Modifier = Modifier) {
+                            Row(
                                 modifier = modifier,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                val cleanedEpisodeSub = vodTarget.episode?.let { ep ->
-                                    val epClean = M3uAndCatalogParser.cleanEpisodeTitle(
-                                        rawEpisodeTitle = ep.title,
-                                        seriesTitle = cleanVodTitle,
-                                        episodeNumber = ep.episodeNumber
-                                    )
-                                    when {
-                                        epClean.isBlank() -> "Ep. ${ep.episodeNumber}"
-                                        epClean.equals(cleanVodTitle, ignoreCase = true) -> "Ep. ${ep.episodeNumber}"
-                                        epClean.equals("Episodio ${ep.episodeNumber}", ignoreCase = true) -> "Ep. ${ep.episodeNumber}"
-                                        else -> "Ep. ${ep.episodeNumber} · $epClean"
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                VodBottomPhoto()
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("player_vod_info_container"),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    val seasonEpisodeLabel = vodTarget.episode?.let { ep ->
+                                        val epClean = M3uAndCatalogParser.cleanEpisodeTitle(
+                                            rawEpisodeTitle = ep.title,
+                                            seriesTitle = cleanVodTitle,
+                                            episodeNumber = ep.episodeNumber
+                                        )
+                                        val baseSeasonEp = "T${ep.seasonNumber} · E${ep.episodeNumber}"
+                                        when {
+                                            epClean.isBlank() ||
+                                                epClean.equals(cleanVodTitle, ignoreCase = true) ||
+                                                epClean.equals("Episodio ${ep.episodeNumber}", ignoreCase = true) -> baseSeasonEp
+                                            else -> "$baseSeasonEp · $epClean"
+                                        }
+                                    }
                                     Row(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
@@ -2915,10 +2955,11 @@ fun Media3PlayerHost(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        if (!cleanedEpisodeSub.isNullOrBlank()) {
+                                        if (!seasonEpisodeLabel.isNullOrBlank()) {
                                             Text(
-                                                text = "· $cleanedEpisodeSub",
+                                                text = "/ $seasonEpisodeLabel",
                                                 style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = XuperGold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -2927,74 +2968,78 @@ fun Media3PlayerHost(
                                         if (activeResolutionBadge.isNotBlank()) {
                                             Box(
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(CinemaVoid.copy(alpha = 0.72f))
-                                                    .border(1.dp, CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(CinemaSurfaceElevated)
+                                                    .border(
+                                                        1.dp,
+                                                        XuperGold.copy(alpha = 0.65f),
+                                                        RoundedCornerShape(5.dp)
+                                                    )
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
                                                     text = activeResolutionBadge,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = XuperGold
+                                                    color = XuperGold,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
                                     }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = if (durationMs > 0L) {
-                                            "${formatDuration(displayPosMs)} / ${formatDuration(durationMs)}"
-                                        } else {
-                                            formatDuration(displayPosMs)
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = XuperGold,
-                                        maxLines = 1
-                                    )
-                                }
 
-                                // Strictly non-selectable frosted progress bar (seeking uses the silent quick-seek bar when OSD is closed)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(CinemaBorder.copy(alpha = 0.72f))
-                                        .focusProperties { canFocus = false }
-                                        .focusable()
-                                        .testTag("vod_osd_progress_bar")
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(displayProgress.coerceIn(0f, 1f))
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(
-                                                        XuperCrimson,
-                                                        XuperCrimsonBright,
-                                                        XuperGold.copy(alpha = 0.90f)
-                                                    )
-                                                )
+                                    // Playback progress bar below title with elapsed and total duration (non-selectable)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = formatDuration(displayPosMs),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = TextPrimary,
+                                            maxLines = 1
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(CinemaBorder)
+                                                .focusProperties { canFocus = false }
+                                                .focusable()
+                                                .testTag("vod_osd_progress_bar")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(displayProgress.coerceIn(0f, 1f))
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(XuperCrimsonBright)
                                             )
-                                    )
+                                        }
+                                        Text(
+                                            text = if (durationMs > 0L) formatDuration(durationMs) else "--:--",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = XuperGold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         @Composable
-                        fun VodActionButtons() {
+                        fun VodBottomActions() {
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(if (isNarrowPortrait) 8.dp else 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                VodOsdModernButton(
+                                XuperTvPillButton(
                                     text = if (isPlaying) "Pausa" else "Play",
                                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    isPrimary = true,
                                     onClick = {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                         bumpOsd()
@@ -3002,17 +3047,29 @@ fun Media3PlayerHost(
                                     testTag = "player_play_pause_button",
                                     modifier = Modifier
                                         .focusRequester(vodPlayPauseFocusRequester)
-                                        .focusProperties { up = vodPlayPauseFocusRequester }
+                                        .focusProperties {
+                                            up = bottomUpTarget
+                                            down = vodPlayPauseFocusRequester
+                                        },
+                                    fontSize = 12.5.sp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    minHeight = bottomActionMinHeight
                                 )
                                 if (vodInfoItem.seasons.isNotEmpty()) {
-                                    VodOsdModernButton(
-                                        text = "Sig.",
+                                    XuperTvPillButton(
+                                        text = "Siguiente",
                                         icon = Icons.Filled.SkipNext,
                                         onClick = { playNextEpisode() },
                                         testTag = "player_next_episode_button",
-                                        modifier = Modifier.focusProperties { up = vodPlayPauseFocusRequester }
+                                        modifier = Modifier.focusProperties {
+                                            up = bottomUpTarget
+                                            down = vodPlayPauseFocusRequester
+                                        },
+                                        fontSize = 12.5.sp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        minHeight = bottomActionMinHeight
                                     )
-                                    VodOsdModernButton(
+                                    XuperTvPillButton(
                                         text = "Episodios",
                                         icon = Icons.AutoMirrored.Filled.List,
                                         onClick = {
@@ -3023,10 +3080,16 @@ fun Media3PlayerHost(
                                         testTag = "player_episodes_button",
                                         modifier = Modifier
                                             .focusRequester(episodesButtonFocusRequester)
-                                            .focusProperties { up = vodPlayPauseFocusRequester }
+                                            .focusProperties {
+                                                up = bottomUpTarget
+                                                down = vodPlayPauseFocusRequester
+                                            },
+                                        fontSize = 12.5.sp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        minHeight = bottomActionMinHeight
                                     )
                                 }
-                                VodOsdModernButton(
+                                XuperTvPillButton(
                                     text = "Ajustes",
                                     icon = Icons.Filled.Settings,
                                     onClick = {
@@ -3037,57 +3100,37 @@ fun Media3PlayerHost(
                                     testTag = "player_settings_button",
                                     modifier = Modifier
                                         .focusRequester(settingsButtonFocusRequester)
-                                        .focusProperties { up = vodPlayPauseFocusRequester }
+                                        .focusProperties {
+                                            up = bottomUpTarget
+                                            down = vodPlayPauseFocusRequester
+                                        },
+                                    fontSize = 12.5.sp,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    minHeight = bottomActionMinHeight
                                 )
                             }
                         }
 
-                        // Modern floating frosted glass dock matching the quick-seek bar visual language
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
-                                .testTag("vod_modern_osd_dock"),
-                            shape = RoundedCornerShape(22.dp),
-                            color = CinemaScrimDeep.copy(alpha = 0.90f),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                brush = Brush.horizontalGradient(
-                                    listOf(
-                                        CinemaBorder.copy(alpha = 0.72f),
-                                        XuperCrimsonBright.copy(alpha = 0.45f),
-                                        CinemaBorder.copy(alpha = 0.72f)
-                                    )
-                                )
-                            )
-                        ) {
+                        if (isNarrowPortrait) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                CinemaSurfaceElevated.copy(alpha = 0.56f),
-                                                CinemaSurface.copy(alpha = 0.44f),
-                                                CinemaScrimDark.copy(alpha = 0.52f)
-                                            )
-                                        )
-                                    )
-                                    .padding(
-                                        horizontal = if (isNarrowPortrait) 14.dp else 18.dp,
-                                        vertical = if (isNarrowPortrait) 12.dp else 14.dp
-                                    ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    VodBottomPhoto()
-                                    VodTitleAndSeekbar(modifier = Modifier.weight(1f))
+                                VodBottomInfoRow(modifier = Modifier.fillMaxWidth())
+                                if (renderVodBottomActions) {
+                                    VodBottomActions()
                                 }
-                                VodActionButtons()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                VodBottomInfoRow(modifier = Modifier.weight(1f))
+                                if (renderVodBottomActions) {
+                                    VodBottomActions()
+                                }
                             }
                         }
                     } else {
@@ -3232,7 +3275,8 @@ fun Media3PlayerHost(
                                         .focusRequester(livePrimaryFocusRequester)
                                         .focusProperties { up = bottomUpTarget },
                                     fontSize = 12.5.sp,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    minHeight = bottomActionMinHeight
                                 )
                                 XuperTvPillButton(
                                     text = "Ajustes",
@@ -3247,7 +3291,8 @@ fun Media3PlayerHost(
                                         .focusRequester(settingsButtonFocusRequester)
                                         .focusProperties { up = bottomUpTarget },
                                     fontSize = 12.5.sp,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    minHeight = bottomActionMinHeight
                                 )
                             }
                         }
@@ -3280,7 +3325,7 @@ fun Media3PlayerHost(
             }
         }
 
-        // Compact non-focusable VOD seek indicator during silent DPAD Left/Right or mobile touch swipe/double-tap
+        // Compact non-focusable background-free VOD seek indicator during silent DPAD Left/Right or mobile touch swipe/double-tap
         AnimatedVisibility(
             visible = showSilentVodSeekOverlay && !showOsd && !anyModalOpenNow && errorMessage == null && activeTarget is PlayerTarget.Vod,
             enter = fadeIn(),
@@ -3289,7 +3334,7 @@ fun Media3PlayerHost(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
-                .padding(horizontal = if (isMobile) 14.dp else 28.dp, vertical = if (isMobile) 12.dp else 18.dp)
+                .padding(horizontal = if (isMobile) 16.dp else 32.dp, vertical = if (isMobile) 14.dp else 20.dp)
         ) {
             val vodInfoItem = effectiveVodItem ?: (activeTarget as PlayerTarget.Vod).item
             val cleanVodTitle = M3uAndCatalogParser.cleanVodProgramTitle(vodInfoItem.title)
@@ -3305,63 +3350,51 @@ fun Media3PlayerHost(
             } else {
                 currentPosMs
             }
-            Surface(
+            val textShadow = Shadow(
+                color = PureBlack.copy(alpha = 0.88f),
+                offset = Offset(0f, 1.5f),
+                blurRadius = 6f
+            )
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("vod_silent_seek_indicator"),
-                shape = RoundedCornerShape(20.dp),
-                color = CinemaScrimDeep.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.72f))
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    CinemaSurfaceElevated.copy(alpha = 0.55f),
-                                    CinemaSurface.copy(alpha = 0.45f)
-                                )
-                            )
-                        )
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = cleanVodTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = if (durationMs > 0L) {
-                                "${formatDuration(displayPosMs)} / ${formatDuration(durationMs)}"
-                            } else {
-                                formatDuration(displayPosMs)
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = XuperGold
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { displayProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = XuperCrimsonBright,
-                        trackColor = CinemaBorder
+                    Text(
+                        text = cleanVodTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(shadow = textShadow),
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = if (durationMs > 0L) {
+                            "${formatDuration(displayPosMs)} / ${formatDuration(durationMs)}"
+                        } else {
+                            formatDuration(displayPosMs)
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
+                        fontWeight = FontWeight.Bold,
+                        color = XuperGold
                     )
                 }
+                LinearProgressIndicator(
+                    progress = { displayProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = XuperCrimsonBright,
+                    trackColor = PureBlack.copy(alpha = 0.42f)
+                )
             }
         }
 
@@ -4515,94 +4548,6 @@ private fun PlayerTopClockBadge() {
         color = XuperGold,
         modifier = Modifier.testTag("player_top_clock")
     )
-}
-
-@Composable
-private fun VodOsdModernButton(
-    text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier,
-    isPrimary: Boolean = false
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val isTv = !BuildConfig.IS_MOBILE
-    val containerBrush = when {
-        isFocused -> Brush.horizontalGradient(
-            listOf(XuperCrimsonBright.copy(alpha = 0.96f), XuperCrimsonDark.copy(alpha = 0.92f))
-        )
-        isPrimary -> Brush.horizontalGradient(
-            listOf(XuperCrimson.copy(alpha = 0.90f), XuperCrimsonDark.copy(alpha = 0.84f))
-        )
-        else -> Brush.horizontalGradient(
-            listOf(CinemaSurfaceElevated.copy(alpha = 0.74f), CinemaSurface.copy(alpha = 0.60f))
-        )
-    }
-    val borderStroke = when {
-        isFocused -> BorderStroke(2.dp, FocusRingWhite)
-        isPrimary -> BorderStroke(1.2.dp, XuperCrimsonBright.copy(alpha = 0.82f))
-        else -> BorderStroke(1.dp, CinemaBorder.copy(alpha = 0.76f))
-    }
-
-    Box(
-        modifier = modifier
-            .testTag(testTag)
-            .zIndex(if (isFocused) 2f else 0f)
-            .then(
-                if (isTv && isFocused) {
-                    Modifier.graphicsLayer {
-                        scaleX = 1.04f
-                        scaleY = 1.04f
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(containerBrush)
-            .border(borderStroke, RoundedCornerShape(14.dp))
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (isPrimary) 16.dp else 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            isFocused || isPrimary -> PureBlack.copy(alpha = 0.24f)
-                            else -> CinemaScrimDeep.copy(alpha = 0.72f)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isFocused || isPrimary) TextPrimary else XuperGold,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = if (isFocused || isPrimary) TextPrimary else TextPrimary.copy(alpha = 0.92f),
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
 }
 
 private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()

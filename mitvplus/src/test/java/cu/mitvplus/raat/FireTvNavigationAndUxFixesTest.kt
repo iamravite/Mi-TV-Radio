@@ -125,23 +125,25 @@ class FireTvNavigationAndUxFixesTest {
     }
 
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("player_play_pause_button").assertExists()
+    composeTestRule.onNodeWithTag("player_vod_info_container").assertExists()
+    composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
 
     // Dismiss initial OSD
     composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isEmpty()
     }
 
-    // Pressing DPAD_RIGHT seeks silently without revealing full OSD buttons
+    // Pressing DPAD_RIGHT seeks silently without revealing OSD info or buttons
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
       composeTestRule.onAllNodes(hasTestTag("vod_silent_seek_indicator")).fetchSemanticsNodes().isNotEmpty()
     }
+    composeTestRule.onNodeWithTag("player_vod_info_container").assertDoesNotExist()
     composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("player_settings_button").assertDoesNotExist()
 
-    // Pressing DPAD_LEFT keeps full OSD hidden
+    // Pressing DPAD_LEFT keeps OSD hidden
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("vod_silent_seek_indicator").assertExists()
@@ -157,31 +159,36 @@ class FireTvNavigationAndUxFixesTest {
     assertTrue(savedPositions.any { it > 0L })
     composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
 
-    // Pressing DPAD_UP reveals full OSD
+    // Pressing DPAD_UP reveals VOD info bar, then DPAD_RIGHT reveals action buttons
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("vod_silent_seek_indicator").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("player_play_pause_button").assertDoesNotExist()
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
       composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("vod_silent_seek_indicator").assertDoesNotExist()
 
-    // Hide OSD again, pressing DPAD_DOWN reveals full OSD
+    // Hide OSD again, pressing DPAD_DOWN reveals VOD info bar
     composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isEmpty()
     }
     composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isNotEmpty()
     }
 
-    // Hide OSD again, pressing Enter/OK reveals full OSD
+    // Hide OSD again, pressing Enter/OK reveals VOD info bar
     composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isEmpty()
     }
     composeTestRule.onRoot().performKeyInput { pressKey(Key.Enter) }
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
-      composeTestRule.onAllNodes(hasTestTag("player_play_pause_button")).fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isNotEmpty()
     }
   }
 
@@ -571,7 +578,7 @@ class FireTvNavigationAndUxFixesTest {
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("player_play_pause_button").assertExists()
+    composeTestRule.onNodeWithTag("player_vod_info_container").assertExists()
     composeTestRule.onNodeWithTag("player_fav_button").assertDoesNotExist()
   }
 

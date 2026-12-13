@@ -1568,6 +1568,10 @@ class ExampleRobolectricTest {
     }
 
     composeTestRule.waitForIdle()
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_button")).fetchSemanticsNodes().isNotEmpty()
+    }
     composeTestRule.onNodeWithTag("player_episodes_button").assertExists().performClick()
 
     // Drawer opens and focuses active episode; background OSD buttons are hidden
@@ -1666,6 +1670,10 @@ class ExampleRobolectricTest {
     }
 
     composeTestRule.waitForIdle()
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_settings_button")).fetchSemanticsNodes().isNotEmpty()
+    }
     composeTestRule.onNodeWithTag("player_settings_button").assertExists().performClick()
 
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
@@ -1987,6 +1995,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("8.5", substring = true).assertExists()
   }
 
+  @OptIn(ExperimentalTestApi::class)
   @Test
   fun `mobilePlayerEpisodesDrawerAutoClosesOnInactivity`() {
     if (!BuildConfig.IS_MOBILE) return
@@ -2063,6 +2072,12 @@ class ExampleRobolectricTest {
     }
 
     composeTestRule.waitForIdle()
+    if (!BuildConfig.IS_MOBILE) {
+      composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+      composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+        composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_button")).fetchSemanticsNodes().isNotEmpty()
+      }
+    }
     composeTestRule.onNodeWithTag("player_episodes_button").assertExists().performClick()
     composeTestRule.waitUntil(timeoutMillis = 2_000L) {
       composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("player_episodes_drawer")).fetchSemanticsNodes().isNotEmpty()
