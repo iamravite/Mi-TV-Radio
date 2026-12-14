@@ -303,6 +303,8 @@ object DnsXResolver : Dns {
 
     fun playerStreamOkHttpClient(): OkHttpClient = playerStreamClient
 
+    fun rawPlayerStreamOkHttpClient(): OkHttpClient = rawPlayerStreamClient
+
     fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
 
     fun downloadOkHttpClient(): OkHttpClient = downloadClient
@@ -495,7 +497,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 16 else 8, maxPerHost = if (BuildConfig.IS_MOBILE) 6 else 4))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 3, 12, TimeUnit.SECONDS))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 3, 90, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
