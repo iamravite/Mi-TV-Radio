@@ -50,7 +50,7 @@ pub fn default_live_categories() -> Vec<LiveCategoryInfo> {
         ("76192", "Desde Internet", "d69d9f50-b664-11ed-8b54-768dd7bc60d3", false, false),
         ("76200", "EVENTOS PPV", "da7619a4-b664-11ed-8b54-768dd7bc60d3", false, false),
         ("76189", "24/7", "d51b21ac-b664-11ed-8b54-768dd7bc60d3", false, false),
-        ("addons", "Addons M3U", "", false, true),
+        ("addons", "Canales adicionales", "", false, true),
     ];
     entries
         .into_iter()

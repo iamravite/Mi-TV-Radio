@@ -415,10 +415,11 @@ jobs:
                 --v1-signing-enabled true \
                 --v2-signing-enabled true \
                 --v3-signing-enabled true \
+                --v4-signing-enabled false \
                 --out "$(cygpath -w "$OUT_APK")" \
                 "$(cygpath -w "$TMP_ALIGNED")"
 
-              rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+              rm -f "$TMP_CLEAN" "$TMP_ALIGNED" "${OUT_APK}.idsig"
               java -jar "$(cygpath -w "$APKSIGNER_JAR")" verify --min-sdk-version 21 "$(cygpath -w "$OUT_APK")"
             else
               "$APKSIGNER_BIN" sign \
@@ -429,10 +430,11 @@ jobs:
                 --v1-signing-enabled true \
                 --v2-signing-enabled true \
                 --v3-signing-enabled true \
+                --v4-signing-enabled false \
                 --out "$OUT_APK" \
                 "$TMP_ALIGNED"
 
-              rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+              rm -f "$TMP_CLEAN" "$TMP_ALIGNED" "${OUT_APK}.idsig"
               "$APKSIGNER_BIN" verify --min-sdk-version 21 "$OUT_APK"
             fi
 
@@ -662,7 +664,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ steps.prep.outputs.app_version }}
-          path: release-assets/*
+          path: |
+            release-assets/*.apk
+            release-assets/*.exe
           if-no-files-found: ignore
           retention-days: 30
 
@@ -673,7 +677,8 @@ jobs:
           APP_VER: ${{ steps.prep.outputs.app_version }}
         run: |
           shopt -s nullglob
-          FILES=(release-assets/*)
+          rm -f release-assets/*.idsig
+          FILES=(release-assets/*.apk release-assets/*.exe)
           if [ "${#FILES[@]}" -eq 0 ]; then
             echo "No hay artefactos compilados en esta ejecución; se omite GitHub Release."
             exit 0

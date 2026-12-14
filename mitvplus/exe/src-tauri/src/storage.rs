@@ -244,6 +244,17 @@ impl AppStorage {
         let balanced = select_balanced_vod_cache_items(items, 1800);
         write_json(&self.data_dir.join("vod_catalog_cache.json"), &balanced);
     }
+
+    pub fn live_portal_cache(&self) -> Vec<LiveChannel> {
+        read_json(&self.data_dir.join("live_portal_cache.json")).unwrap_or_default()
+    }
+
+    pub fn save_live_portal_cache(&self, channels: &[LiveChannel]) {
+        if channels.is_empty() {
+            return;
+        }
+        write_json(&self.data_dir.join("live_portal_cache.json"), channels);
+    }
 }
 
 fn read_json<T: DeserializeOwned>(path: &PathBuf) -> Option<T> {

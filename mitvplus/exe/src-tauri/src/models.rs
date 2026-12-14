@@ -150,6 +150,10 @@ pub struct StreamQualityVariant {
     pub audio_info: String,
     #[serde(default)]
     pub codec: String,
+    #[serde(default)]
+    pub container: String,
+    #[serde(default)]
+    pub audio_codec: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

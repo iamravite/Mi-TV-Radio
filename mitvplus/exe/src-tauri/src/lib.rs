@@ -79,6 +79,7 @@ pub struct BootstrapPayload {
     pub live_categories: Vec<LiveCategoryInfo>,
     pub directv_espn_channels: Vec<LiveChannel>,
     pub extra_featured_channels: Vec<LiveChannel>,
+    pub cached_live_channels: Vec<LiveChannel>,
     pub snapshot_vod: Vec<MediaItem>,
     pub portal_status: PortalStatus,
     pub proxy_base_url: String,
@@ -90,6 +91,8 @@ pub struct BootstrapPayload {
 pub struct LiveChannelsResult {
     pub channels: Vec<LiveChannel>,
     pub has_more: bool,
+    pub raw_count: i32,
+    pub total_count: i32,
 }
 
 #[derive(Serialize)]
@@ -135,12 +138,15 @@ fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedSt
         } else {
             &v.headers
         };
-        let v_mime = if v.stream_url.to_lowercase().contains(".ts") {
-            "video/mp2t"
-        } else if mime.is_empty() {
-            "video/mp4"
-        } else {
-            &mime
+        let v_url_lower = v.stream_url.to_lowercase();
+        let v_mime = match v.container.as_str() {
+            "ts" => "video/mp2t",
+            "m3u8" => "application/x-mpegurl",
+            "mp4" => "video/mp4",
+            _ if v_url_lower.contains(".m3u8") => "application/x-mpegurl",
+            _ if v_url_lower.contains(".ts") && !v_url_lower.contains(".m3u8") => "video/mp2t",
+            _ if !mime.is_empty() => &mime,
+            _ => "video/mp4",
         };
         let (_, vp) = proxy.register_stream(&v.stream_url, headers, v_mime);
         v.stream_url = vp;
@@ -148,7 +154,17 @@ fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedSt
 
     for b in &mut resolved.backup_urls {
         let headers = b.headers_or(&resolved.headers);
-        let (_, bp) = proxy.register_stream(&b.url, headers, &mime);
+        let b_lower = b.url.to_lowercase();
+        let b_mime = if b_lower.contains(".m3u8") {
+            "application/x-mpegurl"
+        } else if b_lower.contains(".ts") && !b_lower.contains(".m3u8") {
+            "video/mp2t"
+        } else if mime.is_empty() {
+            "video/mp4"
+        } else {
+            &mime
+        };
+        let (_, bp) = proxy.register_stream(&b.url, headers, b_mime);
         b.url = bp;
     }
 
@@ -244,6 +260,24 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
     let mut combined_vod = state.storage.vod_catalog_cache();
     combined_vod.extend(load_portal_snapshot(&state.storage));
     let snapshot_vod = select_balanced_vod_cache_items(normalize_catalog_items(combined_vod), 1800);
+
+    let directv_espn = curated_directv_espn_channels();
+    let extra_featured = curated_extra_featured_channels();
+    let mut cached_live_channels = state.storage.live_portal_cache();
+    if !cached_live_channels.is_empty() {
+        let mut seen_live: HashSet<String> = cached_live_channels.iter().map(|c| c.id.clone()).collect();
+        for extra in extra_featured
+            .iter()
+            .cloned()
+            .chain(directv_espn.iter().cloned())
+            .chain(state.storage.custom_channels().into_iter())
+        {
+            if seen_live.insert(extra.id.clone()) {
+                cached_live_channels.push(extra);
+            }
+        }
+    }
+
     Ok(BootstrapPayload {
         prefs,
         favorites_vod: state.storage.favorites_vod(),
@@ -251,8 +285,9 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         history: state.storage.history(),
         m3u_sources,
         live_categories: default_live_categories(),
-        directv_espn_channels: curated_directv_espn_channels(),
-        extra_featured_channels: curated_extra_featured_channels(),
+        directv_espn_channels: directv_espn,
+        extra_featured_channels: extra_featured,
+        cached_live_channels,
         snapshot_vod,
         portal_status: state.magis.status(),
         proxy_base_url: state.proxy.base_url(),
@@ -859,9 +894,13 @@ async fn get_live_channels(
     page_size: Option<i32>,
 ) -> Result<LiveChannelsResult, String> {
     if column_id == "directv_espn_live" {
+        let channels = curated_directv_espn_channels();
+        let len = channels.len() as i32;
         return Ok(LiveChannelsResult {
-            channels: curated_directv_espn_channels(),
+            channels,
             has_more: false,
+            raw_count: len,
+            total_count: len,
         });
     }
     if column_id == "addons" {
@@ -871,19 +910,37 @@ async fn get_live_channels(
             addon_channels.extend(curated_directv_espn_channels());
         }
         addon_channels.extend(state.storage.custom_channels());
+        let len = addon_channels.len() as i32;
         return Ok(LiveChannelsResult {
             channels: addon_channels,
             has_more: false,
+            raw_count: len,
+            total_count: len,
         });
     }
 
     let p = page.unwrap_or(1).max(1);
-    let ps = page_size.unwrap_or(120).clamp(1, 250);
-    let (mut channels, has_more) = state
+    let ps = page_size.unwrap_or(100).clamp(1, 250);
+    let (mut channels, has_more, raw_count, total_count) = match state
         .magis
         .get_live_channels(&column_id, &category_label, p, ps)
         .await
-        .unwrap_or_else(|_| (Vec::new(), false));
+    {
+        Ok(res) => res,
+        Err(err) => {
+            if column_id == "76182" && p == 1 {
+                let cached = state.storage.live_portal_cache();
+                if !cached.is_empty() {
+                    let len = cached.len() as i32;
+                    (cached, false, len, len)
+                } else {
+                    return Err(err);
+                }
+            } else {
+                return Err(err);
+            }
+        }
+    };
 
     if column_id == "76182" && p == 1 {
         let mut seen_ids: HashSet<String> = channels.iter().map(|c| c.id.clone()).collect();
@@ -898,7 +955,27 @@ async fn get_live_channels(
         }
     }
 
-    Ok(LiveChannelsResult { channels, has_more })
+    Ok(LiveChannelsResult {
+        channels,
+        has_more,
+        raw_count,
+        total_count,
+    })
+}
+
+#[tauri::command]
+async fn save_live_portal_cache(
+    state: State<'_, AppState>,
+    channels: Vec<LiveChannel>,
+) -> Result<(), String> {
+    let portal_only: Vec<LiveChannel> = channels
+        .into_iter()
+        .filter(|c| c.is_portal && c.source_id == "portal")
+        .collect();
+    if portal_only.len() >= 120 || portal_only.len() > state.storage.live_portal_cache().len() {
+        state.storage.save_live_portal_cache(&portal_only);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -958,7 +1035,7 @@ async fn resolve_live_play(
             source_label: String::new(),
         }
     } else {
-        return Err("Formato de señal no soportado".into());
+        return Err("Este canal no está disponible.".into());
     };
 
     Ok(attach_proxy(&state.proxy, resolved))
@@ -967,7 +1044,7 @@ async fn resolve_live_play(
 async fn sync_m3u_source_inner(state: &AppState, source_id: &str) -> Result<M3uSyncResult, String> {
     let mut sources = merge_m3u_sources(&state.storage);
     let Some(pos) = sources.iter().position(|s| s.id == source_id) else {
-        return Err("Fuente M3U no encontrada".into());
+        return Err("Lista de canales no encontrada.".into());
     };
     sources[pos].is_enabled = true;
     let src_url = sources[pos].url.clone();
@@ -981,11 +1058,14 @@ async fn sync_m3u_source_inner(state: &AppState, source_id: &str) -> Result<M3uS
             .header("User-Agent", "MiTVPlus-Desktop/1.0")
             .send()
             .await
-            .map_err(|e| format!("Error descargando M3U: {e}"))?;
+            .map_err(|_| "No se pudo descargar la lista de canales.".to_string())?;
         if !resp.status().is_success() {
-            return Err(format!("M3U HTTP {}", resp.status()));
+            return Err("La lista de canales no está disponible en este momento.".into());
         }
-        let body = resp.text().await.map_err(|e| e.to_string())?;
+        let body = resp
+            .text()
+            .await
+            .map_err(|_| "No se pudo leer la lista de canales.".to_string())?;
         let parsed = parse_m3u_text(&body, source_id, 700);
         let mut custom = state.storage.custom_channels();
         custom.retain(|c| c.source_id != source_id);
@@ -1030,7 +1110,7 @@ async fn add_custom_m3u(
     let clean_name = name.trim();
     let clean_url = url.trim();
     if clean_name.is_empty() || (!clean_url.starts_with("http://") && !clean_url.starts_with("https://")) {
-        return Err("Ingresa un nombre y URL http(s) válidos".into());
+        return Err("Ingresa un nombre y una dirección web válida.".into());
     }
     let id = format!(
         "custom_{}",
@@ -1282,14 +1362,14 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<GitHubReleaseInf
     let resp = req_list
         .send()
         .await
-        .map_err(|e| format!("No se pudo consultar actualizaciones: {e}"))?;
+        .map_err(|_| "No se pudo consultar actualizaciones.".to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("No se pudo consultar actualizaciones (HTTP {})", resp.status()));
+        return Err("No se pudo consultar actualizaciones en este momento.".to_string());
     }
     let releases = resp
         .json::<Vec<Value>>()
         .await
-        .map_err(|e| format!("Respuesta inválida al buscar actualizaciones: {e}"))?;
+        .map_err(|_| "No se pudo leer la información de actualización.".to_string())?;
 
     for rel in &releases {
         if let Some(info) = parse_release_info(rel, current) {
@@ -1328,7 +1408,7 @@ async fn download_and_install_update(
         candidates.push((clean_url.to_string(), false));
     }
     if candidates.is_empty() {
-        return Err("URL de actualización inválida.".to_string());
+        return Err("La dirección de descarga no es válida.".to_string());
     }
 
     let mut bytes_opt = None;
@@ -1348,16 +1428,16 @@ async fn download_and_install_update(
                     break;
                 }
                 Ok(_) => last_err = "El archivo descargado está incompleto.".to_string(),
-                Err(e) => last_err = format!("Error leyendo descarga: {e}"),
+                Err(_) => last_err = "No se pudo completar la descarga.".to_string(),
             },
-            Ok(resp) => last_err = format!("Descarga HTTP {}", resp.status().as_u16()),
-            Err(e) => last_err = format!("Error de conexión: {e}"),
+            Ok(_) => last_err = "El instalador no está disponible en este momento.".to_string(),
+            Err(_) => last_err = "No se pudo conectar para descargar.".to_string(),
         }
     }
 
     let data = bytes_opt.ok_or(last_err)?;
     if !data.starts_with(b"MZ") {
-        return Err("El instalador descargado no es un ejecutable válido.".to_string());
+        return Err("El instalador descargado no es válido.".to_string());
     }
     let clean_tag: String = tag_name
         .as_deref()
@@ -1371,10 +1451,10 @@ async fn download_and_install_update(
     );
     let dest = std::env::temp_dir().join(filename);
     std::fs::write(&dest, &data)
-        .map_err(|e| format!("No se pudo guardar el instalador: {e}"))?;
+        .map_err(|_| "No se pudo guardar el instalador.".to_string())?;
     std::process::Command::new(&dest)
         .spawn()
-        .map_err(|e| format!("No se pudo iniciar el instalador: {e}"))?;
+        .map_err(|_| "No se pudo iniciar el instalador.".to_string())?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -1421,6 +1501,7 @@ pub fn run() {
             mark_poster_failed,
             get_live_categories,
             get_live_channels,
+            save_live_portal_cache,
             resolve_live_play,
             toggle_m3u_source,
             add_custom_m3u,

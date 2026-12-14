@@ -326,7 +326,7 @@ impl DnsXResolver {
                 }
                 return Ok(sys);
             }
-            Err(format!("DoH y DNS del sistema fallaron para {clean}"))
+            Err(format!("No se pudo conectar con {clean}"))
         } else {
             let sys = self.lookup_system(&clean).await;
             if !sys.is_empty() {
@@ -348,7 +348,7 @@ impl DnsXResolver {
                 }
                 return Ok(boot);
             }
-            Err(format!("DNS falló para {clean}"))
+            Err(format!("No se pudo conectar con {clean}"))
         }
     }
 
@@ -364,9 +364,9 @@ impl DnsXResolver {
         let summary = if has_net && doh_ok {
             format!("Conexión óptima ({latency_ms} ms · Red y catálogos accesibles)")
         } else if has_net {
-            format!("Conectado vía red local ({latency_ms} ms)")
+            format!("Conectado por red estándar ({latency_ms} ms)")
         } else {
-            "Sin respuesta de red. Revisa tu conexión o cambia el modo DNS.".to_string()
+            "Sin respuesta de internet. Revisa tu conexión o cambia el modo de conexión en Ajustes.".to_string()
         };
         NetworkCheckResult {
             has_internet: has_net,

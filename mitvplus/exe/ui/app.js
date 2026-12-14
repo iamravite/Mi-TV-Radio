@@ -3,7 +3,7 @@
 const invoke = async (cmd, args = {}) => {
   const tauriInvoke = window.__TAURI__?.core?.invoke;
   if (!tauriInvoke) {
-    throw new Error("Tauri IPC no disponible en este entorno.");
+    throw new Error("No se pudo iniciar la aplicación correctamente.");
   }
   return tauriInvoke(cmd, args);
 };
@@ -62,7 +62,7 @@ const SETTINGS_PANELS = [
   { id: "PLAYBACK", title: "Reproducción", icon: "📺" },
   { id: "SUBTITLES", title: "Subtítulos", icon: "💬" },
   { id: "MY_LIST", title: "Mi Lista", icon: "🔖" },
-  { id: "M3U_SOURCES", title: "Listas M3U", icon: "📡" },
+  { id: "M3U_SOURCES", title: "Canales extra", icon: "📡" },
   { id: "DIAGNOSTICS", title: "Diagnóstico", icon: "🩺" },
   { id: "ABOUT", title: "Acerca de", icon: "ℹ" },
 ];
@@ -164,6 +164,7 @@ const state = {
     usedIdentityReset: false,
     usedMovieZoneRescue: false,
     hls: null,
+    hlsMediaRecoveries: 0,
     subtitlesCues: [],
     activeSubIdx: 0,
     hudTimer: null,
@@ -667,12 +668,10 @@ async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh =
   state.activeCategoryId = targetCatId;
   state.activeCategoryName = targetCatName;
 
-  if (!forceRefresh && state.liveChannelsCache.has(targetCatId)) {
-    const cached = state.liveChannelsCache.get(targetCatId);
-    if (cached && cached.length > 0) {
-      renderCurrentScreen();
-      return;
-    }
+  const existingCached = state.liveChannelsCache.get(targetCatId) || [];
+  if (!forceRefresh && existingCached.length > 0) {
+    renderCurrentScreen();
+    return;
   }
 
   state.liveLoading = true;
@@ -681,13 +680,15 @@ async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh =
 
   const accumulated = [];
   const seenIds = new Set();
-  const pageSize = 160;
+  const seenPortalCodes = new Set();
+  let accumulatedPortalCount = 0;
+  const pageSize = 100;
 
   try {
     for (let page = 1; page <= 60; page++) {
       if (state.activeCategoryId !== targetCatId) break;
       let res = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
           res = await invoke("get_live_channels", {
             columnId: targetCatId,
@@ -695,13 +696,19 @@ async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh =
             page,
             pageSize,
           });
-          if (Array.isArray(res?.channels) && (res.channels.length > 0 || page > 1)) break;
+          if (Array.isArray(res?.channels)) break;
         } catch (err) {
-          if (attempt === 1) console.warn(`get_live_channels p=${page} err:`, err);
+          if (attempt === 2) {
+            console.warn(`get_live_channels p=${page} err:`, err);
+          } else {
+            await new Promise((r) => setTimeout(r, 500));
+          }
         }
       }
 
       const batch = Array.isArray(res?.channels) ? res.channels : [];
+      const rawCount = typeof res?.rawCount === "number" ? res.rawCount : batch.length;
+      const totalCount = typeof res?.totalCount === "number" ? res.totalCount : -1;
       if (batch.length === 0) break;
 
       const added = [];
@@ -710,29 +717,56 @@ async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh =
           seenIds.add(ch.id);
           accumulated.push(ch);
           added.push(ch);
+          if (ch.isPortal && ch.sourceId === "portal") {
+            const pKey = ch.channelCode || ch.id;
+            if (!seenPortalCodes.has(pKey)) {
+              seenPortalCodes.add(pKey);
+              accumulatedPortalCount++;
+            }
+          }
         }
       }
 
-      state.liveChannelsCache.set(targetCatId, [...accumulated]);
-      registerChannels(added);
+      if (added.length > 0) {
+        state.liveChannelsCache.set(targetCatId, [...accumulated]);
+        registerChannels(added);
 
-      if (targetCatId === "76182" && added.length > 0) {
-        await maybeSeedDefaultLiveFavorites(added);
+        if (targetCatId === "76182") {
+          await maybeSeedDefaultLiveFavorites(added);
+        }
+
+        if (state.screen === "home" && state.tab === "live" && state.activeCategoryId === targetCatId) {
+          renderCurrentScreen();
+        }
       }
 
-      if (state.screen === "home" && state.tab === "live" && state.activeCategoryId === targetCatId) {
-        renderCurrentScreen();
-      }
+      const moreByTotal = totalCount > 0 && accumulatedPortalCount < totalCount;
+      if (rawCount <= 0 || added.length === 0) break;
+      if (!res?.hasMore && !moreByTotal) break;
+      if (totalCount > 0 && accumulatedPortalCount >= totalCount) break;
 
-      if (!res?.hasMore) break;
+      await new Promise((r) => setTimeout(r, 70));
     }
 
     state.portalStatus = await invoke("get_portal_status").catch(() => state.portalStatus);
-    if (accumulated.length === 0) {
+    if (accumulated.length > 0) {
+      if (targetCatId === "76182") {
+        await maybeSeedDefaultLiveFavorites(accumulated);
+        if (accumulatedPortalCount >= 120) {
+          invoke("save_live_portal_cache", { channels: accumulated }).catch(() => {});
+        }
+      }
+    } else if (existingCached.length > 0) {
+      state.liveChannelsCache.set(targetCatId, existingCached);
+    } else {
       state.liveStatusMessage = "No se recibieron canales en este momento. Pulsa Reintentar.";
     }
   } catch (err) {
-    state.liveStatusMessage = String(err || "Error cargando canales.");
+    if (existingCached.length > 0 && accumulated.length === 0) {
+      state.liveChannelsCache.set(targetCatId, existingCached);
+    } else {
+      state.liveStatusMessage = "No se pudieron cargar los canales en este momento. Pulsa Reintentar.";
+    }
   } finally {
     state.liveLoading = false;
     if (state.screen === "home" && state.tab === "live") {
@@ -843,7 +877,7 @@ function renderLiveScreen() {
               : ""
           }
           <button id="btn-live-categories" class="pill-btn">Categorías</button>
-          <button id="btn-live-addons" class="pill-btn">Listas M3U</button>
+          <button id="btn-live-addons" class="pill-btn">Canales extra</button>
         </div>
       </div>
 
@@ -853,7 +887,7 @@ function renderLiveScreen() {
               <span>${esc(state.liveStatusMessage)}</span>
               <div class="live-notice-actions">
                 <button id="btn-live-retry" class="pill-btn compact">↻ Reintentar</button>
-                <button id="btn-live-iptv-backup" class="pill-btn compact gold">+800 IPTV</button>
+                <button id="btn-live-iptv-backup" class="pill-btn compact gold">+800 Canales</button>
               </div>
             </div>`
           : ""
@@ -946,10 +980,10 @@ function renderLiveScreen() {
       state.liveChannelsCache.delete("addons");
       state.liveChannelsCache.delete("76182");
       await persistPrefs({ liveFavoritesOnly: false });
-      ensureLiveCategoryLoaded("addons", "Mis Listas M3U", true);
-      showToast("Lista +800 IPTV activada");
+      ensureLiveCategoryLoaded("addons", "Canales adicionales", true);
+      showToast("Canales adicionales activados");
     } catch (err) {
-      showToast("No se pudo sincronizar IPTV: " + err);
+      showToast("No se pudieron cargar los canales adicionales.");
     }
   });
 
@@ -1756,17 +1790,17 @@ function getSidebarSubtitle(panelId) {
     case "PLAYBACK": {
       const res = p.preferredVodHeight === 0 ? "Auto" : `${p.preferredVodHeight}p`;
       const asp = ASPECT_OPTIONS.find((a) => a.id === p.aspectRatio)?.label || "Normal";
-      const dns = p.dnsMode === "API_DOH" ? "DNS API" : "DNS Directo";
-      return `${res} · ${asp} · ${dns}`;
+      const conn = p.dnsMode === "API_DOH" ? "Alternativo" : "Estándar";
+      return `${res} · ${asp} · ${conn}`;
     }
     case "SUBTITLES":
       return `${p.audioLanguage} · ${p.subtitleEnabled ? "Sub. Activos" : "Sub. Desactivados"}`;
     case "MY_LIST":
       return savedCount === 1 ? "1 título guardado" : `${savedCount} títulos guardados`;
     case "M3U_SOURCES":
-      return enabledM3u === 1 ? "1 lista activa" : `${enabledM3u} listas activas`;
+      return enabledM3u === 1 ? "1 fuente activa" : `${enabledM3u} fuentes activas`;
     case "DIAGNOSTICS":
-      return "Red y pantalla 720p";
+      return "Conexión y estado";
     case "ABOUT":
       return state.updateInfo?.hasUpdate
         ? `Nueva ${state.updateInfo.tagName}`
@@ -1900,24 +1934,24 @@ function renderSettingsPlaybackPanel(pane) {
 
     <div class="settings-group-card">
       <div class="settings-group-head">
-        <span class="settings-group-title">Sistema DNS de la Aplicación</span>
+        <span class="settings-group-title">Modo de conexión</span>
         <span class="settings-active-badge">${
-          p.dnsMode === "API_DOH" ? "Propio de la API (DoH)" : "Directo (Sistema)"
+          p.dnsMode === "API_DOH" ? "Alternativo" : "Estándar"
         }</span>
       </div>
       <p style="font-size:13px;color:var(--text-secondary);">
         ${
           p.dnsMode === "DIRECT"
-            ? "Directo: usa el DNS de tu red/router (más rápido en conexiones sin bloqueo)."
-            : "Propio de la API: usa DNS cifrado (DoH) integrado para evitar bloqueos de operadora."
+            ? "Estándar: usa tu conexión normal de internet (más rápida cuando no hay bloqueos)."
+            : "Alternativo: usa una ruta privada integrada para evitar bloqueos de red."
         }
       </p>
       <div class="flow-pills">
         <button class="pill-btn compact ${p.dnsMode === "DIRECT" ? "selected" : ""}" data-set-dns="DIRECT">
-          Directo (Sistema) (Por defecto)
+          Estándar (Por defecto)
         </button>
         <button class="pill-btn compact ${p.dnsMode === "API_DOH" ? "selected" : ""}" data-set-dns="API_DOH">
-          Propio de la API (DoH)
+          Alternativo (Evita bloqueos)
         </button>
       </div>
     </div>
@@ -1949,9 +1983,9 @@ function renderSettingsPlaybackPanel(pane) {
       try {
         state.prefs = normalizePrefs(await invoke("set_dns_mode", { mode: btn.dataset.setDns }));
         renderSettingsScreen();
-        showToast("Modo DNS actualizado");
+        showToast("Modo de conexión actualizado");
       } catch (err) {
-        showToast("Error cambiando DNS: " + err);
+        showToast("No se pudo cambiar el modo de conexión.");
       }
     });
   });
@@ -2199,9 +2233,9 @@ function renderSettingsM3uPanel(pane) {
       <div class="settings-panel-header-left">
         <div class="settings-header-icon">📡</div>
         <div>
-          <div class="settings-panel-title">Listas IPTV (M3U / M3U8)</div>
+          <div class="settings-panel-title">Canales adicionales</div>
           <div class="settings-panel-subtitle">
-            ${esc(state.m3uStatusMsg || "Activa listas recomendadas o agrega tus propias URLs M3U")}
+            ${esc(state.m3uStatusMsg || "Activa paquetes de canales o agrega tus propias listas")}
           </div>
         </div>
       </div>
@@ -2209,12 +2243,12 @@ function renderSettingsM3uPanel(pane) {
 
     <div class="settings-group-card">
       <div class="settings-group-head">
-        <span class="settings-group-title gold">Agregar nueva lista remota</span>
-        ${state.m3uBusy ? `<span style="color:var(--xuper-gold);font-size:12px;">Sincronizando…</span>` : ""}
+        <span class="settings-group-title gold">Agregar nueva lista</span>
+        ${state.m3uBusy ? `<span style="color:var(--xuper-gold);font-size:12px;">Cargando…</span>` : ""}
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <input id="set-m3u-name" class="cinema-input" style="flex:0.45;min-width:160px;" placeholder="Nombre (ej. Mi Lista)" />
-        <input id="set-m3u-url" class="cinema-input" style="flex:1;min-width:220px;" value="https://" placeholder="https://ejemplo.com/lista.m3u" />
+        <input id="set-m3u-url" class="cinema-input" style="flex:1;min-width:220px;" value="https://" placeholder="https://ejemplo.com/canales" />
         <button id="btn-set-m3u-add" class="pill-btn selected">+ Agregar</button>
       </div>
     </div>
@@ -2245,10 +2279,10 @@ function renderSettingsM3uPanel(pane) {
   `;
 
   document.getElementById("btn-set-m3u-add")?.addEventListener("click", async () => {
-    const name = document.getElementById("set-m3u-name")?.value?.trim() || "Lista M3U";
+    const name = document.getElementById("set-m3u-name")?.value?.trim() || "Mi lista";
     const url = document.getElementById("set-m3u-url")?.value?.trim() || "";
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
-      showToast("Ingresa una URL http:// o https:// válida");
+      showToast("Ingresa una dirección web válida");
       return;
     }
     state.m3uBusy = true;
@@ -2262,8 +2296,8 @@ function renderSettingsM3uPanel(pane) {
       state.m3uStatusMsg = `${name} agregada (${res.channels?.length || 0} canales)`;
       showToast(state.m3uStatusMsg);
     } catch (err) {
-      state.m3uStatusMsg = String(err);
-      showToast(String(err));
+      state.m3uStatusMsg = "No se pudo agregar la lista de canales.";
+      showToast(state.m3uStatusMsg);
     } finally {
       state.m3uBusy = false;
       renderSettingsScreen();
@@ -2276,7 +2310,7 @@ function renderSettingsM3uPanel(pane) {
       const src = state.m3uSources.find((s) => s.id === id);
       if (!src) return;
       state.m3uBusy = true;
-      state.m3uStatusMsg = `${src.isEnabled ? "Desactivando" : "Sincronizando"} ${src.name}…`;
+      state.m3uStatusMsg = `${src.isEnabled ? "Desactivando" : "Cargando"} ${src.name}…`;
       renderSettingsScreen();
       try {
         state.m3uSources = await invoke("toggle_m3u_source", {
@@ -2285,10 +2319,10 @@ function renderSettingsM3uPanel(pane) {
         });
         state.liveChannelsCache.delete("addons");
         state.liveChannelsCache.delete("76182");
-        state.m3uStatusMsg = "Listas M3U actualizadas";
+        state.m3uStatusMsg = "Canales adicionales actualizados";
       } catch (err) {
-        state.m3uStatusMsg = String(err);
-        showToast(String(err));
+        state.m3uStatusMsg = "No se pudo actualizar esta lista.";
+        showToast(state.m3uStatusMsg);
       } finally {
         state.m3uBusy = false;
         renderSettingsScreen();
@@ -2304,7 +2338,7 @@ function renderSettingsM3uPanel(pane) {
         state.liveChannelsCache.delete("76182");
         renderSettingsScreen();
       } catch (err) {
-        showToast(String(err));
+        showToast("No se pudo quitar esta lista.");
       }
     });
   });
@@ -2319,15 +2353,15 @@ function renderSettingsDiagnosticsPanel(pane) {
       <div class="settings-panel-header-left">
         <div class="settings-header-icon">🩺</div>
         <div>
-          <div class="settings-panel-title">Diagnóstico de Red</div>
-          <div class="settings-panel-subtitle">Estado de conexión, DNS y reproducción</div>
+          <div class="settings-panel-title">Estado de Conexión</div>
+          <div class="settings-panel-subtitle">Comprueba tu internet y el acceso al contenido</div>
         </div>
       </div>
     </div>
 
     <div class="flow-pills">
       <button id="btn-diag-run" class="pill-btn selected">
-        ${state.diagnosticsLoading ? "Analizando…" : "🩺 Probar red"}
+        ${state.diagnosticsLoading ? "Analizando…" : "🩺 Probar conexión"}
       </button>
       <button id="btn-diag-reset-id" class="pill-btn gold">↻ Actualizar conexión</button>
     </div>
@@ -2345,13 +2379,13 @@ function renderSettingsDiagnosticsPanel(pane) {
 
     ${
       state.diagnosticsLoading
-        ? `<div class="settings-group-card"><div style="display:flex;align-items:center;gap:12px;"><div class="spinner" style="width:22px;height:22px;"></div><span>Verificando conectividad HTTPS, DNS y velocidad de respuesta…</span></div></div>`
+        ? `<div class="settings-group-card"><div style="display:flex;align-items:center;gap:12px;"><div class="spinner" style="width:22px;height:22px;"></div><span>Comprobando acceso a internet y disponibilidad del contenido…</span></div></div>`
         : diag
           ? `
             <div class="diag-row ${diag.hasInternet ? "healthy" : "unhealthy"}">
               <span class="diag-dot"></span>
               <div style="flex:1;">
-                <div style="font-weight:700;">Conectividad Internet HTTPS</div>
+                <div style="font-weight:700;">Conexión a Internet</div>
                 <div style="font-size:12.5px;color:var(--text-secondary);">${esc(diag.summary)}</div>
               </div>
               <span class="settings-active-badge">${diag.latencyMs}ms</span>
@@ -2359,8 +2393,8 @@ function renderSettingsDiagnosticsPanel(pane) {
             <div class="diag-row ${diag.dohWorking ? "healthy" : "unhealthy"}">
               <span class="diag-dot"></span>
               <div style="flex:1;">
-                <div style="font-weight:700;">Sistema DNS (${diag.dnsMode === "API_DOH" ? "Propio API" : "Directo"})</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);">Resolución cifrada</div>
+                <div style="font-weight:700;">Ruta de conexión (${diag.dnsMode === "API_DOH" ? "Alternativa" : "Estándar"})</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Protección contra bloqueos de red</div>
               </div>
               <span class="settings-active-badge">${diag.dohWorking ? "OK" : "Sin respuesta"}</span>
             </div>
@@ -2368,14 +2402,14 @@ function renderSettingsDiagnosticsPanel(pane) {
               <span class="diag-dot"></span>
               <div style="flex:1;">
                 <div style="font-weight:700;">Catálogo Multimedia y TV en Vivo</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);">Disponibilidad de fuentes multimedia</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Disponibilidad del contenido</div>
               </div>
               <span class="settings-active-badge">${diag.portalReachable ? "Accesible" : "Limitado"}</span>
             </div>
           `
           : `<div class="settings-group-card">
               <p style="font-size:13.5px;color:var(--text-secondary);">
-                Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio falla, la sesión se actualizará automáticamente al reintentar.
+                Pulsa 'Probar conexión' para verificar el acceso a internet. Si un canal o video falla, la conexión se renovará automáticamente al reintentar.
               </p>
             </div>`
     }
@@ -2388,7 +2422,7 @@ function renderSettingsDiagnosticsPanel(pane) {
     try {
       state.diagnosticsResult = await invoke("run_network_check");
     } catch (err) {
-      showToast("Error en diagnóstico: " + err);
+      showToast("No se pudo completar la prueba de conexión.");
     } finally {
       state.diagnosticsLoading = false;
       renderSettingsScreen();
@@ -2401,7 +2435,7 @@ function renderSettingsDiagnosticsPanel(pane) {
       renderSettingsScreen();
       showToast("Conexión actualizada");
     } catch (err) {
-      showToast("No se pudo actualizar la conexión: " + err);
+      showToast("No se pudo actualizar la conexión.");
     }
   });
 }
@@ -2440,7 +2474,7 @@ function renderSettingsAboutPanel(pane) {
         Las transmisiones pueden dejar de funcionar en cualquier momento si la fuente las retira o cambia. Esta aplicación solo actúa como reproductor y no aloja ni distribuye contenido alguno.
       </p>
       <p style="font-size:12px;color:var(--text-muted);line-height:1.45;">
-        Aviso: algunos contenidos pueden no estar disponibles por restricciones geográficas o certificados del servidor de origen. Si una señal no carga, prueba con otra.
+        Aviso: algunos contenidos pueden no estar disponibles por restricciones geográficas o cambios temporales en el servidor de origen. Si una señal no carga, prueba con otra.
       </p>
     </div>
 
@@ -2494,7 +2528,7 @@ function renderSettingsAboutPanel(pane) {
       state.updateInfo = await invoke("check_app_update");
       showToast(state.updateInfo?.message || "Verificación completada");
     } catch (err) {
-      showToast("Error consultando actualizaciones: " + err);
+      showToast("No se pudo consultar si hay actualizaciones.");
     } finally {
       state.updateChecking = false;
       renderSettingsScreen();
@@ -2560,7 +2594,7 @@ async function openLiveCategoriesModal() {
 
 function openM3uAddonsModal() {
   openModalHtml(
-    "Addons y Listas M3U",
+    "Canales adicionales",
     `
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <input id="modal-m3u-name" class="cinema-input" style="flex:0.45;min-width:140px;" placeholder="Nombre" />
@@ -2586,7 +2620,7 @@ function openM3uAddonsModal() {
     `
   );
   document.getElementById("btn-modal-m3u-add")?.addEventListener("click", async () => {
-    const name = document.getElementById("modal-m3u-name")?.value?.trim() || "Lista M3U";
+    const name = document.getElementById("modal-m3u-name")?.value?.trim() || "Mi lista";
     const url = document.getElementById("modal-m3u-url")?.value?.trim() || "";
     try {
       const res = await invoke("add_custom_m3u", { name, url });
@@ -2594,10 +2628,10 @@ function openM3uAddonsModal() {
       state.liveChannelsCache.delete("addons");
       state.liveChannelsCache.delete("76182");
       closeModal();
-      ensureLiveCategoryLoaded("addons", "Mis Listas M3U", true);
-      showToast("Lista M3U agregada");
+      ensureLiveCategoryLoaded("addons", "Canales adicionales", true);
+      showToast("Lista de canales agregada");
     } catch (err) {
-      showToast(String(err));
+      showToast("No se pudo agregar la lista de canales.");
     }
   });
   modalRoot.querySelectorAll("[data-modal-m3u-toggle]").forEach((btn) => {
@@ -2615,7 +2649,7 @@ function openM3uAddonsModal() {
         closeModal();
         ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName, true);
       } catch (err) {
-        showToast(String(err));
+        showToast("No se pudo actualizar esta lista.");
       }
     });
   });
@@ -2784,29 +2818,82 @@ function resetVideoElement() {
   playerSubtitles.classList.add("hidden");
 }
 
-function rankPlayableVariantIndices(variants) {
+function variantMimeType(variant, fallbackMime = "video/mp4") {
+  const c = (variant?.container || "").toLowerCase();
+  if (c === "ts") return "video/mp2t";
+  if (c === "m3u8") return "application/x-mpegurl";
+  if (c === "mp4") return "video/mp4";
+  const u = (variant?.streamUrl || "").toLowerCase();
+  if (u.includes(".m3u8")) return "application/x-mpegurl";
+  if (u.includes(".ts") && !u.includes(".m3u8")) return "video/mp2t";
+  return fallbackMime || "video/mp4";
+}
+
+function isVariantBrowserPlayable(v, fallbackMime = "") {
+  if (!v) return false;
+  const container = (v.container || "").toLowerCase();
+  const mime = (fallbackMime || "").toLowerCase();
+  if (container === "ts" || container === "mkv" || container === "avi") return false;
+  if (!container && mime === "video/mp2t") return false;
+  const codec = (v.codec || "").toLowerCase();
+  if (codec.includes("265") || codec.includes("hevc") || codec.includes("hvc1") || codec.includes("hev1")) {
+    const canHevc =
+      videoEl.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"') === "probably" ||
+      videoEl.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') === "probably";
+    if (!canHevc) return false;
+  }
+  const audio = `${v.audioCodec || ""} ${v.audioInfo || ""} ${v.label || ""}`.toLowerCase();
+  if (
+    audio.includes("ac3") ||
+    audio.includes("ac-3") ||
+    audio.includes("eac3") ||
+    audio.includes("ec-3") ||
+    audio.includes("dolby") ||
+    audio.includes("dts") ||
+    audio.includes("truehd") ||
+    audio.includes("mlp")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function rankPlayableVariantIndices(variants, fallbackMime = "") {
   if (!Array.isArray(variants) || variants.length === 0) return [];
+  const prefH = Number(state.prefs.preferredVodHeight) || 720;
   const scored = variants.map((v, idx) => {
+    const playable = isVariantBrowserPlayable(v, fallbackMime);
+    const container = (v.container || "").toLowerCase();
     const codec = (v.codec || "").toLowerCase();
-    const audio = (v.audioInfo || "").toLowerCase();
-    const label = (v.label || "").toLowerCase();
+    const audio = `${v.audioCodec || ""} ${v.audioInfo || ""} ${v.label || ""}`.toLowerCase();
     const url = (v.streamUrl || "").toLowerCase();
-    let score = 0;
-    if (codec.includes("265") || codec.includes("hevc") || codec.includes("hvc1")) score += 5000;
+    let score = playable ? -50000 : 0;
+    if (codec.includes("265") || codec.includes("hevc") || codec.includes("hvc1") || codec.includes("hev1")) {
+      score += 15000;
+    }
     if (
       audio.includes("ac3") ||
+      audio.includes("ac-3") ||
       audio.includes("eac3") ||
       audio.includes("ec-3") ||
       audio.includes("dolby") ||
       audio.includes("dts") ||
-      label.includes("ac3") ||
-      label.includes("eac3")
+      audio.includes("truehd") ||
+      audio.includes("mlp")
     ) {
-      score += 6000;
+      score += 15000;
     }
-    if (url.includes(".mp4")) score -= 200;
-    else if (url.includes(".m3u8")) score -= 100;
-    else if (url.includes(".mkv") || url.includes(".avi")) score += 3000;
+    if (container === "ts" || container === "mkv" || container === "avi" || url.includes(".mkv") || url.includes(".avi")) {
+      score += 20000;
+    } else if (container === "mp4" || url.includes(".mp4")) {
+      score -= 300;
+    } else if (container === "m3u8" || url.includes(".m3u8")) {
+      score -= 200;
+    }
+    const h = Number(v.height) || 0;
+    if (prefH > 0 && h > 0) {
+      score += Math.abs(h - prefH);
+    }
     return { idx, score };
   });
   scored.sort((a, b) => a.score - b.score);
@@ -2931,7 +3018,10 @@ async function playLiveChannel(channel, opts = {}) {
       playLiveChannel(channel, { force: true, autoReset: true });
       return;
     }
-    showPlayerError("Señal temporalmente no disponible", String(err));
+    showPlayerError(
+      "Señal temporalmente no disponible",
+      "No se pudo abrir este canal en este momento. Pulsa Reintentar o prueba con otro canal."
+    );
   }
 }
 
@@ -3051,12 +3141,34 @@ async function playVod(item, explicitEpisode = null, opts = {}) {
 function attachResolvedAndPlay(resolved, attemptId, artworkUrl) {
   state.player.resolved = resolved;
   const variants = resolved.qualityVariants || [];
+
+  if (
+    state.player.mode === "vod" &&
+    !state.player.usedMovieZoneRescue &&
+    state.player.vodItem &&
+    !state.player.vodItem.isMovieZone
+  ) {
+    const hasPlayableVariant =
+      variants.length > 0
+        ? variants.some((v) => isVariantBrowserPlayable(v, resolved.mimeType))
+        : (resolved.mimeType || "").toLowerCase() !== "video/mp2t";
+    if (!hasPlayableVariant) {
+      state.player.usedMovieZoneRescue = true;
+      showToast("Buscando fuente compatible…");
+      playVod(state.player.vodItem, state.player.episode, {
+        forceMovieZone: true,
+        autoReset: state.player.usedIdentityReset,
+        fromStart: state.player.pendingSeekSecs <= 3,
+      });
+      return;
+    }
+  }
+
   let startIdx = typeof resolved.selectedTrackIndex === "number" ? resolved.selectedTrackIndex : 0;
   if (variants.length > 0) {
-    const ranked = rankPlayableVariantIndices(variants);
+    const ranked = rankPlayableVariantIndices(variants, resolved.mimeType);
     const currentV = variants[startIdx];
-    const currentCodec = (currentV?.codec || "").toLowerCase();
-    if (!currentV || currentCodec.includes("265") || currentCodec.includes("hevc")) {
+    if (!currentV || !isVariantBrowserPlayable(currentV, resolved.mimeType)) {
       startIdx = ranked[0];
     }
   }
@@ -3064,8 +3176,10 @@ function attachResolvedAndPlay(resolved, attemptId, artworkUrl) {
 
   loadVodSubtitles(resolved.subtitles || []);
 
-  const initialUrl = variants[startIdx]?.streamUrl || resolved.proxyUrl;
-  startStreamUrl(initialUrl, resolved.mimeType, attemptId, artworkUrl);
+  const chosenVariant = variants[startIdx];
+  const initialUrl = chosenVariant?.streamUrl || resolved.proxyUrl;
+  const initialMime = chosenVariant ? variantMimeType(chosenVariant, resolved.mimeType) : resolved.mimeType;
+  startStreamUrl(initialUrl, initialMime, attemptId, artworkUrl);
 }
 
 function startStreamUrl(streamUrl, mimeHint, attemptId, artworkUrl) {
@@ -3073,6 +3187,7 @@ function startStreamUrl(streamUrl, mimeHint, attemptId, artworkUrl) {
   resetVideoElement();
   hidePlayerError();
   showPlayerLoader(true, "Cargando video…", artworkUrl);
+  state.player.hlsMediaRecoveries = 0;
 
   const lower = (streamUrl || "").toLowerCase();
   const mime = (mimeHint || "").toLowerCase();
@@ -3097,21 +3212,30 @@ function startStreamUrl(streamUrl, mimeHint, attemptId, artworkUrl) {
       if (state.player.pendingSeekSecs > 3 && Number.isFinite(videoEl.duration)) {
         videoEl.currentTime = state.player.pendingSeekSecs;
       }
-      videoEl.play().catch(() => {});
+      videoEl.play().catch((err) => {
+        if (attemptId === state.player.playbackAttemptId && err?.name === "NotSupportedError") {
+          handleStreamPlaybackFailure(attemptId, "Este video no es compatible en este equipo.", 4);
+        }
+      });
     });
     hls.on(window.Hls.Events.ERROR, (_ev, data) => {
       if (attemptId !== state.player.playbackAttemptId) return;
       if (data.fatal) {
-        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && state.player.hlsMediaRecoveries < 2) {
+          state.player.hlsMediaRecoveries++;
           hls.recoverMediaError();
           return;
         }
-        handleStreamPlaybackFailure(attemptId, `Error HLS (${data.details || data.type})`);
+        handleStreamPlaybackFailure(attemptId, "No se pudo cargar este video.", 4);
       }
     });
   } else {
     videoEl.src = streamUrl;
-    videoEl.play().catch(() => {});
+    videoEl.play().catch((err) => {
+      if (attemptId === state.player.playbackAttemptId && err?.name === "NotSupportedError") {
+        handleStreamPlaybackFailure(attemptId, "Este video no es compatible en este equipo.", 4);
+      }
+    });
   }
 
   // Timeout safeguard if stream hangs indefinitely
@@ -3121,12 +3245,12 @@ function startStreamUrl(streamUrl, mimeHint, attemptId, artworkUrl) {
       state.player.open &&
       videoEl.readyState < 2
     ) {
-      handleStreamPlaybackFailure(attemptId, "Tiempo de espera agotado al cargar el video.");
+      handleStreamPlaybackFailure(attemptId, "Tiempo de espera agotado al cargar el video.", 0);
     }
   }, 15000);
 }
 
-function handleStreamPlaybackFailure(attemptId, reasonMsg) {
+function handleStreamPlaybackFailure(attemptId, reasonMsg, errorCode = 0) {
   if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
   const p = state.player;
   const resolved = p.resolved;
@@ -3134,20 +3258,37 @@ function handleStreamPlaybackFailure(attemptId, reasonMsg) {
 
   if (resolved) {
     p.triedVariantIndices.add(p.activeVariantIdx);
-    const ranked = rankPlayableVariantIndices(resolved.qualityVariants || []);
-    const nextVariant = ranked.find((idx) => !p.triedVariantIndices.has(idx));
+    const variants = resolved.qualityVariants || [];
+    const ranked = rankPlayableVariantIndices(variants, resolved.mimeType);
+    const nextCompatible = ranked.find(
+      (idx) => !p.triedVariantIndices.has(idx) && isVariantBrowserPlayable(variants[idx], resolved.mimeType)
+    );
+    const nextVariant =
+      typeof nextCompatible === "number"
+        ? nextCompatible
+        : errorCode === 4
+          ? undefined
+          : ranked.find((idx) => !p.triedVariantIndices.has(idx));
     if (typeof nextVariant === "number") {
       p.activeVariantIdx = nextVariant;
       showToast("Probando calidad alternativa…");
-      startStreamUrl(resolved.qualityVariants[nextVariant].streamUrl, resolved.mimeType, attemptId, artwork);
+      const nextV = variants[nextVariant];
+      startStreamUrl(nextV.streamUrl, variantMimeType(nextV, resolved.mimeType), attemptId, artwork);
       return;
     }
 
+    const skipSameFileBackups =
+      errorCode === 4 && p.mode === "vod" && !p.usedMovieZoneRescue && p.vodItem && !p.vodItem.isMovieZone;
     const backups = resolved.backupUrls || [];
-    if (p.backupCursor < backups.length) {
+    if (!skipSameFileBackups && p.backupCursor < backups.length) {
       const nextBackup = backups[p.backupCursor++];
       showToast("Cambiando de ruta…");
-      startStreamUrl(nextBackup.url, resolved.mimeType, attemptId, artwork);
+      startStreamUrl(
+        nextBackup.url,
+        variantMimeType({ streamUrl: nextBackup.url }, resolved.mimeType),
+        attemptId,
+        artwork
+      );
       return;
     }
   }
@@ -3341,10 +3482,11 @@ videoEl.addEventListener("timeupdate", () => {
 
 videoEl.addEventListener("error", () => {
   if (state.player.open) {
-    const code = videoEl.error?.code;
+    const code = videoEl.error?.code || 0;
     handleStreamPlaybackFailure(
       state.player.playbackAttemptId,
-      code ? `Formato o códec incompatible (Error ${code})` : "Error de lectura del flujo"
+      "Este video no es compatible en este equipo.",
+      code
     );
   }
 });
@@ -3546,7 +3688,12 @@ function openInPlayerSettings() {
       if (!v) return;
       state.player.activeVariantIdx = idx;
       const art = state.player.channel?.logoUrl || state.player.vodItem?.posterUrl || "";
-      startStreamUrl(v.streamUrl, state.player.resolved.mimeType, state.player.playbackAttemptId, art);
+      startStreamUrl(
+        v.streamUrl,
+        variantMimeType(v, state.player.resolved.mimeType),
+        state.player.playbackAttemptId,
+        art
+      );
       openInPlayerSettings();
     });
   });
@@ -3781,6 +3928,7 @@ async function bootstrap() {
   const welcomeVerEl = document.getElementById("welcome-version");
   const welcomeStatusEl = document.getElementById("welcome-status");
 
+  let hasCachedLive = false;
   try {
     const boot = await invoke("get_bootstrap");
     state.appVersion = boot.appVersion || "1.0.0";
@@ -3802,6 +3950,12 @@ async function bootstrap() {
     if (initialCurated.length > 0) {
       await maybeSeedDefaultLiveFavorites(initialCurated);
     }
+    if (Array.isArray(boot.cachedLiveChannels) && boot.cachedLiveChannels.length > 0) {
+      hasCachedLive = true;
+      state.liveChannelsCache.set("76182", boot.cachedLiveChannels);
+      registerChannels(boot.cachedLiveChannels);
+      await maybeSeedDefaultLiveFavorites(boot.cachedLiveChannels);
+    }
     if (Array.isArray(boot.snapshotVod)) {
       registerVodItems(boot.snapshotVod);
       for (const [tabKey, sec] of Object.entries(TAB_SECTION_MAP)) {
@@ -3815,13 +3969,13 @@ async function bootstrap() {
     }
   } catch (err) {
     console.error("Bootstrap error:", err);
-    showToast("Error inicializando Mi TV +: " + err, 5000);
+    showToast("Hubo un problema al iniciar Mi TV +.", 5000);
   }
 
   renderCurrentScreen();
 
   const prewarmPromise = prewarmContinueWatchingDuringSplash(welcomeStatusEl);
-  const livePromise = ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
+  const livePromise = ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName, hasCachedLive);
   const featuredPromise = ensureVodTabLoaded("featured");
 
   await prewarmPromise;

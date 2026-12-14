@@ -1582,7 +1582,13 @@ impl MagisPortalClient {
             .enumerate()
             .map(|(idx, tr)| {
                 let fmt = value_as_string(tr.get("videoFormat")).to_lowercase();
-                let ext = if fmt == "ts" { "ts" } else { "mp4" };
+                let ext = if fmt == "ts" {
+                    "ts"
+                } else if fmt == "m3u8" || fmt == "hls" {
+                    "m3u8"
+                } else {
+                    "mp4"
+                };
                 let tr_cid = value_as_string(tr.get("contentId"));
                 let url = format!("{}/vod/{}_media.{ext}", primary_cdn.bases[0], tr_cid);
                 let h = track_height(tr);
@@ -1594,6 +1600,7 @@ impl MagisPortalClient {
                     let a = value_as_string(tr.get("audioInfo"));
                     if a.is_empty() { "Latino".into() } else { a }
                 };
+                let audio_codec = first_non_empty(tr, &["audioFormat", "audioCodec"]).to_uppercase();
                 let q_label = value_as_string(tr.get("quality"));
                 let disp_h = if h > 0 {
                     format!("{h}p")
@@ -1610,13 +1617,21 @@ impl MagisPortalClient {
                     track_index: idx as i32,
                     audio_info: audio,
                     codec,
+                    container: ext.to_string(),
+                    audio_codec,
                 }
             })
             .collect();
 
         let selected = &variants[chosen_idx];
         let sel_fmt = value_as_string(chosen_track.get("videoFormat")).to_lowercase();
-        let sel_ext = if sel_fmt == "ts" { "ts" } else { "mp4" };
+        let sel_ext = if sel_fmt == "ts" {
+            "ts"
+        } else if sel_fmt == "m3u8" || sel_fmt == "hls" {
+            "m3u8"
+        } else {
+            "mp4"
+        };
         let path_suffix = format!(
             "/vod/{}_media.{sel_ext}",
             value_as_string(chosen_track.get("contentId"))
@@ -1658,6 +1673,8 @@ impl MagisPortalClient {
             headers: selected.headers.clone(),
             mime_type: if sel_ext == "ts" {
                 "video/mp2t".into()
+            } else if sel_ext == "m3u8" {
+                "application/x-mpegurl".into()
             } else {
                 "video/mp4".into()
             },
@@ -1733,7 +1750,7 @@ impl MagisPortalClient {
             }
             out.push(LiveCategoryInfo {
                 id: "addons".into(),
-                name: "Addons M3U".into(),
+                name: "Canales adicionales".into(),
                 code: String::new(),
                 is_directv_espn: false,
                 is_addon: true,
@@ -1749,7 +1766,7 @@ impl MagisPortalClient {
         category_label: &str,
         page_num: i32,
         page_size: i32,
-    ) -> Result<(Vec<LiveChannel>, bool), String> {
+    ) -> Result<(Vec<LiveChannel>, bool, i32, i32), String> {
         let clamped_page = page_num.max(1);
         let clamped_size = page_size.clamp(1, 250);
         let col_val: Value = match column_id.parse::<i64>() {
@@ -1763,10 +1780,24 @@ impl MagisPortalClient {
         params.insert("pageNum".into(), json!(clamped_page));
         params.insert("expireTimeStr".into(), json!(""));
 
-        let res = self
-            .call_with_session("v6/getLiveData", &params, false)
-            .await
-            .map_err(|e| e.message)?;
+        let max_attempts = if clamped_page > 1 { 3 } else { 2 };
+        let mut res_opt: Option<Value> = None;
+        let mut last_err = String::new();
+        for attempt in 1..=max_attempts {
+            match self.call_with_session("v6/getLiveData", &params, false).await {
+                Ok(v) => {
+                    res_opt = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    last_err = e.message;
+                    if attempt < max_attempts {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                }
+            }
+        }
+        let res = res_opt.ok_or(last_err)?;
         let arr = res.get("channelList").and_then(|v| v.as_array());
         let raw_count = arr.map(|a| a.len() as i32).unwrap_or(0);
         let total_count = value_as_i32(res.get("totalCount"), value_as_i32(res.get("total"), -1));
@@ -1829,7 +1860,7 @@ impl MagisPortalClient {
         } else {
             true
         };
-        Ok((out, has_more))
+        Ok((out, has_more, raw_count, total_count))
     }
 
     pub async fn resolve_live(
@@ -1864,7 +1895,7 @@ impl MagisPortalClient {
     ) -> Result<ResolvedStream, String> {
         let clean_code = channel_code.trim().trim_start_matches("portal:").trim();
         if clean_code.is_empty() {
-            return Err("channelCode vacío".into());
+            return Err("Canal no disponible".into());
         }
         let cache_key = format!(
             "{clean_code}:{preferred_height}:{}",
@@ -2059,6 +2090,8 @@ impl MagisPortalClient {
                     track_index: idx as i32,
                     audio_info: audio,
                     codec,
+                    container: "m3u8".into(),
+                    audio_codec: String::new(),
                 }
             })
             .collect();
@@ -2388,37 +2421,39 @@ fn rank_vod_tracks(mut tracks: Vec<Value>, preferred_height: i32) -> Vec<Value> 
 
     fn audio_codec_penalty(tr: &Value) -> i32 {
         let a_fmt = first_non_empty(tr, &["audioFormat", "audioCodec", "audioInfo", "audio"])
-            .to_lowercase();
+            .to_lowercase()
+            .replace(['.', '-', ' ', '_'], "");
         if a_fmt.contains("eac3")
-            || a_fmt.contains("ec-3")
+            || a_fmt.contains("ec3")
             || a_fmt.contains("ac3")
-            || a_fmt.contains("ac-3")
             || a_fmt.contains("dolby")
             || a_fmt.contains("dts")
             || a_fmt.contains("truehd")
             || a_fmt.contains("mlp")
         {
-            return 6000;
+            return 15000;
         }
         0
     }
 
     fn score(tr: &Value, preferred_height: i32) -> i32 {
         let h = track_height(tr);
-        let enc = value_as_string(tr.get("encodeFormat")).to_lowercase();
+        let enc = value_as_string(tr.get("encodeFormat"))
+            .to_lowercase()
+            .replace(['.', '-', ' ', '_'], "");
         let fmt = value_as_string(tr.get("videoFormat")).to_lowercase();
-        // WebView2 HTML5 <video> reliably supports MP4 (H264/AVC + AAC); HEVC/H265, AC3/EAC3, and .ts often fail with code 4.
+        // WebView2 HTML5 <video> reliably supports MP4/M3U8 (H264/AVC + AAC); HEVC/H265, AC3/EAC3, and .ts often fail with code 4.
         let mut s = if enc.contains("264") || enc.contains("avc") {
             0
-        } else if enc.contains("265") || enc.contains("hevc") {
-            5000
+        } else if enc.contains("265") || enc.contains("hevc") || enc.contains("hvc1") || enc.contains("hev1") {
+            15000
         } else if enc.is_empty() {
             200
         } else {
             600
         };
-        if !fmt.is_empty() && fmt != "mp4" {
-            s += 10000;
+        if !fmt.is_empty() && fmt != "mp4" && fmt != "m3u8" && fmt != "hls" {
+            s += 20000;
         }
         s += audio_codec_penalty(tr);
         let target = if preferred_height > 0 { preferred_height } else { 720 };

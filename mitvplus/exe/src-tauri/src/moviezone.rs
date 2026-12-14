@@ -300,24 +300,28 @@ impl MovieZoneClient {
 
         for embed_url in valid_embeds {
             let resolved = if embed_url.contains("videoapp.zip") {
-                let (_, html) = self
+                if let Ok((_, html)) = self
                     .fetch_text(&embed_url, &[("Referer", "https://lamovie.org/")])
-                    .await?;
-                static IFRAME_RE: OnceLock<Regex> = OnceLock::new();
-                let iframe = IFRAME_RE
-                    .get_or_init(|| Regex::new(r#"(?i)<iframe[^>]+src=["'](https?://[^"']+)["']"#).unwrap())
-                    .captures(&html)
-                    .and_then(|c| c.get(1))
-                    .map(|m| m.as_str().to_string());
-                if let Some(iu) = iframe {
-                    self.handle_vimeos(&iu).await
+                    .await
+                {
+                    static IFRAME_RE: OnceLock<Regex> = OnceLock::new();
+                    let iframe = IFRAME_RE
+                        .get_or_init(|| Regex::new(r#"(?i)<iframe[^>]+src=["'](https?://[^"']+)["']"#).unwrap())
+                        .captures(&html)
+                        .and_then(|c| c.get(1))
+                        .map(|m| m.as_str().to_string());
+                    if let Some(iu) = iframe {
+                        self.handle_vimeos(&iu).await
+                    } else {
+                        self.handle_vimeos(&embed_url).await
+                    }
                 } else {
                     None
                 }
             } else if embed_url.contains("vimeos.net") {
                 self.handle_vimeos(&embed_url).await
             } else {
-                None
+                self.handle_vimeos(&embed_url).await
             };
             if let Some(r) = resolved {
                 self.resolve_cache.write().unwrap().insert(
@@ -330,7 +334,7 @@ impl MovieZoneClient {
                 return Ok(r);
             }
         }
-        Err("No se pudo extraer stream compatible".to_string())
+        Err("No hay otra fuente compatible disponible para este título".to_string())
     }
 
     async fn handle_vimeos(&self, v_url: &str) -> Option<ResolvedStream> {
@@ -378,11 +382,18 @@ impl MovieZoneClient {
                         let mut headers = HashMap::new();
                         headers.insert("Referer".into(), "https://vimeos.net/".into());
                         headers.insert("User-Agent".into(), USER_AGENT.into());
-                        headers.insert("X-XVS-Playback".into(), cred);
+                        if !cred.is_empty() {
+                            headers.insert("X-XVS-Playback".into(), cred);
+                        }
+                        let mime = if url.to_lowercase().contains(".mp4") {
+                            "video/mp4"
+                        } else {
+                            "application/x-mpegurl"
+                        };
                         return Some(ResolvedStream {
                             url,
                             headers,
-                            mime_type: "application/x-mpegurl".into(),
+                            mime_type: mime.into(),
                             proxy_url: String::new(),
                             quality_variants: Vec::new(),
                             selected_track_index: 0,
@@ -395,22 +406,46 @@ impl MovieZoneClient {
             }
         }
 
-        let unpacked = unpack_dean_edwards(&html)?;
-        static FILE_RE: OnceLock<Regex> = OnceLock::new();
-        let m3u8 = FILE_RE
-            .get_or_init(|| Regex::new(r#"file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']"#).unwrap())
-            .captures(&unpacked)?
-            .get(1)?
-            .as_str()
-            .to_string();
-        let subs = extract_subtitles_from_script(&unpacked, v_url);
+        let unpacked = unpack_dean_edwards(&html);
+        let script_text = unpacked
+            .as_deref()
+            .unwrap_or(&html)
+            .replace("\\/", "/");
+        static FILE_M3U8_RE: OnceLock<Regex> = OnceLock::new();
+        static ANY_M3U8_RE: OnceLock<Regex> = OnceLock::new();
+        static FILE_MP4_RE: OnceLock<Regex> = OnceLock::new();
+        let media_info = FILE_M3U8_RE
+            .get_or_init(|| {
+                Regex::new(r#"(?i)(?:file|src|url)["']?\s*:\s*["'](https?://[^"']+\.m3u8[^"']*)["']"#).unwrap()
+            })
+            .captures(&script_text)
+            .and_then(|c| c.get(1))
+            .map(|m| (m.as_str().to_string(), "application/x-mpegurl"))
+            .or_else(|| {
+                ANY_M3U8_RE
+                    .get_or_init(|| Regex::new(r#"(https?://[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*)"#).unwrap())
+                    .captures(&script_text)
+                    .and_then(|c| c.get(1))
+                    .map(|m| (m.as_str().to_string(), "application/x-mpegurl"))
+            })
+            .or_else(|| {
+                FILE_MP4_RE
+                    .get_or_init(|| {
+                        Regex::new(r#"(?i)(?:file|src|url)["']?\s*:\s*["'](https?://[^"']+\.mp4[^"']*)["']"#).unwrap()
+                    })
+                    .captures(&script_text)
+                    .and_then(|c| c.get(1))
+                    .map(|m| (m.as_str().to_string(), "video/mp4"))
+            });
+        let (stream_url, mime_type) = media_info?;
+        let subs = extract_subtitles_from_script(&script_text, v_url);
         let mut headers = HashMap::new();
         headers.insert("Referer".into(), "https://vimeos.net/".into());
         headers.insert("User-Agent".into(), USER_AGENT.into());
         Some(ResolvedStream {
-            url: m3u8,
+            url: stream_url,
             headers,
-            mime_type: "application/x-mpegurl".into(),
+            mime_type: mime_type.into(),
             proxy_url: String::new(),
             quality_variants: Vec::new(),
             selected_track_index: 0,
@@ -429,11 +464,13 @@ impl MovieZoneClient {
             .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "No se pudo conectar con el catálogo".to_string())?;
         if !resp.status().is_success() {
-            return Err(format!("Catálogo temporalmente no disponible (HTTP {})", resp.status()));
+            return Err("Catálogo temporalmente no disponible".to_string());
         }
-        resp.json::<Value>().await.map_err(|e| e.to_string())
+        resp.json::<Value>()
+            .await
+            .map_err(|_| "No se pudo leer la respuesta del catálogo".to_string())
     }
 
     async fn fetch_text(&self, url: &str, headers: &[(&str, &str)]) -> Result<(i32, String), String> {
@@ -537,10 +574,7 @@ fn extract_playback_grant(html: &str) -> Option<(String, String)> {
     let obj: Value = serde_json::from_str(&json_text).ok()?;
     let url = val_str(obj.get("url"));
     let cred = val_str(obj.get("credential"));
-    if (url.starts_with("http://") || url.starts_with("https://"))
-        && cred.len() == 64
-        && cred.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
-    {
+    if url.starts_with("http://") || url.starts_with("https://") {
         Some((url, cred))
     } else {
         None

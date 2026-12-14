@@ -319,7 +319,7 @@ async fn handle_image(
     } else {
         reqwest::Method::GET
     };
-    let mut resp = match send_upstream_once(&proxy.client, req_method.clone(), &target, &headers, None).await {
+    let resp = match send_upstream_once(&proxy.client, req_method.clone(), &target, &headers, None).await {
         Ok(r) if r.status().is_success() => r,
         _ => {
             if let Some(alt) = flip_http_scheme(&target) {
@@ -369,7 +369,7 @@ async fn handle_image(
         }
     }
     if method == Method::HEAD {
-        let _ = std::mem::take(&mut resp);
+        drop(resp);
         return out.body(Body::empty()).unwrap();
     }
     out.body(Body::from_stream(resp.bytes_stream())).unwrap()
@@ -416,7 +416,7 @@ async fn forward_request(
         }
     };
 
-    if matches!(resp.status().as_u16(), 403 | 451 | 520..=526) {
+    if matches!(resp.status().as_u16(), 403 | 404 | 451 | 500..=526) {
         if let Some(alt_url) = flip_http_scheme(&active_url) {
             if let Ok(r2) = send_upstream_once(&proxy.client, req_method.clone(), &alt_url, stream_headers, range).await {
                 if r2.status().is_success() {
