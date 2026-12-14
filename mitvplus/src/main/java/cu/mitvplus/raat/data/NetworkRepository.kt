@@ -191,7 +191,8 @@ class NetworkRepository(
         episode: EpisodeItem?,
         preferredHeight: Int,
         trackIndex: Int? = null,
-        force: Boolean = false
+        force: Boolean = false,
+        autoResetOnBlock: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
         val directUrl = (episode?.streamUrl ?: item.streamUrl).trim()
         if (directUrl.startsWith("http://", ignoreCase = true) ||
@@ -227,7 +228,7 @@ class NetworkRepository(
             episodeId = episode?.id,
             preferredHeight = preferredHeight,
             trackIndex = trackIndex,
-            force = force
+            force = force || autoResetOnBlock
         )?.let { cached ->
             return@withContext Result.success(cached)
         }
@@ -250,12 +251,28 @@ class NetworkRepository(
 
         val targetId = episode?.id ?: item.id
         val seriesId = if (episode != null) episode.seriesId.ifBlank { item.id } else null
-        val portalResult = portalClient.resolveVod(
+        if (autoResetOnBlock && portalClient.resetIdentityIfCooledDown()) {
+            VodMediaCache.clearResolvedStreamCache()
+        }
+        var portalResult = portalClient.resolveVod(
             contentId = targetId,
             seriesContentId = seriesId,
             preferredHeight = preferredHeight,
             trackIndex = trackIndex
         )
+        if (portalResult.isFailure &&
+            !autoResetOnBlock &&
+            isPortalOrBlockError(portalResult.exceptionOrNull()) &&
+            portalClient.resetIdentityIfCooledDown()
+        ) {
+            VodMediaCache.clearResolvedStreamCache()
+            portalResult = portalClient.resolveVod(
+                contentId = targetId,
+                seriesContentId = seriesId,
+                preferredHeight = preferredHeight,
+                trackIndex = trackIndex
+            )
+        }
         if (portalResult.isSuccess) {
             portalResult.getOrNull()?.let { resolved ->
                 VodMediaCache.putCachedResolvedStream(
@@ -390,19 +407,35 @@ class NetworkRepository(
         channel: LiveChannel,
         preferredHeight: Int = 720,
         trackIndex: Int? = null,
-        force: Boolean = false
+        force: Boolean = false,
+        autoResetOnBlock: Boolean = false
     ): Result<ResolvedStream> =
         withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
             if (channel.isTvPlus || channel.streamUrl.startsWith("tvplus:", ignoreCase = true)) {
-                val tvResult = tvPlusResolver.resolve(channel.streamUrl, force)
+                val tvResult = tvPlusResolver.resolve(channel.streamUrl, force || autoResetOnBlock)
                 if (tvResult.isSuccess) return@withContext tvResult
                 if (channel.channelCode.isNotBlank()) {
-                    val fallback = portalClient.resolveLive(
+                    if (autoResetOnBlock) {
+                        portalClient.resetIdentityIfCooledDown()
+                    }
+                    var fallback = portalClient.resolveLive(
                         channelCode = channel.channelCode,
-                        force = force,
+                        force = force || autoResetOnBlock,
                         preferredHeight = preferredHeight,
                         trackIndex = trackIndex
                     )
+                    if (fallback.isFailure &&
+                        !autoResetOnBlock &&
+                        isPortalOrBlockError(fallback.exceptionOrNull()) &&
+                        portalClient.resetIdentityIfCooledDown()
+                    ) {
+                        fallback = portalClient.resolveLive(
+                            channelCode = channel.channelCode,
+                            force = true,
+                            preferredHeight = preferredHeight,
+                            trackIndex = trackIndex
+                        )
+                    }
                     if (fallback.isSuccess) return@withContext fallback
                 }
                 return@withContext tvResult
@@ -413,12 +446,28 @@ class NetworkRepository(
                 channel.channelCode.isNotBlank()
             ) {
                 val code = channel.channelCode.ifBlank { channel.streamUrl }
-                return@withContext portalClient.resolveLive(
+                if (autoResetOnBlock) {
+                    portalClient.resetIdentityIfCooledDown()
+                }
+                var liveRes = portalClient.resolveLive(
                     channelCode = code,
-                    force = force,
+                    force = force || autoResetOnBlock,
                     preferredHeight = preferredHeight,
                     trackIndex = trackIndex
                 )
+                if (liveRes.isFailure &&
+                    !autoResetOnBlock &&
+                    isPortalOrBlockError(liveRes.exceptionOrNull()) &&
+                    portalClient.resetIdentityIfCooledDown()
+                ) {
+                    liveRes = portalClient.resolveLive(
+                        channelCode = code,
+                        force = true,
+                        preferredHeight = preferredHeight,
+                        trackIndex = trackIndex
+                    )
+                }
+                return@withContext liveRes
             }
 
             val variants = channel.qualityVariants
@@ -565,5 +614,38 @@ class NetworkRepository(
             latencyMs = elapsed,
             isHealthy = ok
         )
+    }
+
+    private fun isPortalOrBlockError(err: Throwable?): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is MagisPortalClient.PortalException) {
+                val code = cur.portalCode.lowercase()
+                if (code == "portal100024" || code == "portal200001" ||
+                    code.startsWith("aaa100") || code == "session" || code == "live" || code == "vod"
+                ) {
+                    return true
+                }
+            }
+            val msg = cur.message.orEmpty().lowercase()
+            if (msg.contains("portal100024") ||
+                msg.contains("aaa100") ||
+                msg.contains("401") ||
+                msg.contains("403") ||
+                msg.contains("410") ||
+                msg.contains("451") ||
+                msg.contains("licencia") ||
+                msg.contains("sesión") ||
+                msg.contains("sesion") ||
+                msg.contains("token") ||
+                msg.contains("bloque")
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 }

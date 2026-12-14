@@ -142,7 +142,6 @@ data class XuperUiState(
     val isNumericLiveSearchKeyboard: Boolean = false,
     val diagnosticResults: List<NetworkCheckResult> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
-    val isResettingIdentity: Boolean = false,
     val m3uStatusMessage: String? = null,
     val isM3uBusy: Boolean = false,
     val focusRestoreNonce: Int = 0,
@@ -1200,21 +1199,27 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         target: PlayerTarget,
         preferredHeight: Int,
         trackIndex: Int? = null,
-        force: Boolean = false
+        force: Boolean = false,
+        autoResetOnBlock: Boolean = false
     ): Result<ResolvedStream> {
+        if (autoResetOnBlock) {
+            detailCache.clear()
+        }
         return when (target) {
             is PlayerTarget.Vod -> networkRepo.resolveVodStream(
                 item = target.item,
                 episode = target.episode,
                 preferredHeight = preferredHeight,
                 trackIndex = trackIndex,
-                force = force
+                force = force,
+                autoResetOnBlock = autoResetOnBlock
             )
             is PlayerTarget.Live -> networkRepo.resolveLiveStream(
                 channel = target.channel,
                 preferredHeight = preferredHeight,
                 trackIndex = trackIndex,
-                force = force
+                force = force,
+                autoResetOnBlock = autoResetOnBlock
             )
         }
     }
@@ -2007,24 +2012,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     diagnosticResults = results,
                     isRunningDiagnostics = false
-                )
-            }
-        }
-    }
-
-    fun resetIdentity() {
-        if (_uiState.value.isResettingIdentity || _uiState.value.isRunningDiagnostics) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isResettingIdentity = true) }
-            val resetResult = networkRepo.resetPortalIdentity()
-            detailCache.clear()
-            _uiState.update { state ->
-                val withoutPrevReset = state.diagnosticResults.filterNot {
-                    it.label == resetResult.label
-                }
-                state.copy(
-                    diagnosticResults = listOf(resetResult) + withoutPrevReset,
-                    isResettingIdentity = false
                 )
             }
         }

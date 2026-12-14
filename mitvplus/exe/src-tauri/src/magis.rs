@@ -10,7 +10,7 @@ use crate::models::{
 use crate::storage::AppStorage;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyInit};
+use cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyInit};
 use md5::{Digest, Md5};
 use rand::seq::SliceRandom;
 use rand::RngCore;
@@ -19,6 +19,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -311,6 +312,7 @@ pub struct MagisPortalClient {
     play_cache: RwLock<HashMap<String, CachedValue<Value>>>,
     live_resolve_cache: RwLock<HashMap<String, CachedValue<ResolvedStream>>>,
     live_categories_cache: RwLock<Option<Vec<LiveCategoryInfo>>>,
+    last_auto_reset_ms: AtomicU64,
 }
 
 impl MagisPortalClient {
@@ -336,6 +338,7 @@ impl MagisPortalClient {
             play_cache: RwLock::new(HashMap::new()),
             live_resolve_cache: RwLock::new(HashMap::new()),
             live_categories_cache: RwLock::new(None),
+            last_auto_reset_ms: AtomicU64::new(0),
         });
         me.load_local_state();
         me
@@ -869,6 +872,22 @@ impl MagisPortalClient {
         self.live_resolve_cache.write().unwrap().clear();
         self.dns.clear_cache(None);
         self.ensure_session_locked().await
+    }
+
+    pub async fn reset_identity_if_cooled_down(&self, min_interval_ms: u64) -> bool {
+        let now = now_ms();
+        let prev = self.last_auto_reset_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) < min_interval_ms {
+            return false;
+        }
+        if self
+            .last_auto_reset_ms
+            .compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+        self.reset_identity().await
     }
 
     async fn ensure_session_locked(&self) -> bool {
@@ -1439,6 +1458,29 @@ impl MagisPortalClient {
         preferred_height: i32,
         track_index: Option<usize>,
     ) -> Result<ResolvedStream, String> {
+        match self
+            .resolve_vod_once(content_id, series_id, preferred_height, track_index)
+            .await
+        {
+            Ok(stream) => Ok(stream),
+            Err(err) => {
+                if is_block_or_auth_err(&err) && self.reset_identity_if_cooled_down(45_000).await {
+                    self.resolve_vod_once(content_id, series_id, preferred_height, track_index)
+                        .await
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    async fn resolve_vod_once(
+        &self,
+        content_id: &str,
+        series_id: Option<&str>,
+        preferred_height: i32,
+        track_index: Option<usize>,
+    ) -> Result<ResolvedStream, String> {
         if !self.ensure_session().await {
             return Err("No se pudo conectar con el portal".to_string());
         }
@@ -1743,6 +1785,29 @@ impl MagisPortalClient {
         preferred_height: i32,
         track_index: Option<usize>,
     ) -> Result<ResolvedStream, String> {
+        match self
+            .resolve_live_once(channel_code, force, preferred_height, track_index)
+            .await
+        {
+            Ok(stream) => Ok(stream),
+            Err(err) => {
+                if is_block_or_auth_err(&err) && self.reset_identity_if_cooled_down(45_000).await {
+                    self.resolve_live_once(channel_code, true, preferred_height, track_index)
+                        .await
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    async fn resolve_live_once(
+        &self,
+        channel_code: &str,
+        force: bool,
+        preferred_height: i32,
+        track_index: Option<usize>,
+    ) -> Result<ResolvedStream, String> {
         let clean_code = channel_code.trim().trim_start_matches("portal:").trim();
         if clean_code.is_empty() {
             return Err("channelCode vacío".into());
@@ -2033,6 +2098,22 @@ struct VodCdn {
 struct LiveCdn {
     cfl_host: String,
     auth_base: String,
+}
+
+fn is_block_or_auth_err(msg: &str) -> bool {
+    let lower = msg.to_lowercase();
+    lower.contains("portal100024")
+        || lower.contains("portal200001")
+        || lower.contains("aaa100")
+        || lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("410")
+        || lower.contains("451")
+        || lower.contains("licencia")
+        || lower.contains("sesión")
+        || lower.contains("sesion")
+        || lower.contains("token")
+        || lower.contains("bloque")
 }
 
 fn value_as_string(v: Option<&Value>) -> String {

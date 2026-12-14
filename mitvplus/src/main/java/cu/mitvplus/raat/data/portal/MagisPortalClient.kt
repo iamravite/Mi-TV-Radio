@@ -38,6 +38,7 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
@@ -324,6 +325,7 @@ class MagisPortalClient(
     private val liveChannelNameCache = ConcurrentHashMap<String, String>()
     @Volatile
     private var liveCategoriesCache: List<LiveCategoryInfo>? = null
+    private val lastAutoResetAtMs = AtomicLong(0L)
     private val searchClient: OkHttpClient by lazy {
         client.newBuilder()
             .connectTimeout(3500L, TimeUnit.MILLISECONDS)
@@ -829,6 +831,14 @@ class MagisPortalClient(
             DnsXResolver.clearCache()
             ensureSessionLocked()
         }
+    }
+
+    suspend fun resetIdentityIfCooledDown(minIntervalMs: Long = 45_000L): Boolean {
+        val now = System.currentTimeMillis()
+        val prev = lastAutoResetAtMs.get()
+        if (now - prev < minIntervalMs) return false
+        if (!lastAutoResetAtMs.compareAndSet(prev, now)) return false
+        return resetIdentity()
     }
 
     private suspend fun ensureSessionLocked(): Boolean {

@@ -839,7 +839,6 @@ fun XuperTVApp(
                         allVodItems = uiState.vodItems,
                         diagnosticResults = uiState.diagnosticResults,
                         isRunningDiagnostics = uiState.isRunningDiagnostics,
-                        isResettingIdentity = uiState.isResettingIdentity,
                         m3uStatusMessage = uiState.m3uStatusMessage,
                         isM3uBusy = uiState.isM3uBusy,
                         updateState = uiState.updateState,
@@ -860,7 +859,6 @@ fun XuperTVApp(
                         onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
                         onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },
                         onRunDiagnostics = { viewModel.runNetworkDiagnostics() },
-                        onResetIdentity = { viewModel.resetIdentity() },
                         onCheckForUpdates = { viewModel.checkForUpdates(autoPrompt = false) },
                         onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                         onClearWatchHistory = { viewModel.clearWatchHistory() },
@@ -982,6 +980,15 @@ fun XuperTVApp(
                 },
                 onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
                     viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)
+                },
+                onRecoverBlockedPlayback = { playTarget, prefHeight, trackIdx ->
+                    viewModel.resolvePlayback(
+                        target = playTarget,
+                        preferredHeight = prefHeight,
+                        trackIndex = trackIdx,
+                        force = true,
+                        autoResetOnBlock = true
+                    )
                 },
                 onToggleChannelFavorite = { chId -> viewModel.toggleChannelFavorite(chId) },
                 onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) }

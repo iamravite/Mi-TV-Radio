@@ -3332,7 +3332,7 @@ class ExampleRobolectricTest {
   @OptIn(ExperimentalTestApi::class)
   @Test
   fun `diagnosticsResetIdentityButtonAndDefaultContainAspectRatioRenderCleanly`() {
-    var resetClicks = 0
+    var diagClicks = 0
     composeTestRule.setContent {
       XuperTVTheme {
         SettingsScreen(
@@ -3341,7 +3341,6 @@ class ExampleRobolectricTest {
           allVodItems = emptyList(),
           diagnosticResults = emptyList(),
           isRunningDiagnostics = false,
-          isResettingIdentity = false,
           m3uStatusMessage = null,
           isM3uBusy = false,
           updateState = AppUpdateUiState(),
@@ -3349,8 +3348,7 @@ class ExampleRobolectricTest {
           onToggleM3uSource = {},
           onAddCustomM3uSource = { _, _ -> },
           onRemoveM3uSource = {},
-          onRunDiagnostics = {},
-          onResetIdentity = { resetClicks++ },
+          onRunDiagnostics = { diagClicks++ },
           onCheckForUpdates = {},
           onDownloadAndInstallUpdate = {},
           onClearWatchHistory = {},
@@ -3363,7 +3361,7 @@ class ExampleRobolectricTest {
 
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("diagnostics_run_button").assertExists()
-    composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").assertExists()
+    composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").assertDoesNotExist()
 
     if (!BuildConfig.IS_MOBILE) {
       composeTestRule.onNodeWithTag("settings_tab_diagnostics").assertIsFocused()
@@ -3372,21 +3370,11 @@ class ExampleRobolectricTest {
       }
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("diagnostics_run_button").assertIsFocused()
-      composeTestRule.onNodeWithTag("diagnostics_run_button").performKeyInput {
-        pressKey(Key.DirectionRight)
-      }
-      composeTestRule.waitForIdle()
-      composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").assertIsFocused()
-      composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").performKeyInput {
-        pressKey(Key.DirectionLeft)
-      }
-      composeTestRule.waitForIdle()
-      composeTestRule.onNodeWithTag("diagnostics_run_button").assertIsFocused()
     }
 
-    composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").performClick()
+    composeTestRule.onNodeWithTag("diagnostics_run_button").performClick()
     composeTestRule.waitForIdle()
-    assertEquals(1, resetClicks)
+    assertEquals(1, diagClicks)
   }
 }
 

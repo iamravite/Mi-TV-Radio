@@ -147,6 +147,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -263,6 +264,7 @@ fun Media3PlayerHost(
         onUpdateAudioAndSubs(audio, subEnabled, subLang, subSize, subColor, subBg)
     },
     onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
+    onRecoverBlockedPlayback: (suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?) -> Result<ResolvedStream>)? = null,
     onToggleChannelFavorite: (String) -> Unit,
     onToggleMyList: (String) -> Unit = {}
 ) {
@@ -290,6 +292,7 @@ fun Media3PlayerHost(
     var resolvedStream by remember(activeTarget) { mutableStateOf<ResolvedStream?>(null) }
     var backupIndex by remember(activeTarget, selectedVodTrackIndex, selectedLiveVariantTrackIndex) { mutableIntStateOf(-1) }
     var retryCounter by remember(activeTarget) { mutableIntStateOf(0) }
+    var autoResetNextRetry by remember(activeTarget) { mutableStateOf(false) }
     var isResolvingStream by remember(activeTarget) { mutableStateOf(true) }
     var resumeSeekTargetMs by remember(activeTarget) {
         mutableLongStateOf((activeTarget as? PlayerTarget.Vod)?.startPositionMs ?: 0L)
@@ -880,12 +883,22 @@ fun Media3PlayerHost(
             is PlayerTarget.Vod -> selectedVodTrackIndex
             is PlayerTarget.Live -> if (retryCounter > 0) selectedLiveVariantTrackIndex else null
         }
-        val result = onResolvePlayback(
-            activeTarget,
-            resolvePrefHeight,
-            requestedTrackIdx,
-            retryCounter > 0
-        )
+        val shouldAutoReset = autoResetNextRetry
+        autoResetNextRetry = false
+        val result = if (shouldAutoReset && onRecoverBlockedPlayback != null) {
+            onRecoverBlockedPlayback(
+                activeTarget,
+                resolvePrefHeight,
+                requestedTrackIdx
+            )
+        } else {
+            onResolvePlayback(
+                activeTarget,
+                resolvePrefHeight,
+                requestedTrackIdx,
+                retryCounter > 0
+            )
+        }
         result.fold(
             onSuccess = { stream ->
                 var chosenIdx = stream.selectedTrackIndex.takeIf { it in stream.qualityVariants.indices } ?: 0
@@ -1399,6 +1412,7 @@ fun Media3PlayerHost(
                     exoPlayer.playWhenReady = true
                     return
                 }
+                val blockedError = isBlockedPlaybackError(error)
                 val backups = resolvedStream?.backupUrls.orEmpty()
                 if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                     if (latestTargetState is PlayerTarget.Vod) {
@@ -1412,6 +1426,9 @@ fun Media3PlayerHost(
                     return
                 }
                 if (latestTargetState is PlayerTarget.Live && liveAutoRecoveryCount < 4) {
+                    if (blockedError || liveAutoRecoveryCount == 1) {
+                        autoResetNextRetry = true
+                    }
                     liveAutoRecoveryCount += 1
                     DnsXResolver.clearCache(activeHost)
                     activeStreamOverrideUrl = null
@@ -1420,6 +1437,9 @@ fun Media3PlayerHost(
                     return
                 }
                 if (latestTargetState is PlayerTarget.Vod && liveAutoRecoveryCount < 2) {
+                    if (blockedError || liveAutoRecoveryCount == 0) {
+                        autoResetNextRetry = true
+                    }
                     liveAutoRecoveryCount += 1
                     resumeSeekTargetMs = exoPlayer.currentPosition.coerceAtLeast(resumeSeekTargetMs)
                     activeStreamOverrideUrl = null
@@ -1770,6 +1790,9 @@ fun Media3PlayerHost(
                 if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                     backupIndex += 1
                 } else if (liveAutoRecoveryCount < 4) {
+                    if (liveAutoRecoveryCount == 1) {
+                        autoResetNextRetry = true
+                    }
                     liveAutoRecoveryCount += 1
                     activeStreamOverrideUrl = null
                     activeVariantHeaders = null
@@ -1816,6 +1839,11 @@ fun Media3PlayerHost(
                         }
                         backupIndex += 1
                     } else if (liveAutoRecoveryCount < 4) {
+                        if ((activeTarget is PlayerTarget.Vod && liveAutoRecoveryCount == 0) ||
+                            (activeTarget is PlayerTarget.Live && liveAutoRecoveryCount == 1)
+                        ) {
+                            autoResetNextRetry = true
+                        }
                         liveAutoRecoveryCount += 1
                         if (activeTarget is PlayerTarget.Vod) {
                             resumeSeekTargetMs = nowPos.coerceAtLeast(resumeSeekTargetMs)
@@ -3039,6 +3067,7 @@ fun Media3PlayerHost(
                         isSelected = true,
                         onClick = {
                             errorMessage = null
+                            autoResetNextRetry = true
                             retryCounter += 1
                         },
                         testTag = "player_error_retry",
@@ -5639,6 +5668,22 @@ internal fun CircularArtworkLoader(
             }
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+private fun isBlockedPlaybackError(error: PlaybackException): Boolean {
+    var cur: Throwable? = error.cause
+    var depth = 0
+    while (cur != null && depth < 8) {
+        if (cur is HttpDataSource.InvalidResponseCodeException &&
+            cur.responseCode in setOf(401, 403, 410, 451)
+        ) {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
 }
 
 

@@ -102,6 +102,10 @@ object VodMediaCache {
         }
     }
 
+    fun clearResolvedStreamCache() {
+        resolutionCache.clear()
+    }
+
     fun getOrCreateCache(context: Context): SimpleCache? {
         simpleCache?.let { return it }
         if (cacheInitAttempted) return simpleCache

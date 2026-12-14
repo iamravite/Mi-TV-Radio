@@ -214,14 +214,18 @@ async fn resolve_vod_play(
     series_id: Option<String>,
     track_index: Option<usize>,
     preferred_height: Option<i32>,
+    auto_reset: Option<bool>,
 ) -> Result<ResolvedStream, String> {
     let pref_h = preferred_height.unwrap_or_else(|| state.storage.prefs().preferred_vod_height);
-    let resolved = if MovieZoneClient::is_movie_zone_id(&content_id)
+    let is_mz = MovieZoneClient::is_movie_zone_id(&content_id)
         || series_id
             .as_deref()
             .map(MovieZoneClient::is_movie_zone_id)
-            .unwrap_or(false)
-    {
+            .unwrap_or(false);
+    if !is_mz && auto_reset.unwrap_or(false) {
+        state.magis.reset_identity_if_cooled_down(45_000).await;
+    }
+    let resolved = if is_mz {
         state
             .moviezone
             .resolve(&content_id, series_id.as_deref())
@@ -299,9 +303,15 @@ async fn resolve_live_play(
     force: Option<bool>,
     track_index: Option<usize>,
     preferred_height: Option<i32>,
+    auto_reset: Option<bool>,
 ) -> Result<ResolvedStream, String> {
-    let f = force.unwrap_or(false);
+    let do_reset = auto_reset.unwrap_or(false);
+    let f = force.unwrap_or(false) || do_reset;
     let pref_h = preferred_height.unwrap_or(720);
+    let has_portal_code = stream_url.starts_with("portal:") || !channel_code.trim().is_empty();
+    if do_reset && has_portal_code {
+        state.magis.reset_identity_if_cooled_down(45_000).await;
+    }
 
     let resolved = if is_tv_plus || stream_url.starts_with("tvplus:") {
         match state.tvplus.resolve(&stream_url, f).await {
@@ -318,7 +328,7 @@ async fn resolve_live_play(
                 }
             }
         }
-    } else if stream_url.starts_with("portal:") || !channel_code.trim().is_empty() {
+    } else if has_portal_code {
         let code = if !channel_code.trim().is_empty() {
             channel_code
         } else {
@@ -463,12 +473,6 @@ async fn run_network_check(state: State<'_, AppState>) -> Result<NetworkCheckRes
 }
 
 #[tauri::command]
-async fn reset_portal_identity(state: State<'_, AppState>) -> Result<PortalStatus, String> {
-    state.magis.reset_identity().await;
-    Ok(state.magis.status())
-}
-
-#[tauri::command]
 async fn get_portal_status(state: State<'_, AppState>) -> Result<PortalStatus, String> {
     Ok(state.magis.status())
 }
@@ -543,7 +547,6 @@ pub fn run() {
             remove_m3u_source,
             set_dns_mode,
             run_network_check,
-            reset_portal_identity,
             get_portal_status,
             toggle_favorite_vod,
             toggle_favorite_live,

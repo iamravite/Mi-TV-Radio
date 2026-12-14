@@ -27,6 +27,7 @@ const state = {
     channelIndex: -1,
     resolved: null,
     backupIdx: 0,
+    autoRecovered: false,
     hls: null,
     lastSavedAt: 0,
     hudTimer: null,
@@ -753,9 +754,9 @@ function renderSettings() {
         <div class="row-between"><span class="muted">Servidor</span><span>${escapeHtml(st.preferredHost || "Auto")}</span></div>
         <div class="row-between"><span class="muted">Semillas disponibles</span><span>${st.usableSeeds ?? 0} / ${st.totalSeeds ?? 0}</span></div>
         <div class="form-row">
-          <button id="btn-reset-id" class="btn-primary">Nueva Identidad</button>
           <button id="btn-net-check" class="btn-secondary">Probar Red</button>
         </div>
+        <div class="muted" style="font-size:12px;">La identidad de sesión se renueva automáticamente si alguna señal o episodio presenta bloqueos.</div>
         <div id="net-diag-result" class="muted"></div>
       </div>
 
@@ -812,15 +813,6 @@ function renderSettings() {
       </div>
     </div>
   `;
-
-  document.getElementById("btn-reset-id").addEventListener("click", async () => {
-    showToast("Renovando identidad...");
-    const newSt = await invoke("reset_portal_identity");
-    state.bootstrap.portalStatus = newSt;
-    updatePortalPill(newSt);
-    renderSettings();
-    showToast(newSt.ready ? "Nueva identidad lista" : "Identidad renovada");
-  });
 
   document.getElementById("btn-net-check").addEventListener("click", async () => {
     const out = document.getElementById("net-diag-result");
@@ -971,6 +963,7 @@ function openPlayerShell({ isLive, title, subtitle, mediaItem = null, episodes =
   state.player.episodeIndex = episodeIndex;
   state.player.resolved = null;
   state.player.backupIdx = 0;
+  state.player.autoRecovered = false;
   state.player.lastSavedAt = 0;
 
   els.playerTitle.textContent = title;
@@ -1057,9 +1050,22 @@ function loadStreamUrl(streamUrl, mimeType, resumeSecs = 0) {
     hls.attachMedia(els.video);
     hls.on(window.Hls.Events.MANIFEST_PARSED, seekAndPlay);
     hls.on(window.Hls.Events.ERROR, (_evt, data) => {
-      if (data?.fatal) {
-        switchBackupServer(true);
+      if (!data?.fatal) return;
+      const code = data?.response?.code || 0;
+      const backups = state.player.resolved?.backupUrls || [];
+      if ([401, 403, 410, 451].includes(code) &&
+          !state.player.autoRecovered &&
+          (!backups.length || state.player.backupIdx >= backups.length)) {
+        const resumeAt = state.player.isLive ? 0 : (els.video.currentTime || 0);
+        attemptAutoIdentityRecovery(resumeAt).then((ok) => {
+          if (!ok) {
+            els.spinner.classList.add("hidden");
+            showToast("Error de reproducción en la señal actual");
+          }
+        });
+        return;
       }
+      switchBackupServer(true);
     });
   } else {
     els.video.src = streamUrl;
@@ -1068,9 +1074,72 @@ function loadStreamUrl(streamUrl, mimeType, resumeSecs = 0) {
   }
 }
 
+async function attemptAutoIdentityRecovery(resumeAt = 0) {
+  if (!state.player.active || state.player.autoRecovered) return false;
+  state.player.autoRecovered = true;
+
+  try {
+    let resolved = null;
+    if (state.player.isLive) {
+      const ch = state.player.episodes[state.player.episodeIndex];
+      if (!ch) return false;
+      const isPortalOrTvPlus = Boolean(
+        ch.isTvPlus ||
+        (ch.streamUrl || "").startsWith("portal:") ||
+        (ch.streamUrl || "").startsWith("tvplus:") ||
+        (ch.channelCode || "").trim()
+      );
+      if (!isPortalOrTvPlus) return false;
+      els.spinner.classList.remove("hidden");
+      els.statusMsg.textContent = "Renovando acceso y reconectando...";
+      resolved = await invoke("resolve_live_play", {
+        streamUrl: ch.streamUrl,
+        channelCode: ch.channelCode || "",
+        isTvPlus: Boolean(ch.isTvPlus),
+        force: true,
+        trackIndex: null,
+        preferredHeight: 720,
+        autoReset: true,
+      });
+    } else if (state.player.mediaItem) {
+      const ep = state.player.episodes[state.player.episodeIndex];
+      const contentId = ep ? ep.id : state.player.mediaItem.id;
+      const seriesId = ep ? (ep.seriesId || state.player.mediaItem.id) : null;
+      els.spinner.classList.remove("hidden");
+      els.statusMsg.textContent = "Renovando acceso y reconectando...";
+      resolved = await invoke("resolve_vod_play", {
+        contentId,
+        seriesId,
+        trackIndex: null,
+        preferredHeight: state.bootstrap?.prefs?.preferredVodHeight || 720,
+        autoReset: true,
+      });
+    }
+    if (!resolved) return false;
+    startResolvedPlayback(resolved, resumeAt);
+    invoke("get_portal_status").then((st) => {
+      if (state.bootstrap) state.bootstrap.portalStatus = st;
+      updatePortalPill(st);
+    }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function switchBackupServer(automatic = false) {
   const backups = state.player.resolved?.backupUrls || [];
   if (!backups.length || state.player.backupIdx >= backups.length) {
+    if (automatic && !state.player.autoRecovered) {
+      const resumeAt = state.player.isLive ? 0 : (els.video.currentTime || 0);
+      attemptAutoIdentityRecovery(resumeAt).then((ok) => {
+        if (!ok) {
+          els.spinner.classList.add("hidden");
+          showToast("Error de reproducción en la señal actual");
+        }
+      });
+      return;
+    }
     els.spinner.classList.add("hidden");
     if (automatic) showToast("Error de reproducción en la señal actual");
     return;

@@ -154,7 +154,6 @@ fun SettingsScreen(
     allVodItems: List<MediaItem>,
     diagnosticResults: List<NetworkCheckResult>,
     isRunningDiagnostics: Boolean,
-    isResettingIdentity: Boolean = false,
     m3uStatusMessage: String?,
     isM3uBusy: Boolean,
     updateState: AppUpdateUiState,
@@ -173,7 +172,6 @@ fun SettingsScreen(
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
-    onResetIdentity: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onClearWatchHistory: () -> Unit,
@@ -398,9 +396,7 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
-                            isResettingIdentity = isResettingIdentity,
-                            onRunDiagnostics = onRunDiagnostics,
-                            onResetIdentity = onResetIdentity
+                            onRunDiagnostics = onRunDiagnostics
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -593,11 +589,9 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
-                            isResettingIdentity = isResettingIdentity,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
-                            onRunDiagnostics = onRunDiagnostics,
-                            onResetIdentity = onResetIdentity
+                            onRunDiagnostics = onRunDiagnostics
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -1921,18 +1915,14 @@ private fun M3uSettingsPanel(
 private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
     isRunning: Boolean,
-    isResettingIdentity: Boolean = false,
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
-    onRunDiagnostics: () -> Unit,
-    onResetIdentity: () -> Unit = {}
+    onRunDiagnostics: () -> Unit
 ) {
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val metrics = context.resources.displayMetrics
     val isMobile = BuildConfig.IS_MOBILE
-    val resetIdentityRequester = remember { FocusRequester() }
-    val isBusy = isRunning || isResettingIdentity
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsPanelHeader(
@@ -1950,13 +1940,10 @@ private fun DiagnosticsPanel(
                 text = if (isRunning) "Analizando…" else "Probar red",
                 icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
                 isSelected = true,
-                onClick = { if (!isBusy) onRunDiagnostics() },
+                onClick = { if (!isRunning) onRunDiagnostics() },
                 testTag = "diagnostics_run_button",
                 modifier = Modifier
                     .focusRequester(entryRequester)
-                    .focusProperties {
-                        right = resetIdentityRequester
-                    }
                     .onPreviewKeyEvent { keyEvent ->
                         if (!isMobile &&
                             keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
@@ -1968,22 +1955,9 @@ private fun DiagnosticsPanel(
                         false
                     }
             )
-
-            XuperTvPillButton(
-                text = if (isResettingIdentity) "Renovando…" else "Nueva Identidad",
-                icon = Icons.Filled.Refresh,
-                isSelected = false,
-                onClick = { if (!isBusy) onResetIdentity() },
-                testTag = "diagnostics_reset_identity_button",
-                modifier = Modifier
-                    .focusRequester(resetIdentityRequester)
-                    .focusProperties {
-                        left = entryRequester
-                    }
-            )
         }
 
-        if (isBusy) {
+        if (isRunning) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2003,11 +1977,7 @@ private fun DiagnosticsPanel(
                         strokeWidth = 2.5.dp
                     )
                     Text(
-                        text = if (isResettingIdentity) {
-                            "Renovando identidad y limpiando sesión del catálogo…"
-                        } else {
-                            "Verificando conectividad HTTPS y latencia de servidores…"
-                        },
+                        text = "Verificando conectividad HTTPS y latencia de servidores…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )
@@ -2015,7 +1985,7 @@ private fun DiagnosticsPanel(
             }
         }
 
-        if (results.isEmpty() && !isBusy) {
+        if (results.isEmpty() && !isRunning) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2025,7 +1995,7 @@ private fun DiagnosticsPanel(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia, o 'Nueva Identidad' si alguna señal o episodio deja de responder.",
+                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio sufre bloqueos, la sesión se renovará automáticamente al reintentar.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary
                 )
