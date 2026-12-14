@@ -45,6 +45,7 @@ import cu.mitvplus.raat.ui.theme.SubtitleLime
 import cu.mitvplus.raat.ui.theme.SubtitleYellow
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 
 internal data class DetectedTextTrackOption(
@@ -235,6 +236,29 @@ internal object VodSubtitleSupport {
                 .setSelectionFlags(if (allowDefault && idx == matchingIndex) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         }
+    }
+
+    /**
+     * Returns ONLY the single active subtitle track when VOD subtitles are enabled, or emptyList()
+     * when disabled, preventing [MergingMediaSource] from blocking playback start downloading
+     * unused subtitle files.
+     */
+    fun selectActiveVodSubtitleConfigurations(
+        subtitles: List<SubtitleTrackInfo>,
+        subtitleEnabled: Boolean,
+        preferredLanguage: String
+    ): List<Media3Item.SubtitleConfiguration> {
+        if (!subtitleEnabled || preferredLanguage.equals("Desactivado", ignoreCase = true)) {
+            return emptyList()
+        }
+        val all = buildVodSubtitleConfigurations(
+            subtitles = subtitles,
+            subtitleEnabled = true,
+            preferredLanguage = preferredLanguage
+        )
+        if (all.size <= 1) return all
+        val preferred = all.firstOrNull { (it.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 } ?: all.first()
+        return listOf(preferred)
     }
 
     fun buildCaptionStyle(
@@ -711,9 +735,8 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
-                .setTsExtractorTimestampSearchBytes(1200 * 1024)
+                .setTsExtractorTimestampSearchBytes(300 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
@@ -800,33 +823,46 @@ internal object VodSubtitleSupport {
         override fun open(dataSpec: DataSpec): Long {
             transferInitializing(dataSpec)
             activeUri = dataSpec.uri
-            val useStreamHeaders = shouldForwardStreamHeaders(dataSpec.uri, targetStreamUrl) &&
-                streamHeaders.isNotEmpty()
-            val upstream = if (useStreamHeaders) {
-                headeredFactory.createDataSource()
+            val cacheKey = "${dataSpec.uri}|${expectedMimeType.orEmpty()}"
+            val cached = normalizedSubtitleCache[cacheKey]
+            val normalized = if (cached != null) {
+                cached
             } else {
-                plainFactory.createDataSource()
-            }
-            val rawBytes = runCatching {
-                try {
-                    upstream.open(dataSpec.withUri(dataSpec.uri))
-                    val buffer = ByteArray(8192)
-                    val out = ByteArrayOutputStream()
-                    var total = 0
-                    val maxBytes = 4 * 1024 * 1024
-                    while (total < maxBytes) {
-                        val read = upstream.read(buffer, 0, buffer.size)
-                        if (read == C.RESULT_END_OF_INPUT || read <= 0) break
-                        out.write(buffer, 0, read)
-                        total += read
-                    }
-                    out.toByteArray()
-                } finally {
-                    runCatching { upstream.close() }
+                val useStreamHeaders = shouldForwardStreamHeaders(dataSpec.uri, targetStreamUrl) &&
+                    streamHeaders.isNotEmpty()
+                val upstream = if (useStreamHeaders) {
+                    headeredFactory.createDataSource()
+                } else {
+                    plainFactory.createDataSource()
                 }
-            }.getOrDefault(ByteArray(0))
+                val rawBytes = runCatching {
+                    try {
+                        upstream.open(dataSpec.withUri(dataSpec.uri))
+                        val buffer = ByteArray(8192)
+                        val out = ByteArrayOutputStream()
+                        var total = 0
+                        val maxBytes = 4 * 1024 * 1024
+                        while (total < maxBytes) {
+                            val read = upstream.read(buffer, 0, buffer.size)
+                            if (read == C.RESULT_END_OF_INPUT || read <= 0) break
+                            out.write(buffer, 0, read)
+                            total += read
+                        }
+                        out.toByteArray()
+                    } finally {
+                        runCatching { upstream.close() }
+                    }
+                }.getOrDefault(ByteArray(0))
 
-            val normalized = normalizeSubtitlePayload(rawBytes, expectedMimeType)
+                normalizeSubtitlePayload(rawBytes, expectedMimeType).also { parsed ->
+                    if (parsed.isNotEmpty()) {
+                        if (normalizedSubtitleCache.size >= 24) {
+                            normalizedSubtitleCache.clear()
+                        }
+                        normalizedSubtitleCache[cacheKey] = parsed
+                    }
+                }
+            }
             val startOffset = dataSpec.position.coerceAtLeast(0L).toInt().coerceAtMost(normalized.size)
             payload = if (startOffset > 0) normalized.copyOfRange(startOffset, normalized.size) else normalized
             readPos = 0
@@ -856,4 +892,6 @@ internal object VodSubtitleSupport {
             }
         }
     }
+
+    private val normalizedSubtitleCache = ConcurrentHashMap<String, ByteArray>()
 }

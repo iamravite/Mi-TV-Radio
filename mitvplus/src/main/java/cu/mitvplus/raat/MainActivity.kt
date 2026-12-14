@@ -751,6 +751,9 @@ fun XuperTVApp(
                                     viewModel.cacheVodItem(relatedItem)
                                     viewModel.navigateTo(AppScreen.Detail(relatedItem.id))
                                 },
+                                onPrewarmVod = { media, episode ->
+                                    viewModel.prewarmVodDetail(media, episode)
+                                },
                                 onResolvePreview = { media, episode, prefHeight ->
                                     viewModel.resolvePlayback(
                                         target = PlayerTarget.Vod(media, episode, 0L),

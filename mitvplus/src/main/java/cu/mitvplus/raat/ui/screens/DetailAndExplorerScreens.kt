@@ -161,6 +161,7 @@ fun VodDetailScreen(
         subBg: SubtitleBackground?
     ) -> Unit,
     onSelectRelated: (MediaItem) -> Unit,
+    onPrewarmVod: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
     onResolvePreview: suspend (MediaItem, EpisodeItem?, Int) -> Result<ResolvedStream> = { _, _, _ ->
         Result.failure(IllegalStateException("Vista previa no disponible"))
     }
@@ -342,6 +343,12 @@ fun VodDetailScreen(
         historyEntry.positionMs
     } else {
         0L
+    }
+
+    LaunchedEffect(item.id, previewEpisode?.id, preferences.preferredResolutionHeight) {
+        if (previewEpisode != null || !item.isSeriesLike) {
+            onPrewarmVod(item, previewEpisode)
+        }
     }
 
     BackHandler {

@@ -252,4 +252,80 @@ class VodAntiFreezeAndResolutionTest {
         composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
         composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
     }
+
+    @Test
+    fun `active vod subtitle selection returns empty when disabled and single active track when enabled`() {
+        val subs = listOf(
+            cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+                language = "en",
+                url = "https://subs.example.com/en.srt",
+                format = "srt"
+            ),
+            cu.mitvplus.raat.data.model.SubtitleTrackInfo(
+                language = "es",
+                url = "https://subs.example.com/es.vtt",
+                format = "vtt"
+            )
+        )
+        val disabled = cu.mitvplus.raat.ui.screens.VodSubtitleSupport.selectActiveVodSubtitleConfigurations(
+            subtitles = subs,
+            subtitleEnabled = false,
+            preferredLanguage = "Español"
+        )
+        assertTrue(disabled.isEmpty())
+
+        val enabled = cu.mitvplus.raat.ui.screens.VodSubtitleSupport.selectActiveVodSubtitleConfigurations(
+            subtitles = subs,
+            subtitleEnabled = true,
+            preferredLanguage = "Español"
+        )
+        assertEquals(1, enabled.size)
+        assertEquals("es", enabled.first().language)
+    }
+
+    @Test
+    fun `vod media cache caches resolved stream and picks matching audio variant`() {
+        val variants = listOf(
+            StreamQualityVariant(
+                label = "1080p · H264 (Inglés)",
+                heightPx = 1080,
+                streamUrl = "https://cdn.example.com/en.mp4",
+                audioInfo = "Inglés",
+                trackIndex = 0
+            ),
+            StreamQualityVariant(
+                label = "1080p · H264 (Español Latino)",
+                heightPx = 1080,
+                streamUrl = "https://cdn.example.com/lat.mp4",
+                audioInfo = "Español Latino",
+                trackIndex = 1
+            )
+        )
+        val stream = ResolvedStream(
+            url = variants.first().streamUrl,
+            qualityVariants = variants,
+            selectedTrackIndex = 0
+        )
+        cu.mitvplus.raat.data.portal.VodMediaCache.putCachedResolvedStream(
+            mediaId = "vod_cache_test_1",
+            episodeId = null,
+            preferredHeight = 1080,
+            trackIndex = null,
+            stream = stream
+        )
+        val hit = cu.mitvplus.raat.data.portal.VodMediaCache.getCachedResolvedStream(
+            mediaId = "vod_cache_test_1",
+            episodeId = null,
+            preferredHeight = 1080,
+            trackIndex = null,
+            force = false
+        )
+        assertEquals(stream, hit)
+
+        val (pickedUrl, _) = cu.mitvplus.raat.data.portal.VodMediaCache.selectPreferredVariantUrlAndHeaders(
+            stream = stream,
+            preferredAudioLanguage = "Español Latino"
+        )
+        assertEquals("https://cdn.example.com/lat.mp4", pickedUrl)
+    }
 }

@@ -45,7 +45,7 @@ object DnsXResolver : Dns {
 
     private const val CACHE_TTL_MS = 600_000L
     private const val STATIC_TTL_MS = 90_000L
-    private const val SYSTEM_TTL_MS = 60_000L
+    private const val SYSTEM_TTL_MS = 300_000L
     private const val PROVIDER_COOLDOWN_MS = 45_000L
     const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
     const val CATALOG_SYNC_TAG = "catalog_sync"
@@ -90,6 +90,7 @@ object DnsXResolver : Dns {
     private val portalClientInit = AtomicBoolean(false)
     private val imageClientInit = AtomicBoolean(false)
     private val rawPlayerClientInit = AtomicBoolean(false)
+    private val vodPlayerClientInit = AtomicBoolean(false)
     private val playerClientInit = AtomicBoolean(false)
     private val downloadClientInit = AtomicBoolean(false)
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
@@ -104,10 +105,21 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(Dns.SYSTEM)
             .dispatcher(buildBoundedDispatcher(maxTotal = 4, maxPerHost = 2))
-            .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
-            .connectTimeout(2000, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .connectionPool(ConnectionPool(2, 60, TimeUnit.SECONDS))
+            .connectTimeout(1800, TimeUnit.MILLISECONDS)
+            .readTimeout(2200, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    private val dohClientsByIp: Map<String, OkHttpClient> by lazy {
+        providers.associate { provider ->
+            provider.ip to dohClient.newBuilder()
+                .hostnameVerifier { _, session ->
+                    HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.sni, session) ||
+                        HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.ip, session)
+                }
+                .build()
+        }
     }
 
     fun isIpv4(host: String): Boolean = ipv4Regex.matches(host.trim())
@@ -118,6 +130,14 @@ object DnsXResolver : Dns {
         } else {
             cache.remove(host.trim().lowercase())
         }
+    }
+
+    private fun isUsablePublicAddress(addr: InetAddress): Boolean {
+        return !addr.isLoopbackAddress &&
+            !addr.isAnyLocalAddress &&
+            !addr.isLinkLocalAddress &&
+            !addr.isSiteLocalAddress &&
+            !addr.isMulticastAddress
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
@@ -140,7 +160,19 @@ object DnsXResolver : Dns {
                 return freshCached.addresses
             }
 
-            // Try DoH first to avoid ISP DNS blocks
+            // Fast path: try System DNS first when network uses healthy DNS (e.g. Starlink/Cloudflare 1.1.1.1),
+            // rejecting poisoned/private responses so blocked networks still fall through to DoH immediately.
+            val systemAddrs = runCatching {
+                Dns.SYSTEM.lookup(hostname)
+                    .filter(::isUsablePublicAddress)
+                    .sortedBy { if (it is Inet4Address) 0 else 1 }
+            }.getOrDefault(emptyList())
+            if (systemAddrs.isNotEmpty()) {
+                cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                return systemAddrs
+            }
+
+            // Fall back to DoH to bypass ISP DNS poisoning/blocks
             val dohAddresses = queryDohSynchronously(clean)
             if (dohAddresses.isNotEmpty()) {
                 cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
@@ -157,15 +189,7 @@ object DnsXResolver : Dns {
                 }
             }
 
-            // Finally fall back to system DNS
-            val systemAddrs = Dns.SYSTEM.lookup(hostname)
-                .sortedBy { if (it is Inet4Address) 0 else 1 }
-            if (systemAddrs.isNotEmpty()) {
-                cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
-                return systemAddrs
-            }
-
-            throw UnknownHostException("DoH and system DNS failed for $hostname")
+            throw UnknownHostException("System DNS and DoH failed for $hostname")
         }
     }
 
@@ -193,12 +217,7 @@ object DnsXResolver : Dns {
         for (provider in pool.take(2)) {
             try {
                 val url = "https://${provider.ip}${provider.path}?name=$host&type=A"
-                val client = dohClient.newBuilder()
-                    .hostnameVerifier { _, session ->
-                        HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.sni, session) ||
-                            HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.ip, session)
-                    }
-                    .build()
+                val client = dohClientsByIp[provider.ip] ?: dohClient
                 val req = Request.Builder()
                     .url(url)
                     .header("Host", provider.sni)
@@ -234,20 +253,22 @@ object DnsXResolver : Dns {
 
     fun playerStreamOkHttpClient(): OkHttpClient = playerStreamClient
 
-    fun playerVodStreamOkHttpClient(): OkHttpClient = rawPlayerStreamClient
+    fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
 
     fun downloadOkHttpClient(): OkHttpClient = downloadClient
 
     fun imageOkHttpClient(): OkHttpClient = imageClient
 
     /**
-     * Immediately cancels all in-flight playback/prefetch HTTP calls and evicts pooled
-     * stream sockets so exiting a channel or switching channels leaves zero background connections.
+     * Immediately cancels in-flight playback/prefetch HTTP calls.
+     * Keeps warm VOD keep-alive sockets pooled for fast resume/seeks unless [evictIdleConnections] is called.
      */
     fun cancelPlayerStreamCalls() {
         val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
+        val vod = if (vodPlayerClientInit.get()) vodPlayerStreamClient else null
         val wrapped = if (playerClientInit.get()) playerStreamClient else null
         raw?.dispatcher?.cancelAll()
+        vod?.dispatcher?.cancelAll()
         wrapped?.dispatcher?.cancelAll()
         if (raw != null || wrapped != null) {
             runCatching {
@@ -260,8 +281,8 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * Immediately cancels all in-flight playback stream-resolution API calls (portal/tvplus/moviezone),
-     * active stream/prefetch HTTP calls, and evicts idle pooled sockets.
+     * Immediately cancels in-flight playback stream-resolution API calls (portal/tvplus/moviezone)
+     * and active live/VOD HTTP calls while keeping warm VOD CDN sockets pooled for quick re-entry/seeks.
      */
     fun cancelPlaybackResolutionCalls() {
         if (portalClientInit.get()) {
@@ -275,7 +296,6 @@ object DnsXResolver : Dns {
             d.runningCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
         }
         cancelPlayerStreamCalls()
-        evictIdleConnections()
     }
 
     /**
@@ -317,6 +337,7 @@ object DnsXResolver : Dns {
                 if (portalClientInit.get()) runCatching { portalClient.connectionPool.evictAll() }
                 if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
                 if (rawPlayerClientInit.get()) runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
+                if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
                 if (playerClientInit.get()) runCatching { playerStreamClient.connectionPool.evictAll() }
             }
         }
@@ -326,8 +347,8 @@ object DnsXResolver : Dns {
         sharedClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 4, maxPerHost = 2))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 2, 20, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 6, maxPerHost = 3))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 60, TimeUnit.SECONDS))
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -360,15 +381,15 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * OkHttpClient matching the repo's rejectUnauthorized: false + DoH IP pinning
+     * OkHttpClient matching the repo's rejectUnauthorized: false + DNS resolution
      * for Magis portal hosts, edge CDNs, TvPlus, and MovieZone APIs.
      */
     private val portalClient: OkHttpClient by lazy {
         portalClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 4, maxPerHost = 2))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 2, 20, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 10 else 6, maxPerHost = 4))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 90, TimeUnit.SECONDS))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
@@ -376,6 +397,41 @@ object DnsXResolver : Dns {
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(18, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Dedicated long-lived VOD OkHttpClient supporting HTTP/2 multiplexing (falling back to HTTP/1.1)
+     * and generous 180s keep-alive pooling so range seeks never stall on cold TCP/TLS handshakes.
+     */
+    private val vodPlayerStreamClient: OkHttpClient by lazy {
+        vodPlayerClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(
+                buildBoundedDispatcher(
+                    maxTotal = if (BuildConfig.IS_MOBILE) 24 else 14,
+                    maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6
+                )
+            )
+            .connectionPool(
+                ConnectionPool(
+                    if (BuildConfig.IS_MOBILE) 10 else 6,
+                    180,
+                    TimeUnit.SECONDS
+                )
+            )
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }

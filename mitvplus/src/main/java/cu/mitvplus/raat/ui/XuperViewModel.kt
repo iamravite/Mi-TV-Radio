@@ -20,6 +20,7 @@ import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
+import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.CatalogRail
@@ -1058,7 +1059,29 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             ?: preferences.value.watchHistory[mediaId]?.let { WatchHistoryHelper.toMediaItem(it) }
     }
 
+    fun prewarmVodDetail(item: MediaItem, episode: EpisodeItem? = null) {
+        if (isPlaybackActiveFlow.value) return
+        val prefHeight = preferences.value.preferredResolutionHeight
+        val prefAudio = preferences.value.effectivePreferencesForVod(item.id).audioLanguage
+        VodMediaCache.prewarmVodStreamAsync(
+            context = appContext,
+            mediaId = item.id,
+            episodeId = episode?.id,
+            preferredHeight = prefHeight,
+            preferredAudioLanguage = prefAudio
+        ) {
+            networkRepo.resolveVodStream(
+                item = item,
+                episode = episode,
+                preferredHeight = prefHeight,
+                trackIndex = null,
+                force = false
+            )
+        }
+    }
+
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
+        VodMediaCache.cancelPrewarm()
         cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
             cancelActivePlaybackConnections()
@@ -1180,7 +1203,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 item = target.item,
                 episode = target.episode,
                 preferredHeight = preferredHeight,
-                trackIndex = trackIndex
+                trackIndex = trackIndex,
+                force = force
             )
             is PlayerTarget.Live -> networkRepo.resolveLiveStream(
                 channel = target.channel,

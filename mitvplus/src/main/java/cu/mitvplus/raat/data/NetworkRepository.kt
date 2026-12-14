@@ -13,6 +13,7 @@ import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.MagisPortalClient
 import cu.mitvplus.raat.data.portal.MovieZoneClient
 import cu.mitvplus.raat.data.portal.TvPlusResolver
+import cu.mitvplus.raat.data.portal.VodMediaCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -189,7 +190,8 @@ class NetworkRepository(
         item: MediaItem,
         episode: EpisodeItem?,
         preferredHeight: Int,
-        trackIndex: Int? = null
+        trackIndex: Int? = null,
+        force: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
         val directUrl = (episode?.streamUrl ?: item.streamUrl).trim()
         if (directUrl.startsWith("http://", ignoreCase = true) ||
@@ -220,10 +222,30 @@ class NetworkRepository(
             )
         }
 
+        VodMediaCache.getCachedResolvedStream(
+            mediaId = item.id,
+            episodeId = episode?.id,
+            preferredHeight = preferredHeight,
+            trackIndex = trackIndex,
+            force = force
+        )?.let { cached ->
+            return@withContext Result.success(cached)
+        }
+
         if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
             val targetId = episode?.id ?: item.id
             val seriesId = if (episode != null) item.id else null
-            return@withContext movieZoneClient.resolve(targetId, seriesId)
+            val mzResult = movieZoneClient.resolve(targetId, seriesId)
+            mzResult.getOrNull()?.let { resolved ->
+                VodMediaCache.putCachedResolvedStream(
+                    mediaId = item.id,
+                    episodeId = episode?.id,
+                    preferredHeight = preferredHeight,
+                    trackIndex = trackIndex,
+                    stream = resolved
+                )
+            }
+            return@withContext mzResult
         }
 
         val targetId = episode?.id ?: item.id
@@ -234,12 +256,31 @@ class NetworkRepository(
             preferredHeight = preferredHeight,
             trackIndex = trackIndex
         )
-        if (portalResult.isSuccess) return@withContext portalResult
+        if (portalResult.isSuccess) {
+            portalResult.getOrNull()?.let { resolved ->
+                VodMediaCache.putCachedResolvedStream(
+                    mediaId = item.id,
+                    episodeId = episode?.id,
+                    preferredHeight = preferredHeight,
+                    trackIndex = trackIndex,
+                    stream = resolved
+                )
+            }
+            return@withContext portalResult
+        }
 
         // Rescue via MovieZone when Magis fails for a movie/episode
         val rescueResult = rescueVodViaMovieZone(item, episode)
         if (rescueResult != null) {
-            return@withContext Result.success(rescueResult.copy(sourceLabel = "Respaldo HD"))
+            val rescued = rescueResult.copy(sourceLabel = "Respaldo HD")
+            VodMediaCache.putCachedResolvedStream(
+                mediaId = item.id,
+                episodeId = episode?.id,
+                preferredHeight = preferredHeight,
+                trackIndex = trackIndex,
+                stream = rescued
+            )
+            return@withContext Result.success(rescued)
         }
 
         portalResult
