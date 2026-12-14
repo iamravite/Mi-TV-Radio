@@ -105,8 +105,8 @@ object DnsXResolver : Dns {
             .dns(Dns.SYSTEM)
             .dispatcher(buildBoundedDispatcher(maxTotal = 4, maxPerHost = 2))
             .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
-            .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(4000, TimeUnit.MILLISECONDS)
+            .connectTimeout(2000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -233,6 +233,8 @@ object DnsXResolver : Dns {
     fun portalOkHttpClient(): OkHttpClient = portalClient
 
     fun playerStreamOkHttpClient(): OkHttpClient = playerStreamClient
+
+    fun playerVodStreamOkHttpClient(): OkHttpClient = rawPlayerStreamClient
 
     fun downloadOkHttpClient(): OkHttpClient = downloadClient
 
@@ -395,7 +397,7 @@ object DnsXResolver : Dns {
             )
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)

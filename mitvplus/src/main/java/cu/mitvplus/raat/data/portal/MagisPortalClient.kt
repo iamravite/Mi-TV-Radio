@@ -1278,7 +1278,12 @@ class MagisPortalClient(
         trackIndex: Int? = null
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
         runCatching {
-            val playData = loadVodPlayData(contentId, seriesContentId.orEmpty())
+            ensureSession()
+            val (playData, slb) = coroutineScope {
+                val playDeferred = async { loadVodPlayData(contentId, seriesContentId.orEmpty()) }
+                val slbDeferred = async { getSlbInfo() }
+                playDeferred.await() to slbDeferred.await()
+            }
             val episode = playData.optJSONObject("episode") ?: error("Sin episodio")
             val rawTracks = collectVodTracks(episode)
             if (rawTracks.isEmpty()) error("el portal no devolvió pistas de vídeo")
@@ -1290,7 +1295,6 @@ class MagisPortalClient(
                 ?.optString("license", "").orEmpty().trim()
             if (license.isEmpty()) error("el portal no devolvió licencia de reproducción")
 
-            val slb = getSlbInfo()
             val cdns = extractVodCdns(slb)
             if (cdns.isEmpty()) error("el portal no expuso CDN de vod libre")
 

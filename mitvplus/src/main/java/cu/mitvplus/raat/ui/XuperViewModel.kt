@@ -326,7 +326,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
             }
-            runCatching { DnsXResolver.playerStreamOkHttpClient() }
+            runCatching {
+                DnsXResolver.playerStreamOkHttpClient()
+                DnsXResolver.playerVodStreamOkHttpClient()
+            }
             delay(650L)
             awaitInitialStreamSettled()
             if (!hasPreloadedLiveDiskCache) {

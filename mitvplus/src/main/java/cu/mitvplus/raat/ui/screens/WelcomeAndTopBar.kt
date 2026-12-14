@@ -100,7 +100,7 @@ fun WelcomeScreen(
 
     LaunchedEffect(catalogState) {
         if (catalogState !is CatalogLoadState.Loading) {
-            delay(if (isMobile) 850L else 450L)
+            delay(if (isMobile) 200L else 120L)
             onContinue()
         }
     }
