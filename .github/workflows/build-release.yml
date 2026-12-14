@@ -1,4 +1,4 @@
-name: Build, Sign & Release All APKs + Windows (.exe)
+name: Build, Sign & Release All APKs
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       variants:
-        description: 'Variantes a compilar (por defecto: todos los APKs + .exe)'
+        description: 'Variantes a compilar (por defecto: todos los APKs)'
         required: false
         default: 'all'
         type: choice
@@ -18,7 +18,6 @@ on:
           - apklis
           - radio
           - mitvplus
-          - exe
 
 concurrency:
   group: build-release-${{ github.ref }}
@@ -29,7 +28,7 @@ permissions:
 
 jobs:
   build-release:
-    name: Build, Sign & Release (All APKs + MiTVPlus-EXE)
+    name: Build, Sign & Release (All APKs)
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -58,15 +57,13 @@ jobs:
           BUILD_APP=false
           BUILD_RADIO=false
           BUILD_MITVPLUS=false
-          BUILD_EXE=false
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$MANUAL_VARIANT" in
               apklis)   BUILD_APP=true ;;
               radio)    BUILD_RADIO=true ;;
               mitvplus) BUILD_MITVPLUS=true ;;
-              exe)      BUILD_EXE=true ;;
-              *)        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true ;;
+              *)        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true ;;
             esac
           else
             CHANGED_FILES=""
@@ -75,23 +72,17 @@ jobs:
             fi
 
             if [ -z "$CHANGED_FILES" ] || echo "$CHANGED_FILES" | grep -qE '^(build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradlew|gradle/|\.github/workflows/build-release\.yml)'; then
-              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true
+              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
             else
               echo "$CHANGED_FILES" | grep -q '^app/' && BUILD_APP=true || true
               echo "$CHANGED_FILES" | grep -q '^radio/' && BUILD_RADIO=true || true
-              echo "$CHANGED_FILES" | grep -q '^mitvplus/exe/' && BUILD_EXE=true || true
-              if echo "$CHANGED_FILES" | grep -v '^mitvplus/exe/' | grep -q '^mitvplus/'; then
-                BUILD_MITVPLUS=true
-              fi
-              if echo "$CHANGED_FILES" | grep -qE '^mitvplus/src/main/assets/(portal_snapshot|seeds_fallback)\.json$'; then
-                BUILD_EXE=true
-              fi
+              echo "$CHANGED_FILES" | grep -q '^mitvplus/' && BUILD_MITVPLUS=true || true
 
-              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ] && [ "$BUILD_EXE" = "false" ]; then
+              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ]; then
                 if echo "$CHANGED_FILES" | grep -q '^firetv/'; then
                   echo "Solo cambió :firetv; se omite compilación."
                 else
-                  BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true
+                  BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
                 fi
               fi
             fi
@@ -109,15 +100,11 @@ jobs:
             echo "build_app=$BUILD_APP"
             echo "build_radio=$BUILD_RADIO"
             echo "build_mitvplus=$BUILD_MITVPLUS"
-            echo "build_exe=$BUILD_EXE"
           } >> "$GITHUB_OUTPUT"
 
-          {
-            echo "APP_VER=$APP_VER"
-            echo "MITVPLUS_APP_VERSION=$APP_VER"
-          } >> "$GITHUB_ENV"
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
 
-          echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS exe=$BUILD_EXE"
+          echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS"
 
       - name: Validate signing secrets & generate google-services.json
         if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
@@ -446,95 +433,6 @@ jobs:
           [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV"
           [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil"
 
-      - name: Set up Rust stable toolchain
-        if: steps.prep.outputs.build_exe == 'true'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        if: steps.prep.outputs.build_exe == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mitvplus/exe/src-tauri
-
-      - name: Install Tauri CLI v2
-        if: steps.prep.outputs.build_exe == 'true'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Prepare Windows shared resources & hls.min.js
-        if: steps.prep.outputs.build_exe == 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "mitvplus/exe/src-tauri/resources" | Out-Null
-          New-Item -ItemType Directory -Force -Path "mitvplus/exe/ui/vendor" | Out-Null
-
-          Copy-Item "mitvplus/src/main/assets/portal_snapshot.json" "mitvplus/exe/src-tauri/resources/portal_snapshot.json" -Force
-          Copy-Item "mitvplus/src/main/assets/seeds_fallback.json" "mitvplus/exe/src-tauri/resources/seeds_fallback.json" -Force
-
-          $hlsDest = "mitvplus/exe/ui/vendor/hls.min.js"
-          $hlsUrls = @(
-            "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js",
-            "https://unpkg.com/hls.js@1/dist/hls.min.js"
-          )
-          $downloaded = $false
-          foreach ($u in $hlsUrls) {
-            try {
-              Invoke-WebRequest -Uri $u -OutFile $hlsDest -UseBasicParsing -TimeoutSec 30
-              if ((Test-Path $hlsDest) -and ((Get-Item $hlsDest).Length -gt 50000)) {
-                $downloaded = $true
-                break
-              }
-            } catch {
-              Write-Warning "No se pudo descargar desde $u : $_"
-            }
-          }
-          if (-not $downloaded) {
-            Write-Error "No se pudo descargar hls.min.js para el reproductor."
-            exit 1
-          }
-          Write-Host "OK: hls.min.js $((Get-Item $hlsDest).Length) bytes"
-
-      - name: Validate Windows UI JavaScript syntax
-        if: steps.prep.outputs.build_exe == 'true'
-        shell: pwsh
-        run: |
-          if (Get-Command node -ErrorAction SilentlyContinue) {
-            node --check mitvplus/exe/ui/app.js
-          }
-
-      - name: Run Rust crypto & protocol tests
-        if: steps.prep.outputs.build_exe == 'true'
-        shell: pwsh
-        env:
-          APP_VER: ${{ steps.prep.outputs.app_version }}
-          MITVPLUS_APP_VERSION: ${{ steps.prep.outputs.app_version }}
-          RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
-        run: |
-          cargo test --manifest-path mitvplus/exe/src-tauri/Cargo.toml
-
-      - name: Build Windows NSIS installer (MiTVPlus-EXE)
-        if: steps.prep.outputs.build_exe == 'true'
-        shell: pwsh
-        env:
-          APP_VER: ${{ steps.prep.outputs.app_version }}
-          MITVPLUS_APP_VERSION: ${{ steps.prep.outputs.app_version }}
-          RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
-        run: |
-          Push-Location mitvplus/exe
-          cargo tauri build --bundles nsis
-          Pop-Location
-
-          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
-          $nsisExe = Get-ChildItem -Path "mitvplus/exe/src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
-          if (-not $nsisExe) {
-            Write-Error "No se encontró el instalador NSIS generado."
-            exit 1
-          }
-          $outInstaller = "release-assets/MiTVPlus-EXE-$env:APP_VER.exe"
-          Copy-Item $nsisExe.FullName $outInstaller -Force
-          Get-ChildItem release-assets | Format-Table Name, Length
-
       - name: Upload APKLIS/Gratis APKs to FTP and clean up previous versions
         if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true'
         continue-on-error: true
@@ -666,11 +564,10 @@ jobs:
           name: release-assets-${{ steps.prep.outputs.app_version }}
           path: |
             release-assets/*.apk
-            release-assets/*.exe
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Create or update unified GitHub Release (APKs + .exe)
+      - name: Create or update unified GitHub Release (APKs)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -678,7 +575,7 @@ jobs:
         run: |
           shopt -s nullglob
           rm -f release-assets/*.idsig
-          FILES=(release-assets/*.apk release-assets/*.exe)
+          FILES=(release-assets/*.apk)
           if [ "${#FILES[@]}" -eq 0 ]; then
             echo "No hay artefactos compilados en esta ejecución; se omite GitHub Release."
             exit 0
@@ -687,7 +584,7 @@ jobs:
           ls -lh release-assets/
           TAG="v${APP_VER}"
           TITLE="Mi TV, Mi Radio & Mi TV + v${APP_VER}"
-          NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)**, **Mi TV + (TV + Móvil - cu.mitvplus.raat)** y **Mi TV + (EXE - Windows)**."
+          NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)** y **Mi TV + (TV + Móvil - cu.mitvplus.raat)**."
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" \

@@ -476,7 +476,7 @@ fun Media3PlayerHost(
                     .build()
             } else {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 45_000, 400, 900)
+                    .setBufferDurationsMs(20_000, 45_000, 1_200, 2_500)
                     .setTargetBufferBytes(48 * 1024 * 1024)
                     .setBackBuffer(30_000, true)
                     .setPrioritizeTimeOverSizeThresholds(true)
@@ -492,7 +492,7 @@ fun Media3PlayerHost(
                     .build()
             } else {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 60_000, 500, 900)
+                    .setBufferDurationsMs(20_000, 60_000, 1_200, 2_500)
                     .setTargetBufferBytes(64 * 1024 * 1024)
                     .setBackBuffer(30_000, true)
                     .setPrioritizeTimeOverSizeThresholds(true)
@@ -510,9 +510,9 @@ fun Media3PlayerHost(
                     .setEnableAudioTrackPlaybackParams(false)
                     .setAudioTrackBufferSizeProvider(
                         DefaultAudioTrackBufferSizeProvider.Builder()
-                            .setMinPcmBufferDurationUs(200_000)
-                            .setMaxPcmBufferDurationUs(350_000)
-                            .setPcmBufferMultiplicationFactor(2)
+                            .setMinPcmBufferDurationUs(250_000)
+                            .setMaxPcmBufferDurationUs(650_000)
+                            .setPcmBufferMultiplicationFactor(3)
                             .build()
                     )
                     .build()
@@ -521,7 +521,7 @@ fun Media3PlayerHost(
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             setEnableAudioTrackPlaybackParams(false)
             setEnableDecoderFallback(true)
-            setAllowedVideoJoiningTimeMs(5_000L)
+            setAllowedVideoJoiningTimeMs(2_500L)
         }
         val trackSelector = DefaultTrackSelector(context).apply {
             setParameters(
@@ -656,7 +656,7 @@ fun Media3PlayerHost(
         runCatching {
             exoPlayer.playWhenReady = false
         }
-        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+        exoPlayer.setSeekParameters(if (isResume) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT)
         exoPlayer.volume = 0f
         isBuffering = true
         if (isResume) {
@@ -1067,7 +1067,7 @@ fun Media3PlayerHost(
                 }
             }
         }
-        val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+        val tsFlags = if (isLiveTarget) DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES else 0
         val builtMediaItem = mediaItemBuilder.build()
         val isHlsStream = inferredMime == MimeTypes.APPLICATION_M3U8 || targetUrl.contains(".m3u8", ignoreCase = true)
         val mediaSource = if (activeTarget is PlayerTarget.Vod) {
@@ -1215,7 +1215,7 @@ fun Media3PlayerHost(
                             currentPosMs = curVodPos
                             resumeSeekTargetMs = 0L
                             if (!isWaitingResumeSync && !isWaitingSeekSync) {
-                                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                                exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                             }
                         } else {
                             hasRenderedCurrentStreamFrame = false
@@ -1523,8 +1523,8 @@ fun Media3PlayerHost(
     }
 
     // Fast Resume Sync:
-    // Hold audio paused briefly only until the initial resume frame is decoded at target position,
-    // avoiding the multi-second muted polling gate.
+    // Start advancing muted behind the loader shield until real moving video frames render
+    // at the target keyframe, then unmute and reveal video in lockstep with audio.
     LaunchedEffect(isWaitingResumeSync, activeTarget, resolvedStream, exoPlayer) {
         if (!isWaitingResumeSync || activeTarget !is PlayerTarget.Vod || resolvedStream == null) return@LaunchedEffect
 
@@ -1537,21 +1537,29 @@ fun Media3PlayerHost(
                 isBuffering = false
                 return@LaunchedEffect
             }
-            if (System.currentTimeMillis() - waitStartMs > 4_500L) break
+            if (System.currentTimeMillis() - waitStartMs > 5_000L) break
             delay(25L)
+        }
+
+        val syncBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount
+            ?: vodBaselineRenderedFrames
+        if (shouldResumePlayAfterSync && isWaitingResumeSync && errorMessage == null) {
+            exoPlayer.playWhenReady = true
         }
 
         val frameWaitStartMs = System.currentTimeMillis()
         while (isWaitingResumeSync) {
             val elapsed = System.currentTimeMillis() - frameWaitStartMs
-            val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val frameDecoded = hasRenderedCurrentStreamFrame ||
-                exoPlayer.videoFormat == null ||
-                renderedNow > vodBaselineRenderedFrames
-            if ((exoPlayer.playbackState == Player.STATE_READY && frameDecoded) ||
+            val counters = exoPlayer.videoDecoderCounters
+            val advancingVideo = when {
+                exoPlayer.videoFormat == null -> true
+                counters != null -> counters.renderedOutputBufferCount >= syncBaselineFrames + 2
+                else -> hasRenderedCurrentStreamFrame && elapsed >= 220L
+            }
+            if ((exoPlayer.playbackState == Player.STATE_READY && advancingVideo) ||
                 exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsed >= 350L
+                elapsed >= 1_800L
             ) {
                 break
             }
@@ -1569,8 +1577,8 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize interactive VOD seeks with the first rendered keyframe at the target position
-    // so audio never plays ahead of a frozen video frame, capped tightly to keep seeks snappy.
+    // Synchronize interactive VOD seeks with advancing video frames at the target keyframe
+    // while muted behind the loader so audio never runs ahead of a frozen video frame.
     LaunchedEffect(isWaitingSeekSync, seekSyncNonce, activeTarget, exoPlayer) {
         if (!isWaitingSeekSync || activeTarget !is PlayerTarget.Vod) return@LaunchedEffect
 
@@ -1587,15 +1595,25 @@ fun Media3PlayerHost(
             delay(20L)
         }
 
+        val syncBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount
+            ?: seekBaselineRenderedFrames
+        if (shouldResumePlayAfterSync && isWaitingSeekSync && errorMessage == null) {
+            exoPlayer.playWhenReady = true
+        }
+
         val frameWaitStart = System.currentTimeMillis()
         while (isWaitingSeekSync) {
             val elapsed = System.currentTimeMillis() - frameWaitStart
-            val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-            val newFrameDecoded = exoPlayer.videoFormat == null || renderedNow > seekBaselineRenderedFrames
-            if ((exoPlayer.playbackState == Player.STATE_READY && newFrameDecoded) ||
+            val counters = exoPlayer.videoDecoderCounters
+            val advancingVideo = when {
+                exoPlayer.videoFormat == null -> true
+                counters != null -> counters.renderedOutputBufferCount >= syncBaselineFrames + 2
+                else -> elapsed >= 220L
+            }
+            if ((exoPlayer.playbackState == Player.STATE_READY && advancingVideo) ||
                 exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsed >= 450L
+                elapsed >= 1_500L
             ) {
                 break
             }

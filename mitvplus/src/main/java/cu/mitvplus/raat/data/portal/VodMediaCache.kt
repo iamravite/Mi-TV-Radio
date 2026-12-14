@@ -41,7 +41,7 @@ object VodMediaCache {
     private const val RESOLVED_TTL_MS = 15L * 60_000L
     private const val MAX_RESOLVED_ENTRIES = 64
     private const val PREWARM_RANGE_END_BYTE = 32_767L
-    private const val CACHE_FRAGMENT_BYTES = 16L * 1024L * 1024L
+    private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
     private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
     private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L

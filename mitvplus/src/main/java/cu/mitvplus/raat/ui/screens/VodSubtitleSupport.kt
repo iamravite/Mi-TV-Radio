@@ -331,22 +331,18 @@ internal object VodSubtitleSupport {
         if (changedVisibility) {
             sv.visibility = desiredVisibility
         }
-        if (isVod || liveSubtitleEnabled) {
+        if (shouldShow) {
             sv.setApplyEmbeddedStyles(false)
             sv.setApplyEmbeddedFontSizes(false)
             sv.setBottomPaddingFraction(0.08f)
             sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.fontSizeSp)
             sv.setStyle(buildCaptionStyle(subtitleColor, subtitleBackground))
             if (changedVisibility) {
-                if (desiredVisibility == View.VISIBLE) {
-                    player?.currentCues?.cues?.let { cues ->
-                        sv.setCues(cues)
-                    }
-                    sv.requestLayout()
-                    sv.invalidate()
-                } else {
-                    sv.setCues(emptyList())
+                player?.currentCues?.cues?.let { cues ->
+                    sv.setCues(cues)
                 }
+                sv.requestLayout()
+                sv.invalidate()
             }
         } else if (changedVisibility) {
             sv.setCues(emptyList())
@@ -755,7 +751,6 @@ internal object VodSubtitleSupport {
                 .setTsExtractorFlags(tsFlags)
                 .setTsExtractorTimestampSearchBytes(1500 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
