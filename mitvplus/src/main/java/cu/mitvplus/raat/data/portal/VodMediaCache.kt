@@ -3,17 +3,14 @@ package cu.mitvplus.raat.data.portal
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
@@ -23,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -31,13 +29,14 @@ import java.util.concurrent.ConcurrentHashMap
  * 1. Singleton sparse-range [SimpleCache] + [CacheDataSource.Factory] for instant back-seeks,
  *    resume head/moov reads, and resilience against Starlink Mini micro-handovers.
  * 2. Short-TTL resolved stream cache & single-flight background pre-warmer triggered when opening
- *    VOD details so pressing Play / Resume hits a warm DNS+TLS socket and cached MP4 header.
+ *    VOD details so pressing Play / Resume hits a warm DNS+TLS socket without poisoning cache metadata.
  */
 @OptIn(UnstableApi::class)
 object VodMediaCache {
 
     private const val RESOLVED_TTL_MS = 60_000L
-    private const val PREWARM_HEAD_BYTES = 384L * 1024L
+    private const val PREWARM_RANGE_END_BYTE = 32_767L
+    private const val CACHE_FRAGMENT_BYTES = 16L * 1024L * 1024L
     private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
     private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L
@@ -112,7 +111,11 @@ object VodMediaCache {
             cacheInitAttempted = true
             return runCatching {
                 val appContext = context.applicationContext
-                val cacheDir = File(appContext.cacheDir, "vod_media_cache")
+                val legacyDir = File(appContext.cacheDir, "vod_media_cache")
+                if (legacyDir.exists()) {
+                    prewarmScope.launch { runCatching { legacyDir.deleteRecursively() } }
+                }
+                val cacheDir = File(appContext.cacheDir, "vod_media_cache_v2")
                 if (!cacheDir.exists()) {
                     cacheDir.mkdirs()
                 }
@@ -134,7 +137,7 @@ object VodMediaCache {
 
     /**
      * Wraps [httpDataSourceFactory] in an LRU sparse-range [CacheDataSource.Factory] for remote
-     * progressive/HLS VOD streams while bypassing cache for local `file://` / `content://` items.
+     * progressive VOD streams while bypassing cache for local `file://` / `content://` and `.m3u8` HLS manifests.
      */
     fun buildVodDataSourceFactory(
         context: Context,
@@ -142,14 +145,15 @@ object VodMediaCache {
         targetUrl: String
     ): DataSource.Factory {
         val defaultUpstream = DefaultDataSource.Factory(context, httpDataSourceFactory)
-        val isLocal = targetUrl.startsWith("file://", ignoreCase = true) ||
-            targetUrl.startsWith("content://", ignoreCase = true)
-        if (isLocal) return defaultUpstream
+        val isLocalOrHls = targetUrl.startsWith("file://", ignoreCase = true) ||
+            targetUrl.startsWith("content://", ignoreCase = true) ||
+            targetUrl.contains(".m3u8", ignoreCase = true)
+        if (isLocalOrHls) return defaultUpstream
 
         val cache = getOrCreateCache(context) ?: return defaultUpstream
         val cacheSinkFactory = CacheDataSink.Factory()
             .setCache(cache)
-            .setFragmentSize(2L * 1024L * 1024L)
+            .setFragmentSize(CACHE_FRAGMENT_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(defaultUpstream)
@@ -194,11 +198,11 @@ object VodMediaCache {
     }
 
     /**
-     * Resolves and pre-warms DNS, TLS socket, and initial MP4/TS header bytes in [SimpleCache]
-     * while the user is browsing [VodDetailScreen], without holding back active playback.
+     * Resolves and pre-warms DNS and the HTTP/1.1 keep-alive TLS socket while the user browses
+     * [VodDetailScreen], without writing bounded range responses into [SimpleCache].
      */
     fun prewarmVodStreamAsync(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         mediaId: String,
         episodeId: String?,
         preferredHeight: Int,
@@ -244,7 +248,6 @@ object VodMediaCache {
                     runCatching { DnsXResolver.lookup(host) }
                 }
 
-                // Skip byte-range caching for .m3u8 manifests (they are short text playlists)
                 if (targetUrl.contains(".m3u8", ignoreCase = true)) {
                     return@launch
                 }
@@ -254,35 +257,29 @@ object VodMediaCache {
                     .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
                     ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
 
-                val httpFactory = OkHttpDataSource.Factory(httpClient).apply {
-                    setUserAgent(userAgent)
-                    if (targetHeaders.isNotEmpty()) {
-                        setDefaultRequestProperties(targetHeaders)
+                val reqBuilder = Request.Builder()
+                    .url(targetUrl)
+                    .get()
+                    .header("User-Agent", userAgent)
+                    .header("Range", "bytes=0-$PREWARM_RANGE_END_BYTE")
+                targetHeaders.forEach { (hKey, hVal) ->
+                    if (!hKey.equals("User-Agent", ignoreCase = true) && hVal.isNotBlank()) {
+                        reqBuilder.header(hKey, hVal)
                     }
                 }
-                val cacheFactory = buildVodDataSourceFactory(
-                    context = context,
-                    httpDataSourceFactory = httpFactory,
-                    targetUrl = targetUrl
-                )
-                val ds = cacheFactory.createDataSource()
-                try {
-                    val dataSpec = DataSpec.Builder()
-                        .setUri(parsedUri)
-                        .setPosition(0L)
-                        .setLength(PREWARM_HEAD_BYTES)
-                        .build()
-                    ds.open(dataSpec)
-                    val buf = ByteArray(16 * 1024)
-                    var remaining = PREWARM_HEAD_BYTES
-                    while (remaining > 0L) {
-                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                        val read = ds.read(buf, 0, toRead)
-                        if (read == C.RESULT_END_OF_INPUT || read <= 0) break
-                        remaining -= read.toLong()
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val buf = ByteArray(8 * 1024)
+                        val bodyStream = resp.body?.byteStream()
+                        if (bodyStream != null) {
+                            var readTotal = 0L
+                            while (readTotal <= PREWARM_RANGE_END_BYTE) {
+                                val r = bodyStream.read(buf)
+                                if (r <= 0) break
+                                readTotal += r.toLong()
+                            }
+                        }
                     }
-                } finally {
-                    runCatching { ds.close() }
                 }
             } catch (ce: CancellationException) {
                 throw ce

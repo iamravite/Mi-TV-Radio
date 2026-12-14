@@ -2628,8 +2628,8 @@ fun Media3PlayerHost(
         // Real subtitle tracks (.vtt/.srt) are rendered natively by ExoPlayer PlayerView.
 
         // Buffering / Resolving / Initial-Load Loader:
-        // Show full artwork shield ONLY on initial load/resume before first frame renders;
-        // during mid-playback seeks show a lightweight spinner over the frozen frame.
+        // Always use the unified VOD artwork loader (with full black shield on initial open/resume
+        // before the first frame renders, and floating over the frame during mid-playback seeks).
         if ((isBuffering || isResolvingStream || isWaitingResumeSync || isWaitingSeekSync) && !isInPlaceAudioSwitch) {
             val isVodInitialOrResumeLoad = activeTarget is PlayerTarget.Vod &&
                 !isInPlaceVodSwitch &&
@@ -2650,20 +2650,11 @@ fun Media3PlayerHost(
                     )
                 }
                 is PlayerTarget.Vod -> {
-                    if (isVodInitialOrResumeLoad) {
+                    if (!isInPlaceVodSwitch) {
                         VodArtworkLoader(
                             item = effectiveVodItem ?: target.item,
                             episode = target.episode,
                             modifier = Modifier.align(Alignment.Center)
-                        )
-                    } else if (!isInPlaceVodSwitch) {
-                        CircularProgressIndicator(
-                            color = XuperGold,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(38.dp)
-                                .testTag("vod_seek_buffering_spinner")
                         )
                     }
                 }

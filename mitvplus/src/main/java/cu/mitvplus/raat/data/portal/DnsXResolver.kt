@@ -402,8 +402,8 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * Dedicated long-lived VOD OkHttpClient supporting HTTP/2 multiplexing (falling back to HTTP/1.1)
-     * and generous 180s keep-alive pooling so range seeks never stall on cold TCP/TLS handshakes.
+     * Dedicated long-lived VOD OkHttpClient with HTTP/1.1 keep-alive pooling (180s)
+     * so range seeks reuse warm TCP/TLS sockets without HTTP/2 RST_STREAM edge issues.
      */
     private val vodPlayerStreamClient: OkHttpClient by lazy {
         vodPlayerClientInit.set(true)
@@ -422,7 +422,7 @@ object DnsXResolver : Dns {
                     TimeUnit.SECONDS
                 )
             )
-            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
