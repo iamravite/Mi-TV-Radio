@@ -32,7 +32,6 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleTrackInfo
@@ -145,14 +144,12 @@ class VodSeekbarAndPerTitlePrefsTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, pos, dur ->
             savedPositions += pos
             savedDurations += dur
           },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -300,11 +297,9 @@ class VodSeekbarAndPerTitlePrefsTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -407,11 +402,9 @@ class VodSeekbarAndPerTitlePrefsTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = prefs,
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -627,11 +620,9 @@ class VodSeekbarAndPerTitlePrefsTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(preferredResolutionHeight = 720),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -695,7 +686,7 @@ class VodSeekbarAndPerTitlePrefsTest {
           m3uStatusMessage = null,
           isM3uBusy = false,
           updateState = AppUpdateUiState(),
-          onUpdatePlayback = { _, _, _, subEnabled, _, audioLang, _, _, _ ->
+          onUpdatePlayback = { _, _, subEnabled, _, audioLang, _, _, _ ->
             if (audioLang != null) {
               updatedGlobalAudio = audioLang
               prefs = prefs.copy(audioLanguage = audioLang)

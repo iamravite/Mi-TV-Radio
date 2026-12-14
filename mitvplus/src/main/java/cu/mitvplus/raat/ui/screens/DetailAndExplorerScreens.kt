@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,7 +98,6 @@ import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
@@ -141,7 +139,6 @@ fun VodDetailScreen(
     item: MediaItem,
     relatedItems: List<MediaItem>,
     preferences: UserPreferencesState,
-    effectivePlaybackMode: PlaybackMode,
     isLoadingDetail: Boolean = false,
     pausePreview: Boolean = false,
     isCompactScale: Boolean,
@@ -155,7 +152,6 @@ fun VodDetailScreen(
     onPlay: (MediaItem, EpisodeItem?) -> Unit,
     onOpenDownload: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
     onToggleMyList: (String) -> Unit = {},
-    onTogglePlaybackMode: (PlaybackMode) -> Unit,
     onUpdateAudioAndSubtitles: (
         audioLang: String?,
         subEnabled: Boolean?,
@@ -808,22 +804,6 @@ fun VodDetailScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
-                    val nextMode = if (effectivePlaybackMode == PlaybackMode.NORMAL) PlaybackMode.SMOOTH else PlaybackMode.NORMAL
-                    XuperTvPillButton(
-                        text = "Modo: ${effectivePlaybackMode.label}",
-                        icon = Icons.Filled.Speed,
-                        onClick = { onTogglePlaybackMode(nextMode) },
-                        testTag = "detail_mode_button",
-                        fontSize = 13.sp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .focusRequester(requesterFor("detail_mode_button"))
-                            .tvSafeDirectionalFocus(
-                                enabled = !isMobile,
-                                onUp = { focusPreviewOrScrollTop() }
-                            )
-                            .onFocusChanged { if (it.isFocused) onRememberFocus("detail_mode_button") }
-                    )
                     XuperTvPillButton(
                         text = stringResource(R.string.action_audio_subs),
                         icon = Icons.Filled.Subtitles,

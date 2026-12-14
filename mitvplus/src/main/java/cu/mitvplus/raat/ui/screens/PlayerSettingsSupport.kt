@@ -4,7 +4,6 @@ import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.DetectedAudioTrack
 import cu.mitvplus.raat.data.model.DetectedVideoTrack
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import java.text.Normalizer
@@ -417,11 +416,6 @@ internal object PlayerSettingsSupport {
         AspectRatioMode.CONTAIN -> "Original"
         AspectRatioMode.RATIO_16_9 -> "Panorámica"
         AspectRatioMode.RATIO_4_3 -> "Clásica"
-    }
-
-    fun playbackModeFriendlyLabel(mode: PlaybackMode): String = when (mode) {
-        PlaybackMode.NORMAL -> "Estándar"
-        PlaybackMode.SMOOTH -> "Extra fluido"
     }
 
     fun subtitleBackgroundFriendlyLabel(bg: SubtitleBackground): String = when (bg) {

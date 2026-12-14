@@ -723,7 +723,6 @@ fun XuperTVApp(
                                 item = item,
                                 relatedItems = related,
                                 preferences = preferences,
-                                effectivePlaybackMode = viewModel.effectivePlaybackModeFor(item.id),
                                 isLoadingDetail = uiState.isLoadingDetail,
                                 pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
                                 isCompactScale = isCompactScale,
@@ -737,7 +736,6 @@ fun XuperTVApp(
                                 onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },
                                 onOpenDownload = { media, episode -> triggerDirectDownload(media, episode) },
                                 onToggleMyList = { viewModel.toggleMyList(it) },
-                                onTogglePlaybackMode = { mode -> viewModel.setPerTitlePlaybackMode(item.id, mode) },
                                 onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
                                     viewModel.setPerTitleAudioAndSubtitles(
                                         mediaId = item.id,
@@ -842,9 +840,8 @@ fun XuperTVApp(
                         isM3uBusy = uiState.isM3uBusy,
                         updateState = uiState.updateState,
                         focusRestoreNonce = uiState.focusRestoreNonce,
-                        onUpdatePlayback = { mode, resHeight, aspect, subEnabled, subLang, audioLang, subSize, subColor, subBg ->
+                        onUpdatePlayback = { resHeight, aspect, subEnabled, subLang, audioLang, subSize, subColor, subBg ->
                             viewModel.updatePlaybackSettings(
-                                defaultMode = mode,
                                 preferredResolutionHeight = resHeight,
                                 aspectRatio = aspect,
                                 subtitleEnabled = subEnabled,
@@ -893,10 +890,6 @@ fun XuperTVApp(
         }
 
         uiState.activePlayback?.let { target ->
-            val effectiveMode = when (target) {
-                is PlayerTarget.Vod -> viewModel.effectivePlaybackModeFor(target.item.id)
-                is PlayerTarget.Live -> preferences.defaultPlaybackMode
-            }
             val hydratedVodItem = (target as? PlayerTarget.Vod)?.let { vod ->
                 viewModel.findMediaById(vod.item.id)
             }
@@ -912,7 +905,6 @@ fun XuperTVApp(
                 isLiveFavoritesMode = uiState.liveFavoritesOnly,
                 favoriteSortOrder = preferences.favoriteSortOrder,
                 preferences = preferences,
-                effectiveVodPlaybackMode = effectiveMode,
                 effectiveResolutionHeight = effectiveResHeight,
                 previousLiveChannel = uiState.previousLiveChannel,
                 isMobileLandscape = isPlayerLandscape,
@@ -926,9 +918,6 @@ fun XuperTVApp(
                 onSaveVodProgress = { mediaItem, ep, pos, dur ->
                     viewModel.saveWatchProgress(mediaItem, ep, pos, dur)
                 },
-                onSetPerTitlePlaybackMode = { mediaId, mode ->
-                    viewModel.setPerTitlePlaybackMode(mediaId, mode)
-                },
                 onToggleLiveFavoritesMode = { viewModel.toggleLiveFavoritesOnly() },
                 onCycleFavoriteSortOrder = { viewModel.cycleFavoriteSortOrder() },
                 onUpdateAspectRatio = { ratio ->
@@ -939,6 +928,17 @@ fun XuperTVApp(
                 },
                 onUpdateChannelResolution = { channelId, height ->
                     viewModel.setPerChannelResolution(channelId, height)
+                },
+                onUpdateChannelSubtitles = { channelId, subEnabled, trackId, subLang, subSize, subColor, subBg ->
+                    viewModel.setPerChannelSubtitles(
+                        channelId = channelId,
+                        subtitleEnabled = subEnabled,
+                        subtitleTrackId = trackId,
+                        subtitleLanguage = subLang,
+                        subtitleSize = subSize,
+                        subtitleColor = subColor,
+                        subtitleBackground = subBg
+                    )
                 },
                 onUpdateAudioAndSubs = { audio, subEnabled, subLang, subSize, subColor, subBg ->
                     val vodTarget = target as? PlayerTarget.Vod

@@ -47,6 +47,16 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import okhttp3.OkHttpClient
 
+internal data class DetectedTextTrackOption(
+    val trackKey: String,
+    val label: String,
+    val languageCode: String,
+    val isClosedCaption: Boolean,
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val isSelected: Boolean
+)
+
 @OptIn(UnstableApi::class)
 internal object VodSubtitleSupport {
 
@@ -268,18 +278,21 @@ internal object VodSubtitleSupport {
         subtitleSize: SubtitleSize,
         subtitleColor: SubtitleColor,
         subtitleBackground: SubtitleBackground,
-        player: Player? = null
+        player: Player? = null,
+        liveSubtitleEnabled: Boolean = false
     ) {
         val sv = subtitleView ?: return
-        val shouldShow = isVod &&
-            subtitleEnabled &&
-            !subtitleLanguage.equals("Desactivado", ignoreCase = true)
+        val shouldShow = if (isVod) {
+            subtitleEnabled && !subtitleLanguage.equals("Desactivado", ignoreCase = true)
+        } else {
+            liveSubtitleEnabled
+        }
         val desiredVisibility = if (shouldShow) View.VISIBLE else View.GONE
         val changedVisibility = sv.visibility != desiredVisibility
         if (changedVisibility) {
             sv.visibility = desiredVisibility
         }
-        if (isVod) {
+        if (isVod || liveSubtitleEnabled) {
             sv.setApplyEmbeddedStyles(false)
             sv.setApplyEmbeddedFontSizes(false)
             sv.setBottomPaddingFraction(0.08f)
@@ -301,24 +314,152 @@ internal object VodSubtitleSupport {
         }
     }
 
+    fun extractLiveTextTrackOptions(tracks: Tracks): List<DetectedTextTrackOption> {
+        data class RawTextEntry(
+            val trackKey: String,
+            val baseLabel: String,
+            val languageCode: String,
+            val isClosedCaption: Boolean,
+            val groupIndex: Int,
+            val trackIndex: Int,
+            val isSelected: Boolean
+        )
+
+        val rawEntries = mutableListOf<RawTextEntry>()
+        tracks.groups.forEachIndexed { gIdx, group ->
+            if (group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
+            for (tIdx in 0 until group.length) {
+                val support = group.getTrackSupport(tIdx)
+                if (support == C.FORMAT_UNSUPPORTED_TYPE || support == C.FORMAT_UNSUPPORTED_SUBTYPE) continue
+                val fmt = group.getTrackFormat(tIdx)
+                val isCc = isClosedCaptionMimeOrLabel(fmt.sampleMimeType, fmt.label, fmt.codecs) ||
+                    fmt.accessibilityChannel != Format.NO_VALUE
+                val rawLang = fmt.language?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }.orEmpty()
+                val rawLabel = fmt.label?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }.orEmpty()
+                val langCode = normalizeLanguageCode(rawLang).ifEmpty { normalizeLanguageCode(rawLabel) }
+
+                val baseLabel = if (isCc) {
+                    when {
+                        langCode.isNotEmpty() -> "CC · ${displayLanguageLabel(langCode)}"
+                        rawLabel.isNotEmpty() &&
+                            !rawLabel.equals("cc", ignoreCase = true) &&
+                            !rawLabel.equals("closed captions", ignoreCase = true) &&
+                            !rawLabel.equals("closed caption", ignoreCase = true) -> {
+                            val cleanRaw = rawLabel.trim()
+                            if (cleanRaw.startsWith("CC", ignoreCase = true)) cleanRaw else "CC · $cleanRaw"
+                        }
+                        fmt.accessibilityChannel != Format.NO_VALUE && fmt.accessibilityChannel > 0 -> {
+                            "CC ${fmt.accessibilityChannel}"
+                        }
+                        else -> "CC"
+                    }
+                } else {
+                    when {
+                        langCode.isNotEmpty() -> displayLanguageLabel(langCode)
+                        rawLabel.isNotEmpty() -> displayLanguageLabel(rawLabel)
+                        else -> "Subtítulo ${rawEntries.size + 1}"
+                    }
+                }
+
+                val stableKey = fmt.id?.trim()?.takeIf { it.isNotEmpty() }?.let { "id:$it" }
+                    ?: if (isCc) {
+                        val ch = fmt.accessibilityChannel.takeIf { it != Format.NO_VALUE } ?: tIdx
+                        "cc:${ch}:${langCode}:${rawLabel.trim().lowercase()}:$gIdx:$tIdx"
+                    } else {
+                        "sub:${langCode}:${rawLabel.trim().lowercase()}:$gIdx:$tIdx"
+                    }
+
+                rawEntries += RawTextEntry(
+                    trackKey = stableKey,
+                    baseLabel = baseLabel,
+                    languageCode = langCode,
+                    isClosedCaption = isCc,
+                    groupIndex = gIdx,
+                    trackIndex = tIdx,
+                    isSelected = group.isTrackSelected(tIdx)
+                )
+            }
+        }
+
+        val labelCounts = rawEntries.groupingBy { it.baseLabel }.eachCount()
+        val seenCounts = mutableMapOf<String, Int>()
+        return rawEntries.map { entry ->
+            val totalForLabel = labelCounts[entry.baseLabel] ?: 1
+            val finalLabel = if (totalForLabel > 1) {
+                val ord = (seenCounts[entry.baseLabel] ?: 0) + 1
+                seenCounts[entry.baseLabel] = ord
+                if (entry.baseLabel == "CC") "CC $ord" else "${entry.baseLabel} ($ord)"
+            } else {
+                entry.baseLabel
+            }
+            DetectedTextTrackOption(
+                trackKey = entry.trackKey,
+                label = finalLabel,
+                languageCode = entry.languageCode,
+                isClosedCaption = entry.isClosedCaption,
+                groupIndex = entry.groupIndex,
+                trackIndex = entry.trackIndex,
+                isSelected = entry.isSelected
+            )
+        }
+    }
+
     fun applyTrackSelection(
         player: Player,
         target: PlayerTarget,
         subtitleEnabled: Boolean,
-        subtitleLanguage: String
+        subtitleLanguage: String,
+        liveChannelSubtitleEnabled: Boolean = false,
+        liveChannelPreferredTrackId: String? = null,
+        liveChannelPreferredLanguage: String = ""
     ) {
-        // Keep Live TV channel subtitle / CC blocking strictly untouched
+        // Live TV defaults to OFF and ignores global VOD subtitle defaults; only per-channel opt-in enables CC/subtitles
         if (target !is PlayerTarget.Vod) {
-            val liveParams = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .setIgnoredTextSelectionFlags(
-                    C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
-                )
-                .setSelectUndeterminedTextLanguage(false)
+            if (!liveChannelSubtitleEnabled) {
+                val liveParams = player.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setIgnoredTextSelectionFlags(
+                        C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED or C.SELECTION_FLAG_AUTOSELECT
+                    )
+                    .setSelectUndeterminedTextLanguage(false)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .build()
+                if (liveParams != player.trackSelectionParameters) {
+                    player.trackSelectionParameters = liveParams
+                }
+                return
+            }
+
+            val currentTracks = player.currentTracks
+            val liveOptions = extractLiveTextTrackOptions(currentTracks)
+            val prefCode = normalizeLanguageCode(liveChannelPreferredLanguage)
+            val bestLive = liveOptions.firstOrNull {
+                !liveChannelPreferredTrackId.isNullOrBlank() && it.trackKey == liveChannelPreferredTrackId
+            } ?: liveOptions.firstOrNull {
+                prefCode.isNotEmpty() && it.languageCode == prefCode
+            } ?: liveOptions.firstOrNull {
+                liveChannelPreferredLanguage.isNotBlank() && it.label.equals(liveChannelPreferredLanguage, ignoreCase = true)
+            } ?: liveOptions.firstOrNull { it.isSelected } ?: liveOptions.firstOrNull()
+
+            val builder = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setIgnoredTextSelectionFlags(0)
+                .setSelectUndeterminedTextLanguage(true)
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .build()
-            if (liveParams != player.trackSelectionParameters) {
-                player.trackSelectionParameters = liveParams
+            if (liveChannelPreferredLanguage.isNotBlank()) {
+                builder.setPreferredTextLanguages(*preferredTextLanguagesFor(liveChannelPreferredLanguage).toTypedArray())
+            }
+            if (bestLive != null && bestLive.groupIndex in currentTracks.groups.indices) {
+                builder.addOverride(
+                    TrackSelectionOverride(
+                        currentTracks.groups[bestLive.groupIndex].mediaTrackGroup,
+                        bestLive.trackIndex
+                    )
+                )
+            }
+            val liveOnParams = builder.build()
+            if (liveOnParams != player.trackSelectionParameters) {
+                player.trackSelectionParameters = liveOnParams
             }
             return
         }

@@ -34,8 +34,6 @@
     <string name="live_categories">Categorías</string>
     <string name="live_addons">Listas M3U</string>
     <string name="live_fullscreen">Pantalla completa</string>
-    <string name="player_mode_normal">Normal (Directo)</string>
-    <string name="player_mode_smooth">Modo Fluido (Compatibilidad)</string>
     <string name="settings_title">Ajustes</string>
     <string name="action_download">Descargar</string>
     <string name="download_select_resolution">Elegir resolución de descarga</string>

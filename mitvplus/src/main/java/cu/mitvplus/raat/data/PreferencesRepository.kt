@@ -10,8 +10,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.LiveChannel
+import cu.mitvplus.raat.data.model.LiveChannelSubtitleOverride
 import cu.mitvplus.raat.data.model.M3uAddonSource
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -46,9 +46,8 @@ class PreferencesRepository(private val context: Context) {
         val FAVORITE_SORT_ORDER = stringPreferencesKey("favorite_sort_order")
         val MY_LIST_IDS = stringSetPreferencesKey("my_list_ids")
         val WATCH_HISTORY_JSON = stringPreferencesKey("watch_history_json")
-        val PER_TITLE_MODE_JSON = stringPreferencesKey("per_title_mode_json")
         val PER_TITLE_AUDIO_SUB_JSON = stringPreferencesKey("per_title_audio_sub_json")
-        val DEFAULT_PLAYBACK_MODE = stringPreferencesKey("default_playback_mode")
+        val PER_CHANNEL_SUBTITLES_JSON = stringPreferencesKey("per_channel_subtitles_json")
         val PREFERRED_RESOLUTION_HEIGHT = intPreferencesKey("preferred_resolution_height")
         val ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
         val SUBTITLE_ENABLED = booleanPreferencesKey("subtitle_enabled")
@@ -77,9 +76,8 @@ class PreferencesRepository(private val context: Context) {
             watchHistory = parseWatchHistory(prefs[Keys.WATCH_HISTORY_JSON]),
             lastWatchedChannelId = prefs[Keys.LAST_WATCHED_CHANNEL_ID] ?: "",
             recentLiveChannels = parseRecentLiveChannels(prefs[Keys.RECENT_LIVE_CHANNELS_JSON]),
-            perTitlePlaybackMode = parsePerTitleModes(prefs[Keys.PER_TITLE_MODE_JSON]),
             perTitleAudioSubOverrides = parsePerTitleAudioSubs(prefs[Keys.PER_TITLE_AUDIO_SUB_JSON]),
-            defaultPlaybackMode = enumOrDefault(prefs[Keys.DEFAULT_PLAYBACK_MODE], PlaybackMode.NORMAL),
+            perChannelSubtitleOverrides = parsePerChannelSubtitles(prefs[Keys.PER_CHANNEL_SUBTITLES_JSON]),
             preferredResolutionHeight = prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] ?: 720,
             perChannelResolutionHeight = parsePerChannelResolutions(prefs[Keys.PER_CHANNEL_RESOLUTION_JSON]),
             aspectRatioMode = enumOrDefault(prefs[Keys.ASPECT_RATIO], AspectRatioMode.RATIO_16_9),
@@ -191,16 +189,6 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setPerTitlePlaybackMode(mediaId: String, mode: PlaybackMode) {
-        context.xuperDataStore.edit { prefs ->
-            val map = parsePerTitleModes(prefs[Keys.PER_TITLE_MODE_JSON]).toMutableMap()
-            map[mediaId] = mode
-            val obj = JSONObject()
-            map.forEach { (k, v) -> obj.put(k, v.name) }
-            prefs[Keys.PER_TITLE_MODE_JSON] = obj.toString()
-        }
-    }
-
     suspend fun setPerTitleAudioAndSubtitles(
         mediaId: String,
         audioLanguage: String? = null,
@@ -236,6 +224,46 @@ class PreferencesRepository(private val context: Context) {
                 prefs[Keys.PER_TITLE_AUDIO_SUB_JSON] = obj.toString()
             }
             // Subtitle visual styling (size/color/bg) applies cleanly without touching global on/off/language or audio defaults
+            subtitleSize?.let { prefs[Keys.SUBTITLE_SIZE] = it.name }
+            subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
+            subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
+        }
+    }
+
+    suspend fun setPerChannelSubtitles(
+        channelId: String,
+        subtitleEnabled: Boolean? = null,
+        subtitleTrackId: String? = null,
+        subtitleLanguage: String? = null,
+        subtitleSize: SubtitleSize? = null,
+        subtitleColor: SubtitleColor? = null,
+        subtitleBackground: SubtitleBackground? = null
+    ) {
+        if (channelId.isBlank()) return
+        context.xuperDataStore.edit { prefs ->
+            if (subtitleEnabled != null || subtitleTrackId != null || subtitleLanguage != null) {
+                val map = parsePerChannelSubtitles(prefs[Keys.PER_CHANNEL_SUBTITLES_JSON]).toMutableMap()
+                val existing = map.remove(channelId) ?: LiveChannelSubtitleOverride()
+                map[channelId] = LiveChannelSubtitleOverride(
+                    subtitleEnabled = subtitleEnabled ?: existing.subtitleEnabled,
+                    subtitleTrackId = subtitleTrackId ?: existing.subtitleTrackId,
+                    subtitleLanguage = subtitleLanguage ?: existing.subtitleLanguage
+                )
+                val trimmed = if (map.size > 300) {
+                    map.entries.toList().takeLast(300).associate { it.key to it.value }
+                } else {
+                    map
+                }
+                val obj = JSONObject()
+                trimmed.forEach { (k, v) ->
+                    val entry = JSONObject()
+                    entry.put("subtitleEnabled", v.subtitleEnabled)
+                    v.subtitleTrackId?.let { entry.put("subtitleTrackId", it) }
+                    v.subtitleLanguage?.let { entry.put("subtitleLanguage", it) }
+                    obj.put(k, entry)
+                }
+                prefs[Keys.PER_CHANNEL_SUBTITLES_JSON] = obj.toString()
+            }
             subtitleSize?.let { prefs[Keys.SUBTITLE_SIZE] = it.name }
             subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
             subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
@@ -320,7 +348,6 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun updatePlaybackSettings(
-        defaultMode: PlaybackMode? = null,
         preferredResolutionHeight: Int? = null,
         aspectRatio: AspectRatioMode? = null,
         subtitleEnabled: Boolean? = null,
@@ -331,7 +358,6 @@ class PreferencesRepository(private val context: Context) {
         subtitleBackground: SubtitleBackground? = null
     ) {
         context.xuperDataStore.edit { prefs ->
-            defaultMode?.let { prefs[Keys.DEFAULT_PLAYBACK_MODE] = it.name }
             preferredResolutionHeight?.let { prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] = it }
             aspectRatio?.let { prefs[Keys.ASPECT_RATIO] = it.name }
             subtitleEnabled?.let { prefs[Keys.SUBTITLE_ENABLED] = it }
@@ -463,15 +489,25 @@ class PreferencesRepository(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun parsePerTitleModes(raw: String?): Map<String, PlaybackMode> {
+    private fun parsePerChannelSubtitles(raw: String?): Map<String, LiveChannelSubtitleOverride> {
         if (raw.isNullOrBlank()) return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
-            val map = mutableMapOf<String, PlaybackMode>()
+            val map = linkedMapOf<String, LiveChannelSubtitleOverride>()
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                map[key] = enumOrDefault(obj.optString(key), PlaybackMode.NORMAL)
+                val entry = obj.optJSONObject(key) ?: continue
+                val subEnabled = entry.optBoolean("subtitleEnabled", false)
+                val trackId = if (entry.has("subtitleTrackId")) entry.optString("subtitleTrackId").takeIf { it.isNotBlank() } else null
+                val subLang = if (entry.has("subtitleLanguage")) entry.optString("subtitleLanguage").takeIf { it.isNotBlank() } else null
+                if (subEnabled || trackId != null || subLang != null) {
+                    map[key] = LiveChannelSubtitleOverride(
+                        subtitleEnabled = subEnabled,
+                        subtitleTrackId = trackId,
+                        subtitleLanguage = subLang
+                    )
+                }
             }
             map
         }.getOrDefault(emptyMap())

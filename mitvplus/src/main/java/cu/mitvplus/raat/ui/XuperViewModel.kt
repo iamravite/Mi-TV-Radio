@@ -32,7 +32,6 @@ import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.NetworkCheckResult
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
@@ -1601,15 +1600,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun effectivePlaybackModeFor(mediaId: String): PlaybackMode {
-        return preferences.value.perTitlePlaybackMode[mediaId]
-            ?: preferences.value.defaultPlaybackMode
-    }
-
-    fun setPerTitlePlaybackMode(mediaId: String, mode: PlaybackMode) {
-        viewModelScope.launch { prefsRepo.setPerTitlePlaybackMode(mediaId, mode) }
-    }
-
     fun setPerTitleAudioAndSubtitles(
         mediaId: String,
         audioLanguage: String? = null,
@@ -1632,8 +1622,29 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setPerChannelSubtitles(
+        channelId: String,
+        subtitleEnabled: Boolean? = null,
+        subtitleTrackId: String? = null,
+        subtitleLanguage: String? = null,
+        subtitleSize: SubtitleSize? = null,
+        subtitleColor: SubtitleColor? = null,
+        subtitleBackground: SubtitleBackground? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.setPerChannelSubtitles(
+                channelId = channelId,
+                subtitleEnabled = subtitleEnabled,
+                subtitleTrackId = subtitleTrackId,
+                subtitleLanguage = subtitleLanguage,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBackground = subtitleBackground
+            )
+        }
+    }
+
     fun updatePlaybackSettings(
-        defaultMode: PlaybackMode? = null,
         preferredResolutionHeight: Int? = null,
         aspectRatio: AspectRatioMode? = null,
         subtitleEnabled: Boolean? = null,
@@ -1645,7 +1656,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             prefsRepo.updatePlaybackSettings(
-                defaultMode = defaultMode,
                 preferredResolutionHeight = preferredResolutionHeight,
                 aspectRatio = aspectRatio,
                 subtitleEnabled = subtitleEnabled,

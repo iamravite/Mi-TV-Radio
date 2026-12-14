@@ -32,7 +32,6 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
@@ -105,11 +104,9 @@ class FireTvNavigationAndUxFixesTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, pos, _ -> savedPositions += pos },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -210,7 +207,6 @@ class FireTvNavigationAndUxFixesTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = { target ->
             if (target is PlayerTarget.Live) {
               switchedIds += target.channel.id
@@ -218,7 +214,6 @@ class FireTvNavigationAndUxFixesTest {
           },
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -439,7 +434,6 @@ class FireTvNavigationAndUxFixesTest {
               isLiveFavoritesMode = false,
               favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
               preferences = UserPreferencesState(),
-              effectiveVodPlaybackMode = PlaybackMode.NORMAL,
               onTargetChanged = { nextTarget ->
                 if (nextTarget is PlayerTarget.Live) {
                   activeLiveTarget = nextTarget
@@ -457,7 +451,6 @@ class FireTvNavigationAndUxFixesTest {
                 focusRestoreNonce += 1
               },
               onSaveVodProgress = { _, _, _, _ -> },
-              onSetPerTitlePlaybackMode = { _, _ -> },
               onToggleLiveFavoritesMode = {},
               onCycleFavoriteSortOrder = {},
               onUpdateAspectRatio = {},
@@ -530,11 +523,9 @@ class FireTvNavigationAndUxFixesTest {
           item = movie,
           relatedItems = emptyList(),
           preferences = UserPreferencesState(myListIds = setOf(movie.id)),
-          effectivePlaybackMode = PlaybackMode.NORMAL,
           isCompactScale = false,
           onBack = {},
           onPlay = { _, _ -> },
-          onTogglePlaybackMode = {},
           onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
           onSelectRelated = {}
         )
@@ -559,11 +550,9 @@ class FireTvNavigationAndUxFixesTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -607,7 +596,7 @@ class FireTvNavigationAndUxFixesTest {
           m3uStatusMessage = null,
           isM3uBusy = false,
           updateState = AppUpdateUiState(),
-          onUpdatePlayback = { _, _, _, _, _, _, _, _, _ -> },
+          onUpdatePlayback = { _, _, _, _, _, _, _, _ -> },
           onToggleM3uSource = {},
           onAddCustomM3uSource = { _, _ -> },
           onRemoveM3uSource = {},
@@ -637,11 +626,9 @@ class FireTvNavigationAndUxFixesTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = PlaybackMode.NORMAL,
           onTargetChanged = {},
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},

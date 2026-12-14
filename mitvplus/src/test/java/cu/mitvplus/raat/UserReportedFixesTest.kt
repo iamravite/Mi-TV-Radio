@@ -25,7 +25,6 @@ import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.ui.AppScreen
@@ -172,11 +171,9 @@ class UserReportedFixesTest {
                     item = currentItem,
                     relatedItems = if (currentItem.id == first.id) listOf(second) else listOf(first),
                     preferences = UserPreferencesState(),
-                    effectivePlaybackMode = PlaybackMode.NORMAL,
                     isCompactScale = BuildConfig.IS_MOBILE,
                     onBack = {},
                     onPlay = { _, _ -> },
-                    onTogglePlaybackMode = {},
                     onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
                     onSelectRelated = { currentItem = it }
                 )
@@ -206,11 +203,9 @@ class UserReportedFixesTest {
                     isLiveFavoritesMode = false,
                     favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
                     preferences = UserPreferencesState(),
-                    effectiveVodPlaybackMode = PlaybackMode.NORMAL,
                     onTargetChanged = {},
                     onClosePlayer = {},
                     onSaveVodProgress = { _, _, _, _ -> },
-                    onSetPerTitlePlaybackMode = { _, _ -> },
                     onToggleLiveFavoritesMode = {},
                     onCycleFavoriteSortOrder = {},
                     onUpdateAspectRatio = {},

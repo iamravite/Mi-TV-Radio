@@ -18,11 +18,6 @@ enum class MediaKind {
     NOVELA
 }
 
-enum class PlaybackMode(val label: String) {
-    NORMAL("Normal"),
-    SMOOTH("Modo Fluido")
-}
-
 enum class AspectRatioMode(val label: String) {
     FULLSCREEN("Pantalla extendida"),
     CONTAIN("Normal"),
@@ -258,6 +253,12 @@ data class VodTitleAudioSubOverride(
     val subtitleLanguage: String? = null
 )
 
+data class LiveChannelSubtitleOverride(
+    val subtitleEnabled: Boolean = false,
+    val subtitleTrackId: String? = null,
+    val subtitleLanguage: String? = null
+)
+
 data class UserPreferencesState(
     val favoriteChannelIds: Set<String> = emptySet(),
     val seededDefaultFavoriteKeys: Set<String> = emptySet(),
@@ -266,10 +267,9 @@ data class UserPreferencesState(
     val watchHistory: Map<String, WatchHistoryEntry> = emptyMap(),
     val lastWatchedChannelId: String = "",
     val recentLiveChannels: List<LiveChannel> = emptyList(),
-    val perTitlePlaybackMode: Map<String, PlaybackMode> = emptyMap(),
     val perTitleAudioSubOverrides: Map<String, VodTitleAudioSubOverride> = emptyMap(),
+    val perChannelSubtitleOverrides: Map<String, LiveChannelSubtitleOverride> = emptyMap(),
     val perChannelResolutionHeight: Map<String, Int> = emptyMap(),
-    val defaultPlaybackMode: PlaybackMode = PlaybackMode.NORMAL,
     val preferredResolutionHeight: Int = 720, // Default 720p HD (avoids 1080p Full HD by default)
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.RATIO_16_9,
     val subtitleEnabled: Boolean = false,
@@ -287,6 +287,10 @@ data class UserPreferencesState(
             subtitleEnabled = ov.subtitleEnabled ?: subtitleEnabled,
             subtitleLanguage = ov.subtitleLanguage ?: subtitleLanguage
         )
+    }
+
+    fun effectiveSubtitlesForChannel(channelId: String): LiveChannelSubtitleOverride {
+        return perChannelSubtitleOverrides[channelId] ?: LiveChannelSubtitleOverride()
     }
 }
 

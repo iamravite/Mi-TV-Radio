@@ -615,7 +615,7 @@ class ExampleRobolectricTest {
           m3uStatusMessage = null,
           isM3uBusy = false,
           updateState = AppUpdateUiState(),
-          onUpdatePlayback = { _, _, _, _, _, _, _, _, _ -> },
+          onUpdatePlayback = { _, _, _, _, _, _, _, _ -> },
           onToggleM3uSource = {},
           onAddCustomM3uSource = { _, _ -> },
           onRemoveM3uSource = {},
@@ -1312,14 +1312,12 @@ class ExampleRobolectricTest {
             item = show,
             relatedItems = emptyList(),
             preferences = cu.mitvplus.raat.data.model.UserPreferencesState(),
-            effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
             isCompactScale = false,
             focusRestoreNonce = 1,
             lastFocusedKey = "detail_play_button",
             onBack = { onDetail = false },
             onPlay = { _, _ -> },
             onToggleMyList = {},
-            onTogglePlaybackMode = {},
             onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
             onSelectRelated = {}
           )
@@ -1420,11 +1418,9 @@ class ExampleRobolectricTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
           preferences = cu.mitvplus.raat.data.model.UserPreferencesState(),
-          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           onTargetChanged = { activeTarget = it },
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -1545,11 +1541,9 @@ class ExampleRobolectricTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           onTargetChanged = { activeTarget = it },
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -1647,11 +1641,9 @@ class ExampleRobolectricTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           onTargetChanged = { activeTarget = it },
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -2049,11 +2041,9 @@ class ExampleRobolectricTest {
           isLiveFavoritesMode = false,
           favoriteSortOrder = cu.mitvplus.raat.data.model.FavoriteSortOrder.BY_NAME_ASC,
           preferences = UserPreferencesState(),
-          effectiveVodPlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           onTargetChanged = { activeTarget = it },
           onClosePlayer = {},
           onSaveVodProgress = { _, _, _, _ -> },
-          onSetPerTitlePlaybackMode = { _, _ -> },
           onToggleLiveFavoritesMode = {},
           onCycleFavoriteSortOrder = {},
           onUpdateAspectRatio = {},
@@ -2474,7 +2464,6 @@ class ExampleRobolectricTest {
           item = series,
           relatedItems = emptyList(),
           preferences = UserPreferencesState(),
-          effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           isCompactScale = false,
           onBack = {},
           onPlay = { item, ep ->
@@ -2482,7 +2471,6 @@ class ExampleRobolectricTest {
             playedEpisode = ep
           },
           onToggleMyList = {},
-          onTogglePlaybackMode = {},
           onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
           onSelectRelated = {},
           onResolvePreview = { _, _, _ ->
@@ -2592,12 +2580,10 @@ class ExampleRobolectricTest {
           item = multiSeasonSeries,
           relatedItems = emptyList(),
           preferences = UserPreferencesState(),
-          effectivePlaybackMode = cu.mitvplus.raat.data.model.PlaybackMode.NORMAL,
           isCompactScale = false,
           onBack = {},
           onPlay = { _, ep -> playedEpisode = ep },
           onToggleMyList = {},
-          onTogglePlaybackMode = {},
           onUpdateAudioAndSubtitles = { _, _, _, _, _, _ -> },
           onSelectRelated = {}
         )
@@ -2821,9 +2807,155 @@ class ExampleRobolectricTest {
         subtitleBackground = cu.mitvplus.raat.data.model.SubtitleBackground.BOX
       )
       assertEquals(android.view.View.GONE, subtitleView.visibility)
+
+      // 5. Live TV per-channel opt-in unlocks CC/subtitle styling & track selection without affecting other channels
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyStyleToSubtitleView(
+        subtitleView = subtitleView,
+        isVod = false,
+        subtitleEnabled = false,
+        subtitleLanguage = "",
+        subtitleSize = cu.mitvplus.raat.data.model.SubtitleSize.BIG,
+        subtitleColor = cu.mitvplus.raat.data.model.SubtitleColor.YELLOW,
+        subtitleBackground = cu.mitvplus.raat.data.model.SubtitleBackground.BOX,
+        liveSubtitleEnabled = true
+      )
+      assertEquals(android.view.View.VISIBLE, subtitleView.visibility)
+
+      cu.mitvplus.raat.ui.screens.VodSubtitleSupport.applyTrackSelection(
+        player = player,
+        target = cu.mitvplus.raat.ui.PlayerTarget.Live(liveChannel),
+        subtitleEnabled = false,
+        subtitleLanguage = "",
+        liveChannelSubtitleEnabled = true,
+        liveChannelPreferredTrackId = "cc:1:es::0:0",
+        liveChannelPreferredLanguage = "CC · Español"
+      )
+      assertFalse(androidx.media3.common.C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+      assertTrue(player.trackSelectionParameters.selectUndeterminedTextLanguage)
+      assertEquals(0, player.trackSelectionParameters.ignoredTextSelectionFlags)
     } finally {
       player.release()
     }
+  }
+
+  @androidx.media3.common.util.UnstableApi
+  @Test
+  fun `liveChannelTextTrackExtractionAndPerChannelPersistenceSupportCcAndSubtitles`() = runBlocking {
+    val ccGroup = androidx.media3.common.TrackGroup(
+      "live_cc",
+      androidx.media3.common.Format.Builder()
+        .setSampleMimeType(androidx.media3.common.MimeTypes.APPLICATION_CEA608)
+        .setLanguage("es")
+        .setAccessibilityChannel(1)
+        .build(),
+      androidx.media3.common.Format.Builder()
+        .setSampleMimeType(androidx.media3.common.MimeTypes.APPLICATION_CEA708)
+        .setAccessibilityChannel(2)
+        .build()
+    )
+    val vttGroup = androidx.media3.common.TrackGroup(
+      "live_vtt",
+      androidx.media3.common.Format.Builder()
+        .setSampleMimeType(androidx.media3.common.MimeTypes.TEXT_VTT)
+        .setLanguage("en")
+        .build()
+    )
+    val tracks = androidx.media3.common.Tracks(
+      listOf(
+        androidx.media3.common.Tracks.Group(
+          ccGroup,
+          false,
+          intArrayOf(androidx.media3.common.C.FORMAT_HANDLED, androidx.media3.common.C.FORMAT_HANDLED),
+          booleanArrayOf(false, false)
+        ),
+        androidx.media3.common.Tracks.Group(
+          vttGroup,
+          false,
+          intArrayOf(androidx.media3.common.C.FORMAT_HANDLED),
+          booleanArrayOf(false)
+        )
+      )
+    )
+
+    val extracted = cu.mitvplus.raat.ui.screens.VodSubtitleSupport.extractLiveTextTrackOptions(tracks)
+    assertEquals(3, extracted.size)
+    assertEquals("CC · Español", extracted[0].label)
+    assertTrue(extracted[0].isClosedCaption)
+    assertEquals("CC 2", extracted[1].label)
+    assertTrue(extracted[1].isClosedCaption)
+    assertEquals("Inglés", extracted[2].label)
+    assertFalse(extracted[2].isClosedCaption)
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = PreferencesRepository(context)
+    repo.setPerChannelSubtitles(
+      channelId = "ch_cc_1",
+      subtitleEnabled = true,
+      subtitleTrackId = extracted[0].trackKey,
+      subtitleLanguage = extracted[0].label,
+      subtitleSize = cu.mitvplus.raat.data.model.SubtitleSize.BIG,
+      subtitleColor = cu.mitvplus.raat.data.model.SubtitleColor.CYAN
+    )
+    val prefs = repo.preferencesFlow.first()
+    val ch1Sub = prefs.effectiveSubtitlesForChannel("ch_cc_1")
+    val ch2Sub = prefs.effectiveSubtitlesForChannel("ch_no_cc_2")
+    assertTrue(ch1Sub.subtitleEnabled)
+    assertEquals(extracted[0].trackKey, ch1Sub.subtitleTrackId)
+    assertEquals("CC · Español", ch1Sub.subtitleLanguage)
+    assertFalse(ch2Sub.subtitleEnabled)
+    assertEquals(cu.mitvplus.raat.data.model.SubtitleSize.BIG, prefs.subtitleSize)
+    assertEquals(cu.mitvplus.raat.data.model.SubtitleColor.CYAN, prefs.subtitleColor)
+  }
+
+  @Test
+  fun `playbackModeOptionsAreRemovedFromGeneralSettingsAndVodDetail`() {
+    val movie = MediaItem(
+      id = "mv_no_mode",
+      title = "Película Sin Modo",
+      year = 2026,
+      rating = 8.0,
+      durationMinutes = 95,
+      kind = MediaKind.MOVIE,
+      sections = setOf(HomeTab.MOVIES),
+      railName = "Películas",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "https://example.com/movie.mp4"
+    )
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SettingsScreen(
+          initialPanel = SettingsPanel.PLAYBACK,
+          preferences = UserPreferencesState(),
+          allVodItems = listOf(movie),
+          diagnosticResults = emptyList(),
+          isRunningDiagnostics = false,
+          m3uStatusMessage = null,
+          isM3uBusy = false,
+          updateState = AppUpdateUiState(),
+          onUpdatePlayback = { _, _, _, _, _, _, _, _ -> },
+          onToggleM3uSource = {},
+          onAddCustomM3uSource = { _, _ -> },
+          onRemoveM3uSource = {},
+          onRunDiagnostics = {},
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onClearWatchHistory = {},
+          onRemoveSavedTitle = {},
+          onOpenDetail = {},
+          onBack = {}
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_mode_normal").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_mode_smooth").assertDoesNotExist()
+    assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Fluido", substring = true)).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Extra fluido", substring = true)).fetchSemanticsNodes().isEmpty())
   }
 
   @Test

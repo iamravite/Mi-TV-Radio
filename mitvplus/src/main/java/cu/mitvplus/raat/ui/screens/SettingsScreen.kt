@@ -57,7 +57,6 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NetworkCheck
-import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Subtitles
@@ -114,7 +113,6 @@ import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -159,7 +157,6 @@ fun SettingsScreen(
     updateState: AppUpdateUiState,
     focusRestoreNonce: Int = 0,
     onUpdatePlayback: (
-        defaultMode: PlaybackMode?,
         preferredResHeight: Int?,
         aspectRatio: AspectRatioMode?,
         subEnabled: Boolean?,
@@ -953,7 +950,7 @@ private fun PlaybackSettingsPanel(
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
     onUpdatePlayback: (
-        PlaybackMode?, Int?, AspectRatioMode?, Boolean?, String?, String?,
+        Int?, AspectRatioMode?, Boolean?, String?, String?,
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
     ) -> Unit,
     onResetChannelResolutions: () -> Unit
@@ -977,7 +974,7 @@ private fun PlaybackSettingsPanel(
         item {
             SettingsPanelHeader(
                 title = "Reproducción y Pantalla",
-                subtitle = "Ajusta calidad, formato de imagen y modo del reproductor",
+                subtitle = "Ajusta calidad y formato de imagen",
                 icon = Icons.Filled.DisplaySettings
             )
         }
@@ -998,7 +995,7 @@ private fun PlaybackSettingsPanel(
                         XuperTvPillButton(
                             text = displayText,
                             isSelected = preferences.preferredResolutionHeight == height,
-                            onClick = { onUpdatePlayback(null, height, null, null, null, null, null, null, null) },
+                            onClick = { onUpdatePlayback(height, null, null, null, null, null, null, null) },
                             testTag = "settings_res_$height",
                             modifier = Modifier
                                 .then(if (idx == 0) Modifier.focusRequester(entryRequester) else Modifier)
@@ -1026,33 +1023,6 @@ private fun PlaybackSettingsPanel(
 
         item {
             SettingsGroupCard(
-                title = "Modo de Reproductor por Defecto",
-                icon = Icons.Filled.PlayCircleOutline,
-                activeBadge = preferences.defaultPlaybackMode.label
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PlaybackMode.entries.forEachIndexed { idx, mode ->
-                        XuperTvPillButton(
-                            text = mode.label,
-                            isSelected = preferences.defaultPlaybackMode == mode,
-                            onClick = { onUpdatePlayback(mode, null, null, null, null, null, null, null, null) },
-                            testTag = "settings_mode_${mode.name.lowercase()}",
-                            modifier = Modifier.tvLeftEdgeBackTo(
-                                enabled = !isMobile,
-                                initialIsLeftEdge = idx == 0,
-                                onLeftEdge = onFocusSidebar
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            SettingsGroupCard(
                 title = "Relación de Aspecto",
                 icon = Icons.Filled.AspectRatio,
                 activeBadge = preferences.aspectRatioMode.label
@@ -1070,7 +1040,7 @@ private fun PlaybackSettingsPanel(
                         XuperTvPillButton(
                             text = ratioText,
                             isSelected = preferences.aspectRatioMode == ratio,
-                            onClick = { onUpdatePlayback(null, null, ratio, null, null, null, null, null, null) },
+                            onClick = { onUpdatePlayback(null, ratio, null, null, null, null, null, null) },
                             testTag = "settings_aspect_${ratio.name.lowercase()}",
                             modifier = Modifier.tvLeftEdgeBackTo(
                                 enabled = !isMobile,
@@ -1093,7 +1063,7 @@ private fun SubtitlesAndAudioPanel(
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
     onUpdatePlayback: (
-        PlaybackMode?, Int?, AspectRatioMode?, Boolean?, String?, String?,
+        Int?, AspectRatioMode?, Boolean?, String?, String?,
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
     ) -> Unit
 ) {
@@ -1129,7 +1099,7 @@ private fun SubtitlesAndAudioPanel(
                         icon = Icons.Filled.ClosedCaption,
                         isSelected = preferences.subtitleEnabled,
                         onClick = {
-                            onUpdatePlayback(null, null, null, !preferences.subtitleEnabled, null, null, null, null, null)
+                            onUpdatePlayback(null, null, !preferences.subtitleEnabled, null, null, null, null, null)
                         },
                         testTag = "settings_subs_toggle",
                         modifier = Modifier
@@ -1222,7 +1192,7 @@ private fun SubtitlesAndAudioPanel(
                         XuperTvPillButton(
                             text = lang,
                             isSelected = preferences.audioLanguage.equals(lang, ignoreCase = true),
-                            onClick = { onUpdatePlayback(null, null, null, null, null, lang, null, null, null) },
+                            onClick = { onUpdatePlayback(null, null, null, null, lang, null, null, null) },
                             testTag = "settings_audio_lang_$tagSuffix",
                             modifier = Modifier
                                 .then(if (idx == 0) Modifier.focusRequester(firstAudioLangRequester) else Modifier)
@@ -1251,7 +1221,7 @@ private fun SubtitlesAndAudioPanel(
                         XuperTvPillButton(
                             text = size.label,
                             isSelected = preferences.subtitleSize == size,
-                            onClick = { onUpdatePlayback(null, null, null, null, null, null, size, null, null) },
+                            onClick = { onUpdatePlayback(null, null, null, null, null, size, null, null) },
                             testTag = "settings_sub_size_${size.name.lowercase()}",
                             modifier = Modifier
                                 .then(if (idx == 0) Modifier.focusRequester(firstSizeRequester) else Modifier)
@@ -1280,7 +1250,7 @@ private fun SubtitlesAndAudioPanel(
                         XuperTvPillButton(
                             text = col.label,
                             isSelected = preferences.subtitleColor == col,
-                            onClick = { onUpdatePlayback(null, null, null, null, null, null, null, col, null) },
+                            onClick = { onUpdatePlayback(null, null, null, null, null, null, col, null) },
                             testTag = "settings_sub_color_${col.name.lowercase()}",
                             modifier = Modifier.tvLeftEdgeBackTo(
                                 enabled = !isMobile,
@@ -1306,7 +1276,7 @@ private fun SubtitlesAndAudioPanel(
                         XuperTvPillButton(
                             text = bg.label,
                             isSelected = preferences.subtitleBackground == bg,
-                            onClick = { onUpdatePlayback(null, null, null, null, null, null, null, null, bg) },
+                            onClick = { onUpdatePlayback(null, null, null, null, null, null, null, bg) },
                             testTag = "settings_sub_bg_${bg.name.lowercase()}",
                             modifier = Modifier.tvLeftEdgeBackTo(
                                 enabled = !isMobile,

@@ -16,7 +16,6 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
-import cu.mitvplus.raat.data.model.PlaybackMode
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.UserPreferencesState
@@ -105,12 +104,10 @@ class VodAntiFreezeAndResolutionTest {
                     isLiveFavoritesMode = false,
                     favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
                     preferences = UserPreferencesState(),
-                    effectiveVodPlaybackMode = PlaybackMode.NORMAL,
                     onPlaybackBufferingChanged = { bufferingEvents += it },
                     onTargetChanged = {},
                     onClosePlayer = {},
                     onSaveVodProgress = { _, _, _, _ -> },
-                    onSetPerTitlePlaybackMode = { _, _ -> },
                     onToggleLiveFavoritesMode = {},
                     onCycleFavoriteSortOrder = {},
                     onUpdateAspectRatio = {},
@@ -183,11 +180,9 @@ class VodAntiFreezeAndResolutionTest {
                     isLiveFavoritesMode = false,
                     favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
                     preferences = UserPreferencesState(),
-                    effectiveVodPlaybackMode = PlaybackMode.NORMAL,
                     onTargetChanged = {},
                     onClosePlayer = {},
                     onSaveVodProgress = { _, _, _, _ -> },
-                    onSetPerTitlePlaybackMode = { _, _ -> },
                     onToggleLiveFavoritesMode = {},
                     onCycleFavoriteSortOrder = {},
                     onUpdateAspectRatio = {},
@@ -236,11 +231,9 @@ class VodAntiFreezeAndResolutionTest {
                     isLiveFavoritesMode = false,
                     favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
                     preferences = UserPreferencesState(),
-                    effectiveVodPlaybackMode = PlaybackMode.NORMAL,
                     onTargetChanged = {},
                     onClosePlayer = {},
                     onSaveVodProgress = { _, _, _, _ -> },
-                    onSetPerTitlePlaybackMode = { _, _ -> },
                     onToggleLiveFavoritesMode = {},
                     onCycleFavoriteSortOrder = {},
                     onUpdateAspectRatio = {},
