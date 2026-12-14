@@ -19,7 +19,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -34,12 +38,21 @@ import java.util.concurrent.ConcurrentHashMap
 @OptIn(UnstableApi::class)
 object VodMediaCache {
 
-    private const val RESOLVED_TTL_MS = 60_000L
+    private const val RESOLVED_TTL_MS = 15L * 60_000L
+    private const val MAX_RESOLVED_ENTRIES = 64
     private const val PREWARM_RANGE_END_BYTE = 32_767L
     private const val CACHE_FRAGMENT_BYTES = 16L * 1024L * 1024L
     private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
     private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L
+
+    data class PrewarmCandidate(
+        val mediaId: String,
+        val episodeId: String?,
+        val preferredHeight: Int,
+        val preferredAudioLanguage: String,
+        val resolveBlock: suspend () -> Result<ResolvedStream>
+    )
 
     private data class CachedResolution(
         val resolvedAtMs: Long,
@@ -54,6 +67,9 @@ object VodMediaCache {
 
     @Volatile
     private var activePrewarmKey: String? = null
+
+    @Volatile
+    private var activeBatchPrewarmJob: Job? = null
 
     @Volatile
     private var simpleCache: SimpleCache? = null
@@ -94,11 +110,15 @@ object VodMediaCache {
         stream: ResolvedStream
     ) {
         if (trackIndex != null || stream.url.isBlank()) return
+        val now = System.currentTimeMillis()
         val key = resolutionKey(mediaId, episodeId, preferredHeight)
-        resolutionCache[key] = CachedResolution(System.currentTimeMillis(), stream)
-        if (resolutionCache.size > 24) {
-            val now = System.currentTimeMillis()
+        resolutionCache[key] = CachedResolution(now, stream)
+        if (resolutionCache.size > MAX_RESOLVED_ENTRIES) {
             resolutionCache.entries.removeIf { now - it.value.resolvedAtMs > RESOLVED_TTL_MS }
+            while (resolutionCache.size > MAX_RESOLVED_ENTRIES) {
+                val oldestKey = resolutionCache.entries.minByOrNull { it.value.resolvedAtMs }?.key ?: break
+                resolutionCache.remove(oldestKey)
+            }
         }
     }
 
@@ -199,6 +219,81 @@ object VodMediaCache {
         activePrewarmJob?.cancel()
         activePrewarmJob = null
         activePrewarmKey = null
+        activeBatchPrewarmJob?.cancel()
+        activeBatchPrewarmJob = null
+    }
+
+    private suspend fun prewarmSingleVod(
+        mediaId: String,
+        episodeId: String?,
+        preferredHeight: Int,
+        preferredAudioLanguage: String,
+        resolveBlock: suspend () -> Result<ResolvedStream>
+    ) {
+        val cached = getCachedResolvedStream(
+            mediaId = mediaId,
+            episodeId = episodeId,
+            preferredHeight = preferredHeight,
+            trackIndex = null,
+            force = false
+        )
+        val stream = cached ?: resolveBlock().getOrNull()?.also { resolved ->
+            putCachedResolvedStream(
+                mediaId = mediaId,
+                episodeId = episodeId,
+                preferredHeight = preferredHeight,
+                trackIndex = null,
+                stream = resolved
+            )
+        } ?: return
+
+        val (targetUrl, targetHeaders) = selectPreferredVariantUrlAndHeaders(
+            stream = stream,
+            preferredAudioLanguage = preferredAudioLanguage
+        )
+        if (targetUrl.isBlank() ||
+            targetUrl.startsWith("file://", ignoreCase = true) ||
+            targetUrl.startsWith("content://", ignoreCase = true)
+        ) {
+            return
+        }
+
+        val parsedUri = Uri.parse(targetUrl)
+        parsedUri.host?.takeIf { it.isNotBlank() }?.let { host ->
+            runCatching { DnsXResolver.lookup(host) }
+        }
+
+        val httpClient = DnsXResolver.playerVodStreamOkHttpClient()
+        val userAgent = targetHeaders.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
+
+        val reqBuilder = Request.Builder()
+            .url(targetUrl)
+            .get()
+            .header("User-Agent", userAgent)
+        if (!targetUrl.contains(".m3u8", ignoreCase = true)) {
+            reqBuilder.header("Range", "bytes=0-$PREWARM_RANGE_END_BYTE")
+        }
+        targetHeaders.forEach { (hKey, hVal) ->
+            if (!hKey.equals("User-Agent", ignoreCase = true) && hVal.isNotBlank()) {
+                reqBuilder.header(hKey, hVal)
+            }
+        }
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (resp.isSuccessful && !targetUrl.contains(".m3u8", ignoreCase = true)) {
+                val buf = ByteArray(8 * 1024)
+                val bodyStream = resp.body?.byteStream()
+                if (bodyStream != null) {
+                    var readTotal = 0L
+                    while (readTotal <= PREWARM_RANGE_END_BYTE) {
+                        val r = bodyStream.read(buf)
+                        if (r <= 0) break
+                        readTotal += r.toLong()
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -219,77 +314,61 @@ object VodMediaCache {
         activePrewarmKey = key
         activePrewarmJob = prewarmScope.launch {
             try {
-                val cached = getCachedResolvedStream(
+                prewarmSingleVod(
                     mediaId = mediaId,
                     episodeId = episodeId,
                     preferredHeight = preferredHeight,
-                    trackIndex = null,
-                    force = false
+                    preferredAudioLanguage = preferredAudioLanguage,
+                    resolveBlock = resolveBlock
                 )
-                val stream = cached ?: resolveBlock().getOrNull()?.also { resolved ->
-                    putCachedResolvedStream(
-                        mediaId = mediaId,
-                        episodeId = episodeId,
-                        preferredHeight = preferredHeight,
-                        trackIndex = null,
-                        stream = resolved
-                    )
-                } ?: return@launch
-
-                val (targetUrl, targetHeaders) = selectPreferredVariantUrlAndHeaders(
-                    stream = stream,
-                    preferredAudioLanguage = preferredAudioLanguage
-                )
-                if (targetUrl.isBlank() ||
-                    targetUrl.startsWith("file://", ignoreCase = true) ||
-                    targetUrl.startsWith("content://", ignoreCase = true)
-                ) {
-                    return@launch
-                }
-
-                val parsedUri = Uri.parse(targetUrl)
-                parsedUri.host?.takeIf { it.isNotBlank() }?.let { host ->
-                    runCatching { DnsXResolver.lookup(host) }
-                }
-
-                if (targetUrl.contains(".m3u8", ignoreCase = true)) {
-                    return@launch
-                }
-
-                val httpClient = DnsXResolver.playerVodStreamOkHttpClient()
-                val userAgent = targetHeaders.entries
-                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                    ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
-
-                val reqBuilder = Request.Builder()
-                    .url(targetUrl)
-                    .get()
-                    .header("User-Agent", userAgent)
-                    .header("Range", "bytes=0-$PREWARM_RANGE_END_BYTE")
-                targetHeaders.forEach { (hKey, hVal) ->
-                    if (!hKey.equals("User-Agent", ignoreCase = true) && hVal.isNotBlank()) {
-                        reqBuilder.header(hKey, hVal)
-                    }
-                }
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val buf = ByteArray(8 * 1024)
-                        val bodyStream = resp.body?.byteStream()
-                        if (bodyStream != null) {
-                            var readTotal = 0L
-                            while (readTotal <= PREWARM_RANGE_END_BYTE) {
-                                val r = bodyStream.read(buf)
-                                if (r <= 0) break
-                                readTotal += r.toLong()
-                            }
-                        }
-                    }
-                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
                 // Best-effort prewarm; playback path will handle real errors cleanly
             }
         }
+    }
+
+    /**
+     * Batch-prewarms all "Continuar viendo" VOD entries concurrently (bounded) during the splash
+     * loader so resuming directly from Home hits a resolved stream and warm DNS/TLS socket.
+     */
+    fun startBatchPrewarmAsync(
+        context: Context,
+        candidates: List<PrewarmCandidate>,
+        maxConcurrency: Int = if (BuildConfig.IS_MOBILE) 4 else 3,
+        perItemTimeoutMs: Long = 3_500L
+    ): Job {
+        activeBatchPrewarmJob?.cancel()
+        val job = prewarmScope.launch {
+            runCatching { getOrCreateCache(context) }
+            if (candidates.isEmpty()) return@launch
+            val semaphore = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 6))
+            kotlinx.coroutines.coroutineScope {
+                candidates.map { candidate ->
+                    launch {
+                        try {
+                            semaphore.withPermit {
+                                kotlinx.coroutines.withTimeoutOrNull(perItemTimeoutMs) {
+                                    prewarmSingleVod(
+                                        mediaId = candidate.mediaId,
+                                        episodeId = candidate.episodeId,
+                                        preferredHeight = candidate.preferredHeight,
+                                        preferredAudioLanguage = candidate.preferredAudioLanguage,
+                                        resolveBlock = candidate.resolveBlock
+                                    )
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            // Keep warming remaining Continue Watching entries
+                        }
+                    }
+                }
+            }
+        }
+        activeBatchPrewarmJob = job
+        return job
     }
 }

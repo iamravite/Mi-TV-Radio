@@ -57,6 +57,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppScreen {
     data object Welcome : AppScreen
@@ -255,12 +256,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
+        VodMediaCache.cancelPrewarm()
         cancelActivePlaybackConnections()
         DnsXResolver.cancelCatalogSyncCalls()
     }
 
     override fun onCleared() {
         super.onCleared()
+        VodMediaCache.cancelPrewarm()
         cancelActivePlaybackConnections()
     }
 
@@ -410,7 +413,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels
             )
             initialCatalogSyncJob?.cancel()
-            initialCatalogSyncJob = viewModelScope.launch { loadCatalogInternal() }
+            initialCatalogSyncJob = viewModelScope.launch {
+                loadCatalogInternal(initialPrefs = prefs)
+            }
         }
     }
 
@@ -757,11 +762,94 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun startContinueWatchingPrewarm(prefs: UserPreferencesState): Job? {
+        val historyEntries = prefs.watchHistory.values.sortedByDescending { it.updatedAtMs }
+        if (historyEntries.isEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { VodMediaCache.getOrCreateCache(appContext) }
+            }
+            return null
+        }
+
+        val candidates = historyEntries.mapNotNull { entry ->
+            val media = findMediaById(entry.mediaId)
+                ?: WatchHistoryHelper.toMediaItem(entry)
+                ?: return@mapNotNull null
+            if (!media.isPortal && !media.isMovieZone && !media.streamUrl.startsWith("http")) {
+                return@mapNotNull null
+            }
+            val resumeEpisode = WatchHistoryHelper.resolveResumeEpisode(media, entry)
+            val effectiveAudio = prefs.effectivePreferencesForVod(media.id).audioLanguage
+            VodMediaCache.PrewarmCandidate(
+                mediaId = media.id,
+                episodeId = resumeEpisode?.id,
+                preferredHeight = prefs.preferredResolutionHeight,
+                preferredAudioLanguage = effectiveAudio
+            ) {
+                networkRepo.resolveVodStream(
+                    item = media,
+                    episode = resumeEpisode,
+                    preferredHeight = prefs.preferredResolutionHeight,
+                    trackIndex = null,
+                    force = false
+                )
+            }
+        }
+        if (candidates.isEmpty()) return null
+
+        val batchJob = VodMediaCache.startBatchPrewarmAsync(
+            context = appContext,
+            candidates = candidates
+        )
+
+        // Warm series/detail metadata in background so episode switching works immediately too
+        val seriesToEnrich = historyEntries.mapNotNull { entry ->
+            val media = findMediaById(entry.mediaId) ?: WatchHistoryHelper.toMediaItem(entry)
+            if (media != null &&
+                (media.isPortal || media.isMovieZone) &&
+                (media.isSeriesLike && media.seasons.isEmpty())
+            ) {
+                media
+            } else {
+                null
+            }
+        }
+        if (seriesToEnrich.isNotEmpty()) {
+            viewModelScope.launch {
+                val sem = Semaphore(2)
+                seriesToEnrich.forEach { media ->
+                    launch {
+                        sem.withPermit {
+                            if (isPlaybackActiveFlow.value) return@withPermit
+                            val enriched = runCatching {
+                                withTimeoutOrNull(4_000L) { networkRepo.fetchMediaDetail(media) }
+                            }.getOrNull()
+                            if (enriched != null) {
+                                cacheVodItem(enriched)
+                                replaceItemInState(enriched)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return batchJob
+    }
+
     private suspend fun loadCatalogInternal(
-        allowLiveReplacement: Boolean = false
+        allowLiveReplacement: Boolean = false,
+        initialPrefs: UserPreferencesState? = null
     ) {
         val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: HomeTab.FEATURED
         _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
+
+        val prefsForPrewarm = initialPrefs ?: prefsRepo.preferencesFlow.first()
+        val continueWatchingPrewarmJob = if (!allowLiveReplacement) {
+            startContinueWatchingPrewarm(prefsForPrewarm)
+        } else {
+            null
+        }
 
         val (cachedRemote, isActiveTabCacheFresh) = withContext(Dispatchers.IO) {
             val cached = readRemoteCatalogCache()
@@ -787,6 +875,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         vodTabProjections.clear()
         vodTabProjections[activeTab] = initialProjection
 
+        val remoteJob = if (allowLiveReplacement || !isActiveTabCacheFresh) {
+            viewModelScope.launch {
+                fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+            }.also {
+                vodTabLoadJobs[activeTab] = it
+                initialCatalogSyncJob = it
+            }
+        } else {
+            loadedRemoteVodTabs += activeTab
+            null
+        }
+
+        if (continueWatchingPrewarmJob != null) {
+            withTimeoutOrNull(4_500L) {
+                continueWatchingPrewarmJob.join()
+            }
+        }
+
         _uiState.update {
             it.copy(
                 vodItems = initialBase,
@@ -795,17 +901,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        if (!allowLiveReplacement && isActiveTabCacheFresh) {
-            loadedRemoteVodTabs += activeTab
-            return
-        }
-
-        val remoteJob = viewModelScope.launch {
-            fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
-        }
-        vodTabLoadJobs[activeTab] = remoteJob
-        initialCatalogSyncJob = remoteJob
-        remoteJob.join()
+        remoteJob?.join()
     }
 
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
