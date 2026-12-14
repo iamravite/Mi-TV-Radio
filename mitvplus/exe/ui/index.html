@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mi TV +</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script defer src="vendor/hls.min.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div id="app-shell">
+    <aside id="sidebar">
+      <div class="brand">
+        <div class="brand-badge">TV+</div>
+        <div>
+          <div class="brand-title">Mi TV +</div>
+          <div class="brand-sub">Windows 11</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="nav-list">
+        <button class="nav-btn active" data-tab="live"><span>📡</span><span>TV en Vivo</span></button>
+        <button class="nav-btn" data-tab="featured"><span>🏠</span><span>Inicio</span></button>
+        <button class="nav-btn" data-tab="movies"><span>🎬</span><span>Películas</span></button>
+        <button class="nav-btn" data-tab="series"><span>📺</span><span>Series</span></button>
+        <button class="nav-btn" data-tab="kids"><span>🧸</span><span>Kids</span></button>
+        <button class="nav-btn" data-tab="anime"><span>✨</span><span>Anime</span></button>
+        <button class="nav-btn" data-tab="novelas"><span>❤️</span><span>Novelas</span></button>
+        <button class="nav-btn" data-tab="search"><span>🔍</span><span>Buscar</span></button>
+        <button class="nav-btn" data-tab="mylist"><span>⭐</span><span>Mi Lista</span></button>
+        <button class="nav-btn" data-tab="settings"><span>⚙️</span><span>Ajustes</span></button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="portal-pill" class="portal-pill offline">
+          <span class="dot"></span>
+          <span id="portal-pill-text">Conectando...</span>
+        </div>
+      </div>
+    </aside>
+
+    <main id="workspace">
+      <header id="topbar">
+        <div class="topbar-left">
+          <h1 id="view-title">TV en Vivo</h1>
+          <span id="view-subtitle" class="muted"></span>
+        </div>
+        <div class="topbar-right">
+          <form id="quick-search-form" class="search-box">
+            <input id="quick-search-input" type="search" placeholder="Buscar películas, series, canales..." autocomplete="off" />
+            <button type="submit" class="btn-icon" title="Buscar">🔍</button>
+          </form>
+          <button id="btn-dns-pill" class="chip-btn" title="Cambiar modo DNS">DNS: Directo</button>
+          <button id="btn-refresh-tab" class="btn-secondary" title="Actualizar sección">↻ Actualizar</button>
+        </div>
+      </header>
+
+      <section id="view-content" class="view-content">
+        <!-- Rendered dynamically by app.js -->
+      </section>
+    </main>
+  </div>
+
+  <!-- Fullscreen / Modal Video Player Overlay -->
+  <div id="player-modal" class="player-modal hidden">
+    <div id="player-stage" class="player-stage">
+      <video id="video-el" playsinline crossorigin="anonymous"></video>
+
+      <div id="player-spinner" class="player-spinner hidden">
+        <div class="spinner-ring"></div>
+        <div id="player-status-msg">Cargando señal...</div>
+      </div>
+
+      <div id="player-hud" class="player-hud">
+        <div class="hud-top">
+          <button id="btn-close-player" class="hud-btn">← Volver</button>
+          <div class="hud-meta">
+            <div id="player-title" class="hud-title">Título</div>
+            <div id="player-subtitle" class="hud-sub"></div>
+          </div>
+          <div class="hud-actions">
+            <select id="sel-quality" class="hud-select hidden" title="Calidad / Audio"></select>
+            <select id="sel-subtitles" class="hud-select hidden" title="Subtítulos"></select>
+            <select id="sel-aspect" class="hud-select" title="Relación de aspecto">
+              <option value="CONTAIN">Normal</option>
+              <option value="FILL_16_9">16:9</option>
+              <option value="COVER">Pantalla completa</option>
+              <option value="RATIO_4_3">4:3</option>
+            </select>
+            <button id="btn-next-backup" class="hud-btn hidden" title="Cambiar servidor CDN">⇄ Servidor</button>
+            <button id="btn-fullscreen" class="hud-btn" title="Pantalla completa (F)">⛶</button>
+          </div>
+        </div>
+
+        <div class="hud-bottom">
+          <div id="seek-row" class="seek-row">
+            <span id="time-current">00:00</span>
+            <input id="seek-bar" type="range" min="0" max="100" value="0" step="0.1" />
+            <span id="time-duration">00:00</span>
+          </div>
+          <div class="controls-row">
+            <div class="controls-left">
+              <button id="btn-play-pause" class="hud-btn primary">▶</button>
+              <button id="btn-rw" class="hud-btn" title="Retroceder 10s">-10s</button>
+              <button id="btn-ff" class="hud-btn" title="Avanzar 10s">+10s</button>
+              <button id="btn-prev-ep" class="hud-btn hidden" title="Anterior">⏮ Anterior</button>
+              <button id="btn-next-ep" class="hud-btn hidden" title="Siguiente">Siguiente ⏭</button>
+            </div>
+            <div class="controls-right">
+              <button id="btn-mute" class="hud-btn" title="Silenciar (M)">🔊</button>
+              <input id="volume-bar" type="range" min="0" max="1" step="0.05" value="1" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</body>
+</html>

@@ -1,0 +1,7 @@
+# Generated at build / CI time
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/
+ui/vendor/
+*.exe
+*.msi

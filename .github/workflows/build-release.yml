@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'public/assets/aistudio/**'
+      - 'mitvplus/exe/**'
+      - '.github/workflows/build-mitvplus-exe.yml'
   workflow_dispatch:
     inputs:
       variants:
@@ -85,10 +87,10 @@ jobs:
             else
               echo "$CHANGED_FILES" | grep -q '^app/' && BUILD_APP=true || true
               echo "$CHANGED_FILES" | grep -q '^radio/' && BUILD_RADIO=true || true
-              echo "$CHANGED_FILES" | grep -q '^mitvplus/' && BUILD_MITVPLUS=true || true
+              echo "$CHANGED_FILES" | grep -v '^mitvplus/exe/' | grep -q '^mitvplus/' && BUILD_MITVPLUS=true || true
               if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ]; then
-                if echo "$CHANGED_FILES" | grep -q '^firetv/'; then
-                  echo "Solo cambió :firetv (excluido del flujo de compilación); se omite compilación."
+                if echo "$CHANGED_FILES" | grep -qE '^(firetv/|mitvplus/exe/|\.github/workflows/build-mitvplus-exe\.yml)'; then
+                  echo "Solo cambió :firetv o mitvplus/exe; se omite compilación Android."
                 else
                   BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
                 fi
