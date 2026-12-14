@@ -1,0 +1,956 @@
+﻿2026-12-14T19:49:15.5138549Z Current runner version: '2.338.2'
+2026-12-14T19:49:15.5177816Z ##[group]Runner Image Provisioner
+2026-12-14T19:49:15.5180085Z Hosted Compute Agent
+2026-12-14T19:49:15.5182273Z Version: 20261207.648
+2026-12-14T19:49:15.5183938Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-14T19:49:15.5185630Z Build Date: 2026-12-07T12:11:09Z
+2026-12-14T19:49:15.5187370Z Worker ID: ***7360e680-c0fb-4747-99f3-ea1c49ef0f29***
+2026-12-14T19:49:15.5188995Z Region: eastus2
+2026-12-14T19:49:15.5190407Z Cloud: Azure
+2026-12-14T19:49:15.5191729Z ##[endgroup]
+2026-12-14T19:49:15.5194434Z ##[group]Operating System
+2026-12-14T19:49:15.5196050Z Microsoft Windows Server 2025
+2026-12-14T19:49:15.5197646Z 10.0.26100
+2026-12-14T19:49:15.5199003Z Datacenter
+2026-12-14T19:49:15.5200323Z ##[endgroup]
+2026-12-14T19:49:15.5202219Z ##[group]Runner Image
+2026-12-14T19:49:15.5203757Z Image: windows-2025-vs2026
+2026-12-14T19:49:15.5205265Z Version: 20261207.335.1
+2026-12-14T19:49:15.5208067Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261207.335/images/windows/Windows2025-VS2026-Readme.md
+2026-12-14T19:49:15.5211179Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261207.335
+2026-12-14T19:49:15.5213254Z ##[endgroup]
+2026-12-14T19:49:15.5216062Z ##[group]GITHUB_TOKEN Permissions
+2026-12-14T19:49:15.5219584Z Contents: write
+2026-12-14T19:49:15.5220967Z Metadata: read
+2026-12-14T19:49:15.5222744Z ##[endgroup]
+2026-12-14T19:49:15.5226433Z Secret source: Actions
+2026-12-14T19:49:15.5228553Z Cache mode: write
+2026-12-14T19:49:15.5230189Z Prepare workflow directory
+2026-12-14T19:49:15.5734240Z Prepare all required actions
+2026-12-14T19:49:15.5842427Z Getting action download info
+2026-12-14T19:49:15.9343697Z Download action repository 'actions/checkout@v6' (SHA:d23441a48e516b6c34aea4fa41551a30e30af803)
+2026-12-14T19:49:16.0816825Z Download action repository 'actions/setup-java@v5' (SHA:b6effb05e454b25005698d916606bdc6ffcbf961)
+2026-12-14T19:49:16.4584310Z Download action repository 'gradle/actions@v6' (SHA:e8fca55a592a1b6a1217db26eec54c8faaf5aceb)
+2026-12-14T19:49:17.2317514Z Download action repository 'dtolnay/rust-toolchain@stable' (SHA:e3de266d830a87de7ef0d2a8fd0427848d6e58f1)
+2026-12-14T19:49:17.3317299Z Download action repository 'Swatinem/rust-cache@v2' (SHA:d1527c8f67ef9af357290475d4af4b0fab8f12e0)
+2026-12-14T19:49:17.5446760Z Download action repository 'taiki-e/install-action@v2' (SHA:062d82859d20a0f57c83c675991076a8024f2d02)
+2026-12-14T19:49:17.9167193Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-14T19:49:18.4434470Z Complete job name: Build, Sign & Release (All APKs + MiTVPlus-EXE)
+2026-12-14T19:49:18.6656362Z ##[group]Run actions/checkout@v6
+2026-12-14T19:49:18.6658969Z with:
+2026-12-14T19:49:18.6660559Z   fetch-depth: 1
+2026-12-14T19:49:18.6662339Z   repository: ***/Mi-TV-Radio
+2026-12-14T19:49:18.6670251Z   token: ***
+2026-12-14T19:49:18.6671760Z   ssh-strict: true
+2026-12-14T19:49:18.6673270Z   ssh-user: git
+2026-12-14T19:49:18.6674735Z   persist-credentials: true
+2026-12-14T19:49:18.6676283Z   clean: true
+2026-12-14T19:49:18.6677871Z   sparse-checkout-cone-mode: true
+2026-12-14T19:49:18.6679481Z   fetch-tags: false
+2026-12-14T19:49:18.6680964Z   show-progress: true
+2026-12-14T19:49:18.6682792Z   lfs: false
+2026-12-14T19:49:18.6684551Z   submodules: false
+2026-12-14T19:49:18.6686099Z   set-safe-directory: true
+2026-12-14T19:49:18.6687688Z   allow-unsafe-pr-checkout: false
+2026-12-14T19:49:18.6689736Z ##[endgroup]
+2026-12-14T19:49:18.8496956Z Syncing repository: ***/Mi-TV-Radio
+2026-12-14T19:49:18.8501116Z ##[group]Getting Git version info
+2026-12-14T19:49:18.8506841Z Working directory is 'D:\a\Mi-TV-Radio\Mi-TV-Radio'
+2026-12-14T19:49:18.9131790Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-14T19:49:19.3773908Z git version 2.56.1.windows.2
+2026-12-14T19:49:19.3956872Z ##[endgroup]
+2026-12-14T19:49:19.4062335Z Temporarily overriding HOME='D:\a\_temp\4fbafe42-f54e-4b79-9655-4ba413da1a29' before making global git config changes
+2026-12-14T19:49:19.4089260Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T19:49:19.4368510Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\Mi-TV-Radio\Mi-TV-Radio
+2026-12-14T19:49:19.4821274Z Deleting the contents of 'D:\a\Mi-TV-Radio\Mi-TV-Radio'
+2026-12-14T19:49:19.4824608Z ##[group]Determining repository object format
+2026-12-14T19:49:19.4826685Z ##[endgroup]
+2026-12-14T19:49:19.4828438Z ##[group]Initializing the repository
+2026-12-14T19:49:19.4830586Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\Mi-TV-Radio\Mi-TV-Radio
+2026-12-14T19:49:19.5755297Z Initialized empty Git repository in D:/a/Mi-TV-Radio/Mi-TV-Radio/.git/
+2026-12-14T19:49:19.5977246Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/***/Mi-TV-Radio
+2026-12-14T19:49:19.6690327Z ##[endgroup]
+2026-12-14T19:49:19.6692300Z ##[group]Disabling automatic garbage collection
+2026-12-14T19:49:19.6702968Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-14T19:49:19.7147652Z ##[endgroup]
+2026-12-14T19:49:19.7149493Z ##[group]Setting up auth
+2026-12-14T19:49:19.7150991Z Removing SSH command configuration
+2026-12-14T19:49:19.7161956Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T19:49:19.7562661Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-14T19:49:21.4132977Z Removing HTTP extra header
+2026-12-14T19:49:21.4156931Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T19:49:21.4552613Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-14T19:49:22.0432451Z Removing includeIf entries pointing to credentials config files
+2026-12-14T19:49:22.0436580Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T19:49:22.0876304Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-14T19:49:22.8545445Z [command]"C:\Program Files\Git\bin\git.exe" config --file D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-14T19:49:22.8941485Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git.path D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T19:49:22.9480804Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git/worktrees/*.path D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T19:49:23.0119946Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T19:49:23.0523547Z [command]"C:\Program Files\Git\bin\git.exe" config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T19:49:23.2127808Z ##[endgroup]
+2026-12-14T19:49:23.2156849Z ##[group]Fetching the repository
+2026-12-14T19:49:23.2161522Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +aefda4b414b78803dac311c4b9c8ea992fe1d87f:refs/remotes/origin/main
+2026-12-14T19:49:25.6731394Z From https://github.com/***/Mi-TV-Radio
+2026-12-14T19:49:25.6735069Z  * [new ref]         aefda4b414b78803dac311c4b9c8ea992fe1d87f -> origin/main
+2026-12-14T19:49:25.6868988Z [command]"C:\Program Files\Git\bin\git.exe" branch --list --remote origin/main
+2026-12-14T19:49:26.0575876Z   origin/main
+2026-12-14T19:49:26.0678097Z [command]"C:\Program Files\Git\bin\git.exe" rev-parse refs/remotes/origin/main
+2026-12-14T19:49:26.1318571Z aefda4b414b78803dac311c4b9c8ea992fe1d87f
+2026-12-14T19:49:26.1535388Z ##[endgroup]
+2026-12-14T19:49:26.1600704Z ##[group]Determining the checkout info
+2026-12-14T19:49:26.1719893Z ##[endgroup]
+2026-12-14T19:49:26.1740514Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-14T19:49:26.2886979Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-14T19:49:26.3746321Z ##[group]Checking out the ref
+2026-12-14T19:49:26.3748086Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2026-12-14T19:49:26.6914540Z Switched to a new branch 'main'
+2026-12-14T19:49:26.7027661Z branch 'main' set up to track 'origin/main'.
+2026-12-14T19:49:26.7357564Z ##[endgroup]
+2026-12-14T19:49:26.7839930Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-14T19:49:26.8196659Z aefda4b414b78803dac311c4b9c8ea992fe1d87f
+2026-12-14T19:49:26.8684612Z ##[group]Run if find app/src radio/src mitvplus/src -type d -name "mipmap-anydpi-v26" | grep -q .; then
+2026-12-14T19:49:26.8686087Z [36;1mif find app/src radio/src mitvplus/src -type d -name "mipmap-anydpi-v26" | grep -q .; then[0m
+2026-12-14T19:49:26.8687692Z [36;1m  echo "::error::Se detectó mipmap-anydpi-v26. Para compatibilidad con APKLIS solo deben existir iconos clásicos PNG."[0m
+2026-12-14T19:49:26.8688567Z [36;1m  exit 1[0m
+2026-12-14T19:49:26.8689147Z [36;1mfi[0m
+2026-12-14T19:49:26.8689685Z [36;1m[0m
+2026-12-14T19:49:26.8690254Z [36;1mBUILD_APP=false[0m
+2026-12-14T19:49:26.8690880Z [36;1mBUILD_RADIO=false[0m
+2026-12-14T19:49:26.8691539Z [36;1mBUILD_MITVPLUS=false[0m
+2026-12-14T19:49:26.8692101Z [36;1mBUILD_EXE=false[0m
+2026-12-14T19:49:26.8692681Z [36;1m[0m
+2026-12-14T19:49:26.8693319Z [36;1mif [ "$EVENT_NAME" = "workflow_dispatch" ]; then[0m
+2026-12-14T19:49:26.8694109Z [36;1m  case "$MANUAL_VARIANT" in[0m
+2026-12-14T19:49:26.8694924Z [36;1m    apklis)   BUILD_APP=true ;;[0m
+2026-12-14T19:49:26.8695544Z [36;1m    radio)    BUILD_RADIO=true ;;[0m
+2026-12-14T19:49:26.8696244Z [36;1m    mitvplus) BUILD_MITVPLUS=true ;;[0m
+2026-12-14T19:49:26.8696921Z [36;1m    exe)      BUILD_EXE=true ;;[0m
+2026-12-14T19:49:26.8697759Z [36;1m    *)        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true ;;[0m
+2026-12-14T19:49:26.8698514Z [36;1m  esac[0m
+2026-12-14T19:49:26.8699082Z [36;1melse[0m
+2026-12-14T19:49:26.8699665Z [36;1m  CHANGED_FILES=""[0m
+2026-12-14T19:49:26.8700367Z [36;1m  if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then[0m
+2026-12-14T19:49:26.8701571Z [36;1m    CHANGED_FILES=$(gh api "repos/$***REPO***/compare/$***BEFORE_SHA***...$***CURRENT_SHA***" --jq '.files[].filename' 2>/dev/null || true)[0m
+2026-12-14T19:49:26.8702489Z [36;1m  fi[0m
+2026-12-14T19:49:26.8703011Z [36;1m[0m
+2026-12-14T19:49:26.8704032Z [36;1m  if [ -z "$CHANGED_FILES" ] || echo "$CHANGED_FILES" | grep -qE '^(build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradlew|gradle/|\.github/workflows/build-release\.yml)'; then[0m
+2026-12-14T19:49:26.8705216Z [36;1m    BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true[0m
+2026-12-14T19:49:26.8705945Z [36;1m  else[0m
+2026-12-14T19:49:26.8706618Z [36;1m    echo "$CHANGED_FILES" | grep -q '^app/' && BUILD_APP=true || true[0m
+2026-12-14T19:49:26.8708071Z [36;1m    echo "$CHANGED_FILES" | grep -q '^radio/' && BUILD_RADIO=true || true[0m
+2026-12-14T19:49:26.8709119Z [36;1m    echo "$CHANGED_FILES" | grep -q '^mitvplus/exe/' && BUILD_EXE=true || true[0m
+2026-12-14T19:49:26.8710288Z [36;1m    if echo "$CHANGED_FILES" | grep -v '^mitvplus/exe/' | grep -q '^mitvplus/'; then[0m
+2026-12-14T19:49:26.8711040Z [36;1m      BUILD_MITVPLUS=true[0m
+2026-12-14T19:49:26.8711799Z [36;1m    fi[0m
+2026-12-14T19:49:26.8712670Z [36;1m    if echo "$CHANGED_FILES" | grep -qE '^mitvplus/src/main/assets/(portal_snapshot|seeds_fallback)\.json$'; then[0m
+2026-12-14T19:49:26.8713532Z [36;1m      BUILD_EXE=true[0m
+2026-12-14T19:49:26.8714135Z [36;1m    fi[0m
+2026-12-14T19:49:26.8714705Z [36;1m[0m
+2026-12-14T19:49:26.8715520Z [36;1m    if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ] && [ "$BUILD_EXE" = "false" ]; then[0m
+2026-12-14T19:49:26.8716500Z [36;1m      if echo "$CHANGED_FILES" | grep -q '^firetv/'; then[0m
+2026-12-14T19:49:26.8717337Z [36;1m        echo "Solo cambió :firetv; se omite compilación."[0m
+2026-12-14T19:49:26.8717986Z [36;1m      else[0m
+2026-12-14T19:49:26.8718703Z [36;1m        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true; BUILD_EXE=true[0m
+2026-12-14T19:49:26.8719434Z [36;1m      fi[0m
+2026-12-14T19:49:26.8720038Z [36;1m    fi[0m
+2026-12-14T19:49:26.8720600Z [36;1m  fi[0m
+2026-12-14T19:49:26.8721148Z [36;1mfi[0m
+2026-12-14T19:49:26.8721648Z [36;1m[0m
+2026-12-14T19:49:26.8724459Z [36;1mAPP_VER=$(powershell.exe -NoProfile -Command '[System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "Cuba Standard Time").ToString("yyMMdd")' | tr -d '\r\n' || true)[0m
+2026-12-14T19:49:26.8725813Z [36;1mif ! printf '%s' "$APP_VER" | grep -qE '^[0-9]***6***$'; then[0m
+2026-12-14T19:49:26.8726478Z [36;1m  APP_VER=$(date -u +"%y%m%d")[0m
+2026-12-14T19:49:26.8727373Z [36;1mfi[0m
+2026-12-14T19:49:26.8728078Z [36;1m[0m
+2026-12-14T19:49:26.8728657Z [36;1mmkdir -p release-assets[0m
+2026-12-14T19:49:26.8729248Z [36;1m[0m
+2026-12-14T19:49:26.8729802Z [36;1m***[0m
+2026-12-14T19:49:26.8730336Z [36;1m  echo "app_version=$APP_VER"[0m
+2026-12-14T19:49:26.8730997Z [36;1m  echo "build_app=$BUILD_APP"[0m
+2026-12-14T19:49:26.8731656Z [36;1m  echo "build_radio=$BUILD_RADIO"[0m
+2026-12-14T19:49:26.8732339Z [36;1m  echo "build_mitvplus=$BUILD_MITVPLUS"[0m
+2026-12-14T19:49:26.8733012Z [36;1m  echo "build_exe=$BUILD_EXE"[0m
+2026-12-14T19:49:26.8733665Z [36;1m*** >> "$GITHUB_OUTPUT"[0m
+2026-12-14T19:49:26.8734255Z [36;1m[0m
+2026-12-14T19:49:26.8734795Z [36;1m***[0m
+2026-12-14T19:49:26.8735313Z [36;1m  echo "APP_VER=$APP_VER"[0m
+2026-12-14T19:49:26.8735980Z [36;1m  echo "MITVPLUS_APP_VERSION=$APP_VER"[0m
+2026-12-14T19:49:26.8736633Z [36;1m*** >> "$GITHUB_ENV"[0m
+2026-12-14T19:49:26.8737207Z [36;1m[0m
+2026-12-14T19:49:26.8738003Z [36;1mecho "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS exe=$BUILD_EXE"[0m
+2026-12-14T19:49:26.8797199Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail ***0***
+2026-12-14T19:49:26.8798007Z env:
+2026-12-14T19:49:26.8801046Z   GH_TOKEN: ***
+2026-12-14T19:49:26.8801656Z   EVENT_NAME: push
+2026-12-14T19:49:26.8802329Z   BEFORE_SHA: ce0b15c9d0edc8755b119364abf833d05d1ce806
+2026-12-14T19:49:26.8803074Z   CURRENT_SHA: aefda4b414b78803dac311c4b9c8ea992fe1d87f
+2026-12-14T19:49:26.8804035Z   REPO: ***/Mi-TV-Radio
+2026-12-14T19:49:26.8804647Z   MANUAL_VARIANT: all
+2026-12-14T19:49:26.8805241Z ##[endgroup]
+2026-12-14T19:49:34.5072258Z OK: Versión 261214 | app=true radio=true mitvplus=true exe=true
+2026-12-14T19:49:34.5359140Z ##[group]Run if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
+2026-12-14T19:49:34.5360726Z [36;1mif [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then[0m
+2026-12-14T19:49:34.5361991Z [36;1m  echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD y KEY_ALIAS)."[0m
+2026-12-14T19:49:34.5363115Z [36;1m  exit 1[0m
+2026-12-14T19:49:34.5363672Z [36;1mfi[0m
+2026-12-14T19:49:34.5364229Z [36;1m[0m
+2026-12-14T19:49:34.5364811Z [36;1mPYTHON_CMD="python"[0m
+2026-12-14T19:49:34.5365499Z [36;1mif command -v python3 >/dev/null 2>&1; then[0m
+2026-12-14T19:49:34.5366210Z [36;1m  PYTHON_CMD="python3"[0m
+2026-12-14T19:49:34.5366821Z [36;1mfi[0m
+2026-12-14T19:49:34.5367330Z [36;1m[0m
+2026-12-14T19:49:34.5368118Z [36;1mif [ "$BUILD_APP" = "true" ] || [ "$BUILD_RADIO" = "true" ]; then[0m
+2026-12-14T19:49:34.5368858Z [36;1m  "$PYTHON_CMD" - <<'PY'[0m
+2026-12-14T19:49:34.5369517Z [36;1mimport base64, json, os, sys[0m
+2026-12-14T19:49:34.5370256Z [36;1mraw = (os.environ.get("GOOGLE_SERVICES_JSON_RAW") or "").strip()[0m
+2026-12-14T19:49:34.5370962Z [36;1mif not raw:[0m
+2026-12-14T19:49:34.5371686Z [36;1m    print("::error::Falta el secreto GOOGLE_SERVICES_JSON en GitHub.")[0m
+2026-12-14T19:49:34.5372427Z [36;1m    sys.exit(1)[0m
+2026-12-14T19:49:34.5373030Z [36;1mtext = raw[0m
+2026-12-14T19:49:34.5373819Z [36;1mif not text.lstrip().startswith("***"):[0m
+2026-12-14T19:49:34.5374505Z [36;1m    try:[0m
+2026-12-14T19:49:34.5375240Z [36;1m        text = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")[0m
+2026-12-14T19:49:34.5376052Z [36;1m    except Exception as exc:[0m
+2026-12-14T19:49:34.5376989Z [36;1m        print(f"::error::GOOGLE_SERVICES_JSON no es JSON ni Base64 UTF-8 válido: ***exc***")[0m
+2026-12-14T19:49:34.5377843Z [36;1m        sys.exit(1)[0m
+2026-12-14T19:49:34.5378422Z [36;1mtry:[0m
+2026-12-14T19:49:34.5379369Z [36;1m    data = json.loads(text)[0m
+2026-12-14T19:49:34.5380174Z [36;1mexcept Exception as exc:[0m
+2026-12-14T19:49:34.5380939Z [36;1m    print(f"::error::GOOGLE_SERVICES_JSON contiene JSON inválido: ***exc***")[0m
+2026-12-14T19:49:34.5381677Z [36;1m    sys.exit(1)[0m
+2026-12-14T19:49:34.5382296Z [36;1mclients = data.get("client")[0m
+2026-12-14T19:49:34.5383136Z [36;1mif not isinstance(data, dict) or not data.get("project_info") or not isinstance(clients, list) or not clients:[0m
+2026-12-14T19:49:34.5384181Z [36;1m    print("::error::GOOGLE_SERVICES_JSON no tiene la estructura esperada de Firebase (project_info / client).")[0m
+2026-12-14T19:49:34.5385052Z [36;1m    sys.exit(1)[0m
+2026-12-14T19:49:34.5385686Z [36;1mformatted = json.dumps(data, indent=2, ensure_ascii=False)[0m
+2026-12-14T19:49:34.5386505Z [36;1mwith open("app/google-services.json", "w", encoding="utf-8") as f:[0m
+2026-12-14T19:49:34.5387232Z [36;1m    f.write(formatted)[0m
+2026-12-14T19:49:34.5387870Z [36;1mpkg_names = ***[0m
+2026-12-14T19:49:34.5388689Z [36;1m    c.get("client_info", ***).get("android_client_info", ***).get("package_name")[0m
+2026-12-14T19:49:34.5389464Z [36;1m    for c in clients if isinstance(c, dict)[0m
+2026-12-14T19:49:34.5390093Z [36;1m***[0m
+2026-12-14T19:49:34.5390671Z [36;1mif "cu.mrw.raat" in pkg_names:[0m
+2026-12-14T19:49:34.5391411Z [36;1m    with open("radio/google-services.json", "w", encoding="utf-8") as f:[0m
+2026-12-14T19:49:34.5392131Z [36;1m        f.write(formatted)[0m
+2026-12-14T19:49:34.5392860Z [36;1m    print("OK: Generados app/google-services.json y radio/google-services.json.")[0m
+2026-12-14T19:49:34.5393600Z [36;1melse:[0m
+2026-12-14T19:49:34.5394275Z [36;1m    print("OK: Generado app/google-services.json.")[0m
+2026-12-14T19:49:34.5397355Z [36;1m    print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")[0m
+2026-12-14T19:49:34.5398406Z [36;1mPY[0m
+2026-12-14T19:49:34.5398982Z [36;1melse[0m
+2026-12-14T19:49:34.5400045Z [36;1m  echo "Mi TV + seleccionado sin Apklis/Radio: se omite google-services.json."[0m
+2026-12-14T19:49:34.5400819Z [36;1mfi[0m
+2026-12-14T19:49:34.5414250Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail ***0***
+2026-12-14T19:49:34.5415028Z env:
+2026-12-14T19:49:34.5415596Z   APP_VER: 261214
+2026-12-14T19:49:34.5416824Z   MITVPLUS_APP_VERSION: 261214
+2026-12-14T19:49:34.5417440Z   BUILD_APP: true
+2026-12-14T19:49:34.5418034Z   BUILD_RADIO: true
+2026-12-14T19:49:34.5418603Z   HAS_KEYSTORE: true
+2026-12-14T19:49:34.5419178Z   HAS_STORE_PASS: true
+2026-12-14T19:49:34.5419897Z   HAS_KEY_PASS: true
+2026-12-14T19:49:34.5420738Z   HAS_KEY_ALIAS: true
+2026-12-14T19:49:34.5428820Z   GOOGLE_SERVICES_JSON_RAW: ***
+2026-12-14T19:49:34.5429577Z ##[endgroup]
+2026-12-14T19:49:35.4296372Z OK: Generados app/google-services.json y radio/google-services.json.
+2026-12-14T19:49:35.4755913Z ##[group]Run actions/setup-java@v5
+2026-12-14T19:49:35.4756610Z with:
+2026-12-14T19:49:35.4757254Z   distribution: temurin
+2026-12-14T19:49:35.4757863Z   java-version: 21
+2026-12-14T19:49:35.4758454Z   java-package: jdk
+2026-12-14T19:49:35.4759086Z   check-latest: false
+2026-12-14T19:49:35.4759665Z   set-default: true
+2026-12-14T19:49:35.4760180Z   verify-signature: false
+2026-12-14T19:49:35.4760766Z   server-id: github
+2026-12-14T19:49:35.4761390Z   server-username: GITHUB_ACTOR
+2026-12-14T19:49:35.4762022Z   server-password: GITHUB_TOKEN
+2026-12-14T19:49:35.4762642Z   overwrite-settings: true
+2026-12-14T19:49:35.4763252Z   job-status: success
+2026-12-14T19:49:35.4766305Z   token: ***
+2026-12-14T19:49:35.4766920Z   show-download-progress: false
+2026-12-14T19:49:35.4767451Z env:
+2026-12-14T19:49:35.4768017Z   APP_VER: 261214
+2026-12-14T19:49:35.4768607Z   MITVPLUS_APP_VERSION: 261214
+2026-12-14T19:49:35.4769201Z ##[endgroup]
+2026-12-14T19:49:35.7192607Z ##[group]Installed distributions
+2026-12-14T19:49:35.7583096Z Resolved Java 21.0.13+100000002.0 from tool-cache
+2026-12-14T19:49:35.7584181Z Setting Java 21.0.13+100000002.0 as the default
+2026-12-14T19:49:35.7606983Z Creating toolchains.xml for JDK version 21 from temurin
+2026-12-14T19:49:35.7705096Z Writing to C:\Users\runneradmin\.m2\toolchains.xml
+2026-12-14T19:49:35.7709635Z 
+2026-12-14T19:49:35.7710207Z Java configuration:
+2026-12-14T19:49:35.7711016Z   Distribution: temurin
+2026-12-14T19:49:35.7711770Z   Version: 21.0.13+100000002.0
+2026-12-14T19:49:35.7712735Z   Path: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:35.7713492Z 
+2026-12-14T19:49:35.7714273Z ##[endgroup]
+2026-12-14T19:49:35.7756087Z Creating settings.xml with server-id: github
+2026-12-14T19:49:35.7757587Z Writing to C:\Users\runneradmin\.m2\settings.xml
+2026-12-14T19:49:35.7759027Z Configured MAVEN_ARGS to include -ntp to suppress Maven transfer progress logs. Set 'show-download-progress: true' to keep the download progress output.
+2026-12-14T19:49:35.8238088Z ##[group]Run gradle/actions/setup-gradle@v6
+2026-12-14T19:49:35.8239056Z with:
+2026-12-14T19:49:35.8239686Z   gradle-version: 9.3.1
+2026-12-14T19:49:35.8240460Z   cache-provider: enhanced
+2026-12-14T19:49:35.8241077Z   cache-disabled: false
+2026-12-14T19:49:35.8241666Z   cache-read-only: false
+2026-12-14T19:49:35.8242293Z   cache-write-only: false
+2026-12-14T19:49:35.8242944Z   cache-overwrite-existing: false
+2026-12-14T19:49:35.8243589Z   cache-cleanup: on-success
+2026-12-14T19:49:35.8244268Z   gradle-home-cache-includes: caches
+notifications
+
+2026-12-14T19:49:35.8244949Z   add-job-summary: always
+2026-12-14T19:49:35.8245560Z   add-job-summary-as-pr-comment: never
+2026-12-14T19:49:35.8246216Z   dependency-graph: disabled
+2026-12-14T19:49:35.8246902Z   dependency-graph-report-dir: dependency-graph-reports
+2026-12-14T19:49:35.8247653Z   dependency-graph-continue-on-failure: true
+2026-12-14T19:49:35.8248207Z   build-scan-publish: false
+2026-12-14T19:49:35.8248666Z   validate-wrappers: true
+2026-12-14T19:49:35.8249060Z   allow-snapshot-wrappers: false
+2026-12-14T19:49:35.8249468Z   gradle-home-cache-strict-match: false
+2026-12-14T19:49:35.8249885Z   workflow-job-context: null
+2026-12-14T19:49:35.8252724Z   github-token: ***
+2026-12-14T19:49:35.8253072Z env:
+2026-12-14T19:49:35.8253403Z   APP_VER: 261214
+2026-12-14T19:49:35.8253774Z   MITVPLUS_APP_VERSION: 261214
+2026-12-14T19:49:35.8254561Z   JAVA_HOME: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:35.8255276Z   JAVA_HOME_21_X64: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:35.8255828Z   MAVEN_ARGS: -ntp
+2026-12-14T19:49:35.8256165Z ##[endgroup]
+2026-12-14T19:49:37.9984039Z Setting GRADLE_USER_HOME to D:\a\.gradle to leverage (potentially) faster drive.
+2026-12-14T19:49:38.0040988Z Merged default JDK locations into C:\Users\runneradmin\.m2\toolchains.xml
+2026-12-14T19:49:38.0049095Z Enhanced Caching: This build is using the proprietary 'gradle-actions-caching' provider for optimized caching support. See https://github.com/gradle/actions/blob/main/DISTRIBUTION.md for terms of use and opt-out instructions.
+2026-12-14T19:49:38.1027532Z ##[group]Restore Gradle state from cache
+2026-12-14T19:49:38.3837526Z Gradle User Home cache not found. Will initialize empty.
+2026-12-14T19:49:38.3852663Z ##[endgroup]
+2026-12-14T19:49:38.3857676Z ##[group]All Gradle Wrapper jars are valid
+2026-12-14T19:49:38.3863519Z ✓ Found known Gradle Wrapper JAR files:
+2026-12-14T19:49:38.3888147Z   b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13 gradle\wrapper\gradle-wrapper.jar
+2026-12-14T19:49:38.3891889Z ##[endgroup]
+2026-12-14T19:49:38.3934113Z ##[group]Provision Gradle 9.3.1
+2026-12-14T19:49:46.3602049Z Gradle distribution 9.3.1 not found in cache. Will download.
+2026-12-14T19:49:48.5459455Z Downloaded and verified https://services.gradle.org/distributions/gradle-9.3.1-bin.zip to D:\a\_temp\.gradle-actions\gradle-installations\downloads\gradle-9.3.1-bin.zip (size 137037885)
+2026-12-14T19:49:48.6238721Z [command]"C:\Program Files\Git\usr\bin\tar.exe" --posix -cf cache.tzst --exclude cache.tzst -P -C D:/a/Mi-TV-Radio/Mi-TV-Radio --files-from manifest.txt --force-local --use-compress-program "zstd -T0"
+2026-12-14T19:49:51.9914796Z Sent 2725375 of 136943103 (2.0%), 2.6 MBs/sec
+2026-12-14T19:49:52.2483930Z Sent 136943103 of 136943103 (100.0%), 103.9 MBs/sec
+2026-12-14T19:49:52.4962586Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command "$ErrorActionPreference = 'Stop' ; try *** Add-Type -AssemblyName System.IO.Compression.ZipFile *** catch *** *** ; try *** [System.IO.Compression.ZipFile]::ExtractToDirectory('D:\a\_temp\.gradle-actions\gradle-installations\downloads\gradle-9.3.1-bin.zip', 'D:\a\_temp\.gradle-actions\gradle-installations\installs', $true) *** catch *** if (($_.Exception.GetType().FullName -eq 'System.Management.Automation.MethodException') -or ($_.Exception.GetType().FullName -eq 'System.Management.Automation.RuntimeException') )*** Expand-Archive -LiteralPath 'D:\a\_temp\.gradle-actions\gradle-installations\downloads\gradle-9.3.1-bin.zip' -DestinationPath 'D:\a\_temp\.gradle-actions\gradle-installations\installs' -Force *** else *** throw $_ *** *** ;"
+2026-12-14T19:49:53.8894418Z Extracted Gradle 9.3.1 to D:\a\_temp\.gradle-actions\gradle-installations\installs\gradle-9.3.1
+2026-12-14T19:49:53.8897082Z Provisioned Gradle executable D:\a\_temp\.gradle-actions\gradle-installations\installs\gradle-9.3.1\bin\gradle.bat
+2026-12-14T19:49:53.8898780Z ##[endgroup]
+2026-12-14T19:49:53.9954011Z ##[group]Run RAW_SDK="$***ANDROID_HOME:-$***ANDROID_SDK_ROOT:-C:\\Android\\android-sdk***"
+2026-12-14T19:49:53.9954958Z [36;1mRAW_SDK="$***ANDROID_HOME:-$***ANDROID_SDK_ROOT:-C:\\Android\\android-sdk***"[0m
+2026-12-14T19:49:53.9955640Z [36;1mSDK_ROOT_POSIX=$(cygpath -u "$RAW_SDK" 2>/dev/null || printf '%s' "$RAW_SDK")[0m
+2026-12-14T19:49:53.9956297Z [36;1mSDK_ROOT_WIN=$(cygpath -w "$SDK_ROOT_POSIX" 2>/dev/null || printf '%s' "$RAW_SDK")[0m
+2026-12-14T19:49:53.9956817Z [36;1m[0m
+2026-12-14T19:49:53.9957231Z [36;1mecho "ANDROID_HOME=$SDK_ROOT_WIN" >> "$GITHUB_ENV"[0m
+2026-12-14T19:49:53.9957758Z [36;1mecho "ANDROID_SDK_ROOT=$SDK_ROOT_WIN" >> "$GITHUB_ENV"[0m
+2026-12-14T19:49:53.9958202Z [36;1m[0m
+2026-12-14T19:49:53.9958537Z [36;1mMISSING=()[0m
+2026-12-14T19:49:53.9959310Z [36;1m[ -d "$SDK_ROOT_POSIX/platforms/android-36" ] || MISSING+=("platforms;android-36")[0m
+2026-12-14T19:49:53.9960046Z [36;1m[ -d "$SDK_ROOT_POSIX/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")[0m
+2026-12-14T19:49:53.9960562Z [36;1m[0m
+2026-12-14T19:49:53.9960949Z [36;1mif [ "$***#MISSING[@]***" -eq 0 ]; then[0m
+2026-12-14T19:49:53.9961527Z [36;1m  echo "OK: Android SDK 36 y build-tools 36.0.0 ya están instalados."[0m
+2026-12-14T19:49:53.9962046Z [36;1m  exit 0[0m
+2026-12-14T19:49:53.9962389Z [36;1mfi[0m
+2026-12-14T19:49:53.9962707Z [36;1m[0m
+2026-12-14T19:49:53.9963035Z [36;1mSDKMANAGER=""[0m
+2026-12-14T19:49:53.9963394Z [36;1mfor CAND in \[0m
+2026-12-14T19:49:53.9963853Z [36;1m  "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager.bat" \[0m
+2026-12-14T19:49:53.9964422Z [36;1m  "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager"; do[0m
+2026-12-14T19:49:53.9964959Z [36;1m  if [ -f "$CAND" ]; then[0m
+2026-12-14T19:49:53.9965370Z [36;1m    SDKMANAGER="$CAND"[0m
+2026-12-14T19:49:53.9965767Z [36;1m    break[0m
+2026-12-14T19:49:53.9966099Z [36;1m  fi[0m
+2026-12-14T19:49:53.9966426Z [36;1mdone[0m
+2026-12-14T19:49:53.9966788Z [36;1mif [ -z "$SDKMANAGER" ]; then[0m
+2026-12-14T19:49:53.9967576Z [36;1m  SDKMANAGER=$(find "$SDK_ROOT_POSIX/cmdline-tools" -maxdepth 3 \( -name "sdkmanager.bat" -o -name "sdkmanager" \) -type f 2>/dev/null | sort -V | tail -n 1 || true)[0m
+2026-12-14T19:49:53.9968318Z [36;1mfi[0m
+2026-12-14T19:49:53.9968637Z [36;1m[0m
+2026-12-14T19:49:53.9968984Z [36;1mif [ -n "$SDKMANAGER" ]; then[0m
+2026-12-14T19:49:53.9969470Z [36;1m  echo "Instalando paquetes faltantes: $***MISSING[*]***"[0m
+2026-12-14T19:49:53.9969992Z [36;1m  if [[ "$SDKMANAGER" == *.bat ]]; then[0m
+2026-12-14T19:49:53.9970471Z [36;1m    SDKMANAGER_WIN=$(cygpath -w "$SDKMANAGER")[0m
+2026-12-14T19:49:53.9971112Z [36;1m    yes | cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true[0m
+2026-12-14T19:49:53.9971876Z [36;1m    cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --channel=0 "$***MISSING[@]***" >/dev/null[0m
+2026-12-14T19:49:53.9972541Z [36;1m  else[0m
+2026-12-14T19:49:53.9973176Z [36;1m    yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true[0m
+2026-12-14T19:49:53.9974101Z [36;1m    "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --channel=0 "$***MISSING[@]***" >/dev/null[0m
+2026-12-14T19:49:53.9974705Z [36;1m  fi[0m
+2026-12-14T19:49:53.9975096Z [36;1m  echo "OK: Paquetes SDK instalados."[0m
+2026-12-14T19:49:53.9975495Z [36;1melse[0m
+2026-12-14T19:49:53.9975940Z [36;1m  echo "::error::Android sdkmanager not found under $SDK_ROOT_POSIX"[0m
+2026-12-14T19:49:53.9976421Z [36;1m  exit 1[0m
+2026-12-14T19:49:53.9976742Z [36;1mfi[0m
+2026-12-14T19:49:53.9988922Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail ***0***
+2026-12-14T19:49:53.9989456Z env:
+2026-12-14T19:49:53.9989806Z   APP_VER: 261214
+2026-12-14T19:49:53.9990262Z   MITVPLUS_APP_VERSION: 261214
+2026-12-14T19:49:53.9991868Z   JAVA_HOME: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:53.9994590Z   JAVA_HOME_21_X64: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:53.9995197Z   MAVEN_ARGS: -ntp
+2026-12-14T19:49:53.9995618Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T19:49:53.9996074Z   GRADLE_USER_HOME: D:\a\.gradle
+2026-12-14T19:49:53.9996494Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T19:49:53.9997066Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T19:49:53.9997668Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T19:49:53.9998132Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T19:49:53.9998527Z ##[endgroup]
+2026-12-14T19:49:54.1669640Z OK: Android SDK 36 y build-tools 36.0.0 ya están instalados.
+2026-12-14T19:49:54.1906638Z ##[group]Run rm -f my-upload-key.jks
+2026-12-14T19:49:54.1907543Z [36;1mrm -f my-upload-key.jks[0m
+2026-12-14T19:49:54.1908010Z [36;1mtrap 'rm -f my-upload-key.jks' EXIT[0m
+2026-12-14T19:49:54.1908491Z [36;1mkeytool -genkeypair -noprompt \[0m
+2026-12-14T19:49:54.1908936Z [36;1m  -keystore my-upload-key.jks \[0m
+2026-12-14T19:49:54.1909354Z [36;1m  -alias upload \[0m
+2026-12-14T19:49:54.1909737Z [36;1m  -keyalg RSA \[0m
+2026-12-14T19:49:54.1910111Z [36;1m  -keysize 2048 \[0m
+2026-12-14T19:49:54.1910486Z [36;1m  -validity 10000 \[0m
+2026-12-14T19:49:54.1910874Z [36;1m  -storepass "tempbuild2026" \[0m
+2026-12-14T19:49:54.1911301Z [36;1m  -keypass "tempbuild2026" \[0m
+2026-12-14T19:49:54.1911816Z [36;1m  -dname "CN=Mi TV Build, OU=RAAT, O=CL8RAV, L=La Habana, C=CU" 2>/dev/null[0m
+2026-12-14T19:49:54.1912316Z [36;1m[0m
+2026-12-14T19:49:54.1912644Z [36;1mTASKS=()[0m
+2026-12-14T19:49:54.1913123Z [36;1m[ "$BUILD_APP" = "true" ] && TASKS+=(:app:assembleRelease)[0m
+2026-12-14T19:49:54.1913687Z [36;1m[ "$BUILD_RADIO" = "true" ] && TASKS+=(:radio:assembleRelease)[0m
+2026-12-14T19:49:54.1914262Z [36;1m[ "$BUILD_MITVPLUS" = "true" ] && TASKS+=(:mitvplus:assembleRelease)[0m
+2026-12-14T19:49:54.1914866Z [36;1mecho "Ejecutando tareas Gradle: $***TASKS[*]***"[0m
+2026-12-14T19:49:54.1915301Z [36;1m[0m
+2026-12-14T19:49:54.1915643Z [36;1mGRADLE_CMD="gradle"[0m
+2026-12-14T19:49:54.1916051Z [36;1mif [ -f ./gradlew.bat ]; then[0m
+2026-12-14T19:49:54.1916464Z [36;1m  GRADLE_CMD="./gradlew.bat"[0m
+2026-12-14T19:49:54.1916854Z [36;1mfi[0m
+2026-12-14T19:49:54.1917193Z [36;1m[0m
+2026-12-14T19:49:54.1917536Z [36;1mEXTRA_PROPS=()[0m
+2026-12-14T19:49:54.1917931Z [36;1mif [ "$BUILD_MITVPLUS" = "true" ]; then[0m
+2026-12-14T19:49:54.1918381Z [36;1m  EXTRA_PROPS+=(-PappVariant=firetv)[0m
+2026-12-14T19:49:54.1918779Z [36;1mfi[0m
+2026-12-14T19:49:54.1919081Z [36;1m[0m
+2026-12-14T19:49:54.1919401Z [36;1m"$GRADLE_CMD" \[0m
+2026-12-14T19:49:54.1919786Z [36;1m  "$***TASKS[@]***" \[0m
+2026-12-14T19:49:54.1920200Z [36;1m  -PappVersion="$APP_VERSION" \[0m
+2026-12-14T19:49:54.1920631Z [36;1m  "$***EXTRA_PROPS[@]***" \[0m
+2026-12-14T19:49:54.1921283Z [36;1m  -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \[0m
+2026-12-14T19:49:54.1921951Z [36;1m  -Dorg.gradle.vfs.watch=false \[0m
+2026-12-14T19:49:54.1922406Z [36;1m  -Dandroid.r8.maxWorkers=4 \[0m
+2026-12-14T19:49:54.1922922Z [36;1m  --parallel \[0m
+2026-12-14T19:49:54.1923738Z [36;1m  --build-cache \[0m
+2026-12-14T19:49:54.1924169Z [36;1m  --configuration-cache \[0m
+2026-12-14T19:49:54.1924588Z [36;1m  --no-daemon \[0m
+2026-12-14T19:49:54.1924961Z [36;1m  --console=plain[0m
+2026-12-14T19:49:54.1925316Z [36;1m[0m
+2026-12-14T19:49:54.1925683Z [36;1mif [ "$BUILD_MITVPLUS" = "true" ]; then[0m
+2026-12-14T19:49:54.1926219Z [36;1m  mkdir -p mitvplus-release-apks/tv mitvplus-release-apks/movil[0m
+2026-12-14T19:49:54.1926868Z [36;1m  cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/tv/[0m
+2026-12-14T19:49:54.1927376Z [36;1m[0m
+2026-12-14T19:49:54.1927758Z [36;1m  echo "Compilando Mi TV + variante movil..."[0m
+2026-12-14T19:49:54.1928192Z [36;1m  "$GRADLE_CMD" \[0m
+2026-12-14T19:49:54.1928592Z [36;1m    :mitvplus:assembleRelease \[0m
+2026-12-14T19:49:54.1929037Z [36;1m    -PappVersion="$APP_VERSION" \[0m
+2026-12-14T19:49:54.1929480Z [36;1m    -PappVariant=movil \[0m
+2026-12-14T19:49:54.1930130Z [36;1m    -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \[0m
+2026-12-14T19:49:54.1930822Z [36;1m    -Dorg.gradle.vfs.watch=false \[0m
+2026-12-14T19:49:54.1931262Z [36;1m    -Dandroid.r8.maxWorkers=4 \[0m
+2026-12-14T19:49:54.1931681Z [36;1m    --parallel \[0m
+2026-12-14T19:49:54.1932058Z [36;1m    --build-cache \[0m
+2026-12-14T19:49:54.1932469Z [36;1m    --configuration-cache \[0m
+2026-12-14T19:49:54.1934808Z [36;1m    --no-daemon \[0m
+2026-12-14T19:49:54.1935849Z [36;1m    --console=plain[0m
+2026-12-14T19:49:54.1936366Z [36;1m  cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/movil/[0m
+2026-12-14T19:49:54.1936876Z [36;1mfi[0m
+2026-12-14T19:49:54.1950115Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail ***0***
+2026-12-14T19:49:54.1950663Z env:
+2026-12-14T19:49:54.1951004Z   APP_VER: 261214
+2026-12-14T19:49:54.1951462Z   MITVPLUS_APP_VERSION: 261214
+2026-12-14T19:49:54.1952015Z   JAVA_HOME: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:54.1952734Z   JAVA_HOME_21_X64: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\21.0.13-100000002.0\x64
+2026-12-14T19:49:54.1953289Z   MAVEN_ARGS: -ntp
+2026-12-14T19:49:54.1953717Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T19:49:54.1954173Z   GRADLE_USER_HOME: D:\a\.gradle
+2026-12-14T19:49:54.1954613Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T19:49:54.1955245Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T19:49:54.1955894Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T19:49:54.1956366Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T19:49:54.1956799Z   ANDROID_HOME: C:\Android\android-sdk
+2026-12-14T19:49:54.1957222Z   ANDROID_SDK_ROOT: C:\Android\android-sdk
+2026-12-14T19:49:54.1957711Z   KEYSTORE_PATH: D:\a\Mi-TV-Radio\Mi-TV-Radio/my-upload-key.jks
+2026-12-14T19:49:54.1958190Z   STORE_PASSWORD: tempbuild2026
+2026-12-14T19:49:54.1958579Z   KEY_PASSWORD: tempbuild2026
+2026-12-14T19:49:54.1958964Z   APP_VERSION: 261214
+2026-12-14T19:49:54.1959324Z   BUILD_APP: true
+2026-12-14T19:49:54.1959684Z   BUILD_RADIO: true
+2026-12-14T19:49:54.1960039Z   BUILD_MITVPLUS: true
+2026-12-14T19:49:54.1960838Z   RELEASES_READ_TOKEN: ***
+2026-12-14T19:49:54.1961236Z ##[endgroup]
+2026-12-14T19:49:57.2272207Z Ejecutando tareas Gradle: :app:assembleRelease :radio:assembleRelease :mitvplus:assembleRelease
+2026-12-14T19:50:00.9455022Z 
+2026-12-14T19:50:00.9455643Z Welcome to Gradle 9.3.1!
+2026-12-14T19:50:00.9456003Z 
+2026-12-14T19:50:00.9456272Z Here are the highlights of this release:
+2026-12-14T19:50:00.9456787Z  - Test reporting improvements
+2026-12-14T19:50:00.9457251Z  - Error and warning improvements
+2026-12-14T19:50:00.9457677Z  - Build authoring improvements
+2026-12-14T19:50:00.9457928Z 
+2026-12-14T19:50:00.9458215Z For more details see https://docs.gradle.org/9.3.1/release-notes.html
+2026-12-14T19:50:00.9458582Z 
+2026-12-14T19:50:00.9459330Z To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+2026-12-14T19:50:01.7417672Z Daemon will be stopped at the end of the build 
+2026-12-14T19:50:05.5955041Z Calculating task graph as no cached configuration is available for tasks: :app:assembleRelease :radio:assembleRelease :mitvplus:assembleRelease
+2026-12-14T19:51:28.5529872Z 
+2026-12-14T19:51:28.5645008Z > Configure project :app
+2026-12-14T19:51:28.5735008Z WARNING: The option setting 'android.enableResourceOptimizations=false' is deprecated.
+2026-12-14T19:51:28.5736511Z The current default is 'true'.
+2026-12-14T19:51:28.5738660Z It will be removed in version 9.0 of the Android Gradle plugin.
+2026-12-14T19:52:14.9920419Z 
+2026-12-14T19:52:14.9984484Z > Task :app:preBuild UP-TO-DATE
+2026-12-14T19:52:15.1833450Z > Task :app:generateReleaseAssets UP-TO-DATE
+2026-12-14T19:52:15.1893218Z > Task :radio:preBuild UP-TO-DATE
+2026-12-14T19:52:15.1944970Z > Task :radio:preReleaseBuild UP-TO-DATE
+2026-12-14T19:52:15.2001733Z > Task :app:preReleaseBuild UP-TO-DATE
+2026-12-14T19:52:15.5607977Z > Task :app:processReleaseGoogleServices
+2026-12-14T19:52:15.7527968Z > Task :app:mergeReleaseJniLibFolders
+2026-12-14T19:52:22.3854326Z > Task :radio:mergeReleaseJniLibFolders
+2026-12-14T19:52:22.4456313Z > Task :app:generateReleaseBuildConfig
+2026-12-14T19:52:22.4498908Z > Task :app:generateReleaseResources
+2026-12-14T19:52:23.9237933Z > Task :app:packageReleaseResources
+2026-12-14T19:52:26.6935035Z > Task :radio:checkReleaseDuplicateClasses
+2026-12-14T19:52:26.7354302Z > Task :app:checkReleaseDuplicateClasses
+2026-12-14T19:52:26.9959969Z > Task :app:javaPreCompileRelease
+2026-12-14T19:52:29.5499924Z > Task :app:processReleaseNavigationResources
+2026-12-14T19:52:29.6684012Z > Task :app:mergeReleaseArtProfile
+2026-12-14T19:52:29.7841381Z > Task :app:mapReleaseSourceSetPaths
+2026-12-14T19:52:29.7860095Z > Task :app:mergeReleaseNativeLibs
+2026-12-14T19:52:29.9509004Z 
+2026-12-14T19:52:29.9510344Z > Task :app:stripReleaseDebugSymbols
+2026-12-14T19:52:29.9521685Z Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libdatastore_shared_counter.so. Run with --info option to learn more.
+2026-12-14T19:52:29.9526270Z 
+2026-12-14T19:52:29.9527162Z > Task :app:extractReleaseNativeSymbolTables
+2026-12-14T19:52:29.9528397Z > Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+2026-12-14T19:52:29.9529594Z > Task :app:createReleaseCompatibleScreenManifests
+2026-12-14T19:52:29.9530698Z > Task :app:extractDeepLinksRelease
+2026-12-14T19:52:30.0455442Z > Task :app:compileReleaseNavigationResources
+2026-12-14T19:52:33.0638644Z > Task :app:checkReleaseAarMetadata
+2026-12-14T19:52:33.1100465Z > Task :app:extractProguardFiles
+2026-12-14T19:52:33.1789598Z > Task :app:mergeReleaseStartupProfile
+2026-12-14T19:52:34.1025460Z > Task :app:mergeReleaseAssets
+2026-12-14T19:52:34.1274445Z > Task :app:compressReleaseAssets
+2026-12-14T19:52:34.4938021Z > Task :app:extractReleaseVersionControlInfo
+2026-12-14T19:52:34.5277917Z > Task :app:validateSigningRelease
+2026-12-14T19:52:34.5348256Z > Task :app:writeReleaseAppMetadata
+2026-12-14T19:52:34.5381562Z > Task :app:writeReleaseSigningConfigVersions
+2026-12-14T19:52:34.5925223Z > Task :radio:mergeReleaseNativeLibs
+2026-12-14T19:52:34.8315467Z 
+2026-12-14T19:52:34.8819540Z > Task :radio:stripReleaseDebugSymbols
+2026-12-14T19:52:34.8904931Z Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libdatastore_shared_counter.so. Run with --info option to learn more.
+2026-12-14T19:52:34.9559442Z 
+2026-12-14T19:52:34.9644650Z > Task :radio:extractReleaseNativeSymbolTables FROM-CACHE
+2026-12-14T19:52:34.9725557Z > Task :radio:mergeReleaseNativeDebugMetadata NO-SOURCE
+2026-12-14T19:52:34.9793521Z > Task :radio:generateReleaseBuildConfig
+2026-12-14T19:52:35.1537112Z > Task :radio:generateReleaseResources
+2026-12-14T19:52:35.3646648Z > Task :radio:processReleaseGoogleServices
+2026-12-14T19:52:35.4098314Z > Task :radio:processReleaseNavigationResources
+2026-12-14T19:52:35.4143808Z > Task :radio:javaPreCompileRelease FROM-CACHE
+2026-12-14T19:52:35.4172602Z > Task :radio:mergeReleaseArtProfile
+2026-12-14T19:52:35.4225311Z > Task :radio:checkReleaseAarMetadata
+2026-12-14T19:52:35.4256098Z > Task :radio:mapReleaseSourceSetPaths
+2026-12-14T19:52:35.4293040Z > Task :radio:createReleaseCompatibleScreenManifests
+2026-12-14T19:52:35.4313801Z > Task :radio:extractDeepLinksRelease
+2026-12-14T19:52:35.4330676Z > Task :app:parseReleaseLocalResources
+2026-12-14T19:52:35.5162420Z > Task :app:generateReleaseRFile
+2026-12-14T19:52:36.2174865Z > Task :app:processReleaseMainManifest
+2026-12-14T19:52:36.2716754Z > Task :radio:processReleaseMainManifest
+2026-12-14T19:52:38.7154037Z > Task :radio:processReleaseManifest
+2026-12-14T19:52:38.7717790Z > Task :app:processReleaseManifest
+2026-12-14T19:52:38.8271318Z > Task :radio:processReleaseManifestForPackage
+2026-12-14T19:52:38.8829919Z > Task :radio:extractProguardFiles
+2026-12-14T19:52:38.9273326Z > Task :radio:mergeReleaseStartupProfile
+2026-12-14T19:52:39.0085004Z > Task :radio:generateReleaseAssets UP-TO-DATE
+2026-12-14T19:52:39.0625215Z > Task :app:processReleaseManifestForPackage
+2026-12-14T19:52:39.1541173Z > Task :radio:extractReleaseVersionControlInfo
+2026-12-14T19:52:39.1911712Z > Task :radio:validateSigningRelease
+2026-12-14T19:52:39.2333077Z > Task :radio:writeReleaseAppMetadata
+2026-12-14T19:52:39.2755198Z > Task :radio:writeReleaseSigningConfigVersions
+2026-12-14T19:52:39.3170160Z > Task :mitvplus:preBuild UP-TO-DATE
+2026-12-14T19:52:39.3488537Z > Task :mitvplus:preReleaseBuild UP-TO-DATE
+2026-12-14T19:52:41.8642682Z > Task :mitvplus:mergeReleaseJniLibFolders
+2026-12-14T19:52:41.9364153Z > Task :radio:mergeReleaseAssets
+2026-12-14T19:52:41.9545009Z > Task :radio:compressReleaseAssets FROM-CACHE
+2026-12-14T19:52:42.3117222Z > Task :mitvplus:mergeReleaseNativeLibs
+2026-12-14T19:52:42.3119773Z > Task :mitvplus:checkReleaseDuplicateClasses
+2026-12-14T19:52:42.6422003Z 
+2026-12-14T19:52:42.6626826Z > Task :mitvplus:stripReleaseDebugSymbols
+2026-12-14T19:52:42.7658437Z Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libdatastore_shared_counter.so, libffmpegJNI.so. Run with --info option to learn more.
+2026-12-14T19:52:42.7684397Z 
+2026-12-14T19:52:42.7687263Z > Task :mitvplus:extractReleaseNativeSymbolTables
+2026-12-14T19:52:42.7688427Z > Task :mitvplus:mergeReleaseNativeDebugMetadata NO-SOURCE
+2026-12-14T19:52:43.2212788Z > Task :mitvplus:generateReleaseBuildConfig
+2026-12-14T19:52:43.4271661Z > Task :mitvplus:generateReleaseResources
+2026-12-14T19:52:43.5534377Z > Task :mitvplus:processReleaseNavigationResources
+2026-12-14T19:52:43.5547627Z > Task :mitvplus:javaPreCompileRelease FROM-CACHE
+2026-12-14T19:52:43.5613179Z > Task :mitvplus:mergeReleaseArtProfile
+2026-12-14T19:52:43.5829893Z > Task :mitvplus:mapReleaseSourceSetPaths
+2026-12-14T19:52:43.5971071Z > Task :mitvplus:checkReleaseAarMetadata
+2026-12-14T19:52:43.6105755Z > Task :mitvplus:createReleaseCompatibleScreenManifests
+2026-12-14T19:52:43.6471236Z > Task :mitvplus:extractDeepLinksRelease
+2026-12-14T19:52:43.7128135Z > Task :mitvplus:extractProguardFiles
+2026-12-14T19:52:43.7452339Z > Task :mitvplus:mergeReleaseStartupProfile
+2026-12-14T19:52:43.7573247Z > Task :mitvplus:generateReleaseAssets UP-TO-DATE
+2026-12-14T19:52:43.7578041Z > Task :mitvplus:mergeReleaseAssets
+2026-12-14T19:52:43.7822072Z > Task :mitvplus:processReleaseMainManifest
+2026-12-14T19:52:43.7961484Z > Task :mitvplus:processReleaseManifest
+2026-12-14T19:52:43.8452390Z > Task :mitvplus:processReleaseManifestForPackage
+2026-12-14T19:52:43.8617211Z > Task :mitvplus:extractReleaseVersionControlInfo
+2026-12-14T19:52:43.9638096Z > Task :mitvplus:compressReleaseAssets
+2026-12-14T19:52:44.0494113Z > Task :mitvplus:validateSigningRelease
+2026-12-14T19:52:44.2622733Z > Task :mitvplus:writeReleaseAppMetadata
+2026-12-14T19:52:44.2637328Z > Task :mitvplus:writeReleaseSigningConfigVersions
+2026-12-14T19:52:48.7323485Z > Task :app:mergeReleaseResources
+2026-12-14T19:53:04.4292672Z > Task :app:processReleaseResources
+2026-12-14T19:53:04.9257738Z > Task :radio:packageReleaseResources
+2026-12-14T19:53:04.9476544Z > Task :radio:compileReleaseNavigationResources FROM-CACHE
+2026-12-14T19:53:05.0845296Z > Task :radio:parseReleaseLocalResources
+2026-12-14T19:53:05.0904654Z > Task :radio:generateReleaseRFile
+2026-12-14T19:53:05.5988571Z > Task :app:compileReleaseKotlin
+2026-12-14T19:53:10.0209999Z > Task :radio:mergeReleaseResources
+2026-12-14T19:53:10.2499503Z > Task :mitvplus:packageReleaseResources
+2026-12-14T19:53:10.2976684Z > Task :mitvplus:parseReleaseLocalResources
+2026-12-14T19:53:10.2992202Z > Task :mitvplus:generateReleaseRFile
+2026-12-14T19:53:11.4758711Z > Task :radio:processReleaseResources
+2026-12-14T19:53:11.4880709Z > Task :mitvplus:compileReleaseNavigationResources FROM-CACHE
+2026-12-14T19:53:17.8166221Z > Task :mitvplus:mergeReleaseResources
+2026-12-14T19:53:17.8167320Z > Task :mitvplus:processReleaseResources
+2026-12-14T19:53:34.6600629Z > Task :radio:compileReleaseKotlin
+2026-12-14T19:53:40.3216368Z > Task :mitvplus:compileReleaseKotlin
+2026-12-14T19:54:59.1434344Z 
+2026-12-14T19:54:59.1709036Z > Task :radio:compileReleaseKotlin
+2026-12-14T19:54:59.1852372Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/radio/src/main/java/cu/mrw/raat/notifications/AppFcmService.kt:12:11 'fun onNewToken(p0: String): Unit' is deprecated. Deprecated in Java.
+2026-12-14T19:54:59.1914274Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/radio/src/main/java/cu/mrw/raat/notifications/PanelMessagingManager.kt:309:45 'val token: Task<String!>' is deprecated. Deprecated in Java.
+2026-12-14T19:55:03.2812605Z 
+2026-12-14T19:55:03.2850389Z > Task :app:compileReleaseKotlin
+2026-12-14T19:55:03.2899705Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/app/src/main/java/cu/mtw/raat/notifications/AppFcmService.kt:12:11 'fun onNewToken(p0: String): Unit' is deprecated. Deprecated in Java.
+2026-12-14T19:55:03.2940185Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/app/src/main/java/cu/mtw/raat/notifications/PanelMessagingManager.kt:309:45 'val token: Task<String!>' is deprecated. Deprecated in Java.
+2026-12-14T19:55:03.3952117Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/app/src/main/java/cu/mtw/raat/ui/components/WebEmbedPlayer.kt:154:9 'var databaseEnabled: Boolean' is deprecated. Deprecated in Java.
+2026-12-14T19:55:03.4386670Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/app/src/main/java/cu/mtw/raat/ui/screens/PlayerOverlay.kt:1076:16 'constructor(p0: String!, p1: String!): Locale' is deprecated. Deprecated in Java.
+2026-12-14T19:55:07.1810724Z 
+2026-12-14T19:55:07.1856761Z > Task :app:processReleaseJavaRes
+2026-12-14T19:55:36.4079287Z > Task :radio:compileReleaseJavaWithJavac
+2026-12-14T19:55:36.4399664Z > Task :app:compileReleaseJavaWithJavac
+2026-12-14T19:55:37.4528556Z > Task :app:mergeReleaseJavaResource
+2026-12-14T19:55:38.5822758Z > Task :radio:processReleaseJavaRes
+2026-12-14T19:55:47.9467413Z > Task :radio:mergeReleaseJavaResource
+2026-12-14T19:55:47.9475463Z > Task :app:mergeReleaseGeneratedProguardFiles
+2026-12-14T19:55:58.4517184Z > Task :radio:expandReleaseArtProfileWildcards
+2026-12-14T19:55:58.6033830Z > Task :app:expandReleaseArtProfileWildcards
+2026-12-14T19:55:58.6739762Z > Task :radio:mergeReleaseGeneratedProguardFiles
+2026-12-14T19:56:08.4736834Z > Task :app:produceReleaseComposeMapping
+2026-12-14T19:56:08.5473562Z > Task :app:reportReleaseComposeMappingErrors
+2026-12-14T19:56:13.9886656Z > Task :radio:produceReleaseComposeMapping
+2026-12-14T19:56:14.0506955Z > Task :radio:reportReleaseComposeMappingErrors
+2026-12-14T19:56:28.7236037Z > Task :app:minifyReleaseWithR8
+2026-12-14T19:56:37.6536459Z 
+2026-12-14T19:56:37.6930855Z > Task :mitvplus:compileReleaseKotlin
+2026-12-14T19:56:37.6987312Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/data/M3uAndCatalogParser.kt:1039:39 Condition is always 'true'.
+2026-12-14T19:56:37.6993901Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/data/PreferencesRepository.kt:145:54 Unnecessary safe call on a non-null receiver of type 'WatchHistoryEntry'.
+2026-12-14T19:56:37.8026195Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/data/PreferencesRepository.kt:150:57 Unnecessary safe call on a non-null receiver of type 'WatchHistoryEntry'.
+2026-12-14T19:56:38.5590417Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/DetailAndExplorerScreens.kt:340:51 Condition is always 'true'.
+2026-12-14T19:56:38.5612485Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/HomeVodAndLiveScreens.kt:882:38 Condition is always 'true'.
+2026-12-14T19:56:38.5629427Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:510:22 'fun setEnableAudioTrackPlaybackParams(p0: Boolean): DefaultAudioSink.Builder' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5638035Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:511:22 'fun setAudioTrackBufferSizeProvider(p0: DefaultAudioSink.AudioTrackBufferSizeProvider): DefaultAudioSink.Builder' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5643409Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:513:30 'fun setMinPcmBufferDurationUs(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5649455Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:514:30 'fun setMaxPcmBufferDurationUs(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5652283Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:515:30 'fun setPcmBufferMultiplicationFactor(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5657007Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:522:13 'fun setEnableAudioTrackPlaybackParams(p0: Boolean): DefaultRenderersFactory' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5661433Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:581:57 Unnecessary safe call on a non-null receiver of type 'LiveChannelSubtitleOverride'.
+2026-12-14T19:56:38.5665984Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:1091:18 'fun experimentalParseSubtitlesDuringExtraction(p0: Boolean): HlsMediaSource.Factory' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5671647Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:1100:18 'fun setTextTrackTranscodingEnabled(p0: Boolean): DefaultExtractorsFactory' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5676167Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/VodSubtitleSupport.kt:749:18 'fun experimentalParseSubtitlesDuringExtraction(p0: Boolean): HlsMediaSource.Factory' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5680956Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/VodSubtitleSupport.kt:759:18 'fun setTextTrackTranscodingEnabled(p0: Boolean): DefaultExtractorsFactory' is deprecated. Deprecated in Java.
+2026-12-14T19:56:38.5685855Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/VodSubtitleSupport.kt:792:17 'class SingleSampleMediaSource : BaseMediaSource' is deprecated. Deprecated in Java.
+2026-12-14T19:56:43.6663702Z 
+2026-12-14T19:56:43.6935719Z > Task :mitvplus:processReleaseJavaRes
+2026-12-14T19:56:47.9072461Z > Task :mitvplus:compileReleaseJavaWithJavac
+2026-12-14T19:56:47.9078282Z > Task :mitvplus:mergeReleaseGeneratedProguardFiles
+2026-12-14T19:56:48.9449804Z > Task :mitvplus:mergeReleaseJavaResource
+2026-12-14T19:56:50.6025696Z > Task :mitvplus:expandReleaseArtProfileWildcards
+2026-12-14T19:56:59.6867274Z > Task :mitvplus:produceReleaseComposeMapping
+2026-12-14T19:57:00.0366060Z > Task :mitvplus:reportReleaseComposeMappingErrors
+2026-12-14T20:01:42.6356136Z > Task :app:convertShrunkResourcesToBinaryRelease
+2026-12-14T20:01:46.1436378Z > Task :app:mergeReleaseComposeMapping
+2026-12-14T20:01:47.6308834Z > Task :app:compileReleaseArtProfile
+2026-12-14T20:01:50.5453959Z > Task :app:packageRelease
+2026-12-14T20:01:50.5511917Z > Task :app:assembleRelease
+2026-12-14T20:01:50.6403906Z > Task :app:createReleaseApkListingFileRedirect
+2026-12-14T20:02:10.8532624Z > Task :radio:minifyReleaseWithR8
+2026-12-14T20:04:08.6657687Z > Task :radio:convertShrunkResourcesToBinaryRelease
+2026-12-14T20:04:12.7204516Z > Task :radio:mergeReleaseComposeMapping
+2026-12-14T20:04:13.2550966Z > Task :radio:compileReleaseArtProfile
+2026-12-14T20:04:15.5884789Z > Task :radio:packageRelease
+2026-12-14T20:04:15.6736052Z > Task :radio:assembleRelease
+2026-12-14T20:04:15.7211264Z > Task :radio:createReleaseApkListingFileRedirect
+2026-12-14T20:04:38.4441820Z > Task :mitvplus:minifyReleaseWithR8
+2026-12-14T20:05:52.4432492Z > Task :mitvplus:convertShrunkResourcesToBinaryRelease
+2026-12-14T20:05:53.9037613Z > Task :mitvplus:mergeReleaseComposeMapping
+2026-12-14T20:05:54.0425523Z > Task :mitvplus:compileReleaseArtProfile
+2026-12-14T20:05:54.8321823Z > Task :mitvplus:packageRelease
+2026-12-14T20:05:54.8368661Z > Task :mitvplus:assembleRelease
+2026-12-14T20:05:54.8375846Z > Task :mitvplus:createReleaseApkListingFileRedirect
+2026-12-14T20:05:56.0491946Z gradle/actions: Writing build results to D:\a\_temp\.gradle-actions\build-results\__run_3-1797277809081.json
+2026-12-14T20:05:56.4398532Z 
+2026-12-14T20:05:56.4405595Z [Incubating] Problems report is available at: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/build/reports/problems/problems-report.html
+2026-12-14T20:05:56.6474895Z 
+2026-12-14T20:05:56.6481509Z BUILD SUCCESSFUL in 15m 58s
+2026-12-14T20:05:56.6485651Z 137 actionable tasks: 131 executed, 6 from cache
+2026-12-14T20:05:56.6489640Z Configuration cache entry stored.
+2026-12-14T20:05:59.0862061Z Compilando Mi TV + variante movil...
+2026-12-14T20:06:06.1579242Z To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.3.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+2026-12-14T20:06:09.6203133Z Daemon will be stopped at the end of the build 
+2026-12-14T20:06:12.6223663Z Calculating task graph as no cached configuration is available for tasks: :mitvplus:assembleRelease
+2026-12-14T20:06:23.8253724Z 
+2026-12-14T20:06:23.8279716Z > Configure project :app
+2026-12-14T20:06:23.8285480Z WARNING: The option setting 'android.enableResourceOptimizations=false' is deprecated.
+2026-12-14T20:06:23.8289076Z The current default is 'true'.
+2026-12-14T20:06:23.8291992Z It will be removed in version 9.0 of the Android Gradle plugin.
+2026-12-14T20:06:34.1826051Z 
+2026-12-14T20:06:34.1830869Z > Task :mitvplus:preBuild UP-TO-DATE
+2026-12-14T20:06:34.1832349Z > Task :mitvplus:generateReleaseAssets UP-TO-DATE
+2026-12-14T20:06:34.1835921Z > Task :mitvplus:preReleaseBuild UP-TO-DATE
+2026-12-14T20:06:34.5052675Z > Task :mitvplus:mergeReleaseJniLibFolders UP-TO-DATE
+2026-12-14T20:06:34.5125860Z > Task :mitvplus:generateReleaseResources UP-TO-DATE
+2026-12-14T20:06:34.6315342Z > Task :mitvplus:packageReleaseResources UP-TO-DATE
+2026-12-14T20:06:35.0404669Z > Task :mitvplus:generateReleaseBuildConfig
+2026-12-14T20:06:35.0430750Z > Task :mitvplus:javaPreCompileRelease UP-TO-DATE
+2026-12-14T20:06:36.2398941Z > Task :mitvplus:processReleaseNavigationResources UP-TO-DATE
+2026-12-14T20:06:36.2405952Z > Task :mitvplus:checkReleaseDuplicateClasses UP-TO-DATE
+2026-12-14T20:06:36.2777193Z > Task :mitvplus:parseReleaseLocalResources UP-TO-DATE
+2026-12-14T20:06:36.2818132Z > Task :mitvplus:generateReleaseRFile UP-TO-DATE
+2026-12-14T20:06:36.4145071Z > Task :mitvplus:mergeReleaseNativeLibs UP-TO-DATE
+2026-12-14T20:06:36.4482674Z > Task :mitvplus:stripReleaseDebugSymbols UP-TO-DATE
+2026-12-14T20:06:36.5004512Z > Task :mitvplus:mergeReleaseArtProfile UP-TO-DATE
+2026-12-14T20:06:36.5256367Z > Task :mitvplus:extractReleaseNativeSymbolTables UP-TO-DATE
+2026-12-14T20:06:36.5264931Z > Task :mitvplus:mergeReleaseNativeDebugMetadata NO-SOURCE
+2026-12-14T20:06:36.6307955Z > Task :mitvplus:mapReleaseSourceSetPaths UP-TO-DATE
+2026-12-14T20:06:36.6442561Z > Task :mitvplus:createReleaseCompatibleScreenManifests UP-TO-DATE
+2026-12-14T20:06:36.6447464Z > Task :mitvplus:extractDeepLinksRelease UP-TO-DATE
+2026-12-14T20:06:36.9251423Z > Task :mitvplus:checkReleaseAarMetadata UP-TO-DATE
+2026-12-14T20:06:36.9337867Z > Task :mitvplus:extractProguardFiles UP-TO-DATE
+2026-12-14T20:06:37.0821547Z > Task :mitvplus:mergeReleaseStartupProfile UP-TO-DATE
+2026-12-14T20:06:37.0829386Z > Task :mitvplus:mergeReleaseResources UP-TO-DATE
+2026-12-14T20:06:37.2996703Z > Task :mitvplus:compileReleaseNavigationResources UP-TO-DATE
+2026-12-14T20:06:37.3642584Z > Task :mitvplus:extractReleaseVersionControlInfo UP-TO-DATE
+2026-12-14T20:06:37.3924475Z > Task :mitvplus:validateSigningRelease UP-TO-DATE
+2026-12-14T20:06:37.4643853Z > Task :mitvplus:writeReleaseAppMetadata UP-TO-DATE
+2026-12-14T20:06:37.5094067Z > Task :mitvplus:writeReleaseSigningConfigVersions UP-TO-DATE
+2026-12-14T20:06:37.6414347Z > Task :mitvplus:mergeReleaseAssets UP-TO-DATE
+2026-12-14T20:06:37.6605675Z > Task :mitvplus:compressReleaseAssets UP-TO-DATE
+2026-12-14T20:06:37.7588807Z > Task :mitvplus:processReleaseMainManifest UP-TO-DATE
+2026-12-14T20:06:37.7884056Z > Task :mitvplus:processReleaseManifest UP-TO-DATE
+2026-12-14T20:06:37.8283337Z > Task :mitvplus:processReleaseManifestForPackage UP-TO-DATE
+2026-12-14T20:06:37.9238419Z > Task :mitvplus:processReleaseResources UP-TO-DATE
+2026-12-14T20:07:06.1194584Z > Task :mitvplus:compileReleaseKotlin
+2026-12-14T20:08:03.5924184Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/DetailAndExplorerScreens.kt:340:51 Condition is always 'true'.
+2026-12-14T20:08:03.5939458Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/HomeVodAndLiveScreens.kt:882:38 Condition is always 'true'.
+2026-12-14T20:08:03.6242626Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:510:22 'fun setEnableAudioTrackPlaybackParams(p0: Boolean): DefaultAudioSink.Builder' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.6490665Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:511:22 'fun setAudioTrackBufferSizeProvider(p0: DefaultAudioSink.AudioTrackBufferSizeProvider): DefaultAudioSink.Builder' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.6712129Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:513:30 'fun setMinPcmBufferDurationUs(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.6851980Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:514:30 'fun setMaxPcmBufferDurationUs(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.6996419Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:515:30 'fun setPcmBufferMultiplicationFactor(p0: Int): DefaultAudioTrackBufferSizeProvider.Builder' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.7116703Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:522:13 'fun setEnableAudioTrackPlaybackParams(p0: Boolean): DefaultRenderersFactory' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.7318750Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:581:57 Unnecessary safe call on a non-null receiver of type 'LiveChannelSubtitleOverride'.
+2026-12-14T20:08:03.7330063Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:1091:18 'fun experimentalParseSubtitlesDuringExtraction(p0: Boolean): HlsMediaSource.Factory' is deprecated. Deprecated in Java.
+2026-12-14T20:08:03.7364589Z w: file:///D:/a/Mi-TV-Radio/Mi-TV-Radio/mitvplus/src/main/java/cu/mitvplus/raat/ui/screens/Media3PlayerScreen.kt:1100:18 'fun setTextTrackTranscodingEnabled(p0: Boolean): DefaultExtractorsFactory' is deprecated. Deprecated in Java.
+2026-12-14T20:08:06.1044809Z 
+2026-12-14T20:08:06.1601769Z > Task :mitvplus:processReleaseJavaRes UP-TO-DATE
+2026-12-14T20:08:07.1220565Z > Task :mitvplus:mergeReleaseJavaResource UP-TO-DATE
+2026-12-14T20:08:09.3764122Z > Task :mitvplus:compileReleaseJavaWithJavac
+2026-12-14T20:08:09.6047421Z > Task :mitvplus:mergeReleaseGeneratedProguardFiles UP-TO-DATE
+2026-12-14T20:08:13.2148658Z > Task :mitvplus:expandReleaseArtProfileWildcards
+2026-12-14T20:08:18.4604540Z > Task :mitvplus:produceReleaseComposeMapping
+2026-12-14T20:08:18.4900006Z > Task :mitvplus:reportReleaseComposeMappingErrors
+2026-12-14T20:08:34.8802604Z 2026-12-14 20:08:34
+2026-12-14T20:08:34.8806628Z Full thread dump OpenJDK 64-Bit Server VM (21.0.13.1+2-LTS mixed mode, sharing)
+2026-12-14T20:08:34.8810611Z                  JDK version: OpenJDK Runtime Environment Temurin-21.0.13.1+2 (21.0.13.1+2) (build 21.0.13.1+2-LTS)
+2026-12-14T20:08:34.8813884Z 
+2026-12-14T20:08:35.1111365Z Threads class SMR info:
+2026-12-14T20:08:35.1271612Z _java_thread_list=0x0000014add916d50, length=12, elements=***
+2026-12-14T20:08:35.3127925Z 0x0000014af5523a50, 0x0000014a977bffe0, 0x0000014a977c0650, 0x0000014a977c6ef0,
+2026-12-14T20:08:35.3515305Z 0x0000014a977c7b00, 0x0000014a977c8560, 0x0000014a977cb770, 0x0000014a977cc500,
+2026-12-14T20:08:35.3858264Z 0x0000014a977cd790, 0x0000014a979d40e0, 0x0000014a97a6d7a0, 0x0000014adda5fbc0
+2026-12-14T20:08:35.4050339Z ***
+2026-12-14T20:08:35.4194917Z 
+2026-12-14T20:08:35.4250495Z "main" #1 [8052] prio=5 os_prio=0 cpu=1546.88ms elapsed=155.19s tid=0x0000014af5523a50 nid=8052 runnable  [0x0000000d568fd000]
+2026-12-14T20:08:35.4566070Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:35.4906773Z 	at sun.nio.ch.WEPoll.wait(java.base@21.0.13.1/Native Method)
+2026-12-14T20:08:35.5034013Z 	at sun.nio.ch.WEPollSelectorImpl.doSelect(java.base@21.0.13.1/WEPollSelectorImpl.java:114)
+2026-12-14T20:08:35.5227262Z 	at sun.nio.ch.SelectorImpl.lockAndDoSelect(java.base@21.0.13.1/SelectorImpl.java:130)
+2026-12-14T20:08:35.5231533Z 	- locked <0x00000000fdc2e8a0> (a sun.nio.ch.Util$2)
+2026-12-14T20:08:35.5379944Z 	- locked <0x00000000fdc2e6a8> (a sun.nio.ch.WEPollSelectorImpl)
+2026-12-14T20:08:35.5594501Z 	at sun.nio.ch.SelectorImpl.select(java.base@21.0.13.1/SelectorImpl.java:147)
+2026-12-14T20:08:35.5774695Z 	at org.gradle.internal.remote.internal.inet.SocketConnection$SocketInputStream.read(SocketConnection.java:187)
+2026-12-14T20:08:35.6600558Z 	at com.esotericsoftware.kryo.io.Input.fill(Input.java:146)
+2026-12-14T20:08:35.7085890Z 	at com.esotericsoftware.kryo.io.Input.require(Input.java:178)
+2026-12-14T20:08:35.7481698Z 	at com.esotericsoftware.kryo.io.Input.readVarInt(Input.java:355)
+2026-12-14T20:08:35.7859368Z 	at com.esotericsoftware.kryo.io.Input.readInt(Input.java:350)
+2026-12-14T20:08:35.8784581Z 	at org.gradle.internal.serialize.kryo.KryoBackedDecoder.readSmallInt(KryoBackedDecoder.java:133)
+2026-12-14T20:08:35.9244339Z 	at org.gradle.internal.serialize.DefaultSerializerRegistry$TaggedTypeSerializer.read(DefaultSerializerRegistry.java:159)
+2026-12-14T20:08:35.9625870Z 	at org.gradle.internal.serialize.Serializers$StatefulSerializerAdapter$1.read(Serializers.java:36)
+2026-12-14T20:08:36.0134442Z 	at org.gradle.internal.remote.internal.inet.SocketConnection.receive(SocketConnection.java:83)
+2026-12-14T20:08:36.0523667Z 	at org.gradle.launcher.daemon.client.DaemonClientConnection.receive(DaemonClientConnection.java:82)
+2026-12-14T20:08:36.0860008Z 	at org.gradle.launcher.daemon.client.DaemonClient.monitorBuild(DaemonClient.java:246)
+2026-12-14T20:08:36.1198499Z 	at org.gradle.launcher.daemon.client.DaemonClient.executeBuild(DaemonClient.java:209)
+2026-12-14T20:08:36.1217370Z 	at org.gradle.launcher.daemon.client.SingleUseDaemonClient.execute(SingleUseDaemonClient.java:63)
+2026-12-14T20:08:36.1326903Z 	at org.gradle.launcher.daemon.client.SingleUseDaemonClient.execute(SingleUseDaemonClient.java:37)
+2026-12-14T20:08:36.1588995Z 	at org.gradle.launcher.cli.RunBuildAction.run(RunBuildAction.java:56)
+2026-12-14T20:08:36.1648462Z 	at org.gradle.internal.Actions$RunnableActionAdapter.execute(Actions.java:167)
+2026-12-14T20:08:36.1654036Z 	at org.gradle.launcher.cli.DefaultCommandLineActionFactory$ParseAndBuildAction.execute(DefaultCommandLineActionFactory.java:377)
+2026-12-14T20:08:36.2240557Z 	at org.gradle.launcher.cli.DefaultCommandLineActionFactory$ParseAndBuildAction.execute(DefaultCommandLineActionFactory.java:341)
+2026-12-14T20:08:36.2885399Z 	at org.gradle.launcher.cli.DebugLoggerWarningAction.execute(DebugLoggerWarningAction.java:74)
+2026-12-14T20:08:36.3336650Z 	at org.gradle.launcher.cli.DebugLoggerWarningAction.execute(DebugLoggerWarningAction.java:30)
+2026-12-14T20:08:36.4203627Z 	at org.gradle.launcher.cli.WelcomeMessageAction.execute(WelcomeMessageAction.java:97)
+2026-12-14T20:08:36.4829187Z 	at org.gradle.launcher.cli.WelcomeMessageAction.execute(WelcomeMessageAction.java:40)
+2026-12-14T20:08:36.5201548Z 	at org.gradle.launcher.cli.NativeServicesInitializingAction.execute(NativeServicesInitializingAction.java:50)
+2026-12-14T20:08:36.5614611Z 	at org.gradle.launcher.cli.NativeServicesInitializingAction.execute(NativeServicesInitializingAction.java:27)
+2026-12-14T20:08:36.6119495Z 	at org.gradle.launcher.cli.ExceptionReportingAction.execute(ExceptionReportingAction.java:41)
+2026-12-14T20:08:36.6509532Z 	at org.gradle.launcher.cli.ExceptionReportingAction.execute(ExceptionReportingAction.java:26)
+2026-12-14T20:08:36.6987393Z 	at org.gradle.launcher.cli.DefaultCommandLineActionFactory$WithLogging.execute(DefaultCommandLineActionFactory.java:489)
+2026-12-14T20:08:36.7475819Z 	at org.gradle.launcher.Main.doAction(Main.java:35)
+2026-12-14T20:08:36.7480377Z 	at org.gradle.launcher.bootstrap.EntryPoint.run(EntryPoint.java:53)
+2026-12-14T20:08:36.7769763Z 	at java.lang.invoke.DirectMethodHandle$Holder.invokeVirtual(java.base@21.0.13.1/DirectMethodHandle$Holder)
+2026-12-14T20:08:36.7786526Z 	at java.lang.invoke.LambdaForm$MH/0x0000014a9900e800.invoke(java.base@21.0.13.1/LambdaForm$MH)
+2026-12-14T20:08:36.7827445Z 	at java.lang.invoke.Invokers$Holder.invokeExact_MT(java.base@21.0.13.1/Invokers$Holder)
+2026-12-14T20:08:36.7832233Z 	at jdk.internal.reflect.DirectMethodHandleAccessor.invokeImpl(java.base@21.0.13.1/DirectMethodHandleAccessor.java:154)
+2026-12-14T20:08:36.7867424Z 	at jdk.internal.reflect.DirectMethodHandleAccessor.invoke(java.base@21.0.13.1/DirectMethodHandleAccessor.java:103)
+2026-12-14T20:08:36.7871927Z 	at java.lang.reflect.Method.invoke(java.base@21.0.13.1/Method.java:580)
+2026-12-14T20:08:36.7877784Z 	at org.gradle.launcher.bootstrap.ProcessBootstrap.runNoExit(ProcessBootstrap.java:72)
+2026-12-14T20:08:36.7882563Z 	at org.gradle.launcher.bootstrap.ProcessBootstrap.run(ProcessBootstrap.java:39)
+2026-12-14T20:08:36.7887321Z 	at org.gradle.launcher.GradleMain.main(GradleMain.java:26)
+2026-12-14T20:08:36.7888982Z 
+2026-12-14T20:08:36.7890150Z "Reference Handler" #9 [1320] daemon prio=10 os_prio=2 cpu=0.00ms elapsed=155.08s tid=0x0000014a977bffe0 nid=1320 waiting on condition  [0x0000000d570ff000]
+2026-12-14T20:08:36.7894345Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.7897925Z 	at java.lang.ref.Reference.waitForReferencePendingList(java.base@21.0.13.1/Native Method)
+2026-12-14T20:08:36.7902465Z 	at java.lang.ref.Reference.processPendingReferences(java.base@21.0.13.1/Reference.java:246)
+2026-12-14T20:08:36.7907202Z 	at java.lang.ref.Reference$ReferenceHandler.run(java.base@21.0.13.1/Reference.java:208)
+2026-12-14T20:08:36.7910437Z 
+2026-12-14T20:08:36.7911848Z "Finalizer" #10 [7760] daemon prio=8 os_prio=1 cpu=0.00ms elapsed=155.08s tid=0x0000014a977c0650 nid=7760 in Object.wait()  [0x0000000d571fe000]
+2026-12-14T20:08:36.7915865Z    java.lang.Thread.State: WAITING (on object monitor)
+2026-12-14T20:08:36.7919031Z 	at java.lang.Object.wait0(java.base@21.0.13.1/Native Method)
+2026-12-14T20:08:36.7922088Z 	- waiting on <0x00000000fc0001d8> (a java.lang.ref.NativeReferenceQueue$Lock)
+2026-12-14T20:08:36.7930245Z 	at java.lang.Object.wait(java.base@21.0.13.1/Object.java:366)
+2026-12-14T20:08:36.7931267Z 	at java.lang.Object.wait(java.base@21.0.13.1/Object.java:339)
+2026-12-14T20:08:36.7934605Z 	at java.lang.ref.NativeReferenceQueue.await(java.base@21.0.13.1/NativeReferenceQueue.java:48)
+2026-12-14T20:08:36.7937813Z 	at java.lang.ref.ReferenceQueue.remove0(java.base@21.0.13.1/ReferenceQueue.java:158)
+2026-12-14T20:08:36.7941375Z 	at java.lang.ref.NativeReferenceQueue.remove(java.base@21.0.13.1/NativeReferenceQueue.java:89)
+2026-12-14T20:08:36.7944488Z 	- locked <0x00000000fc0001d8> (a java.lang.ref.NativeReferenceQueue$Lock)
+2026-12-14T20:08:36.7947318Z 	at java.lang.ref.Finalizer$FinalizerThread.run(java.base@21.0.13.1/Finalizer.java:173)
+2026-12-14T20:08:36.7947963Z 
+2026-12-14T20:08:36.7950433Z "Signal Dispatcher" #11 [5340] daemon prio=9 os_prio=2 cpu=0.00ms elapsed=155.08s tid=0x0000014a977c6ef0 nid=5340 waiting on condition  [0x0000000000000000]
+2026-12-14T20:08:36.7953392Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.7953875Z 
+2026-12-14T20:08:36.7954485Z "Attach Listener" #12 [8648] daemon prio=5 os_prio=2 cpu=0.00ms elapsed=155.08s tid=0x0000014a977c7b00 nid=8648 runnable  [0x0000000000000000]
+2026-12-14T20:08:36.7957270Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.7959386Z 
+2026-12-14T20:08:36.7960051Z "Service Thread" #13 [4004] daemon prio=9 os_prio=0 cpu=0.00ms elapsed=155.08s tid=0x0000014a977c8560 nid=4004 runnable  [0x0000000000000000]
+2026-12-14T20:08:36.7962997Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.7989044Z 
+2026-12-14T20:08:36.7990766Z "Monitor Deflation Thread" #14 [7832] daemon prio=9 os_prio=0 cpu=31.25ms elapsed=155.08s tid=0x0000014a977cb770 nid=7832 runnable  [0x0000000000000000]
+2026-12-14T20:08:36.7995871Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.7999756Z 
+2026-12-14T20:08:36.8000766Z "C2 CompilerThread0" #15 [6732] daemon prio=9 os_prio=2 cpu=1265.62ms elapsed=155.08s tid=0x0000014a977cc500 nid=6732 waiting on condition  [0x0000000000000000]
+2026-12-14T20:08:36.8009012Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.8018862Z    No compile task
+2026-12-14T20:08:36.8019343Z 
+2026-12-14T20:08:36.8027042Z "C1 CompilerThread0" #16 [6744] daemon prio=9 os_prio=2 cpu=656.25ms elapsed=155.08s tid=0x0000014a977cd790 nid=6744 waiting on condition  [0x0000000000000000]
+2026-12-14T20:08:36.8032300Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.8035848Z    No compile task
+2026-12-14T20:08:36.8036315Z 
+2026-12-14T20:08:36.8039910Z "Common-Cleaner" #17 [6740] daemon prio=8 os_prio=1 cpu=0.00ms elapsed=154.91s tid=0x0000014a979d40e0 nid=6740 waiting on condition  [0x0000000d578fe000]
+2026-12-14T20:08:36.8041755Z    java.lang.Thread.State: TIMED_WAITING (parking)
+2026-12-14T20:08:36.8049784Z 	at jdk.internal.misc.Unsafe.park(java.base@21.0.13.1/Native Method)
+2026-12-14T20:08:36.8056831Z 	- parking to wait for  <0x00000000fc000618> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+2026-12-14T20:08:36.8061464Z 	at java.util.concurrent.locks.LockSupport.parkNanos(java.base@21.0.13.1/LockSupport.java:269)
+2026-12-14T20:08:36.8065805Z 	at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await(java.base@21.0.13.1/AbstractQueuedSynchronizer.java:1886)
+2026-12-14T20:08:36.8070194Z 	at java.lang.ref.ReferenceQueue.await(java.base@21.0.13.1/ReferenceQueue.java:71)
+2026-12-14T20:08:36.8074080Z 	at java.lang.ref.ReferenceQueue.remove0(java.base@21.0.13.1/ReferenceQueue.java:143)
+2026-12-14T20:08:36.8078285Z 	at java.lang.ref.ReferenceQueue.remove(java.base@21.0.13.1/ReferenceQueue.java:218)
+2026-12-14T20:08:36.8079673Z 	at jdk.internal.ref.CleanerImpl.run(java.base@21.0.13.1/CleanerImpl.java:140)
+2026-12-14T20:08:36.8086377Z 	at java.lang.Thread.runWith(java.base@21.0.13.1/Thread.java:1596)
+2026-12-14T20:08:36.8275045Z 	at java.lang.Thread.run(java.base@21.0.13.1/Thread.java:1583)
+2026-12-14T20:08:36.8279710Z 	at jdk.internal.misc.InnocuousThread.run(java.base@21.0.13.1/InnocuousThread.java:186)
+2026-12-14T20:08:36.8280530Z 
+2026-12-14T20:08:36.8284127Z "Notification Thread" #18 [6752] daemon prio=9 os_prio=0 cpu=0.00ms elapsed=156.72s tid=0x0000014a97a6d7a0 nid=6752 runnable  [0x0000000000000000]
+2026-12-14T20:08:36.8287820Z    java.lang.Thread.State: RUNNABLE
+2026-12-14T20:08:36.8288381Z 
+2026-12-14T20:08:36.8291419Z "pool-1-thread-1" #21 [6764] prio=5 os_prio=0 cpu=187.50ms elapsed=151.78s tid=0x0000014adda5fbc0 nid=6764 runnable  [0x0000000d57bff000]
+2026-12-14T20:08:36.8293584Z    java.lang.Thread.State: TIMED_WAITING (parking)
+2026-12-14T20:08:36.8309144Z 	at jdk.internal.misc.Unsafe.park(java.base@21.0.13.1/Native Method)
+2026-12-14T20:08:36.8317221Z 	- parking to wait for  <0x00000000ff13caa8> (a java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject)
+2026-12-14T20:08:36.8324427Z 	at java.util.concurrent.locks.LockSupport.parkNanos(java.base@21.0.13.1/LockSupport.java:269)
+2026-12-14T20:08:36.8335045Z 	at java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.awaitNanos(java.base@21.0.13.1/AbstractQueuedSynchronizer.java:1797)
+2026-12-14T20:08:36.8340633Z 	at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(java.base@21.0.13.1/ScheduledThreadPoolExecutor.java:1182)
+2026-12-14T20:08:36.8346286Z 	at java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take(java.base@21.0.13.1/ScheduledThreadPoolExecutor.java:899)
+2026-12-14T20:08:36.8380139Z 	at java.util.concurrent.ThreadPoolExecutor.getTask(java.base@21.0.13.1/ThreadPoolExecutor.java:1070)
+2026-12-14T20:08:36.8381765Z 	at java.util.concurrent.ThreadPoolExecutor.runWorker(java.base@21.0.13.1/ThreadPoolExecutor.java:1130)
+2026-12-14T20:08:36.8389066Z 	at java.util.concurrent.ThreadPoolExecutor$Worker.run(java.base@21.0.13.1/ThreadPoolExecutor.java:642)
+2026-12-14T20:08:36.8396227Z 	at java.lang.Thread.runWith(java.base@21.0.13.1/Thread.java:1596)
+2026-12-14T20:08:36.8412779Z 	at java.lang.Thread.run(java.base@21.0.13.1/Thread.java:1583)
+2026-12-14T20:08:36.8429683Z 
+2026-12-14T20:08:36.8430362Z "GC Thread#1" os_prio=2 cpu=0.00ms elapsed=156.36s tid=0x0000014a97aa5950 nid=6760 runnable  
+2026-12-14T20:08:36.8431079Z 
+2026-12-14T20:08:36.8444372Z "VM Thread" os_prio=2 cpu=0.00ms elapsed=157.00s tid=0x0000014af7982cb0 nid=1168 runnable  
+2026-12-14T20:08:36.8445245Z 
+2026-12-14T20:08:36.8450961Z "VM Periodic Task Thread" os_prio=2 cpu=0.00ms elapsed=157.01s tid=0x0000014a977bb670 nid=6868 waiting on condition  
+2026-12-14T20:08:36.8452038Z 
+2026-12-14T20:08:36.8456561Z "G1 Service" os_prio=2 cpu=0.00ms elapsed=157.08s tid=0x0000014af7960750 nid=7936 runnable  
+2026-12-14T20:08:36.8457430Z 
+2026-12-14T20:08:36.8466897Z "G1 Refine#0" os_prio=2 cpu=0.00ms elapsed=157.08s tid=0x0000014af795fcc0 nid=8820 runnable  
+2026-12-14T20:08:36.8467842Z 
+2026-12-14T20:08:36.8468445Z "G1 Conc#0" os_prio=2 cpu=0.00ms elapsed=157.09s tid=0x0000014af7909650 nid=1572 runnable  
+2026-12-14T20:08:36.8480534Z 
+2026-12-14T20:08:36.8481192Z "G1 Main Marker" os_prio=2 cpu=0.00ms elapsed=157.09s tid=0x0000014af7907db0 nid=7064 runnable  
+2026-12-14T20:08:36.8490359Z 
+2026-12-14T20:08:36.8491055Z "GC Thread#0" os_prio=2 cpu=0.00ms elapsed=157.09s tid=0x0000014af79066b0 nid=4032 runnable  
+2026-12-14T20:08:36.8502569Z 
+2026-12-14T20:08:36.8503040Z JNI global refs: 18, weak refs: 0
+2026-12-14T20:08:36.8510083Z 
+2026-12-14T20:08:36.8511171Z Heap
+2026-12-14T20:08:36.8516785Z  garbage-first heap   total 65536K, used 44587K [0x00000000fc000000, 0x0000000100000000)
+2026-12-14T20:08:36.8521797Z   region size 1024K, 37 young (37888K), 2 survivors (2048K)
+2026-12-14T20:08:36.8530295Z  Metaspace       used 10410K, committed 10688K, reserved 1114112K
+2026-12-14T20:08:36.8561855Z   class space    used 1340K, committed 1472K, reserved 1048576K
+2026-12-14T20:08:36.8562602Z 
+2026-12-14T20:08:42.1146120Z ##[error]The operation was canceled.
+2026-12-14T20:08:43.5866903Z Post job cleanup.
+2026-12-14T20:08:47.1408445Z Post job cleanup.
+2026-12-14T20:08:49.7603470Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-14T20:08:49.9551022Z git version 2.56.1.windows.2
+2026-12-14T20:08:50.1975842Z Temporarily overriding HOME='D:\a\_temp\5eb79539-62b8-471a-a90e-eb8d092eaf01' before making global git config changes
+2026-12-14T20:08:50.2264677Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T20:08:50.2273415Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\Mi-TV-Radio\Mi-TV-Radio
+2026-12-14T20:08:50.6848583Z Removing SSH command configuration
+2026-12-14T20:08:50.6891671Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T20:08:51.0487109Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-14T20:08:56.3629593Z Removing HTTP extra header
+2026-12-14T20:08:56.3646971Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T20:08:56.5477467Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-14T20:09:00.4757307Z Removing includeIf entries pointing to credentials config files
+2026-12-14T20:09:00.4882097Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T20:09:00.5344106Z includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git.path
+2026-12-14T20:09:00.5368322Z includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git/worktrees/*.path
+2026-12-14T20:09:00.5392243Z includeif.gitdir:/github/workspace/.git.path
+2026-12-14T20:09:00.5653252Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-14T20:09:00.8758600Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git.path
+2026-12-14T20:09:00.9135908Z D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:01.3370789Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git.path D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:01.7879576Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git/worktrees/*.path
+2026-12-14T20:09:01.8536489Z D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:02.1291790Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:D:/a/Mi-TV-Radio/Mi-TV-Radio/.git/worktrees/*.path D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:02.5079004Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-14T20:09:02.5496930Z /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:02.8360227Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:03.4274930Z [command]"C:\Program Files\Git\bin\git.exe" config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-14T20:09:03.5917670Z /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:11.1228220Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config
+2026-12-14T20:09:11.2532366Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-14T20:09:11.3212291Z Removing credentials config 'D:\a\_temp\git-credentials-2bdc6554-d59c-4d3c-a85a-62353678c797.config'
+2026-12-14T20:09:11.5187679Z Cleaning up orphan processes
+2026-12-14T20:09:12.1445257Z Terminate orphan process: pid (7032) (java)
+2026-12-14T20:09:12.1787738Z Terminate orphan process: pid (5684) (java)

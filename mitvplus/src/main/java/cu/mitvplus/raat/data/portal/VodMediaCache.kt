@@ -280,7 +280,7 @@ object VodMediaCache {
                 reqBuilder.header(hKey, hVal)
             }
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        DnsXResolver.executeCancellable(httpClient, reqBuilder.build()).use { resp ->
             if (resp.isSuccessful && !targetUrl.contains(".m3u8", ignoreCase = true)) {
                 val buf = ByteArray(8 * 1024)
                 val bodyStream = resp.body?.byteStream()
@@ -336,14 +336,23 @@ object VodMediaCache {
     fun startBatchPrewarmAsync(
         context: Context,
         candidates: List<PrewarmCandidate>,
-        maxConcurrency: Int = if (BuildConfig.IS_MOBILE) 4 else 3,
-        perItemTimeoutMs: Long = 3_500L
+        maxConcurrency: Int = if (BuildConfig.IS_MOBILE) 5 else 4,
+        perItemTimeoutMs: Long = 6_000L,
+        onPrepare: (suspend () -> Unit)? = null
     ): Job {
         activeBatchPrewarmJob?.cancel()
         val job = prewarmScope.launch {
             runCatching { getOrCreateCache(context) }
+            if (onPrepare != null) {
+                try {
+                    onPrepare()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+            }
             if (candidates.isEmpty()) return@launch
-            val semaphore = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 6))
+            val semaphore = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 8))
             kotlinx.coroutines.coroutineScope {
                 candidates.map { candidate ->
                     launch {

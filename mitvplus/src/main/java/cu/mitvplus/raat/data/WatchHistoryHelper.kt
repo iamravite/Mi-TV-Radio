@@ -58,6 +58,11 @@ object WatchHistoryHelper {
         } else {
             "Continuar reproducción"
         }
+        val cleanStreamUrl = entry.streamUrl.trim()
+            .takeUnless { it.contains("placeholder.internal", ignoreCase = true) }
+            .orEmpty()
+        val isMz = entry.isMovieZone || cu.mitvplus.raat.data.portal.MovieZoneClient.isMovieZoneId(entry.mediaId)
+        val isPortalEntry = (entry.isPortal || cleanStreamUrl.isBlank()) && !isMz
         return MediaItem(
             id = entry.mediaId,
             title = cleanTitle,
@@ -73,10 +78,10 @@ object WatchHistoryHelper {
             synopsis = epLabel,
             posterUrl = entry.posterUrl,
             backdropUrl = entry.backdropUrl,
-            streamUrl = entry.streamUrl.ifBlank { "https://placeholder.internal/stream" },
+            streamUrl = cleanStreamUrl,
             portalType = if (isSeries) "teleplay" else entry.portalType.ifBlank { "movie" },
-            isPortal = entry.isPortal,
-            isMovieZone = entry.isMovieZone
+            isPortal = isPortalEntry,
+            isMovieZone = isMz
         )
     }
 

@@ -46,7 +46,7 @@ class NetworkRepository(
             HomeTab.MOVIES -> listOf("movies", "free")
             HomeTab.SERIES -> listOf("series")
             HomeTab.ANIME -> listOf("anime")
-            HomeTab.KIDS -> listOf("kids")
+            HomeTab.KIDS -> listOf("kids", "free")
             HomeTab.NOVELAS -> listOf("series")
             HomeTab.LIVE -> emptyList()
         }
@@ -67,7 +67,7 @@ class NetworkRepository(
                     roots.map { root ->
                         async {
                             sem.withPermit {
-                                val res = portalClient.fetchHome(rootKey = root, pageNum = 1).getOrDefault(emptyList())
+                                val res = portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
                                 if (roots.size > 1) delay(60L)
                                 res
                             }
@@ -104,7 +104,7 @@ class NetworkRepository(
                     roots.map { root ->
                         async {
                             sem.withPermit {
-                                val res = portalClient.fetchHome(rootKey = root, pageNum = 1).getOrDefault(emptyList())
+                                val res = portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
                                 delay(60L)
                                 res
                             }
@@ -195,6 +195,8 @@ class NetworkRepository(
         autoResetOnBlock: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
         val directUrl = (episode?.streamUrl ?: item.streamUrl).trim()
+            .takeUnless { it.contains("placeholder.internal", ignoreCase = true) }
+            .orEmpty()
         if (directUrl.startsWith("http://", ignoreCase = true) ||
             directUrl.startsWith("https://", ignoreCase = true) ||
             directUrl.startsWith("content://", ignoreCase = true) ||

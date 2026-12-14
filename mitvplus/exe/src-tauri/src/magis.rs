@@ -302,6 +302,7 @@ pub struct MagisPortalClient {
     preferred_host: RwLock<String>,
     session_mutex: Mutex<()>,
     seed_mutex: Mutex<()>,
+    slb_mutex: Mutex<()>,
     session: RwLock<SessionState>,
     seed_pool: RwLock<Vec<SeedEntry>>,
     seeds_at_ms: RwLock<u64>,
@@ -328,6 +329,7 @@ impl MagisPortalClient {
             preferred_host: RwLock::new(String::new()),
             session_mutex: Mutex::new(()),
             seed_mutex: Mutex::new(()),
+            slb_mutex: Mutex::new(()),
             session: RwLock::new(SessionState::default()),
             seed_pool: RwLock::new(Vec::new()),
             seeds_at_ms: RwLock::new(0),
@@ -1132,6 +1134,7 @@ impl MagisPortalClient {
         let (key, col_code) = match root_key {
             "featured" => ("featured", "masnew_featured"),
             "series" => ("series", "masnew_series"),
+            "novelas" => ("novelas", "masnew_series"),
             "anime" => ("anime", "masnew_anime"),
             "kids" => ("kids", "masnew_kids"),
             "free" => ("free", "masnew_free"),
@@ -1162,6 +1165,38 @@ impl MagisPortalClient {
             },
         );
         Ok(items)
+    }
+
+    pub async fn fetch_home_all_pages(&self, root_key: &str, max_pages: usize) -> Result<Vec<MediaItem>, String> {
+        let mut combined = Vec::new();
+        let mut seen = HashSet::new();
+        let limit = max_pages.max(1);
+        for page in 1..=limit {
+            match self.fetch_home(root_key, page as i32).await {
+                Ok(batch) => {
+                    if batch.is_empty() {
+                        break;
+                    }
+                    let mut added_any = false;
+                    for item in batch {
+                        if seen.insert(item.id.clone()) {
+                            combined.push(item);
+                            added_any = true;
+                        }
+                    }
+                    if !added_any {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    if page == 1 && combined.is_empty() {
+                        return Err(err);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(normalize_catalog_items(combined))
     }
 
     pub async fn search(&self, query: &str, page_num: i32) -> Result<Vec<MediaItem>, String> {
@@ -1377,6 +1412,14 @@ impl MagisPortalClient {
     }
 
     async fn get_slb_info(&self, force_refresh: bool) -> Result<Value, PortalErr> {
+        if !force_refresh {
+            if let Some(hit) = self.slb_cache.read().unwrap().as_ref() {
+                if hit.at.elapsed() < Duration::from_secs(300) {
+                    return Ok(hit.value.clone());
+                }
+            }
+        }
+        let _slb_guard = self.slb_mutex.lock().await;
         if !force_refresh {
             if let Some(hit) = self.slb_cache.read().unwrap().as_ref() {
                 if hit.at.elapsed() < Duration::from_secs(300) {
@@ -2775,6 +2818,28 @@ fn item_from_asset(asset: &Value, root_key: &str, row_name: &str) -> Option<Medi
         "Disponible en Mi TV +.",
     );
 
+    let row_lower = row_name.to_lowercase();
+    let tags_lower = raw_tags.to_lowercase();
+    let genres_lower: Vec<String> = genres.iter().map(|g| g.to_lowercase()).collect();
+    let has_novela_hint = genres_lower.iter().any(|g| g.contains("novela"))
+        || row_lower.contains("novela")
+        || tags_lower.contains("novela")
+        || raw_prog == "novela";
+    let has_kids_hint = genres_lower
+        .iter()
+        .any(|g| g.contains("infantil") || g.contains("kids") || g.contains("niño") || g.contains("familia"))
+        || row_lower.contains("kids")
+        || row_lower.contains("infantil")
+        || row_lower.contains("niño")
+        || tags_lower.contains("infantil")
+        || tags_lower.contains("kids");
+    let has_anime_hint = genres_lower
+        .iter()
+        .any(|g| g.contains("anime") || g.contains("animé"))
+        || row_lower.contains("anime")
+        || row_lower.contains("animé")
+        || tags_lower.contains("anime");
+
     let mut sections = HashSet::new();
     match root_key {
         "featured" => {
@@ -2786,6 +2851,12 @@ fn item_from_asset(asset: &Value, root_key: &str, row_name: &str) -> Option<Medi
         "series" if is_series => {
             sections.insert("SERIES".to_string());
         }
+        "novelas" => {
+            sections.insert(if is_series { "SERIES" } else { "MOVIES" }.to_string());
+            if has_novela_hint {
+                sections.insert("NOVELAS".to_string());
+            }
+        }
         "anime" => {
             sections.insert("ANIME".to_string());
         }
@@ -2794,11 +2865,17 @@ fn item_from_asset(asset: &Value, root_key: &str, row_name: &str) -> Option<Medi
         }
         "free" => {
             sections.insert(if is_series { "SERIES" } else { "MOVIES" }.to_string());
-            if row_name.to_lowercase().contains("kids") || row_name.to_lowercase().contains("infantil") {
+            if has_kids_hint {
                 sections.insert("KIDS".to_string());
             }
         }
         _ => {}
+    }
+    if has_kids_hint && !sections.contains("ANIME") {
+        sections.insert("KIDS".to_string());
+    }
+    if has_anime_hint {
+        sections.insert("ANIME".to_string());
     }
     if is_series && !sections.contains("ANIME") && !sections.contains("KIDS") {
         sections.insert("SERIES".to_string());
@@ -2806,9 +2883,7 @@ fn item_from_asset(asset: &Value, root_key: &str, row_name: &str) -> Option<Medi
     if !is_series && !sections.contains("ANIME") && !sections.contains("KIDS") {
         sections.insert("MOVIES".to_string());
     }
-    if genres.iter().any(|g| g.to_lowercase().contains("novela"))
-        || row_name.to_lowercase().contains("novela")
-    {
+    if has_novela_hint {
         sections.insert("NOVELAS".to_string());
     }
 

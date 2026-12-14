@@ -15,20 +15,24 @@ use crate::m3u::{
 };
 use crate::magis::MagisPortalClient;
 use crate::models::{
-    ensure_consistent_media_classification, normalize_catalog_items, AppPrefs, FavoriteSeedResult,
-    GitHubReleaseInfo, LiveCategoryInfo, LiveChannel, M3uAddonSource, MediaItem, NetworkCheckResult,
-    PortalStatus, ResolvedStream, WatchHistoryEntry,
+    ensure_consistent_media_classification, normalize_catalog_items,
+    select_balanced_vod_cache_items, AppPrefs, FavoriteSeedResult, GitHubReleaseInfo,
+    LiveCategoryInfo, LiveChannel, M3uAddonSource, MediaItem, NetworkCheckResult, PortalStatus,
+    ResolvedStream, WatchHistoryEntry,
 };
 use crate::moviezone::MovieZoneClient;
 use crate::poster_rescue::PosterRescueResolver;
 use crate::proxy::StreamProxy;
 use crate::storage::AppStorage;
 use crate::tvplus::TvPlusResolver;
+use futures_util::future::join_all;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use tauri::{Manager, State};
+use tokio::sync::Semaphore;
 
 pub struct AppState {
     pub storage: Arc<AppStorage>,
@@ -38,6 +42,8 @@ pub struct AppState {
     pub tvplus: Arc<TvPlusResolver>,
     pub moviezone: Arc<MovieZoneClient>,
     pub poster_rescue: Arc<PosterRescueResolver>,
+    pub vod_detail_cache: RwLock<HashMap<String, (Instant, MediaItem)>>,
+    pub vod_stream_cache: RwLock<HashMap<String, (Instant, ResolvedStream)>>,
 }
 
 fn app_version() -> &'static str {
@@ -220,11 +226,24 @@ async fn rescue_vod_via_moviezone(
     Some(res)
 }
 
+fn tab_key_for_root(root_key: &str) -> &'static str {
+    match root_key {
+        "featured" => "FEATURED",
+        "series" => "SERIES",
+        "anime" => "ANIME",
+        "kids" => "KIDS",
+        "novelas" => "NOVELAS",
+        _ => "MOVIES",
+    }
+}
+
 #[tauri::command]
 async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, String> {
     let prefs = state.storage.prefs();
     let m3u_sources = merge_m3u_sources(&state.storage);
-    let snapshot_vod = load_portal_snapshot(&state.storage);
+    let mut combined_vod = state.storage.vod_catalog_cache();
+    combined_vod.extend(load_portal_snapshot(&state.storage));
+    let snapshot_vod = select_balanced_vod_cache_items(normalize_catalog_items(combined_vod), 1800);
     Ok(BootstrapPayload {
         prefs,
         favorites_vod: state.storage.favorites_vod(),
@@ -248,30 +267,158 @@ async fn fetch_vod_home(
     page: Option<i32>,
 ) -> Result<Vec<MediaItem>, String> {
     let p = page.unwrap_or(1).max(1);
-    let (portal_res, mz_res) = tokio::join!(
-        state.magis.fetch_home(&root_key, p),
-        state.moviezone.fetch_home(&root_key, p)
-    );
-    let mut merged = portal_res.unwrap_or_default();
-    if let Ok(mz) = mz_res {
-        merged.extend(mz);
-    }
-    if merged.is_empty() && p == 1 {
-        let snap = load_portal_snapshot(&state.storage);
-        let tab_key = match root_key.as_str() {
-            "featured" => "FEATURED",
-            "series" => "SERIES",
-            "anime" => "ANIME",
-            "kids" => "KIDS",
-            "novelas" => "NOVELAS",
-            _ => "MOVIES",
+    let tab_key = tab_key_for_root(&root_key);
+
+    let mut merged: Vec<MediaItem> = if p == 1 {
+        match root_key.as_str() {
+            "featured" => {
+                let (p_res, mz_res) = tokio::join!(
+                    state.magis.fetch_home_all_pages("featured", 3),
+                    state.moviezone.fetch_home("featured", 1)
+                );
+                let mut acc = p_res.unwrap_or_default();
+                if let Ok(mz) = mz_res {
+                    acc.extend(mz);
+                }
+                acc
+            }
+            "kids" => {
+                let (p_kids, p_free, mz1, mz2) = tokio::join!(
+                    state.magis.fetch_home_all_pages("kids", 6),
+                    state.magis.fetch_home_all_pages("free", 2),
+                    state.moviezone.fetch_home("kids", 1),
+                    state.moviezone.fetch_home("kids", 2)
+                );
+                let mut acc = p_kids.unwrap_or_default();
+                if let Ok(free) = p_free {
+                    acc.extend(free);
+                }
+                if let Ok(mz) = mz1 {
+                    acc.extend(mz);
+                }
+                if let Ok(mz) = mz2 {
+                    acc.extend(mz);
+                }
+                acc
+            }
+            "anime" => {
+                let (p_anime, mz1, mz2) = tokio::join!(
+                    state.magis.fetch_home_all_pages("anime", 6),
+                    state.moviezone.fetch_home("anime", 1),
+                    state.moviezone.fetch_home("anime", 2)
+                );
+                let mut acc = p_anime.unwrap_or_default();
+                if let Ok(mz) = mz1 {
+                    acc.extend(mz);
+                }
+                if let Ok(mz) = mz2 {
+                    acc.extend(mz);
+                }
+                acc
+            }
+            "novelas" => {
+                let (p_nov, mz1, mz2, mz_search) = tokio::join!(
+                    state.magis.fetch_home_all_pages("novelas", 4),
+                    state.moviezone.fetch_home("novelas", 1),
+                    state.moviezone.fetch_home("novelas", 2),
+                    state.moviezone.search("novela")
+                );
+                let mut acc = p_nov.unwrap_or_default();
+                if let Ok(mz) = mz1 {
+                    acc.extend(mz);
+                }
+                if let Ok(mz) = mz2 {
+                    acc.extend(mz);
+                }
+                if let Ok(mut hits) = mz_search {
+                    for h in &mut hits {
+                        if !h.sections.iter().any(|s| s == "NOVELAS") {
+                            h.sections.push("NOVELAS".to_string());
+                        }
+                        if h.kind == "MOVIE" || h.kind == "SERIES" {
+                            h.kind = "NOVELA".to_string();
+                        }
+                    }
+                    acc.extend(hits);
+                }
+                acc
+            }
+            "series" => {
+                let (p_series, mz1, mz2) = tokio::join!(
+                    state.magis.fetch_home_all_pages("series", 4),
+                    state.moviezone.fetch_home("series", 1),
+                    state.moviezone.fetch_home("series", 2)
+                );
+                let mut acc = p_series.unwrap_or_default();
+                if let Ok(mz) = mz1 {
+                    acc.extend(mz);
+                }
+                if let Ok(mz) = mz2 {
+                    acc.extend(mz);
+                }
+                acc
+            }
+            _ => {
+                let (p_movies, p_free, mz1, mz2) = tokio::join!(
+                    state.magis.fetch_home_all_pages("movies", 4),
+                    state.magis.fetch_home_all_pages("free", 2),
+                    state.moviezone.fetch_home("movies", 1),
+                    state.moviezone.fetch_home("movies", 2)
+                );
+                let mut acc = p_movies.unwrap_or_default();
+                if let Ok(free) = p_free {
+                    acc.extend(free);
+                }
+                if let Ok(mz) = mz1 {
+                    acc.extend(mz);
+                }
+                if let Ok(mz) = mz2 {
+                    acc.extend(mz);
+                }
+                acc
+            }
+        }
+    } else {
+        let (portal_res, mz_res) = tokio::join!(
+            state.magis.fetch_home(&root_key, p),
+            state.moviezone.fetch_home(&root_key, p)
+        );
+        let mut acc = portal_res.unwrap_or_default();
+        if let Ok(mz) = mz_res {
+            acc.extend(mz);
+        }
+        acc
+    };
+
+    merged = normalize_catalog_items(merged)
+        .into_iter()
+        .filter(|i| i.sections.iter().any(|s| s == tab_key))
+        .collect();
+
+    if p == 1 {
+        let min_target = match tab_key {
+            "KIDS" | "ANIME" | "NOVELAS" => 24,
+            _ => 1,
         };
-        merged = snap
-            .into_iter()
-            .filter(|i| i.sections.iter().any(|s| s == tab_key))
-            .collect();
+        if merged.len() < min_target {
+            let mut fallback = state.storage.vod_catalog_cache();
+            fallback.extend(load_portal_snapshot(&state.storage));
+            let existing_ids: HashSet<String> = merged.iter().map(|i| i.id.clone()).collect();
+            for item in normalize_catalog_items(fallback) {
+                if item.sections.iter().any(|s| s == tab_key) && !existing_ids.contains(&item.id) {
+                    merged.push(item);
+                }
+            }
+            merged = normalize_catalog_items(merged);
+        }
+        if !merged.is_empty() {
+            let mut to_cache = merged.clone();
+            to_cache.extend(state.storage.vod_catalog_cache());
+            state.storage.save_vod_catalog_cache(to_cache);
+        }
     }
-    Ok(normalize_catalog_items(merged))
+
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -287,101 +434,143 @@ async fn search_vod(state: State<'_, AppState>, query: String) -> Result<Vec<Med
     Ok(normalize_catalog_items(out))
 }
 
-#[tauri::command]
-async fn fetch_vod_detail(
-    state: State<'_, AppState>,
-    item: MediaItem,
-) -> Result<MediaItem, String> {
-    if item.is_movie_zone || MovieZoneClient::is_movie_zone_id(&item.id) {
+async fn fetch_vod_detail_inner(state: &AppState, item: MediaItem) -> Result<MediaItem, String> {
+    if !item.id.trim().is_empty() {
+        let cached = {
+            state
+                .vod_detail_cache
+                .read()
+                .ok()
+                .and_then(|g| {
+                    g.get(&item.id).and_then(|(at, v)| {
+                        if at.elapsed() < Duration::from_secs(1800) {
+                            Some(v.clone())
+                        } else {
+                            None
+                        }
+                    })
+                })
+        };
+        if let Some(hit) = cached {
+            return Ok(hit);
+        }
+    }
+
+    let resolved_item = if item.is_movie_zone || MovieZoneClient::is_movie_zone_id(&item.id) {
         if item.is_series_like() {
             let seasons = state.moviezone.fetch_seasons(&item.id, &item.title).await?;
             let mut updated = item;
             updated.seasons = seasons;
-            return Ok(ensure_consistent_media_classification(updated));
+            ensure_consistent_media_classification(updated)
+        } else {
+            ensure_consistent_media_classification(item)
         }
-        return Ok(ensure_consistent_media_classification(item));
-    }
-
-    if !item.is_portal {
-        return Ok(ensure_consistent_media_classification(item));
-    }
-
-    match state.magis.fetch_detail(&item.id, item.is_series_like()).await {
-        Ok(detailed) => {
-            let mut merged = item.clone();
-            if detailed.year > 1900 {
-                merged.year = detailed.year;
+    } else if !item.is_portal {
+        ensure_consistent_media_classification(item)
+    } else {
+        match state.magis.fetch_detail(&item.id, item.is_series_like()).await {
+            Ok(detailed) => {
+                let mut merged = item.clone();
+                if detailed.year > 1900 {
+                    merged.year = detailed.year;
+                }
+                if detailed.rating > 0.0 {
+                    merged.rating = detailed.rating;
+                }
+                if detailed.duration_minutes > 0 {
+                    merged.duration_minutes = detailed.duration_minutes;
+                }
+                merged.kind = detailed.kind;
+                let mut sec_set: HashSet<String> = merged.sections.into_iter().collect();
+                for s in detailed.sections {
+                    sec_set.insert(s);
+                }
+                merged.sections = sec_set.into_iter().collect();
+                if !detailed.genres.is_empty() {
+                    merged.genres = detailed.genres;
+                }
+                if !detailed.director.trim().is_empty() {
+                    merged.director = detailed.director;
+                }
+                if !detailed.cast.is_empty() {
+                    merged.cast = detailed.cast;
+                }
+                if !detailed.synopsis.trim().is_empty() {
+                    merged.synopsis = detailed.synopsis;
+                }
+                if !detailed.poster_url.trim().is_empty() {
+                    merged.poster_url = detailed.poster_url;
+                }
+                if !detailed.backdrop_url.trim().is_empty() {
+                    merged.backdrop_url = detailed.backdrop_url;
+                }
+                if !detailed.seasons.is_empty() {
+                    merged.seasons = detailed.seasons;
+                }
+                if !detailed.portal_type.trim().is_empty() {
+                    merged.portal_type = detailed.portal_type;
+                }
+                if !detailed.alias.trim().is_empty() {
+                    merged.alias = detailed.alias;
+                }
+                ensure_consistent_media_classification(merged)
             }
-            if detailed.rating > 0.0 {
-                merged.rating = detailed.rating;
-            }
-            if detailed.duration_minutes > 0 {
-                merged.duration_minutes = detailed.duration_minutes;
-            }
-            merged.kind = detailed.kind;
-            let mut sec_set: HashSet<String> = merged.sections.into_iter().collect();
-            for s in detailed.sections {
-                sec_set.insert(s);
-            }
-            merged.sections = sec_set.into_iter().collect();
-            if !detailed.genres.is_empty() {
-                merged.genres = detailed.genres;
-            }
-            if !detailed.director.trim().is_empty() {
-                merged.director = detailed.director;
-            }
-            if !detailed.cast.is_empty() {
-                merged.cast = detailed.cast;
-            }
-            if !detailed.synopsis.trim().is_empty() {
-                merged.synopsis = detailed.synopsis;
-            }
-            if !detailed.poster_url.trim().is_empty() {
-                merged.poster_url = detailed.poster_url;
-            }
-            if !detailed.backdrop_url.trim().is_empty() {
-                merged.backdrop_url = detailed.backdrop_url;
-            }
-            if !detailed.seasons.is_empty() {
-                merged.seasons = detailed.seasons;
-            }
-            if !detailed.portal_type.trim().is_empty() {
-                merged.portal_type = detailed.portal_type;
-            }
-            if !detailed.alias.trim().is_empty() {
-                merged.alias = detailed.alias;
-            }
-            Ok(ensure_consistent_media_classification(merged))
-        }
-        Err(magis_err) => {
-            // Try MovieZone fallback if this item is a series or has no seasons yet
-            if item.is_series_like() {
-                let clean = clean_search_title(&item.title);
-                if clean.chars().count() >= 2 {
-                    if let Ok(hits) = state.moviezone.search(&clean).await {
-                        if let Some(m) = hits.first() {
-                            if let Ok(seasons) = state.moviezone.fetch_seasons(&m.id, &item.title).await {
-                                if !seasons.is_empty() {
-                                    let mut updated = item;
-                                    updated.id = m.id.clone();
-                                    updated.is_movie_zone = true;
-                                    updated.is_portal = false;
-                                    updated.seasons = seasons;
-                                    return Ok(ensure_consistent_media_classification(updated));
+            Err(magis_err) => {
+                if item.is_series_like() {
+                    let clean = clean_search_title(&item.title);
+                    if clean.chars().count() >= 2 {
+                        if let Ok(hits) = state.moviezone.search(&clean).await {
+                            if let Some(m) = hits.first() {
+                                if let Ok(seasons) =
+                                    state.moviezone.fetch_seasons(&m.id, &item.title).await
+                                {
+                                    if !seasons.is_empty() {
+                                        let mut updated = item;
+                                        updated.id = m.id.clone();
+                                        updated.is_movie_zone = true;
+                                        updated.is_portal = false;
+                                        updated.seasons = seasons;
+                                        let normalized =
+                                            ensure_consistent_media_classification(updated);
+                                        if let Ok(mut g) = state.vod_detail_cache.write() {
+                                            g.insert(
+                                                normalized.id.clone(),
+                                                (Instant::now(), normalized.clone()),
+                                            );
+                                        }
+                                        return Ok(normalized);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                return Err(magis_err);
             }
-            Err(magis_err)
+        }
+    };
+
+    if !resolved_item.id.trim().is_empty() {
+        if let Ok(mut g) = state.vod_detail_cache.write() {
+            g.insert(
+                resolved_item.id.clone(),
+                (Instant::now(), resolved_item.clone()),
+            );
         }
     }
+    Ok(resolved_item)
 }
 
 #[tauri::command]
-async fn resolve_vod_play(
+async fn fetch_vod_detail(
     state: State<'_, AppState>,
+    item: MediaItem,
+) -> Result<MediaItem, String> {
+    fetch_vod_detail_inner(&state, item).await
+}
+
+async fn resolve_vod_play_inner(
+    state: &AppState,
     content_id: String,
     series_id: Option<String>,
     track_index: Option<usize>,
@@ -433,45 +622,223 @@ async fn resolve_vod_play(
     }
 
     let pref_h = preferred_height.unwrap_or_else(|| state.storage.prefs().preferred_vod_height);
+    let bypass_cache = auto_reset.unwrap_or(false);
+    let stream_cache_key = format!(
+        "{}:{}:{pref_h}:{}",
+        content_id,
+        series_id.as_deref().unwrap_or(""),
+        track_index.map(|i| i.to_string()).unwrap_or_default()
+    );
+    if !bypass_cache {
+        let cached = {
+            state
+                .vod_stream_cache
+                .read()
+                .ok()
+                .and_then(|g| {
+                    g.get(&stream_cache_key).and_then(|(at, v)| {
+                        if at.elapsed() < Duration::from_secs(240) {
+                            Some(v.clone())
+                        } else {
+                            None
+                        }
+                    })
+                })
+        };
+        if let Some(hit) = cached {
+            return Ok(attach_proxy(&state.proxy, hit));
+        }
+    }
+
     let is_mz = MovieZoneClient::is_movie_zone_id(&content_id)
         || series_id
             .as_deref()
             .map(MovieZoneClient::is_movie_zone_id)
             .unwrap_or(false);
-    if !is_mz && auto_reset.unwrap_or(false) {
+    if !is_mz && bypass_cache {
         state.magis.reset_identity_if_cooled_down(45_000).await;
     }
 
-    if is_mz {
-        let resolved = state
+    let resolved = if is_mz {
+        state
             .moviezone
             .resolve(&content_id, series_id.as_deref())
-            .await?;
-        return Ok(attach_proxy(&state.proxy, resolved));
-    }
-
-    match state
-        .magis
-        .resolve_vod(&content_id, series_id.as_deref(), pref_h, track_index)
-        .await
-    {
-        Ok(resolved) => Ok(attach_proxy(&state.proxy, resolved)),
-        Err(magis_err) => {
-            if let Some(t) = title.as_deref() {
-                if let Some(rescued) = rescue_vod_via_moviezone(
-                    &state.moviezone,
-                    t,
-                    season_number,
-                    episode_number,
-                    series_id.is_some(),
-                )
-                .await
-                {
-                    return Ok(attach_proxy(&state.proxy, rescued));
+            .await?
+    } else {
+        match state
+            .magis
+            .resolve_vod(&content_id, series_id.as_deref(), pref_h, track_index)
+            .await
+        {
+            Ok(resolved) => resolved,
+            Err(magis_err) => {
+                if let Some(t) = title.as_deref() {
+                    if let Some(rescued) = rescue_vod_via_moviezone(
+                        &state.moviezone,
+                        t,
+                        season_number,
+                        episode_number,
+                        series_id.is_some(),
+                    )
+                    .await
+                    {
+                        rescued
+                    } else {
+                        return Err(magis_err);
+                    }
+                } else {
+                    return Err(magis_err);
                 }
             }
-            Err(magis_err)
         }
+    };
+
+    if let Ok(mut g) = state.vod_stream_cache.write() {
+        g.insert(stream_cache_key, (Instant::now(), resolved.clone()));
+    }
+    Ok(attach_proxy(&state.proxy, resolved))
+}
+
+#[tauri::command]
+async fn resolve_vod_play(
+    state: State<'_, AppState>,
+    content_id: String,
+    series_id: Option<String>,
+    track_index: Option<usize>,
+    preferred_height: Option<i32>,
+    auto_reset: Option<bool>,
+    direct_url: Option<String>,
+    title: Option<String>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    force_moviezone: Option<bool>,
+) -> Result<ResolvedStream, String> {
+    resolve_vod_play_inner(
+        &state,
+        content_id,
+        series_id,
+        track_index,
+        preferred_height,
+        auto_reset,
+        direct_url,
+        title,
+        season_number,
+        episode_number,
+        force_moviezone,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn prewarm_continue_watching(
+    state: State<'_, AppState>,
+    entries: Vec<WatchHistoryEntry>,
+) -> Result<Vec<MediaItem>, String> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let _ = tokio::time::timeout(Duration::from_secs(4), state.magis.ensure_session()).await;
+    let pref_h = state.storage.prefs().preferred_vod_height;
+    let semaphore = Arc::new(Semaphore::new(4));
+
+    let work = async {
+        let futs = entries.into_iter().map(|entry| {
+            let sem = Arc::clone(&semaphore);
+            let app_state = state.inner();
+            async move {
+                let Ok(_permit) = sem.acquire().await else {
+                    return None;
+                };
+                let fallback_item = entry.item.clone();
+                let item_future = async move {
+                    let hydrated = fetch_vod_detail_inner(app_state, entry.item.clone())
+                        .await
+                        .unwrap_or_else(|_| entry.item.clone());
+
+                    let series_like = hydrated.is_series_like();
+                    let chosen_ep = if !entry.last_episode_id.trim().is_empty() {
+                        hydrated
+                            .seasons
+                            .iter()
+                            .flat_map(|s| s.episodes.iter())
+                            .find(|e| e.id == entry.last_episode_id)
+                            .cloned()
+                    } else if series_like {
+                        hydrated
+                            .seasons
+                            .first()
+                            .and_then(|s| s.episodes.first())
+                            .cloned()
+                    } else {
+                        None
+                    };
+
+                    let target_id = if !entry.last_episode_id.trim().is_empty() {
+                        entry.last_episode_id.clone()
+                    } else if let Some(ep) = chosen_ep.as_ref() {
+                        ep.id.clone()
+                    } else if !series_like {
+                        hydrated.id.clone()
+                    } else {
+                        String::new()
+                    };
+
+                    if !target_id.trim().is_empty() {
+                        let series_id = if series_like || chosen_ep.is_some() {
+                            Some(hydrated.id.clone())
+                        } else {
+                            None
+                        };
+                        let direct = if hydrated.stream_url.starts_with("http://")
+                            || hydrated.stream_url.starts_with("https://")
+                        {
+                            Some(hydrated.stream_url.clone())
+                        } else {
+                            None
+                        };
+                        if let Ok(resolved) = resolve_vod_play_inner(
+                            app_state,
+                            target_id,
+                            series_id,
+                            None,
+                            Some(pref_h),
+                            Some(false),
+                            direct,
+                            Some(hydrated.title.clone()),
+                            chosen_ep.as_ref().map(|e| e.season_number),
+                            chosen_ep.as_ref().map(|e| e.episode_number),
+                            Some(false),
+                        )
+                        .await
+                        {
+                            app_state
+                                .proxy
+                                .prewarm_stream_socket(
+                                    &app_state.dns,
+                                    &resolved.url,
+                                    &resolved.headers,
+                                )
+                                .await;
+                        }
+                    }
+
+                    hydrated
+                };
+
+                match tokio::time::timeout(Duration::from_millis(6500), item_future).await {
+                    Ok(item) => Some(item),
+                    Err(_) => Some(fallback_item),
+                }
+            }
+        });
+
+        join_all(futs).await.into_iter().flatten().collect::<Vec<_>>()
+    };
+
+    match tokio::time::timeout(Duration::from_secs(12), work).await {
+        Ok(items) => Ok(items),
+        Err(_) => Ok(Vec::new()),
     }
 }
 
@@ -719,6 +1086,12 @@ async fn get_portal_status(state: State<'_, AppState>) -> Result<PortalStatus, S
 
 #[tauri::command]
 async fn reset_portal_identity(state: State<'_, AppState>) -> Result<PortalStatus, String> {
+    if let Ok(mut g) = state.vod_detail_cache.write() {
+        g.clear();
+    }
+    if let Ok(mut g) = state.vod_stream_cache.write() {
+        g.clear();
+    }
     state.magis.reset_identity().await;
     Ok(state.magis.status())
 }
@@ -1032,6 +1405,8 @@ pub fn run() {
                 tvplus,
                 moviezone,
                 poster_rescue,
+                vod_detail_cache: RwLock::new(HashMap::new()),
+                vod_stream_cache: RwLock::new(HashMap::new()),
             });
             Ok(())
         })
@@ -1041,6 +1416,7 @@ pub fn run() {
             search_vod,
             fetch_vod_detail,
             resolve_vod_play,
+            prewarm_continue_watching,
             rescue_poster_url,
             mark_poster_failed,
             get_live_categories,

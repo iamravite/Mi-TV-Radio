@@ -58,6 +58,7 @@ impl MovieZoneClient {
             "series" => ("tvshows", "Series de TV"),
             "anime" => ("animes", "Anime"),
             "kids" => ("movies", "Animación y Familia"),
+            "novelas" => ("novels", "Novelas"),
             "featured" => ("movies", "Estrenos"),
             _ => ("movies", "Películas"),
         };
@@ -804,6 +805,9 @@ fn to_catalog_item(post: &Value, fallback_cat: &str, fallback_row: &str) -> Opti
         "kids" => {
             sections.insert("KIDS".to_string());
         }
+        "novelas" => {
+            sections.insert("NOVELAS".to_string());
+        }
         "featured" => {
             sections.insert("FEATURED".to_string());
             sections.insert(if is_series { "SERIES" } else { "MOVIES" }.to_string());
@@ -820,7 +824,7 @@ fn to_catalog_item(post: &Value, fallback_cat: &str, fallback_row: &str) -> Opti
         "ANIME"
     } else if fallback_cat == "kids" {
         "KIDS"
-    } else if raw_post_type == "novels" || raw_post_type == "novela" {
+    } else if fallback_cat == "novelas" || raw_post_type == "novels" || raw_post_type == "novela" {
         "NOVELA"
     } else if is_series {
         "SERIES"

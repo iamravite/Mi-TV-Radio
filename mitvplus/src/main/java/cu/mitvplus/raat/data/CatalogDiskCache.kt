@@ -97,6 +97,49 @@ object CatalogDiskCache {
         }
     }
 
+    /**
+     * Retains a balanced quota across all VOD tabs (reserving slots for KIDS, ANIME, NOVELAS,
+     * and FEATURED first) before filling remaining capacity, preventing large MOVIES/SERIES syncs
+     * from evicting smaller categories on disk.
+     */
+    fun selectBalancedVodCacheItems(
+        items: List<cu.mitvplus.raat.data.model.MediaItem>,
+        maxItems: Int = if (BuildConfig.IS_MOBILE) 1800 else 900
+    ): List<cu.mitvplus.raat.data.model.MediaItem> {
+        if (items.size <= maxItems || maxItems <= 0) return items.take(maxItems.coerceAtLeast(0))
+        val vodTabs = listOf(
+            HomeTab.KIDS,
+            HomeTab.ANIME,
+            HomeTab.NOVELAS,
+            HomeTab.FEATURED,
+            HomeTab.MOVIES,
+            HomeTab.SERIES
+        )
+        val perTabQuota = (maxItems / vodTabs.size).coerceAtLeast(1)
+        val selected = ArrayList<cu.mitvplus.raat.data.model.MediaItem>(maxItems)
+        val selectedIds = HashSet<String>(maxItems)
+
+        for (tab in vodTabs) {
+            var count = 0
+            for (item in items) {
+                if (count >= perTabQuota || selected.size >= maxItems) break
+                if (tab in item.sections && selectedIds.add(item.id)) {
+                    selected += item
+                    count++
+                }
+            }
+        }
+        if (selected.size < maxItems) {
+            for (item in items) {
+                if (selected.size >= maxItems) break
+                if (selectedIds.add(item.id)) {
+                    selected += item
+                }
+            }
+        }
+        return selected
+    }
+
     // ---- Live TV categories + channels 24h cache ----
 
     fun readLivePortalCache(filesDir: File): LivePortalCacheSnapshot {

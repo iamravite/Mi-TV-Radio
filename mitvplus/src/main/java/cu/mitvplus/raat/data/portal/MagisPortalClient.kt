@@ -287,9 +287,10 @@ class MagisPortalClient(
     @Volatile
     private var preferredHost: String = ""
 
-    // Session state
+    // Session & SLB state
     private val sessionMutex = Mutex()
     private val seedMutex = Mutex()
+    private val slbMutex = Mutex()
     @Volatile
     private var sn: String = ""
     @Volatile
@@ -1023,6 +1024,30 @@ class MagisPortalClient(
     // VOD Home, Search, Detail & Multi-Resolution Playback Resolution
     // ─────────────────────────────────────────────────────────────────────────────
 
+    private data class HomePageResult(
+        val items: List<MediaItem>,
+        val columnCount: Int,
+        val totalCount: Int
+    )
+
+    private suspend fun fetchHomePageWithMeta(rootKey: String, pageNum: Int): HomePageResult {
+        val key = if (ROOT_CODES.containsKey(rootKey)) rootKey else "movies"
+        val res = callWithSession(
+            "getNextColumns",
+            JSONObject().apply {
+                put("columnCode", ROOT_CODES.getValue(key))
+                put("pageNum", pageNum.coerceAtLeast(1))
+                put("pageSize", 60)
+                put("version", "")
+            }
+        )
+        val recList = res.optJSONArray("recommendList")
+        val colCount = recList?.length() ?: 0
+        val totalCount = res.optInt("totalCount", res.optInt("total", -1))
+        val items = itemsFromTree(res, key)
+        return HomePageResult(items = items, columnCount = colCount, totalCount = totalCount)
+    }
+
     suspend fun fetchHome(rootKey: String = "featured", pageNum: Int = 1): Result<List<MediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -1031,18 +1056,53 @@ class MagisPortalClient(
                 val now = System.currentTimeMillis()
                 treeCache[cacheKey]?.takeIf { now - it.atMs < TREE_TTL_MS }?.let { return@runCatching it.value }
 
-                val res = callWithSession(
-                    "getNextColumns",
-                    JSONObject().apply {
-                        put("columnCode", ROOT_CODES.getValue(key))
-                        put("pageNum", pageNum.coerceAtLeast(1))
-                        put("pageSize", 60)
-                        put("version", "")
+                val page = fetchHomePageWithMeta(key, pageNum)
+                treeCache[cacheKey] = CachedValue(now, page.items)
+                page.items
+            }.also {
+                if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+            }
+        }
+
+    suspend fun fetchHomeAllPages(rootKey: String = "featured", maxPages: Int = 5): Result<List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val key = if (ROOT_CODES.containsKey(rootKey)) rootKey else "movies"
+                val allKey = "$key:all"
+                val now = System.currentTimeMillis()
+                treeCache[allKey]?.takeIf { now - it.atMs < TREE_TTL_MS }?.let { return@runCatching it.value }
+
+                val collected = mutableListOf<MediaItem>()
+                val seenIds = HashSet<String>()
+                var pageNum = 1
+                while (pageNum <= maxPages) {
+                    val page = if (pageNum == 1) {
+                        fetchHomePageWithMeta(key, 1).also {
+                            treeCache["$key:1"] = CachedValue(now, it.items)
+                        }
+                    } else {
+                        runCatching { fetchHomePageWithMeta(key, pageNum) }
+                            .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                            .getOrNull() ?: break
                     }
-                )
-                val items = itemsFromTree(res, key)
-                treeCache[cacheKey] = CachedValue(now, items)
-                items
+
+                    var added = 0
+                    for (item in page.items) {
+                        if (seenIds.add(item.id)) {
+                            collected += item
+                            added++
+                        }
+                    }
+                    if (page.items.isEmpty() || added == 0) break
+
+                    val moreColumnsByTotal = page.totalCount > 0 && (pageNum * page.columnCount) < page.totalCount
+                    val serverPageLikelyFull = page.columnCount >= 20
+                    if (!moreColumnsByTotal && !serverPageLikelyFull) break
+                    pageNum++
+                }
+                val result = collected.toList()
+                treeCache[allKey] = CachedValue(now, result)
+                result
             }.also {
                 if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
             }
@@ -1875,16 +1935,22 @@ class MagisPortalClient(
     }
 
     private suspend fun getSlbInfo(forceRefresh: Boolean = false): JSONObject {
-        val now = System.currentTimeMillis()
+        val nowFast = System.currentTimeMillis()
         if (!forceRefresh) {
-            slbCache?.takeIf { now < it.atMs + SLB_TTL_MS }?.let { return it.value }
+            slbCache?.takeIf { nowFast < it.atMs + SLB_TTL_MS }?.let { return it.value }
         }
-        val bean = slbBean()
-        val res = runCatching { callWithSession("v15/getSlbInfo", bean) }
-            .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-            .getOrElse { callWithSession("v14/getSlbInfo", bean) }
-        slbCache = CachedValue(now, res)
-        return res
+        return slbMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                slbCache?.takeIf { now < it.atMs + SLB_TTL_MS }?.let { return@withLock it.value }
+            }
+            val bean = slbBean()
+            val res = runCatching { callWithSession("v15/getSlbInfo", bean) }
+                .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                .getOrElse { callWithSession("v14/getSlbInfo", bean) }
+            slbCache = CachedValue(now, res)
+            res
+        }
     }
 
     private data class VodCdn(val bases: List<String>, val auth: String)
@@ -2289,6 +2355,15 @@ class MagisPortalClient(
             "Disponible en Mi TV +."
         )
 
+        val hasKidsHint = genres.any { it.contains("infantil", true) || it.contains("kids", true) } ||
+            rawTags.contains("infantil", true) ||
+            rawTags.contains("kids", true) ||
+            rowName.contains("infantil", true) ||
+            rowName.contains("kids", true)
+        val hasAnimeHint = genres.any { it.contains("anime", true) } ||
+            rawTags.contains("anime", true) ||
+            rowName.contains("anime", true)
+
         val sections = mutableSetOf<HomeTab>()
         when (rootKey) {
             "featured" -> sections += HomeTab.FEATURED
@@ -2298,11 +2373,10 @@ class MagisPortalClient(
             "kids" -> sections += HomeTab.KIDS
             "free" -> {
                 if (!isSeries) sections += HomeTab.MOVIES else sections += HomeTab.SERIES
-                if (rowName.contains("kids", ignoreCase = true) || rowName.contains("infantil", ignoreCase = true)) {
-                    sections += HomeTab.KIDS
-                }
             }
         }
+        if (hasKidsHint) sections += HomeTab.KIDS
+        if (hasAnimeHint) sections += HomeTab.ANIME
         if (isSeries && HomeTab.ANIME !in sections && HomeTab.KIDS !in sections) {
             sections += HomeTab.SERIES
         }

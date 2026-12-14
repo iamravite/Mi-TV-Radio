@@ -461,13 +461,13 @@ object DnsXResolver : Dns {
             .dns(this)
             .dispatcher(
                 buildBoundedDispatcher(
-                    maxTotal = if (BuildConfig.IS_MOBILE) 24 else 14,
-                    maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6
+                    maxTotal = if (BuildConfig.IS_MOBILE) 28 else 18,
+                    maxPerHost = if (BuildConfig.IS_MOBILE) 10 else 8
                 )
             )
             .connectionPool(
                 ConnectionPool(
-                    if (BuildConfig.IS_MOBILE) 10 else 6,
+                    if (BuildConfig.IS_MOBILE) 18 else 12,
                     180,
                     TimeUnit.SECONDS
                 )

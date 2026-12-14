@@ -502,4 +502,261 @@ class MagisCryptoAndPortalTest {
         assertTrue("Leak found: $combined", !leakRegex.containsMatchIn(combined))
         assertTrue(seenLiveAppVersion.isEmpty() || seenLiveAppVersion == "49920")
     }
+
+    @Test
+    fun watchHistoryToMediaItem_resolvesRealPortalVodStream_andBatchPrewarmCachesAll() = runBlocking {
+        cu.mitvplus.raat.data.portal.VodMediaCache.clearResolvedStreamCache()
+        val entry = cu.mitvplus.raat.data.model.WatchHistoryEntry(
+            mediaId = "cw_portal_movie_1",
+            episodeId = null,
+            positionMs = 120_000L,
+            durationMs = 5_400_000L,
+            updatedAtMs = 1_700_000_000_000L,
+            title = "Película Continuar",
+            portalType = "movie",
+            isPortal = true,
+            isMovieZone = false,
+            streamUrl = ""
+        )
+        val mediaItem = cu.mitvplus.raat.data.WatchHistoryHelper.toMediaItem(entry)
+        assertNotNull(mediaItem)
+        assertEquals("", mediaItem!!.streamUrl)
+        assertTrue(mediaItem.isPortal)
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            if (url.contains("cdn.mock.local/movie.mp4")) {
+                return@Interceptor Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(206)
+                    .message("Partial Content")
+                    .body(ByteArray(64).toResponseBody("video/mp4".toMediaType()))
+                    .build()
+            }
+            val payload = when {
+                url.endsWith("v3/snToken") -> JSONObject().apply {
+                    put("snToken", "cw_sn_tok")
+                    put("sn", "cw_sn_val")
+                }
+                url.endsWith("v8/active") -> JSONObject().apply {
+                    put("userId", "cw_uid")
+                    put("userToken", "cw_utok")
+                }
+                url.endsWith("v15/getSlbInfo") -> JSONObject().apply {
+                    put("cdn_list", JSONArray().put(JSONObject().apply {
+                        put("tag", "vod")
+                        put("main_addr", "https://cdn.mock.local")
+                        put("url_list", JSONArray().put(JSONObject().apply {
+                            put("tag", "free")
+                            put("sign_type", "cfl")
+                            put("url", "?token=testtok")
+                        }))
+                    }))
+                }
+                url.endsWith("v10/startPlayVOD") -> JSONObject().apply {
+                    put("episodeList", JSONArray().put(JSONObject().apply {
+                        put("totalMovieList", JSONArray().put(JSONObject().apply {
+                            put("movieList", JSONArray().put(JSONObject().apply {
+                                put("contentId", "track_720")
+                                put("videoHeight", 720)
+                                put("encodeFormat", "H264")
+                                put("videoFormat", "mp4")
+                                put("licenseList", JSONArray().put(JSONObject().apply {
+                                    put("license", "lic_test_123")
+                                }))
+                            }))
+                        }))
+                    }))
+                }
+                else -> JSONObject()
+            }
+            val wrapped = JSONObject().apply {
+                put("returnCode", "0")
+                put("data", MagisPortalClient.encryptBody(payload.toString()))
+            }.toString()
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = NetworkRepository(context = context, client = OkHttpClient.Builder().addInterceptor(interceptor).build())
+        val job = cu.mitvplus.raat.data.portal.VodMediaCache.startBatchPrewarmAsync(
+            context = context,
+            candidates = listOf(
+                cu.mitvplus.raat.data.portal.VodMediaCache.PrewarmCandidate(
+                    mediaId = mediaItem.id,
+                    episodeId = null,
+                    preferredHeight = 720,
+                    preferredAudioLanguage = "Español Latino"
+                ) {
+                    repo.resolveVodStream(
+                        item = mediaItem,
+                        episode = null,
+                        preferredHeight = 720
+                    )
+                }
+            )
+        )
+        job.join()
+
+        val cached = cu.mitvplus.raat.data.portal.VodMediaCache.getCachedResolvedStream(
+            mediaId = mediaItem.id,
+            episodeId = null,
+            preferredHeight = 720,
+            trackIndex = null,
+            force = false
+        )
+        assertNotNull(cached)
+        assertEquals("https://cdn.mock.local/vod/track_720_media.mp4", cached!!.url)
+    }
+
+    @Test
+    fun fetchPortalCatalogForTab_kidsIncludesMultiPageAndFreeKids_andBalancedDiskCachePreservesTabs() = runBlocking {
+        val seenRoots = mutableListOf<String>()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val buf = Buffer()
+            req.body?.writeTo(buf)
+            val reqJson = if (buf.size > 0) JSONObject(MagisPortalClient.decryptBlob(buf.readUtf8())) else JSONObject()
+
+            val payload = when {
+                url.endsWith("v3/snToken") -> JSONObject().apply {
+                    put("snToken", "k_sn_tok")
+                    put("sn", "k_sn_val")
+                }
+                url.endsWith("v8/active") -> JSONObject().apply {
+                    put("userId", "k_uid")
+                    put("userToken", "k_utok")
+                }
+                url.endsWith("getNextColumns") -> {
+                    val colCode = reqJson.optString("columnCode")
+                    val pageNum = reqJson.optInt("pageNum", 1)
+                    seenRoots += "$colCode:$pageNum"
+                    val recList = JSONArray()
+                    if (colCode == "masnew_kids" && pageNum == 1) {
+                        // Emit 20 columns so page 2 is fetched
+                        for (c in 1..20) {
+                            recList.put(JSONObject().apply {
+                                put("name", "Kids Row $c")
+                                put("assetList", JSONArray().put(JSONObject().apply {
+                                    put("contentId", "kid_p1_$c")
+                                    put("name", "Aventura Kids $c")
+                                    put("programType", "movie")
+                                }))
+                            })
+                        }
+                        JSONObject().apply {
+                            put("totalCount", 21)
+                            put("recommendList", recList)
+                        }
+                    } else if (colCode == "masnew_kids" && pageNum == 2) {
+                        recList.put(JSONObject().apply {
+                            put("name", "Kids Page 2")
+                            put("assetList", JSONArray().put(JSONObject().apply {
+                                put("contentId", "kid_p2_1")
+                                put("name", "Rescate Infantil P2")
+                                put("programType", "movie")
+                            }))
+                        })
+                        JSONObject().apply {
+                            put("totalCount", 21)
+                            put("recommendList", recList)
+                        }
+                    } else if (colCode == "masnew_free" && pageNum == 1) {
+                        recList.put(JSONObject().apply {
+                            put("name", "Free.Kids")
+                            put("assetList", JSONArray().put(JSONObject().apply {
+                                put("contentId", "free_kid_1")
+                                put("name", "Pequeños Héroes")
+                                put("programType", "movie")
+                                put("tags", "Infantil,Aventura")
+                            }))
+                        })
+                        JSONObject().apply {
+                            put("totalCount", 1)
+                            put("recommendList", recList)
+                        }
+                    } else {
+                        JSONObject().apply { put("recommendList", JSONArray()) }
+                    }
+                }
+                else -> JSONObject()
+            }
+
+            val wrapped = JSONObject().apply {
+                put("returnCode", "0")
+                put("data", MagisPortalClient.encryptBody(payload.toString()))
+            }.toString()
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = NetworkRepository(context = context, client = OkHttpClient.Builder().addInterceptor(interceptor).build())
+        val kidsItems = repo.fetchPortalCatalogForTab(HomeTab.KIDS).getOrThrow()
+
+        assertTrue(seenRoots.contains("masnew_kids:1"))
+        assertTrue(seenRoots.contains("masnew_kids:2"))
+        assertTrue(seenRoots.contains("masnew_free:1"))
+        assertTrue(kidsItems.any { it.id == "kid_p2_1" && HomeTab.KIDS in it.sections })
+        assertTrue(kidsItems.any { it.id == "free_kid_1" && HomeTab.KIDS in it.sections })
+
+        // Verify balanced retention keeps KIDS and ANIME even when 1200 MOVIES items precede them
+        val movies = (1..1200).map { idx ->
+            cu.mitvplus.raat.data.model.MediaItem(
+                id = "mv_$idx",
+                title = "Movie $idx",
+                year = 2025,
+                rating = 7.5,
+                durationMinutes = 100,
+                kind = cu.mitvplus.raat.data.model.MediaKind.MOVIE,
+                sections = setOf(HomeTab.MOVIES),
+                railName = "Movies",
+                genres = listOf("Cine"),
+                director = "",
+                cast = emptyList(),
+                synopsis = "",
+                posterUrl = "",
+                backdropUrl = "",
+                streamUrl = "",
+                isPortal = true
+            )
+        }
+        val kids = (1..40).map { idx ->
+            movies.first().copy(
+                id = "kd_$idx",
+                title = "Kids $idx",
+                kind = cu.mitvplus.raat.data.model.MediaKind.KIDS,
+                sections = setOf(HomeTab.KIDS)
+            )
+        }
+        val anime = (1..40).map { idx ->
+            movies.first().copy(
+                id = "an_$idx",
+                title = "Anime $idx",
+                kind = cu.mitvplus.raat.data.model.MediaKind.ANIME,
+                sections = setOf(HomeTab.ANIME)
+            )
+        }
+        val balanced = cu.mitvplus.raat.data.CatalogDiskCache.selectBalancedVodCacheItems(
+            movies + kids + anime,
+            maxItems = 300
+        )
+        assertEquals(300, balanced.size)
+        assertEquals(40, balanced.count { HomeTab.KIDS in it.sections })
+        assertEquals(40, balanced.count { HomeTab.ANIME in it.sections })
+    }
 }

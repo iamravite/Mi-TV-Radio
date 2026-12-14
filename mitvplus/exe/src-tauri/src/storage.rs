@@ -1,4 +1,7 @@
-use crate::models::{AppPrefs, LiveChannel, M3uAddonSource, WatchHistoryEntry};
+use crate::models::{
+    select_balanced_vod_cache_items, AppPrefs, LiveChannel, M3uAddonSource, MediaItem,
+    WatchHistoryEntry,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::fs;
@@ -231,6 +234,15 @@ impl AppStorage {
             *guard = channels.to_vec();
         }
         write_json(&self.data_dir.join("custom_channels.json"), &channels);
+    }
+
+    pub fn vod_catalog_cache(&self) -> Vec<MediaItem> {
+        read_json(&self.data_dir.join("vod_catalog_cache.json")).unwrap_or_default()
+    }
+
+    pub fn save_vod_catalog_cache(&self, items: Vec<MediaItem>) {
+        let balanced = select_balanced_vod_cache_items(items, 1800);
+        write_json(&self.data_dir.join("vod_catalog_cache.json"), &balanced);
     }
 }
 

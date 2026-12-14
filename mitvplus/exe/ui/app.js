@@ -118,6 +118,8 @@ const state = {
   allVodByTab: {},
   allVodIndex: new Map(),
   loadingTabs: new Set(),
+  liveSyncedTabs: new Set(),
+  backgroundVodSyncStarted: false,
 
   // Navigation state
   tab: "live",
@@ -598,16 +600,24 @@ async function openVodDetail(item) {
 }
 
 // ── Catalog & Live Data Loaders ────────────────────────────────────────────
-async function ensureVodTabLoaded(tab) {
+async function ensureVodTabLoaded(tab, forceRefresh = false) {
   if (tab === "live") return;
-  if (Array.isArray(state.allVodByTab[tab]) && state.allVodByTab[tab].length > 0) return;
+  if (!forceRefresh && state.liveSyncedTabs.has(tab)) return;
   if (state.loadingTabs.has(tab)) return;
   state.loadingTabs.add(tab);
   renderCurrentScreen();
   try {
     const items = await invoke("fetch_vod_home", { rootKey: tab, page: 1 });
-    state.allVodByTab[tab] = Array.isArray(items) ? items : [];
-    registerVodItems(state.allVodByTab[tab]);
+    const list = Array.isArray(items) ? items : [];
+    const sec = TAB_SECTION_MAP[tab];
+    const filtered = sec
+      ? list.filter((it) => Array.isArray(it.sections) && it.sections.includes(sec))
+      : list;
+    if (filtered.length > 0 || !Array.isArray(state.allVodByTab[tab]) || state.allVodByTab[tab].length === 0) {
+      state.allVodByTab[tab] = filtered;
+      registerVodItems(filtered);
+    }
+    state.liveSyncedTabs.add(tab);
     state.portalStatus = await invoke("get_portal_status");
   } catch (err) {
     console.warn("fetch_vod_home failed:", err);
@@ -1008,7 +1018,11 @@ function posterCardHtml(item, opts = {}) {
 
 function renderVodHomeScreen() {
   const tab = state.tab;
-  const items = state.allVodByTab[tab] || [];
+  const sec = TAB_SECTION_MAP[tab];
+  const rawItems = state.allVodByTab[tab] || [];
+  const items = sec
+    ? rawItems.filter((it) => Array.isArray(it.sections) && it.sections.includes(sec))
+    : rawItems;
   const isLoading = state.loadingTabs.has(tab);
   const rails = groupItemsIntoRails(items);
   const showHistory = tab === "featured" && state.history.length > 0;
@@ -2943,14 +2957,16 @@ async function playVod(item, explicitEpisode = null, opts = {}) {
   try {
     // Fix 1: Never call resolve_vod_play on a series ID without fetching episodes first!
     if (isSeriesLike(workingItem) && !episode) {
-      showPlayerLoader(true, "Cargando lista de episodios…", art);
-      const detailed = await invoke("fetch_vod_detail", { item: workingItem });
-      if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
-      if (detailed) {
-        workingItem = detailed;
-        state.player.vodItem = detailed;
-        registerVodItems([detailed]);
-        if (state.detailItem?.id === detailed.id) state.detailItem = detailed;
+      if (!Array.isArray(workingItem.seasons) || workingItem.seasons.length === 0) {
+        showPlayerLoader(true, "Cargando lista de episodios…", art);
+        const detailed = await invoke("fetch_vod_detail", { item: workingItem });
+        if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+        if (detailed) {
+          workingItem = detailed;
+          state.player.vodItem = detailed;
+          registerVodItems([detailed]);
+          if (state.detailItem?.id === detailed.id) state.detailItem = detailed;
+        }
       }
       const hist = getHistoryMap().get(workingItem.id);
       const seasons = workingItem.seasons || [];
@@ -3713,6 +3729,48 @@ document.getElementById("btn-rail-search")?.addEventListener("click", () => navi
 document.getElementById("btn-rail-mylist")?.addEventListener("click", () => navigateTo("mylist"));
 document.getElementById("btn-rail-settings")?.addEventListener("click", () => openSettings("PLAYBACK"));
 
+async function prewarmContinueWatchingDuringSplash(statusEl) {
+  if (!Array.isArray(state.history) || state.history.length === 0) return;
+  if (statusEl) {
+    statusEl.textContent = "Preparando Continuar viendo…";
+  }
+  const budgetMs = Math.min(12000, 3500 + state.history.length * 850);
+  try {
+    const hydrated = await Promise.race([
+      invoke("prewarm_continue_watching", { entries: state.history }),
+      new Promise((resolve) => setTimeout(() => resolve([]), budgetMs)),
+    ]);
+    if (Array.isArray(hydrated) && hydrated.length > 0) {
+      registerVodItems(hydrated);
+      const byId = new Map(hydrated.map((it) => [it.id, it]));
+      state.history = state.history.map((entry) => {
+        const updated = entry?.item?.id ? byId.get(entry.item.id) : null;
+        return updated ? { ...entry, item: updated } : entry;
+      });
+      if (state.screen === "home" && state.tab !== "live") {
+        renderCurrentScreen();
+      }
+    }
+  } catch (err) {
+    console.warn("prewarm_continue_watching warning:", err);
+  }
+}
+
+async function scheduleBackgroundVodTabSync() {
+  if (state.backgroundVodSyncStarted) return;
+  state.backgroundVodSyncStarted = true;
+  const tabs = ["featured", "movies", "series", "kids", "anime", "novelas"];
+  for (const tab of tabs) {
+    while (state.player.open) {
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    if (!state.liveSyncedTabs.has(tab)) {
+      await ensureVodTabLoaded(tab);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+}
+
 async function bootstrap() {
   updateCubaClock();
   setInterval(updateCubaClock, 10000);
@@ -3721,6 +3779,7 @@ async function bootstrap() {
   const splashShownAt = Date.now();
   const welcomeEl = document.getElementById("welcome-overlay");
   const welcomeVerEl = document.getElementById("welcome-version");
+  const welcomeStatusEl = document.getElementById("welcome-status");
 
   try {
     const boot = await invoke("get_bootstrap");
@@ -3745,6 +3804,14 @@ async function bootstrap() {
     }
     if (Array.isArray(boot.snapshotVod)) {
       registerVodItems(boot.snapshotVod);
+      for (const [tabKey, sec] of Object.entries(TAB_SECTION_MAP)) {
+        const seeded = boot.snapshotVod.filter(
+          (it) => Array.isArray(it.sections) && it.sections.includes(sec)
+        );
+        if (seeded.length > 0) {
+          state.allVodByTab[tabKey] = seeded;
+        }
+      }
     }
   } catch (err) {
     console.error("Bootstrap error:", err);
@@ -3753,18 +3820,23 @@ async function bootstrap() {
 
   renderCurrentScreen();
 
+  const prewarmPromise = prewarmContinueWatchingDuringSplash(welcomeStatusEl);
+  const livePromise = ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
+  const featuredPromise = ensureVodTabLoaded("featured");
+
+  await prewarmPromise;
+  if (welcomeStatusEl) welcomeStatusEl.textContent = "";
+
   const elapsed = Date.now() - splashShownAt;
   const remaining = Math.max(0, 1100 - elapsed);
-  setTimeout(() => {
-    if (welcomeEl) {
-      welcomeEl.classList.add("fade-out");
-      setTimeout(() => welcomeEl.classList.add("hidden"), 380);
-    }
-  }, remaining);
+  await new Promise((resolve) => setTimeout(resolve, remaining));
+  if (welcomeEl) {
+    welcomeEl.classList.add("fade-out");
+    setTimeout(() => welcomeEl.classList.add("hidden"), 380);
+  }
 
-  await ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
-  // Preload VOD Home Featured subtly in background
-  ensureVodTabLoaded("featured");
+  await Promise.allSettled([livePromise, featuredPromise]);
+  scheduleBackgroundVodTabSync();
 
   // Silent update check in background
   setTimeout(async () => {

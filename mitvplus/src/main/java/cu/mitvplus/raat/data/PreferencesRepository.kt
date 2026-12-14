@@ -434,6 +434,9 @@ class PreferencesRepository(private val context: Context) {
                     streamUrl.contains("test-streams.mux.dev", ignoreCase = true)
                 ) continue
                 if (M3uAndCatalogParser.isProhibitedAdultEntry(title, episodeTitle)) continue
+                val cleanStreamUrl = streamUrl.trim()
+                    .takeUnless { it.contains("placeholder.internal", ignoreCase = true) }
+                    .orEmpty()
                 result[mediaId] = WatchHistoryEntry(
                     mediaId = mediaId,
                     episodeId = obj.optString("episodeId").takeIf { it.isNotEmpty() },
@@ -449,7 +452,7 @@ class PreferencesRepository(private val context: Context) {
                     portalType = obj.optString("portalType", "movie"),
                     isPortal = obj.optBoolean("isPortal", false),
                     isMovieZone = obj.optBoolean("isMovieZone", false),
-                    streamUrl = obj.optString("streamUrl", ""),
+                    streamUrl = cleanStreamUrl,
                     episodeTitle = episodeTitle,
                     seasonNumber = obj.optInt("seasonNumber", 1),
                     episodeNumber = obj.optInt("episodeNumber", 1),

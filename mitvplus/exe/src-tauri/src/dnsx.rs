@@ -169,10 +169,19 @@ impl DnsXResolver {
             .danger_accept_invalid_certs(true)
             .http1_only()
             .connect_timeout(Duration::from_millis(5000))
+            .tcp_keepalive(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::limited(8))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(14)
             .build()
             .unwrap_or_else(|_| Client::new())
+    }
+
+    pub async fn prewarm_host(&self, host: &str) {
+        let clean = host.trim().to_lowercase();
+        if clean.is_empty() {
+            return;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(1800), self.resolve_host(&clean)).await;
     }
 
     fn is_usable_public_ip(ip: &IpAddr) -> bool {

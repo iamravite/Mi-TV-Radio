@@ -690,8 +690,86 @@ pub fn select_best_variant_index(variants: &[StreamQualityVariant], preferred_he
     best_idx
 }
 
+pub fn is_non_anime_family_cartoon(title: &str, genres: &[String], rail_name: &str) -> bool {
+    let mut combined = String::with_capacity(title.len() + rail_name.len() + 64);
+    combined.push_str(&title.to_lowercase());
+    combined.push(' ');
+    for g in genres {
+        combined.push_str(&g.to_lowercase());
+        combined.push(' ');
+    }
+    combined.push_str(&rail_name.to_lowercase());
+
+    const STRONG_ANIME_SIGNALS: &[&str] = &[
+        "anime", "animé", "crunchyroll", "shonen", "seinen", "isekai", "naruto",
+        "dragon ball", "one piece", "bleach", "jujutsu", "kimetsu", "demon slayer",
+        "attack on titan", "shingeki", "my hero academia", "boku no hero",
+        "chainsaw man", "death note", "fullmetal", "hunter x hunter", "evangelion",
+        "ghibli", "miyazaki", "saint seiya", "caballeros del zodiaco", "sailor moon",
+        "pokemon", "pokémon", "digimon", "yu-gi-oh", "yugioh", "captain tsubasa",
+        "supercampeones", "inuyasha", "ranma", "doraemon", "shin chan", "akirA",
+    ];
+    if STRONG_ANIME_SIGNALS.iter().any(|s| combined.contains(&s.to_lowercase())) {
+        return false;
+    }
+
+    const WESTERN_FAMILY_KEYWORDS: &[&str] = &[
+        "mickey", "donald", "goofy", "pluto", "minnie", "looney tunes", "bugs bunny",
+        "tom y jerry", "tom & jerry", "scooby", "flintstones", "picapiedra",
+        "peppa", "paw patrol", "patrulla canina", "bluey", "cocomelon", "bob esponja",
+        "spongebob", "simpsons", "simpson", "family guy", "padre de familia",
+        "rick and morty", "rick y morty", "south park", "futurama", "gravity falls",
+        "adventure time", "hora de aventura", "steven universe", "gumball", "ben 10",
+        "teen titans", "jóvenes titanes", "pixar", "disney", "dreamworks",
+        "illumination", "toy story", "cars", "shrek", "frozen", "moana", "encanto",
+        "coco", "increibles", "increíbles", "incredibles", "tinker bell", "campanita",
+        "monsters", "buscando a nemo", "finding nemo", "finding dory", "ratatouille",
+        "wall-e", "brave", "valiente", "zootopia", "raya", "luca", "turning red",
+        "elemental", "intensamente", "inside out", "minion", "gru",
+        "mi villano favorito", "kung fu panda", "madagascar",
+        "como entrenar a tu dragon", "how to train your dragon", "hotel transylvania",
+        "era de hielo", "ice age", "garfield", "smurfs", "pitufos", "alvin",
+        "bob el constructor", "pj masks", "miraculous", "ladybug", "barbie",
+        "sonic", "super mario", "mario bros",
+    ];
+    WESTERN_FAMILY_KEYWORDS.iter().any(|k| combined.contains(k))
+}
+
 pub fn ensure_consistent_media_classification(mut item: MediaItem) -> MediaItem {
     let mut sections: HashSet<String> = item.sections.into_iter().collect();
+    let lower_genres: Vec<String> = item.genres.iter().map(|g| g.to_lowercase()).collect();
+    let lower_rail = item.rail_name.to_lowercase();
+
+    if lower_genres.iter().any(|g| g.contains("infantil") || g.contains("kids"))
+        || lower_rail.contains("kids")
+        || lower_rail.contains("infantil")
+    {
+        sections.insert("KIDS".to_string());
+    }
+    if lower_genres.iter().any(|g| g.contains("anime") || g.contains("animé"))
+        || lower_rail.contains("anime")
+        || lower_rail.contains("animé")
+    {
+        sections.insert("ANIME".to_string());
+    }
+    if lower_genres.iter().any(|g| g.contains("novela")) || lower_rail.contains("novela") {
+        sections.insert("NOVELAS".to_string());
+    }
+
+    if (item.kind == "ANIME" || sections.contains("ANIME"))
+        && is_non_anime_family_cartoon(&item.title, &item.genres, &item.rail_name)
+    {
+        sections.remove("ANIME");
+        sections.insert("KIDS".to_string());
+        item.kind = "KIDS".to_string();
+    }
+
+    if item.kind == "KIDS" {
+        sections.insert("KIDS".to_string());
+    } else if item.kind == "ANIME" {
+        sections.insert("ANIME".to_string());
+    }
+
     if matches!(item.kind.as_str(), "SERIES" | "NOVELA") {
         sections.remove("MOVIES");
         if item.kind == "NOVELA" {
@@ -733,3 +811,43 @@ pub fn normalize_catalog_items(items: Vec<MediaItem>) -> Vec<MediaItem> {
     }
     order.into_iter().filter_map(|id| map.remove(&id)).collect()
 }
+
+pub fn select_balanced_vod_cache_items(items: Vec<MediaItem>, max_items: usize) -> Vec<MediaItem> {
+    let normalized = normalize_catalog_items(items);
+    if normalized.len() <= max_items {
+        return normalized;
+    }
+    let quotas: &[(&str, usize)] = &[
+        ("KIDS", 220),
+        ("ANIME", 220),
+        ("NOVELAS", 160),
+        ("FEATURED", 280),
+        ("MOVIES", 460),
+        ("SERIES", 460),
+    ];
+    let mut selected: Vec<MediaItem> = Vec::with_capacity(max_items);
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (sec, quota) in quotas {
+        let mut taken = 0usize;
+        for it in &normalized {
+            if selected.len() >= max_items || taken >= *quota {
+                break;
+            }
+            if it.sections.iter().any(|s| s == sec) && seen.insert(it.id.clone()) {
+                selected.push(it.clone());
+                taken += 1;
+            }
+        }
+    }
+    for it in normalized {
+        if selected.len() >= max_items {
+            break;
+        }
+        if seen.insert(it.id.clone()) {
+            selected.push(it);
+        }
+    }
+    selected
+}
+

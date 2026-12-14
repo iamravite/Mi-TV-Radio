@@ -117,6 +117,48 @@ impl StreamProxy {
     fn get_stream(&self, sid: &str) -> Option<StreamEntry> {
         self.streams.read().ok()?.get(sid).cloned()
     }
+
+    pub async fn prewarm_stream_socket(
+        &self,
+        dns: &DnsXResolver,
+        url_str: &str,
+        headers: &HashMap<String, String>,
+    ) {
+        let clean = url_str.trim();
+        if !clean.starts_with("http://") && !clean.starts_with("https://") {
+            return;
+        }
+        if let Ok(parsed) = Url::parse(clean) {
+            if let Some(host) = parsed.host_str() {
+                dns.prewarm_host(host).await;
+            }
+        }
+        let range = if clean.to_lowercase().contains(".m3u8") {
+            None
+        } else {
+            Some("bytes=0-32767")
+        };
+        let mut active_url = clean.to_string();
+        let req = tokio::time::timeout(
+            std::time::Duration::from_millis(2400),
+            send_upstream_once(&self.client, reqwest::Method::GET, &active_url, headers, range),
+        )
+        .await;
+        let ok = match req {
+            Ok(Ok(resp)) if resp.status().is_success() => true,
+            _ => false,
+        };
+        if !ok {
+            if let Some(alt) = flip_http_scheme(&active_url) {
+                active_url = alt;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(2200),
+                    send_upstream_once(&self.client, reqwest::Method::GET, &active_url, headers, range),
+                )
+                .await;
+            }
+        }
+    }
 }
 
 fn cors_headers(builder: axum::http::response::Builder) -> axum::http::response::Builder {
