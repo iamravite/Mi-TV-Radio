@@ -1,4 +1,4 @@
-/* Mi TV + Desktop — FireTV Exact Aesthetic & Engine */
+/* Mi TV + — FireTV Exact Aesthetic & Engine */
 
 const invoke = async (cmd, args = {}) => {
   const tauriInvoke = window.__TAURI__?.core?.invoke;
@@ -114,6 +114,7 @@ const state = {
   m3uSources: [],
   liveCategories: [],
   portalStatus: { ready: false, usableSeeds: 0, totalSeeds: 0, lastError: "" },
+  proxyBaseUrl: "",
   allVodByTab: {},
   allVodIndex: new Map(),
   loadingTabs: new Set(),
@@ -135,6 +136,7 @@ const state = {
   diagnosticsLoading: false,
   updateInfo: null,
   updateChecking: false,
+  updateInstalling: false,
   m3uBusy: false,
   m3uStatusMsg: null,
 
@@ -145,7 +147,6 @@ const state = {
   allKnownChannels: new Map(), // channel.id -> LiveChannel
   liveLoading: false,
   liveStatusMessage: null,
-  liveSeedAttempted: false,
 
   // Player state
   player: {
@@ -281,18 +282,167 @@ function updateCubaClock() {
   }
 }
 
-function updatePortalBadge() {
-  const dot = document.getElementById("rail-portal-dot");
-  const label = document.getElementById("rail-portal-label");
-  if (!dot || !label) return;
-  const st = state.portalStatus || {};
-  if (st.ready) {
-    dot.classList.add("online");
-    label.textContent = st.usableSeeds > 0 ? `Portal · ${st.usableSeeds}` : "Portal HD";
-  } else {
-    dot.classList.remove("online");
-    label.textContent = "Conectando…";
+// ── Poster Rescue & Local Proxy Image Hydration ────────────────────────────
+const DEAD_IMAGE_HOST = "dio3ka.lpsyujwj.xyz";
+const posterResolvedCache = new Map();
+const posterInFlight = new Map();
+const posterTaskQueue = [];
+let posterActiveWorkers = 0;
+const POSTER_MAX_CONCURRENCY = 4;
+
+function isKnownBrokenImageUrl(url) {
+  return String(url || "").toLowerCase().includes(DEAD_IMAGE_HOST);
+}
+
+function toProxyImageUrl(rawUrl) {
+  const clean = String(rawUrl || "").trim();
+  if (!clean || !state.proxyBaseUrl) return clean;
+  if (clean.startsWith(state.proxyBaseUrl)) return clean;
+  if (!clean.startsWith("http://") && !clean.startsWith("https://")) return clean;
+  return `${state.proxyBaseUrl}/img?u=${encodeURIComponent(clean)}`;
+}
+
+function enqueuePosterTask(fn) {
+  return new Promise((resolve) => {
+    posterTaskQueue.push({ fn, resolve });
+    drainPosterQueue();
+  });
+}
+
+function drainPosterQueue() {
+  while (posterActiveWorkers < POSTER_MAX_CONCURRENCY && posterTaskQueue.length > 0) {
+    const job = posterTaskQueue.shift();
+    posterActiveWorkers++;
+    Promise.resolve()
+      .then(job.fn)
+      .then(job.resolve)
+      .catch(() => job.resolve(null))
+      .finally(() => {
+        posterActiveWorkers--;
+        drainPosterQueue();
+      });
   }
+}
+
+function requestPosterRescue(item, failedUrl, preferWide = false) {
+  if (!item?.id) return Promise.resolve(null);
+  const key = `${item.id}:${preferWide ? "w" : "p"}`;
+  if (posterResolvedCache.has(key)) {
+    return Promise.resolve(posterResolvedCache.get(key));
+  }
+  if (posterInFlight.has(key)) {
+    return posterInFlight.get(key);
+  }
+  const p = enqueuePosterTask(async () => {
+    try {
+      if (failedUrl && (failedUrl.startsWith("http://") || failedUrl.startsWith("https://"))) {
+        await invoke("mark_poster_failed", { url: failedUrl }).catch(() => {});
+      }
+      const rescued = await invoke("rescue_poster_url", {
+        item,
+        failedUrl: failedUrl || null,
+        preferWide: Boolean(preferWide),
+      });
+      if (rescued) {
+        posterResolvedCache.set(key, rescued);
+        if (preferWide) item.backdropUrl = rescued;
+        else item.posterUrl = rescued;
+        const stored = state.allVodIndex.get(item.id);
+        if (stored) {
+          if (preferWide) stored.backdropUrl = rescued;
+          else stored.posterUrl = rescued;
+        }
+        return rescued;
+      }
+    } catch {}
+    return null;
+  }).finally(() => {
+    posterInFlight.delete(key);
+  });
+  posterInFlight.set(key, p);
+  return p;
+}
+
+function showImgFallback(imgEl) {
+  if (!imgEl) return;
+  imgEl.style.display = "none";
+  const next = imgEl.nextElementSibling;
+  if (next && next.classList.contains("poster-fallback")) {
+    next.style.display = "flex";
+  }
+}
+
+function showImgElement(imgEl) {
+  if (!imgEl) return;
+  imgEl.style.display = "block";
+  const next = imgEl.nextElementSibling;
+  if (next && next.classList.contains("poster-fallback")) {
+    next.style.display = "none";
+  }
+}
+
+function hydratePosterImages(container) {
+  if (!container) return;
+  const byId = new Map(getAllKnownVodItems().map((it) => [it.id, it]));
+  if (state.detailItem?.id) byId.set(state.detailItem.id, state.detailItem);
+
+  container.querySelectorAll("img[data-rescue-vod]").forEach((imgEl) => {
+    const id = imgEl.dataset.rescueVod;
+    const preferWide = imgEl.dataset.rescueWide === "1";
+    const item = byId.get(id);
+    if (!item) return;
+
+    const triggerRescue = async () => {
+      if (imgEl.dataset.rescueDone === "1") {
+        showImgFallback(imgEl);
+        return;
+      }
+      const rawUrl = imgEl.dataset.rawSrc || imgEl.getAttribute("src") || "";
+
+      // Step 1: If direct CDN URL failed in WebView2 (TLS/CORS/Referer) and isn't known dead, try local DoH /img proxy first
+      if (
+        rawUrl &&
+        !isKnownBrokenImageUrl(rawUrl) &&
+        imgEl.dataset.proxyTried !== "1" &&
+        state.proxyBaseUrl
+      ) {
+        imgEl.dataset.proxyTried = "1";
+        imgEl.src = toProxyImageUrl(rawUrl);
+        return;
+      }
+
+      // Step 2: Run PosterRescueResolver (active origin rewrite + IMDb + MovieZone fallback)
+      imgEl.dataset.rescueDone = "1";
+      const rescued = await requestPosterRescue(item, rawUrl, preferWide);
+      if (rescued && imgEl.isConnected) {
+        imgEl.dataset.rawSrc = rescued;
+        imgEl.dataset.proxyRetriedAfterRescue = "";
+        showImgElement(imgEl);
+        imgEl.src = rescued;
+      } else {
+        showImgFallback(imgEl);
+      }
+    };
+
+    imgEl.addEventListener("error", async () => {
+      if (
+        imgEl.dataset.rescueDone === "1" &&
+        imgEl.dataset.proxyRetriedAfterRescue !== "1" &&
+        imgEl.dataset.rawSrc &&
+        state.proxyBaseUrl
+      ) {
+        imgEl.dataset.proxyRetriedAfterRescue = "1";
+        imgEl.src = toProxyImageUrl(imgEl.dataset.rawSrc);
+        return;
+      }
+      await triggerRescue();
+    });
+
+    const initialRaw = imgEl.dataset.rawSrc || "";
+    if (!initialRaw || isKnownBrokenImageUrl(initialRaw)) {
+      triggerRescue();
+    }
+  });
 }
 
 function getAllKnownVodItems() {
@@ -459,7 +609,6 @@ async function ensureVodTabLoaded(tab) {
     state.allVodByTab[tab] = Array.isArray(items) ? items : [];
     registerVodItems(state.allVodByTab[tab]);
     state.portalStatus = await invoke("get_portal_status");
-    updatePortalBadge();
   } catch (err) {
     console.warn("fetch_vod_home failed:", err);
   } finally {
@@ -479,8 +628,7 @@ function getAllPoolChannelsForLive() {
 }
 
 async function maybeSeedDefaultLiveFavorites(channels) {
-  if (state.liveSeedAttempted || !Array.isArray(channels) || channels.length === 0) return;
-  state.liveSeedAttempted = true;
+  if (!Array.isArray(channels) || channels.length === 0) return;
   try {
     const res = await invoke("seed_default_live_favorites", { channels });
     if (res) {
@@ -492,9 +640,9 @@ async function maybeSeedDefaultLiveFavorites(channels) {
           liveFavoritesOnly: true,
           seededDefaultFavoriteKeys: state.prefs.seededDefaultFavoriteKeys,
         });
-        showToast("Favoritos destacados activados automáticamente ★");
+        showToast("Favoritos destacados activados ★");
       }
-      if (state.screen === "home" && state.tab === "live") {
+      if ((res.newlyAddedCount > 0 || res.autoEnabledFavorites) && state.screen === "home" && state.tab === "live") {
         renderCurrentScreen();
       }
     }
@@ -504,11 +652,13 @@ async function maybeSeedDefaultLiveFavorites(channels) {
 }
 
 async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh = false) {
-  state.activeCategoryId = categoryId || "76182";
-  state.activeCategoryName = categoryName || "Todos";
+  const targetCatId = categoryId || "76182";
+  const targetCatName = categoryName || "Todos";
+  state.activeCategoryId = targetCatId;
+  state.activeCategoryName = targetCatName;
 
-  if (!forceRefresh && state.liveChannelsCache.has(state.activeCategoryId)) {
-    const cached = state.liveChannelsCache.get(state.activeCategoryId);
+  if (!forceRefresh && state.liveChannelsCache.has(targetCatId)) {
+    const cached = state.liveChannelsCache.get(targetCatId);
     if (cached && cached.length > 0) {
       renderCurrentScreen();
       return;
@@ -519,25 +669,57 @@ async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh =
   state.liveStatusMessage = null;
   renderCurrentScreen();
 
-  try {
-    const res = await invoke("get_live_channels", {
-      columnId: state.activeCategoryId,
-      categoryLabel: state.activeCategoryName,
-      page: 1,
-      pageSize: 160,
-    });
-    const list = Array.isArray(res?.channels) ? res.channels : [];
-    state.liveChannelsCache.set(state.activeCategoryId, list);
-    registerChannels(list);
-    state.portalStatus = await invoke("get_portal_status");
-    updatePortalBadge();
+  const accumulated = [];
+  const seenIds = new Set();
+  const pageSize = 160;
 
-    if (list.length === 0) {
-      state.liveStatusMessage =
-        state.portalStatus?.lastError ||
-        "No se recibieron canales del portal en este momento.";
-    } else if (state.activeCategoryId === "76182") {
-      maybeSeedDefaultLiveFavorites(list);
+  try {
+    for (let page = 1; page <= 60; page++) {
+      if (state.activeCategoryId !== targetCatId) break;
+      let res = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await invoke("get_live_channels", {
+            columnId: targetCatId,
+            categoryLabel: targetCatName,
+            page,
+            pageSize,
+          });
+          if (Array.isArray(res?.channels) && (res.channels.length > 0 || page > 1)) break;
+        } catch (err) {
+          if (attempt === 1) console.warn(`get_live_channels p=${page} err:`, err);
+        }
+      }
+
+      const batch = Array.isArray(res?.channels) ? res.channels : [];
+      if (batch.length === 0) break;
+
+      const added = [];
+      for (const ch of batch) {
+        if (ch?.id && !seenIds.has(ch.id)) {
+          seenIds.add(ch.id);
+          accumulated.push(ch);
+          added.push(ch);
+        }
+      }
+
+      state.liveChannelsCache.set(targetCatId, [...accumulated]);
+      registerChannels(added);
+
+      if (targetCatId === "76182" && added.length > 0) {
+        await maybeSeedDefaultLiveFavorites(added);
+      }
+
+      if (state.screen === "home" && state.tab === "live" && state.activeCategoryId === targetCatId) {
+        renderCurrentScreen();
+      }
+
+      if (!res?.hasMore) break;
+    }
+
+    state.portalStatus = await invoke("get_portal_status").catch(() => state.portalStatus);
+    if (accumulated.length === 0) {
+      state.liveStatusMessage = "No se recibieron canales en este momento. Pulsa Reintentar.";
     }
   } catch (err) {
     state.liveStatusMessage = String(err || "Error cargando canales.");
@@ -651,7 +833,7 @@ function renderLiveScreen() {
               : ""
           }
           <button id="btn-live-categories" class="pill-btn">Categorías</button>
-          <button id="btn-live-addons" class="pill-btn">Addons M3U</button>
+          <button id="btn-live-addons" class="pill-btn">Listas M3U</button>
         </div>
       </div>
 
@@ -749,7 +931,7 @@ function renderLiveScreen() {
 
   document.getElementById("btn-live-iptv-backup")?.addEventListener("click", async () => {
     try {
-      const updated = await invoke("toggle_m3u_source", { sourceId: "iptv_org_latam", enabled: true });
+      const updated = await invoke("toggle_m3u_source", { sourceId: "latam_spa", enabled: true });
       state.m3uSources = updated || state.m3uSources;
       state.liveChannelsCache.delete("addons");
       state.liveChannelsCache.delete("76182");
@@ -797,15 +979,19 @@ function groupItemsIntoRails(items) {
 function posterCardHtml(item, opts = {}) {
   const ratingTxt = item.rating > 0 ? `★ ${Number(item.rating).toFixed(1)}` : "";
   const progress = opts.progressPct || 0;
+  const rawPoster = (item.posterUrl || "").trim();
+  const brokenOrEmpty = !rawPoster || isKnownBrokenImageUrl(rawPoster);
   return `
     <div class="poster-card ${opts.goldHover ? "gold-hover" : ""}" data-vod-id="${esc(item.id)}">
       <div class="poster-frame">
-        ${
-          item.posterUrl
-            ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
-               <div class="poster-fallback" style="display:none;">${esc(item.title)}</div>`
-            : `<div class="poster-fallback">${esc(item.title)}</div>`
-        }
+        <img
+          data-rescue-vod="${esc(item.id)}"
+          data-raw-src="${esc(rawPoster)}"
+          ${brokenOrEmpty ? 'style="display:none;"' : `src="${esc(rawPoster)}"`}
+          alt="${esc(item.title)}"
+          loading="lazy"
+        />
+        <div class="poster-fallback" ${brokenOrEmpty ? 'style="display:flex;"' : 'style="display:none;"'}>${esc(item.title)}</div>
         ${opts.topLeftBadge ? `<span class="poster-badge-tl">${esc(opts.topLeftBadge)}</span>` : ""}
         ${ratingTxt ? `<span class="poster-badge-tr">${esc(ratingTxt)}</span>` : ""}
         ${
@@ -925,6 +1111,7 @@ function renderVodHomeScreen() {
   });
 
   bindVodPosterClicks(mainStage);
+  hydratePosterImages(mainStage);
 }
 
 function bindVodPosterClicks(container) {
@@ -989,6 +1176,7 @@ function renderExplorerScreen() {
     });
   });
   bindVodPosterClicks(mainStage);
+  hydratePosterImages(mainStage);
 }
 
 // ── Screen 4: VOD Detail Screen ────────────────────────────────────────────
@@ -1081,13 +1269,20 @@ function renderVodDetailScreen() {
     )
     .slice(0, 12);
 
+  const rawBackdrop = (displayBackdrop || "").trim();
+  const brokenBackdrop = !rawBackdrop || isKnownBrokenImageUrl(rawBackdrop);
+
   mainStage.innerHTML = `
     <div class="detail-screen">
-      ${
-        displayBackdrop
-          ? `<div class="detail-backdrop"><img src="${esc(displayBackdrop)}" alt="" /></div>`
-          : ""
-      }
+      <div class="detail-backdrop">
+        <img
+          data-rescue-vod="${esc(item.id)}"
+          data-rescue-wide="1"
+          data-raw-src="${esc(rawBackdrop)}"
+          ${brokenBackdrop ? 'style="display:none;"' : `src="${esc(rawBackdrop)}"`}
+          alt=""
+        />
+      </div>
 
       <div class="detail-content">
         <div class="detail-hero-row">
@@ -1127,11 +1322,14 @@ function renderVodDetailScreen() {
           </div>
 
           <div id="detail-preview-play" class="detail-preview-box" title="Reproducir en pantalla completa">
-            ${
-              displayBackdrop
-                ? `<img src="${esc(displayBackdrop)}" alt="${esc(displayTitle)}" />`
-                : `<div class="poster-fallback">${esc(displayTitle)}</div>`
-            }
+            <img
+              data-rescue-vod="${esc(item.id)}"
+              data-rescue-wide="1"
+              data-raw-src="${esc(rawBackdrop)}"
+              ${brokenBackdrop ? 'style="display:none;"' : `src="${esc(rawBackdrop)}"`}
+              alt="${esc(displayTitle)}"
+            />
+            <div class="poster-fallback" ${brokenBackdrop ? 'style="display:flex;"' : 'style="display:none;"'}>${esc(displayTitle)}</div>
             <div class="detail-preview-play-pill">▶</div>
             <div class="detail-preview-scrim">
               <strong style="font-size:15px;">${esc(displayTitle)}</strong>
@@ -1258,6 +1456,7 @@ function renderVodDetailScreen() {
   });
 
   bindVodPosterClicks(mainStage);
+  hydratePosterImages(mainStage);
 }
 
 // ── Screen 5: Unified Search Screen ────────────────────────────────────────
@@ -1439,6 +1638,7 @@ function renderSearchScreen() {
     });
   });
   bindVodPosterClicks(mainStage);
+  hydratePosterImages(mainStage);
 }
 
 // ── Screen 6: My List Dedicated View ───────────────────────────────────────
@@ -1514,6 +1714,7 @@ function renderMyListScreen() {
     });
   });
   bindVodPosterClicks(mainStage);
+  hydratePosterImages(mainStage);
 }
 
 async function removeSavedTitle(mediaId) {
@@ -1975,6 +2176,7 @@ function renderSettingsMyListPanel(pane) {
   });
 
   bindVodPosterClicks(pane);
+  hydratePosterImages(pane);
 }
 
 function renderSettingsM3uPanel(pane) {
@@ -2097,8 +2299,6 @@ function renderSettingsM3uPanel(pane) {
 function renderSettingsDiagnosticsPanel(pane) {
   const diag = state.diagnosticsResult;
   const st = state.portalStatus || {};
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
 
   pane.innerHTML = `
     <div class="settings-panel-header">
@@ -2106,7 +2306,7 @@ function renderSettingsDiagnosticsPanel(pane) {
         <div class="settings-header-icon">🩺</div>
         <div>
           <div class="settings-panel-title">Diagnóstico de Red</div>
-          <div class="settings-panel-subtitle">Ventana ${vw}×${vh}px · Escala 720p HD</div>
+          <div class="settings-panel-subtitle">Estado de conexión, DNS y reproducción</div>
         </div>
       </div>
     </div>
@@ -2115,27 +2315,23 @@ function renderSettingsDiagnosticsPanel(pane) {
       <button id="btn-diag-run" class="pill-btn selected">
         ${state.diagnosticsLoading ? "Analizando…" : "🩺 Probar red"}
       </button>
-      <button id="btn-diag-reset-id" class="pill-btn gold">↻ Renovar sesión del portal</button>
+      <button id="btn-diag-reset-id" class="pill-btn gold">↻ Actualizar conexión</button>
     </div>
 
     <div class="diag-row ${st.ready ? "healthy" : "unhealthy"}">
       <span class="diag-dot"></span>
       <div style="flex:1;">
-        <div style="font-weight:700;">Estado del Portal Principal</div>
+        <div style="font-weight:700;">Servicio Principal</div>
         <div style="font-size:12.5px;color:var(--text-secondary);">
-          ${esc(
-            st.ready
-              ? `Conectado · ${st.usableSeeds}/${st.totalSeeds} credenciales activas · ${st.preferredHost || "Host activo"}`
-              : st.lastError || "Esperando conexión del portal"
-          )}
+          ${esc(st.ready ? "Conectado y operativo" : "Estableciendo conexión…")}
         </div>
       </div>
-      <span class="settings-active-badge">${st.ready ? "Activo" : "Pendiente"}</span>
+      <span class="settings-active-badge">${st.ready ? "Activo" : "Conectando"}</span>
     </div>
 
     ${
       state.diagnosticsLoading
-        ? `<div class="settings-group-card"><div style="display:flex;align-items:center;gap:12px;"><div class="spinner" style="width:22px;height:22px;"></div><span>Verificando conectividad HTTPS, DoH y latencia de servidores…</span></div></div>`
+        ? `<div class="settings-group-card"><div style="display:flex;align-items:center;gap:12px;"><div class="spinner" style="width:22px;height:22px;"></div><span>Verificando conectividad HTTPS, DNS y velocidad de respuesta…</span></div></div>`
         : diag
           ? `
             <div class="diag-row ${diag.hasInternet ? "healthy" : "unhealthy"}">
@@ -2149,23 +2345,23 @@ function renderSettingsDiagnosticsPanel(pane) {
             <div class="diag-row ${diag.dohWorking ? "healthy" : "unhealthy"}">
               <span class="diag-dot"></span>
               <div style="flex:1;">
-                <div style="font-weight:700;">Sistema DNS (${esc(diag.dnsMode)})</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);">Resolución cifrada DoH</div>
+                <div style="font-weight:700;">Sistema DNS (${diag.dnsMode === "API_DOH" ? "Propio API" : "Directo"})</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Resolución cifrada</div>
               </div>
               <span class="settings-active-badge">${diag.dohWorking ? "OK" : "Sin respuesta"}</span>
             </div>
             <div class="diag-row ${diag.portalReachable ? "healthy" : "unhealthy"}">
               <span class="diag-dot"></span>
               <div style="flex:1;">
-                <div style="font-weight:700;">Servidores de Catálogo y VOD</div>
-                <div style="font-size:12.5px;color:var(--text-secondary);">Acceso directo a portal y MovieZone</div>
+                <div style="font-weight:700;">Catálogo Multimedia y TV en Vivo</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Disponibilidad de fuentes multimedia</div>
               </div>
-              <span class="settings-active-badge">${diag.portalReachable ? "Accesible" : "Bloqueado"}</span>
+              <span class="settings-active-badge">${diag.portalReachable ? "Accesible" : "Limitado"}</span>
             </div>
           `
           : `<div class="settings-group-card">
               <p style="font-size:13.5px;color:var(--text-secondary);">
-                Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio sufre bloqueos, la sesión se renovará automáticamente al reintentar.
+                Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio falla, la sesión se actualizará automáticamente al reintentar.
               </p>
             </div>`
     }
@@ -2188,11 +2384,10 @@ function renderSettingsDiagnosticsPanel(pane) {
   document.getElementById("btn-diag-reset-id")?.addEventListener("click", async () => {
     try {
       state.portalStatus = await invoke("reset_portal_identity");
-      updatePortalBadge();
       renderSettingsScreen();
-      showToast("Sesión del portal renovada");
+      showToast("Conexión actualizada");
     } catch (err) {
-      showToast("No se pudo renovar sesión: " + err);
+      showToast("No se pudo actualizar la conexión: " + err);
     }
   });
 }
@@ -2205,7 +2400,7 @@ function renderSettingsAboutPanel(pane) {
         <div class="settings-header-icon">ℹ</div>
         <div>
           <div class="settings-panel-title">Mi TV +</div>
-          <div class="settings-panel-subtitle">Versión ${esc(state.appVersion)} · Desktop Windows</div>
+          <div class="settings-panel-subtitle">Versión ${esc(state.appVersion)} · EXE</div>
         </div>
       </div>
       <span class="settings-active-badge">v${esc(state.appVersion)}</span>
@@ -2245,11 +2440,13 @@ function renderSettingsAboutPanel(pane) {
       <div class="flow-pills">
         <button id="btn-check-update" class="pill-btn ${up?.hasUpdate ? "selected" : ""}">
           ${
-            state.updateChecking
-              ? "Buscando…"
-              : up?.hasUpdate
-                ? `Descargar ${esc(up.tagName)}`
-                : "↻ Buscar actualización"
+            state.updateInstalling
+              ? "Descargando instalador…"
+              : state.updateChecking
+                ? "Buscando…"
+                : up?.hasUpdate
+                  ? `⬇ Descargar e instalar ${esc(up.tagName)}`
+                  : "↻ Buscar actualización"
           }
         </button>
       </div>
@@ -2257,9 +2454,24 @@ function renderSettingsAboutPanel(pane) {
   `;
 
   document.getElementById("btn-check-update")?.addEventListener("click", async () => {
-    if (state.updateChecking) return;
+    if (state.updateChecking || state.updateInstalling) return;
     if (state.updateInfo?.hasUpdate && state.updateInfo?.url) {
-      window.open(state.updateInfo.url, "_blank");
+      state.updateInstalling = true;
+      renderSettingsScreen();
+      try {
+        await invoke("download_and_install_update", {
+          url: state.updateInfo.url,
+          assetApiUrl: state.updateInfo.assetApiUrl || null,
+          tagName: state.updateInfo.tagName || null,
+        });
+        showToast("Instalador descargado e iniciado");
+      } catch (err) {
+        showToast("Abriendo descarga en el navegador…");
+        window.open(state.updateInfo.url, "_blank");
+      } finally {
+        state.updateInstalling = false;
+        renderSettingsScreen();
+      }
       return;
     }
     state.updateChecking = true;
@@ -2562,9 +2774,22 @@ function rankPlayableVariantIndices(variants) {
   if (!Array.isArray(variants) || variants.length === 0) return [];
   const scored = variants.map((v, idx) => {
     const codec = (v.codec || "").toLowerCase();
+    const audio = (v.audioInfo || "").toLowerCase();
+    const label = (v.label || "").toLowerCase();
     const url = (v.streamUrl || "").toLowerCase();
     let score = 0;
     if (codec.includes("265") || codec.includes("hevc") || codec.includes("hvc1")) score += 5000;
+    if (
+      audio.includes("ac3") ||
+      audio.includes("eac3") ||
+      audio.includes("ec-3") ||
+      audio.includes("dolby") ||
+      audio.includes("dts") ||
+      label.includes("ac3") ||
+      label.includes("eac3")
+    ) {
+      score += 6000;
+    }
     if (url.includes(".mp4")) score -= 200;
     else if (url.includes(".m3u8")) score -= 100;
     else if (url.includes(".mkv") || url.includes(".avi")) score += 3000;
@@ -2598,8 +2823,6 @@ function openPlayerShell(title, subtitle, artworkUrl, isVod) {
 
   document.getElementById("player-title").textContent = title || "Reproduciendo";
   document.getElementById("player-subtitle").textContent = subtitle || "";
-  const badge = document.getElementById("player-source-badge");
-  badge.classList.add("hidden");
 
   document.getElementById("player-seek-row").classList.toggle("hidden", !isVod);
   document.getElementById("btn-seek-back").classList.toggle("hidden", !isVod);
@@ -2711,6 +2934,7 @@ async function playVod(item, explicitEpisode = null, opts = {}) {
   state.player.triedVariantIndices = new Set();
   state.player.backupCursor = 0;
   state.player.usedIdentityReset = Boolean(opts.autoReset);
+  state.player.usedMovieZoneRescue = Boolean(opts.forceMovieZone);
   state.player.lastSavedHistoryPos = -1;
 
   const art = workingItem.backdropUrl || workingItem.posterUrl;
@@ -2777,7 +3001,7 @@ async function playVod(item, explicitEpisode = null, opts = {}) {
         ? workingItem.streamUrl
         : null;
 
-    showPlayerLoader(true, "Preparando transmisión HD…", art);
+    showPlayerLoader(true, "Preparando reproducción…", art);
     const resolved = await invoke("resolve_vod_play", {
       contentId,
       seriesId,
@@ -2788,17 +3012,23 @@ async function playVod(item, explicitEpisode = null, opts = {}) {
       title: workingItem.title,
       seasonNumber: episode ? episode.seasonNumber : null,
       episodeNumber: episode ? episode.episodeNumber : null,
+      forceMoviezone: Boolean(opts.forceMovieZone),
     });
     if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
 
     attachResolvedAndPlay(resolved, attemptId, art);
   } catch (err) {
     if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
-    if (!state.player.usedIdentityReset && !workingItem.isMovieZone) {
+    if (!opts.forceMovieZone && !state.player.usedMovieZoneRescue && !workingItem.isMovieZone) {
+      state.player.usedMovieZoneRescue = true;
+      playVod(workingItem, episode, { forceMovieZone: true, autoReset: Boolean(opts.autoReset) });
+      return;
+    }
+    if (!state.player.usedIdentityReset && !workingItem.isMovieZone && !opts.forceMovieZone) {
       playVod(workingItem, episode, { autoReset: true });
       return;
     }
-    showPlayerError("No se pudo abrir este título", String(err));
+    showPlayerError("No se pudo abrir este título", "Este título no está disponible temporalmente. Prueba otro título o reintenta.");
   }
 }
 
@@ -2815,16 +3045,6 @@ function attachResolvedAndPlay(resolved, attemptId, artworkUrl) {
     }
   }
   state.player.activeVariantIdx = startIdx;
-
-  const badge = document.getElementById("player-source-badge");
-  if (resolved.sourceLabel) {
-    badge.textContent = resolved.sourceLabel;
-    badge.classList.remove("hidden");
-  }
-
-  const serverBtn = document.getElementById("btn-player-server");
-  const totalSources = variants.length + (resolved.backupUrls?.length || 0);
-  serverBtn.classList.toggle("hidden", totalSources <= 1);
 
   loadVodSubtitles(resolved.subtitles || []);
 
@@ -2902,7 +3122,7 @@ function handleStreamPlaybackFailure(attemptId, reasonMsg) {
     const nextVariant = ranked.find((idx) => !p.triedVariantIndices.has(idx));
     if (typeof nextVariant === "number") {
       p.activeVariantIdx = nextVariant;
-      showToast(`Probando alternativa: ${resolved.qualityVariants[nextVariant].label || "Servidor"}`);
+      showToast("Probando calidad alternativa…");
       startStreamUrl(resolved.qualityVariants[nextVariant].streamUrl, resolved.mimeType, attemptId, artwork);
       return;
     }
@@ -2910,15 +3130,26 @@ function handleStreamPlaybackFailure(attemptId, reasonMsg) {
     const backups = resolved.backupUrls || [];
     if (p.backupCursor < backups.length) {
       const nextBackup = backups[p.backupCursor++];
-      showToast("Probando servidor de respaldo…");
+      showToast("Cambiando de ruta…");
       startStreamUrl(nextBackup.url, resolved.mimeType, attemptId, artwork);
       return;
     }
   }
 
-  if (!p.usedIdentityReset) {
+  if (p.mode === "vod" && p.vodItem && !p.vodItem.isMovieZone && !p.usedMovieZoneRescue) {
+    p.usedMovieZoneRescue = true;
+    showToast("Buscando fuente compatible…");
+    playVod(p.vodItem, p.episode, {
+      forceMovieZone: true,
+      autoReset: p.usedIdentityReset,
+      fromStart: p.pendingSeekSecs <= 3,
+    });
+    return;
+  }
+
+  if (!p.usedIdentityReset && !(p.mode === "vod" && p.usedMovieZoneRescue)) {
     p.usedIdentityReset = true;
-    showToast("Renovando sesión del servidor…");
+    showToast("Reconectando…");
     if (p.mode === "live" && p.channel) {
       playLiveChannel(p.channel, { force: true, autoReset: true });
       return;
@@ -2929,7 +3160,10 @@ function handleStreamPlaybackFailure(attemptId, reasonMsg) {
     }
   }
 
-  showPlayerError("No se pudo reproducir el flujo", reasonMsg);
+  showPlayerError(
+    "Señal no disponible",
+    "Este contenido no pudo reproducirse en este momento. Prueba otro título o reintenta."
+  );
 }
 
 // ── External VTT / SRT Subtitle Loader & Live Renderer ─────────────────────
@@ -3381,9 +3615,6 @@ document.getElementById("btn-player-drawer")?.addEventListener("click", () => {
   togglePlayerDrawer(state.player.mode === "live" ? "channel" : "episodes");
 });
 document.getElementById("btn-player-settings")?.addEventListener("click", openInPlayerSettings);
-document.getElementById("btn-player-server")?.addEventListener("click", () => {
-  handleStreamPlaybackFailure(state.player.playbackAttemptId, "Probando siguiente servidor…");
-});
 
 document.getElementById("btn-play-pause")?.addEventListener("click", () => {
   if (videoEl.paused) videoEl.play().catch(() => {});
@@ -3487,9 +3718,14 @@ async function bootstrap() {
   setInterval(updateCubaClock, 10000);
   syncRailActiveState();
 
+  const splashShownAt = Date.now();
+  const welcomeEl = document.getElementById("welcome-overlay");
+  const welcomeVerEl = document.getElementById("welcome-version");
+
   try {
     const boot = await invoke("get_bootstrap");
     state.appVersion = boot.appVersion || "1.0.0";
+    if (welcomeVerEl) welcomeVerEl.textContent = `v${state.appVersion}`;
     state.prefs = normalizePrefs(boot.prefs);
     state.favoritesVod = new Set(boot.favoritesVod || []);
     state.favoritesLive = new Set(boot.favoritesLive || []);
@@ -3497,22 +3733,52 @@ async function bootstrap() {
     state.m3uSources = Array.isArray(boot.m3uSources) ? boot.m3uSources : [];
     state.liveCategories = Array.isArray(boot.liveCategories) ? boot.liveCategories : [];
     state.portalStatus = boot.portalStatus || state.portalStatus;
+    state.proxyBaseUrl = boot.proxyBaseUrl || "";
 
-    registerChannels(boot.directvEspnChannels || []);
-    registerChannels(boot.extraFeaturedChannels || []);
+    const initialCurated = [
+      ...(boot.directvEspnChannels || []),
+      ...(boot.extraFeaturedChannels || []),
+    ];
+    registerChannels(initialCurated);
+    if (initialCurated.length > 0) {
+      await maybeSeedDefaultLiveFavorites(initialCurated);
+    }
     if (Array.isArray(boot.snapshotVod)) {
       registerVodItems(boot.snapshotVod);
     }
-    updatePortalBadge();
   } catch (err) {
     console.error("Bootstrap error:", err);
-    showToast("Error inicializando Mi TV + Desktop: " + err, 5000);
+    showToast("Error inicializando Mi TV +: " + err, 5000);
   }
 
   renderCurrentScreen();
+
+  const elapsed = Date.now() - splashShownAt;
+  const remaining = Math.max(0, 1100 - elapsed);
+  setTimeout(() => {
+    if (welcomeEl) {
+      welcomeEl.classList.add("fade-out");
+      setTimeout(() => welcomeEl.classList.add("hidden"), 380);
+    }
+  }, remaining);
+
   await ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
   // Preload VOD Home Featured subtly in background
   ensureVodTabLoaded("featured");
+
+  // Silent update check in background
+  setTimeout(async () => {
+    try {
+      const info = await invoke("check_app_update");
+      if (info) {
+        state.updateInfo = info;
+        if (info.hasUpdate) {
+          showToast(`Actualización disponible (${info.tagName}). Revisa Ajustes › Acerca de.`, 4500);
+          if (state.screen === "settings") renderSettingsScreen();
+        }
+      }
+    } catch {}
+  }, 2500);
 }
 
 window.addEventListener("DOMContentLoaded", bootstrap);

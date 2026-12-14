@@ -167,7 +167,9 @@ impl DnsXResolver {
         Client::builder()
             .dns_resolver(Arc::clone(self))
             .danger_accept_invalid_certs(true)
-            .connect_timeout(Duration::from_millis(10000))
+            .http1_only()
+            .connect_timeout(Duration::from_millis(5000))
+            .redirect(reqwest::redirect::Policy::limited(8))
             .pool_max_idle_per_host(8)
             .build()
             .unwrap_or_else(|_| Client::new())
@@ -351,11 +353,11 @@ impl DnsXResolver {
         let has_net = !resolved.is_empty();
         let mode = self.mode().as_str().to_string();
         let summary = if has_net && doh_ok {
-            format!("Conexión óptima ({latency_ms} ms · DoH + portal accesibles)")
+            format!("Conexión óptima ({latency_ms} ms · Red y catálogos accesibles)")
         } else if has_net {
-            format!("Conectado vía sistema/bootstrap ({latency_ms} ms)")
+            format!("Conectado vía red local ({latency_ms} ms)")
         } else {
-            "Sin respuesta de red / DoH. Revisa tu conexión o cambia el modo DNS.".to_string()
+            "Sin respuesta de red. Revisa tu conexión o cambia el modo DNS.".to_string()
         };
         NetworkCheckResult {
             has_internet: has_net,

@@ -56,7 +56,7 @@ impl TvPlusResolver {
                     selected_track_index: 0,
                     subtitles: Vec::new(),
                     backup_urls: Vec::new(),
-                    source_label: "HD".into(),
+                    source_label: String::new(),
                 });
             }
         }
@@ -114,7 +114,7 @@ impl TvPlusResolver {
                     selected_track_index: 0,
                     subtitles: Vec::new(),
                     backup_urls: Vec::new(),
-                    source_label: "HD".into(),
+                    source_label: String::new(),
                 });
             }
 
@@ -160,7 +160,7 @@ impl TvPlusResolver {
                     selected_track_index: 0,
                     subtitles: Vec::new(),
                     backup_urls: Vec::new(),
-                    source_label: "HD".into(),
+                    source_label: String::new(),
                 });
             }
             last_reason = format!("manifiesto HTTP {m_code}");

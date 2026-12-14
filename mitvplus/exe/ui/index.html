@@ -132,15 +132,19 @@
             <span>Novelas</span>
           </button>
         </nav>
-
-        <div class="rail-footer-badge">
-          <span id="rail-portal-dot" class="status-dot"></span>
-          <span id="rail-portal-label">Portal</span>
-        </div>
       </aside>
 
       <!-- Main Stage -->
       <main id="main-stage"></main>
+    </div>
+
+    <!-- FireTV Welcome Overlay -->
+    <div id="welcome-overlay" class="welcome-overlay">
+      <div class="welcome-artwork-wrap">
+        <img src="assets/img/splash_mitvplus.png" alt="Mi TV +" class="welcome-artwork" />
+      </div>
+      <h1 class="welcome-brand">Mi TV <span class="gold-plus">+</span></h1>
+      <p id="welcome-version" class="welcome-version">v1.0.0</p>
     </div>
 
     <!-- General Modal Root (Categories, M3U Addons, Live Search, Audio & Subtitles) -->
@@ -177,7 +181,7 @@
                 ↻ Reintentar
               </button>
               <button id="btn-player-fallback-server" class="pill-btn gold">
-                ⇄ Probar otro servidor
+                ↻ Probar otra fuente
               </button>
               <button id="btn-player-error-settings" class="pill-btn">
                 ⚙ Ajustes
@@ -210,7 +214,6 @@
               <div class="player-title-wrap">
                 <div class="player-title-row">
                   <span id="player-title" class="player-title">Reproduciendo</span>
-                  <span id="player-source-badge" class="player-source-badge hidden">HD</span>
                 </div>
                 <span id="player-subtitle" class="player-subtitle"></span>
               </div>
@@ -273,9 +276,6 @@
                   class="vol-slider"
                   aria-label="Volumen"
                 />
-                <button id="btn-player-server" class="pill-btn hidden">
-                  ⇄ Servidor
-                </button>
                 <button id="btn-fullscreen" class="icon-tile-btn" title="Pantalla completa (F)">
                   ⛶
                 </button>

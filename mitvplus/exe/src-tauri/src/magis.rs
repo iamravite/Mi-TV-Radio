@@ -935,7 +935,7 @@ impl MagisPortalClient {
                 Ok(sn_res) => {
                     let tok = value_as_string(sn_res.get("snToken"));
                     if tok.is_empty() {
-                        last_err_msg = "el portal no devolvió snToken".to_string();
+                        last_err_msg = "el servicio no devolvió token".to_string();
                         continue;
                     }
                     let resp_sn = value_as_string(sn_res.get("sn"));
@@ -966,7 +966,7 @@ impl MagisPortalClient {
                             let uid = value_as_string(act_res.get("userId"));
                             let u_tok = value_as_string(act_res.get("userToken"));
                             if u_tok.is_empty() {
-                                last_err_msg = "el portal no activó el dispositivo".to_string();
+                                last_err_msg = "no se pudo activar el dispositivo".to_string();
                                 continue;
                             }
                             {
@@ -1012,7 +1012,7 @@ impl MagisPortalClient {
         }
 
         self.session.write().unwrap().last_error = if last_err_msg.is_empty() {
-            "No se pudo iniciar sesión en el portal".to_string()
+            "No se pudo iniciar sesión".to_string()
         } else {
             last_err_msg
         };
@@ -1443,7 +1443,7 @@ impl MagisPortalClient {
                             return Ok(bundle);
                         }
                     }
-                    last_err = Some(PortalErr::new("empty", "el portal no devolvió pistas de vídeo"));
+                    last_err = Some(PortalErr::new("empty", "no se encontraron pistas de vídeo"));
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -1482,7 +1482,7 @@ impl MagisPortalClient {
         track_index: Option<usize>,
     ) -> Result<ResolvedStream, String> {
         if !self.ensure_session().await {
-            return Err("No se pudo conectar con el portal".to_string());
+            return Err("No se pudo conectar con el servicio".to_string());
         }
         let sid_str = series_id.unwrap_or("");
         let (play_res, slb_res) = tokio::join!(
@@ -1496,7 +1496,7 @@ impl MagisPortalClient {
             .ok_or_else(|| "Sin episodio".to_string())?;
         let raw_tracks = collect_vod_tracks(episode);
         if raw_tracks.is_empty() {
-            return Err("El portal no devolvió pistas de vídeo".to_string());
+            return Err("No se encontraron pistas de vídeo".to_string());
         }
 
         let ranked = rank_vod_tracks(raw_tracks, preferred_height);
@@ -1515,12 +1515,12 @@ impl MagisPortalClient {
             .trim()
             .to_string();
         if license.is_empty() {
-            return Err("El portal no devolvió licencia de reproducción".to_string());
+            return Err("No se obtuvo licencia de reproducción".to_string());
         }
 
         let cdns = extract_vod_cdns(&slb);
         if cdns.is_empty() {
-            return Err("El portal no expuso CDN de VOD libre".to_string());
+            return Err("Sin servidores de reproducción disponibles".to_string());
         }
 
         let make_headers = |auth: &str| -> HashMap<String, String> {
@@ -1623,7 +1623,7 @@ impl MagisPortalClient {
             selected_track_index: chosen_idx as i32,
             subtitles,
             backup_urls: backups,
-            source_label: "HD".into(),
+            source_label: String::new(),
         })
     }
 
@@ -1938,13 +1938,13 @@ impl MagisPortalClient {
             .map(|a| value_as_string(a.get("license")))
             .unwrap_or_default();
         if first_license.is_empty() {
-            return Err("El portal no devolvió licencia para el canal".to_string());
+            return Err("No se obtuvo licencia para el canal".to_string());
         }
 
         let slb = self.get_slb_info(true).await.map_err(|e| e.message)?;
         let live_cdns = extract_live_cdns(&slb);
         if live_cdns.is_empty() {
-            return Err("El portal no expuso CDN de vivo".to_string());
+            return Err("Sin servidores de emisión disponibles".to_string());
         }
 
         static TOKEN_RE: OnceLock<Regex> = OnceLock::new();
@@ -2084,7 +2084,7 @@ impl MagisPortalClient {
             selected_track_index: chosen_idx as i32,
             subtitles: Vec::new(),
             backup_urls: backups,
-            source_label: "TV HD".into(),
+            source_label: String::new(),
         };
         self.live_resolve_cache.write().unwrap().insert(
             cache_key,
@@ -2343,11 +2343,28 @@ fn rank_vod_tracks(mut tracks: Vec<Value>, preferred_height: i32) -> Vec<Value> 
         300
     }
 
+    fn audio_codec_penalty(tr: &Value) -> i32 {
+        let a_fmt = first_non_empty(tr, &["audioFormat", "audioCodec", "audioInfo", "audio"])
+            .to_lowercase();
+        if a_fmt.contains("eac3")
+            || a_fmt.contains("ec-3")
+            || a_fmt.contains("ac3")
+            || a_fmt.contains("ac-3")
+            || a_fmt.contains("dolby")
+            || a_fmt.contains("dts")
+            || a_fmt.contains("truehd")
+            || a_fmt.contains("mlp")
+        {
+            return 6000;
+        }
+        0
+    }
+
     fn score(tr: &Value, preferred_height: i32) -> i32 {
         let h = track_height(tr);
         let enc = value_as_string(tr.get("encodeFormat")).to_lowercase();
         let fmt = value_as_string(tr.get("videoFormat")).to_lowercase();
-        // WebView2 HTML5 <video> reliably supports MP4 (H264/AVC); HEVC/H265 and .ts often fail with code 4.
+        // WebView2 HTML5 <video> reliably supports MP4 (H264/AVC + AAC); HEVC/H265, AC3/EAC3, and .ts often fail with code 4.
         let mut s = if enc.contains("264") || enc.contains("avc") {
             0
         } else if enc.contains("265") || enc.contains("hevc") {
@@ -2360,6 +2377,7 @@ fn rank_vod_tracks(mut tracks: Vec<Value>, preferred_height: i32) -> Vec<Value> 
         if !fmt.is_empty() && fmt != "mp4" {
             s += 10000;
         }
+        s += audio_codec_penalty(tr);
         let target = if preferred_height > 0 { preferred_height } else { 720 };
         if (1..=900).contains(&target) {
             s += if (1..=900).contains(&h) && (h - target).abs() <= 60 {
@@ -2717,6 +2735,8 @@ fn item_from_asset(asset: &Value, root_key: &str, row_name: &str) -> Option<Medi
     } else {
         icon_url
     };
+    crate::poster_rescue::record_active_magis_image_origin_from_url(&primary_poster);
+    crate::poster_rescue::record_active_magis_image_origin_from_url(&primary_backdrop);
 
     let raw_date = first_non_empty(asset, &["releaseTime", "releaseDate"]);
     let year = raw_date

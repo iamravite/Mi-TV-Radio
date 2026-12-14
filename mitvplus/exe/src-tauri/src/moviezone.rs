@@ -387,7 +387,7 @@ impl MovieZoneClient {
                             selected_track_index: 0,
                             subtitles: subs,
                             backup_urls: Vec::new(),
-                            source_label: "HD".into(),
+                            source_label: String::new(),
                         });
                     }
                 }
@@ -415,7 +415,7 @@ impl MovieZoneClient {
             selected_track_index: 0,
             subtitles: subs,
             backup_urls: Vec::new(),
-            source_label: "HD".into(),
+            source_label: String::new(),
         })
     }
 
@@ -430,7 +430,7 @@ impl MovieZoneClient {
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
-            return Err(format!("Servidor VOD HTTP {}", resp.status()));
+            return Err(format!("Catálogo temporalmente no disponible (HTTP {})", resp.status()));
         }
         resp.json::<Value>().await.map_err(|e| e.to_string())
     }

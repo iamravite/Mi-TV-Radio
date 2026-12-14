@@ -16,6 +16,7 @@ use url::Url;
 pub struct StreamEntry {
     pub url: String,
     pub headers: HashMap<String, String>,
+    pub mime_type: String,
 }
 
 #[derive(Clone)]
@@ -31,6 +32,11 @@ struct ProxyQuery {
     sid: Option<String>,
     u: Option<String>,
     vtt: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    u: Option<String>,
 }
 
 impl StreamProxy {
@@ -54,6 +60,7 @@ impl StreamProxy {
         let app = Router::new()
             .route("/play/{sid}", any(handle_play))
             .route("/proxy", any(handle_proxy))
+            .route("/img", any(handle_image))
             .route("/health", get(|| async { "ok" }))
             .with_state(Arc::clone(&proxy));
 
@@ -68,11 +75,17 @@ impl StreamProxy {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    pub fn register_stream(&self, url: &str, headers: &HashMap<String, String>) -> (String, String) {
+    pub fn register_stream(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+        mime_type: &str,
+    ) -> (String, String) {
         let sid = uuid::Uuid::new_v4().simple().to_string();
         let entry = StreamEntry {
             url: url.trim().to_string(),
             headers: headers.clone(),
+            mime_type: mime_type.trim().to_lowercase(),
         };
         if let (Ok(mut map), Ok(mut ord)) = (self.streams.write(), self.order.write()) {
             map.insert(sid.clone(), entry);
@@ -92,7 +105,7 @@ impl StreamProxy {
         sub_url: &str,
         headers: &HashMap<String, String>,
     ) -> String {
-        let (sid, _) = self.register_stream(sub_url, headers);
+        let (sid, _) = self.register_stream(sub_url, headers, "text/vtt");
         format!(
             "{}/proxy?sid={}&u={}&vtt=1",
             self.base_url(),
@@ -111,7 +124,51 @@ fn cors_headers(builder: axum::http::response::Builder) -> axum::http::response:
         .header("Access-Control-Allow-Origin", "*")
         .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         .header("Access-Control-Allow-Headers", "*")
-        .header("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
+        .header(
+            "Access-Control-Expose-Headers",
+            "Content-Length, Content-Range, Accept-Ranges, Content-Type",
+        )
+}
+
+fn flip_http_scheme(url: &str) -> Option<String> {
+    if let Some(rest) = url.strip_prefix("https://") {
+        Some(format!("http://{rest}"))
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        Some(format!("https://{rest}"))
+    } else {
+        None
+    }
+}
+
+async fn send_upstream_once(
+    client: &Client,
+    method: reqwest::Method,
+    target_url: &str,
+    stream_headers: &HashMap<String, String>,
+    range: Option<&str>,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut builder = client.request(method, target_url);
+    let mut has_ua = false;
+    let mut has_accept = false;
+    for (k, v) in stream_headers {
+        if k.eq_ignore_ascii_case("user-agent") {
+            has_ua = true;
+        }
+        if k.eq_ignore_ascii_case("accept") {
+            has_accept = true;
+        }
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+    if !has_ua {
+        builder = builder.header("User-Agent", "Mozilla/5.0");
+    }
+    if !has_accept {
+        builder = builder.header("Accept", "*/*");
+    }
+    if let Some(r) = range {
+        builder = builder.header("Range", r);
+    }
+    builder.send().await
 }
 
 async fn handle_play(
@@ -130,7 +187,17 @@ async fn handle_play(
             .body(Body::from("Stream session not found"))
             .unwrap();
     };
-    forward_request(&proxy, &sid, &entry.url, &entry.headers, method, &req_headers, false).await
+    forward_request(
+        &proxy,
+        &sid,
+        &entry.url,
+        &entry.headers,
+        &entry.mime_type,
+        method,
+        &req_headers,
+        false,
+    )
+    .await
 }
 
 async fn handle_proxy(
@@ -145,10 +212,11 @@ async fn handle_proxy(
             .unwrap();
     }
     let sid = q.sid.unwrap_or_default();
+    let entry = proxy.get_stream(&sid);
     let target_url = match q.u {
         Some(u) if !u.trim().is_empty() => u,
-        _ => match proxy.get_stream(&sid) {
-            Some(e) => e.url,
+        _ => match &entry {
+            Some(e) => e.url.clone(),
             None => {
                 return cors_headers(Response::builder().status(StatusCode::BAD_REQUEST))
                     .body(Body::from("Missing target url"))
@@ -156,12 +224,113 @@ async fn handle_proxy(
             }
         },
     };
-    let headers = proxy
-        .get_stream(&sid)
-        .map(|e| e.headers)
-        .unwrap_or_default();
+    let headers = entry.as_ref().map(|e| e.headers.clone()).unwrap_or_default();
+    let expected_mime = entry
+        .as_ref()
+        .map(|e| e.mime_type.as_str())
+        .unwrap_or("");
     let convert_vtt = q.vtt.as_deref() == Some("1");
-    forward_request(&proxy, &sid, &target_url, &headers, method, &req_headers, convert_vtt).await
+    forward_request(
+        &proxy,
+        &sid,
+        &target_url,
+        &headers,
+        expected_mime,
+        method,
+        &req_headers,
+        convert_vtt,
+    )
+    .await
+}
+
+async fn handle_image(
+    State(proxy): State<Arc<StreamProxy>>,
+    Query(q): Query<ImageQuery>,
+    method: Method,
+) -> Response {
+    if method == Method::OPTIONS {
+        return cors_headers(Response::builder().status(StatusCode::NO_CONTENT))
+            .body(Body::empty())
+            .unwrap();
+    }
+    let raw = q.u.unwrap_or_default().trim().to_string();
+    if !raw.starts_with("http://") && !raw.starts_with("https://") {
+        return cors_headers(Response::builder().status(StatusCode::BAD_REQUEST))
+            .body(Body::from("Invalid image URL"))
+            .unwrap();
+    }
+    let target = if crate::poster_rescue::is_known_dead_url(&raw) {
+        crate::poster_rescue::rewrite_to_active_magis_origin(&raw).unwrap_or(raw)
+    } else {
+        raw
+    };
+
+    let mut headers = HashMap::new();
+    headers.insert(
+        "User-Agent".into(),
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36".into(),
+    );
+    headers.insert("Accept".into(), "image/avif,image/webp,image/*,*/*".into());
+
+    let req_method = if method == Method::HEAD {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let mut resp = match send_upstream_once(&proxy.client, req_method.clone(), &target, &headers, None).await {
+        Ok(r) if r.status().is_success() => r,
+        _ => {
+            if let Some(alt) = flip_http_scheme(&target) {
+                match send_upstream_once(&proxy.client, req_method, &alt, &headers, None).await {
+                    Ok(r2) if r2.status().is_success() => r2,
+                    _ => {
+                        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+                            .body(Body::from("Image fetch failed"))
+                            .unwrap();
+                    }
+                }
+            } else {
+                return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+                    .body(Body::from("Image fetch failed"))
+                    .unwrap();
+            }
+        }
+    };
+
+    let ctype = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if ctype.contains("text/html") || ctype.contains("application/json") || ctype.contains("text/plain") {
+        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+            .body(Body::from("Upstream returned non-image payload"))
+            .unwrap();
+    }
+
+    let final_ctype = if ctype.starts_with("image/") {
+        ctype.as_str()
+    } else {
+        "image/jpeg"
+    };
+    let mut out = cors_headers(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", final_ctype)
+            .header("Cache-Control", "public, max-age=86400"),
+    );
+    if let Some(cl) = resp.headers().get("content-length") {
+        if let Ok(hv) = HeaderValue::from_bytes(cl.as_bytes()) {
+            out = out.header("Content-Length", hv);
+        }
+    }
+    if method == Method::HEAD {
+        let _ = std::mem::take(&mut resp);
+        return out.body(Body::empty()).unwrap();
+    }
+    out.body(Body::from_stream(resp.bytes_stream())).unwrap()
 }
 
 async fn forward_request(
@@ -169,47 +338,74 @@ async fn forward_request(
     sid: &str,
     target_url: &str,
     stream_headers: &HashMap<String, String>,
+    expected_mime: &str,
     method: Method,
     req_headers: &HeaderMap,
     convert_vtt: bool,
 ) -> Response {
+    let range = req_headers.get("range").and_then(|v| v.to_str().ok());
     let req_method = if method == Method::HEAD {
         reqwest::Method::HEAD
     } else {
         reqwest::Method::GET
     };
-    let mut builder = proxy.client.request(req_method, target_url);
 
-    let mut has_ua = false;
-    let mut has_accept = false;
-    for (k, v) in stream_headers {
-        if k.eq_ignore_ascii_case("user-agent") {
-            has_ua = true;
-        }
-        if k.eq_ignore_ascii_case("accept") {
-            has_accept = true;
-        }
-        builder = builder.header(k.as_str(), v.as_str());
-    }
-    if !has_ua {
-        builder = builder.header("User-Agent", "Mozilla/5.0");
-    }
-    if !has_accept {
-        builder = builder.header("Accept", "*/*");
-    }
-
-    if let Some(range) = req_headers.get("range").and_then(|v| v.to_str().ok()) {
-        builder = builder.header("Range", range);
-    }
-
-    let resp = match builder.send().await {
+    let mut active_url = target_url.to_string();
+    let mut resp = match send_upstream_once(&proxy.client, req_method.clone(), &active_url, stream_headers, range).await {
         Ok(r) => r,
-        Err(e) => {
-            return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
-                .body(Body::from(format!("Upstream error: {e}")))
-                .unwrap();
+        Err(first_err) => {
+            if let Some(alt_url) = flip_http_scheme(&active_url) {
+                match send_upstream_once(&proxy.client, req_method.clone(), &alt_url, stream_headers, range).await {
+                    Ok(r2) => {
+                        active_url = alt_url;
+                        r2
+                    }
+                    Err(e2) => {
+                        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+                            .body(Body::from(format!("Upstream error: {first_err} / {e2}")))
+                            .unwrap();
+                    }
+                }
+            } else {
+                return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+                    .body(Body::from(format!("Upstream error: {first_err}")))
+                    .unwrap();
+            }
         }
     };
+
+    if matches!(resp.status().as_u16(), 403 | 451 | 520..=526) {
+        if let Some(alt_url) = flip_http_scheme(&active_url) {
+            if let Ok(r2) = send_upstream_once(&proxy.client, req_method.clone(), &alt_url, stream_headers, range).await {
+                if r2.status().is_success() {
+                    active_url = alt_url;
+                    resp = r2;
+                }
+            }
+        }
+    }
+
+    // Some VOD edges reject HEAD with 405/501; fall back to minimal ranged GET
+    if method == Method::HEAD && matches!(resp.status().as_u16(), 405 | 501) {
+        if let Ok(r2) = send_upstream_once(
+            &proxy.client,
+            reqwest::Method::GET,
+            &active_url,
+            stream_headers,
+            Some(range.unwrap_or("bytes=0-0")),
+        )
+        .await
+        {
+            resp = r2;
+        }
+    }
+
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+            .body(Body::from(format!("Upstream HTTP {code}")))
+            .unwrap();
+    }
 
     let status_u16 = resp.status().as_u16();
     let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK);
@@ -235,12 +431,20 @@ async fn forward_request(
         .unwrap();
     }
 
+    let req_path_lower = target_url
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     let path_lower = final_url
         .split('?')
         .next()
         .unwrap_or("")
         .to_lowercase();
-    let is_m3u8 = ctype.contains("mpegurl") || path_lower.ends_with(".m3u8");
+    let is_m3u8 = ctype.contains("mpegurl")
+        || path_lower.ends_with(".m3u8")
+        || req_path_lower.ends_with(".m3u8")
+        || expected_mime.contains("mpegurl");
 
     if is_m3u8 && method != Method::HEAD {
         let text = resp.text().await.unwrap_or_default();
@@ -255,13 +459,34 @@ async fn forward_request(
             .body(Body::from(rewritten))
             .unwrap();
         }
-        return cors_headers(
-            Response::builder()
-                .status(status)
-                .header("Content-Type", if ctype.is_empty() { "text/plain" } else { &ctype }),
-        )
-        .body(Body::from(text))
-        .unwrap();
+        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+            .body(Body::from("Invalid M3U8 playlist payload"))
+            .unwrap();
+    }
+
+    let is_ts = path_lower.ends_with(".ts")
+        || req_path_lower.ends_with(".ts")
+        || expected_mime == "video/mp2t";
+    let is_mp4 = path_lower.ends_with(".mp4")
+        || req_path_lower.ends_with(".mp4")
+        || expected_mime == "video/mp4"
+        || ctype.contains("mp4");
+    let is_webm = path_lower.ends_with(".webm")
+        || req_path_lower.ends_with(".webm")
+        || expected_mime == "video/webm"
+        || ctype.contains("webm");
+
+    // Reject HTML/JSON/text error pages masked under 200 OK instead of feeding them to <video>
+    if !is_m3u8
+        && !ctype.is_empty()
+        && (ctype.contains("text/html")
+            || ctype.contains("application/json")
+            || ctype.contains("application/xml")
+            || ctype.starts_with("text/plain"))
+    {
+        return cors_headers(Response::builder().status(StatusCode::BAD_GATEWAY))
+            .body(Body::from(format!("Invalid media content-type: {ctype}")))
+            .unwrap();
     }
 
     let mut out = cors_headers(Response::builder().status(status));
@@ -276,14 +501,24 @@ async fn forward_request(
         if let Some(val) = resp.headers().get(header_name) {
             if header_name == "content-type" {
                 let raw_ct = val.to_str().unwrap_or("").trim().to_lowercase();
-                if path_lower.ends_with(".mp4")
-                    && (raw_ct.is_empty()
-                        || raw_ct.contains("octet-stream")
-                        || raw_ct.contains("unknown"))
-                {
-                    out = out.header("Content-Type", "video/mp4");
-                    has_content_type = true;
-                    continue;
+                let generic_ct = raw_ct.is_empty()
+                    || raw_ct.contains("octet-stream")
+                    || raw_ct.contains("binary")
+                    || raw_ct.contains("unknown");
+                if generic_ct {
+                    if is_mp4 {
+                        out = out.header("Content-Type", "video/mp4");
+                        has_content_type = true;
+                        continue;
+                    } else if is_ts {
+                        out = out.header("Content-Type", "video/mp2t");
+                        has_content_type = true;
+                        continue;
+                    } else if is_webm {
+                        out = out.header("Content-Type", "video/webm");
+                        has_content_type = true;
+                        continue;
+                    }
                 }
                 has_content_type = true;
             }
@@ -296,16 +531,21 @@ async fn forward_request(
         }
     }
     if !has_content_type {
-        if path_lower.ends_with(".mp4") {
+        if is_mp4 {
             out = out.header("Content-Type", "video/mp4");
-        } else if path_lower.ends_with(".webm") {
+        } else if is_ts {
+            out = out.header("Content-Type", "video/mp2t");
+        } else if is_webm {
             out = out.header("Content-Type", "video/webm");
         }
     }
-    if resp.headers().get("accept-ranges").is_none() && (path_lower.ends_with(".mp4") || ctype.contains("mp4")) {
+    if resp.headers().get("accept-ranges").is_none() && (is_mp4 || is_webm) {
         out = out.header("Accept-Ranges", "bytes");
     }
 
+    if method == Method::HEAD {
+        return out.body(Body::empty()).unwrap();
+    }
     let stream = resp.bytes_stream();
     out.body(Body::from_stream(stream)).unwrap()
 }
@@ -317,7 +557,9 @@ fn rewrite_m3u8(body: &str, base_url_str: &str, sid: &str, proxy_base: &str) -> 
 
     let make_proxied = |raw: &str| -> String {
         let abs = if let Some(b) = &base {
-            b.join(raw.trim()).map(|u| u.to_string()).unwrap_or_else(|_| raw.trim().to_string())
+            b.join(raw.trim())
+                .map(|u| u.to_string())
+                .unwrap_or_else(|_| raw.trim().to_string())
         } else {
             raw.trim().to_string()
         };

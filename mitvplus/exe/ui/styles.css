@@ -288,31 +288,6 @@ img {
   color: var(--xuper-gold);
 }
 
-.rail-footer-badge {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: var(--cinema-surface);
-  border: 1px solid rgba(58, 13, 18, 0.7);
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--xuper-gold);
-  flex-shrink: 0;
-}
-
-.status-dot.online {
-  background: var(--live-emerald);
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
-}
-
 /* ── Main Content Stage ────────────────────────────────────────────────── */
 #main-stage {
   flex: 1;
@@ -1871,4 +1846,55 @@ img {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ── FireTV Welcome Overlay ───────────────────────────────────────────── */
+.welcome-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: radial-gradient(circle at 50% 42%, rgba(153, 27, 27, 0.28), var(--cinema-void) 64%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  opacity: 1;
+  transition: opacity 0.35s ease;
+}
+
+.welcome-overlay.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.welcome-artwork-wrap {
+  width: 172px;
+  height: 172px;
+  border-radius: 34px;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 24px 64px rgba(220, 38, 38, 0.34), 0 0 0 1px rgba(245, 158, 11, 0.22);
+  background: var(--cinema-surface);
+}
+
+.welcome-artwork {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.welcome-brand {
+  font-family: "Outfit", sans-serif;
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.welcome-version {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--xuper-gold);
+  letter-spacing: 0.04em;
 }

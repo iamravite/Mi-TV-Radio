@@ -369,6 +369,10 @@ pub struct GitHubReleaseInfo {
     pub tag_name: String,
     pub title: String,
     pub url: String,
+    #[serde(default)]
+    pub asset_api_url: String,
+    #[serde(default)]
+    pub asset_size_bytes: u64,
     pub has_update: bool,
     pub message: String,
 }

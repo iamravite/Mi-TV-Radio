@@ -28,16 +28,10 @@ permissions:
   contents: write
 
 jobs:
-  prepare:
-    name: Detect targets & release version
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      app_version: ${{ steps.prep.outputs.app_version }}
-      build_app: ${{ steps.prep.outputs.build_app }}
-      build_radio: ${{ steps.prep.outputs.build_radio }}
-      build_mitvplus: ${{ steps.prep.outputs.build_mitvplus }}
-      build_exe: ${{ steps.prep.outputs.build_exe }}
+  build-release:
+    name: Build, Sign & Release (All APKs + MiTVPlus-EXE)
+    runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -45,8 +39,9 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Detect changed targets & compute version
+      - name: Detect changed targets & compute Havana yyMMdd version
         id: prep
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
@@ -102,7 +97,13 @@ jobs:
             fi
           fi
 
-          APP_VER=$(TZ=America/Havana date +"%y%m%d")
+          APP_VER=$(powershell.exe -NoProfile -Command '[System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "Cuba Standard Time").ToString("yyMMdd")' | tr -d '\r\n' || true)
+          if ! printf '%s' "$APP_VER" | grep -qE '^[0-9]{6}$'; then
+            APP_VER=$(date -u +"%y%m%d")
+          fi
+
+          mkdir -p release-assets
+
           {
             echo "app_version=$APP_VER"
             echo "build_app=$BUILD_APP"
@@ -110,25 +111,20 @@ jobs:
             echo "build_mitvplus=$BUILD_MITVPLUS"
             echo "build_exe=$BUILD_EXE"
           } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "APP_VER=$APP_VER"
+            echo "MITVPLUS_APP_VERSION=$APP_VER"
+          } >> "$GITHUB_ENV"
+
           echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS exe=$BUILD_EXE"
 
-  build-apks:
-    name: Build & Sign Android APKs
-    needs: prepare
-    if: needs.prepare.outputs.build_app == 'true' || needs.prepare.outputs.build_radio == 'true' || needs.prepare.outputs.build_mitvplus == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-
       - name: Validate signing secrets & generate google-services.json
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        shell: bash
         env:
-          BUILD_APP: ${{ needs.prepare.outputs.build_app }}
-          BUILD_RADIO: ${{ needs.prepare.outputs.build_radio }}
+          BUILD_APP: ${{ steps.prep.outputs.build_app }}
+          BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
           HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
@@ -140,8 +136,13 @@ jobs:
             exit 1
           fi
 
+          PYTHON_CMD="python"
+          if command -v python3 >/dev/null 2>&1; then
+            PYTHON_CMD="python3"
+          fi
+
           if [ "$BUILD_APP" = "true" ] || [ "$BUILD_RADIO" = "true" ]; then
-            python3 - <<'PY'
+            "$PYTHON_CMD" - <<'PY'
           import base64, json, os, sys
           raw = (os.environ.get("GOOGLE_SERVICES_JSON_RAW") or "").strip()
           if not raw:
@@ -183,55 +184,78 @@ jobs:
           fi
 
       - name: Set up JDK 21
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Set up Gradle 9.3.1
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
-      - name: Ensure Android SDK 36 and build-tools 36.0.0 (only if missing)
+      - name: Ensure Android SDK 36 and build-tools 36.0.0
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          RAW_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:\\Android\\android-sdk}}"
+          SDK_ROOT_POSIX=$(cygpath -u "$RAW_SDK" 2>/dev/null || printf '%s' "$RAW_SDK")
+          SDK_ROOT_WIN=$(cygpath -w "$SDK_ROOT_POSIX" 2>/dev/null || printf '%s' "$RAW_SDK")
+
+          echo "ANDROID_HOME=$SDK_ROOT_WIN" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT_WIN" >> "$GITHUB_ENV"
 
           MISSING=()
-          [ -d "$SDK_ROOT/platforms/android-36" ] || MISSING+=("platforms;android-36")
-          [ -d "$SDK_ROOT/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
+          [ -d "$SDK_ROOT_POSIX/platforms/android-36" ] || MISSING+=("platforms;android-36")
+          [ -d "$SDK_ROOT_POSIX/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
 
           if [ "${#MISSING[@]}" -eq 0 ]; then
             echo "OK: Android SDK 36 y build-tools 36.0.0 ya están instalados."
             exit 0
           fi
 
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          SDKMANAGER=""
+          for CAND in \
+            "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager.bat" \
+            "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager"; do
+            if [ -f "$CAND" ]; then
+              SDKMANAGER="$CAND"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT_POSIX/cmdline-tools" -maxdepth 3 \( -name "sdkmanager.bat" -o -name "sdkmanager" \) -type f 2>/dev/null | sort -V | tail -n 1 || true)
           fi
 
-          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+          if [ -n "$SDKMANAGER" ]; then
             echo "Instalando paquetes faltantes: ${MISSING[*]}"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 "${MISSING[@]}" >/dev/null
+            if [[ "$SDKMANAGER" == *.bat ]]; then
+              SDKMANAGER_WIN=$(cygpath -w "$SDKMANAGER")
+              yes | cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true
+              cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --channel=0 "${MISSING[@]}" >/dev/null
+            else
+              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --channel=0 "${MISSING[@]}" >/dev/null
+            fi
             echo "OK: Paquetes SDK instalados."
           else
-            echo "::error::Android sdkmanager not found under $SDK_ROOT"
+            echo "::error::Android sdkmanager not found under $SDK_ROOT_POSIX"
             exit 1
           fi
 
-      - name: Build Release APKs (parallel Gradle + Mi TV + variants)
+      - name: Build Release APKs (Mi TV, Mi Radio, Mi TV + TV & Movil)
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        shell: bash
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: tempbuild2026
           KEY_PASSWORD: tempbuild2026
-          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
-          BUILD_APP: ${{ needs.prepare.outputs.build_app }}
-          BUILD_RADIO: ${{ needs.prepare.outputs.build_radio }}
-          BUILD_MITVPLUS: ${{ needs.prepare.outputs.build_mitvplus }}
+          APP_VERSION: ${{ steps.prep.outputs.app_version }}
+          BUILD_APP: ${{ steps.prep.outputs.build_app }}
+          BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
+          BUILD_MITVPLUS: ${{ steps.prep.outputs.build_mitvplus }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
         run: |
           rm -f my-upload-key.jks
@@ -250,12 +274,11 @@ jobs:
           [ "$BUILD_APP" = "true" ] && TASKS+=(:app:assembleRelease)
           [ "$BUILD_RADIO" = "true" ] && TASKS+=(:radio:assembleRelease)
           [ "$BUILD_MITVPLUS" = "true" ] && TASKS+=(:mitvplus:assembleRelease)
-          echo "Ejecutando tareas: ${TASKS[*]}"
+          echo "Ejecutando tareas Gradle: ${TASKS[*]}"
 
           GRADLE_CMD="gradle"
-          if [ -f ./gradlew ]; then
-            chmod +x gradlew
-            GRADLE_CMD="./gradlew"
+          if [ -f ./gradlew.bat ]; then
+            GRADLE_CMD="./gradlew.bat"
           fi
 
           EXTRA_PROPS=()
@@ -267,7 +290,7 @@ jobs:
             "${TASKS[@]}" \
             -PappVersion="$APP_VERSION" \
             "${EXTRA_PROPS[@]}" \
-            -Dorg.gradle.jvmargs="-Xmx10g -Xms2g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
             -Dorg.gradle.vfs.watch=false \
             -Dandroid.r8.maxWorkers=4 \
             --parallel \
@@ -285,7 +308,7 @@ jobs:
               :mitvplus:assembleRelease \
               -PappVersion="$APP_VERSION" \
               -PappVariant=movil \
-              -Dorg.gradle.jvmargs="-Xmx10g -Xms2g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
+              -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
               -Dorg.gradle.vfs.watch=false \
               -Dandroid.r8.maxWorkers=4 \
               --parallel \
@@ -296,32 +319,54 @@ jobs:
             cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/movil/
           fi
 
-      - name: Strip metadata, zipalign and sign APKs in parallel (V1 + V2 + V3)
+      - name: Strip metadata, zipalign and sign APKs (V1 + V2 + V3)
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           REAL_STORE_PASS: ${{ secrets.STORE_PASSWORD }}
           REAL_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
           REAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          APP_VER: ${{ needs.prepare.outputs.app_version }}
-          BUILD_APP: ${{ needs.prepare.outputs.build_app }}
-          BUILD_RADIO: ${{ needs.prepare.outputs.build_radio }}
-          BUILD_MITVPLUS: ${{ needs.prepare.outputs.build_mitvplus }}
+          APP_VER: ${{ steps.prep.outputs.app_version }}
+          BUILD_APP: ${{ steps.prep.outputs.build_app }}
+          BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
+          BUILD_MITVPLUS: ${{ steps.prep.outputs.build_mitvplus }}
         run: |
-          BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/36.0.0"
+          SDK_ROOT_POSIX=$(cygpath -u "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:\\Android\\android-sdk}}")
+          BUILD_TOOLS_DIR="$SDK_ROOT_POSIX/build-tools/36.0.0"
           if [ ! -d "$BUILD_TOOLS_DIR" ]; then
-            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+            BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT_POSIX"/build-tools/* | sort -V | tail -n 1)
           fi
 
-          SIGN_KEYSTORE="/tmp/release-signing.jks"
-          trap 'rm -f "$SIGN_KEYSTORE" tmp-clean-*.apk tmp-aligned-*.apk' EXIT
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$SIGN_KEYSTORE"
+          PYTHON_CMD="python"
+          if command -v python3 >/dev/null 2>&1; then
+            PYTHON_CMD="python3"
+          fi
+
+          SIGN_KEYSTORE="release-signing.jks"
+          trap 'rm -f "$SIGN_KEYSTORE" tmp-clean-*.apk tmp-aligned-*.apk; rm -rf mitvplus-release-apks' EXIT
+
+          "$PYTHON_CMD" - <<'PY'
+          import base64, os
+          raw = os.environ["RELEASE_KEYSTORE_BASE64"]
+          with open("release-signing.jks", "wb") as f:
+              f.write(base64.b64decode("".join(raw.split())))
+          PY
+
           ALIAS_NAME=$(printf '%s' "$REAL_KEY_ALIAS" | tr -d '[:space:]')
           if [ -z "$ALIAS_NAME" ]; then
             echo "::error::KEY_ALIAS está vacío."
             exit 1
           fi
 
-          mkdir -p release-apks
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign.exe"
+          [ -f "$ZIPALIGN" ] || ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+
+          APKSIGNER_JAR="$BUILD_TOOLS_DIR/lib/apksigner.jar"
+          APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner.bat"
+          [ -f "$APKSIGNER_BIN" ] || APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner"
+
+          mkdir -p release-assets
 
           sign_variant() {
             local VARIANT="$1"
@@ -337,60 +382,161 @@ jobs:
 
             local TMP_CLEAN="tmp-clean-${VARIANT}.apk"
             local TMP_ALIGNED="tmp-aligned-${VARIANT}.apk"
-            local OUT_APK="release-apks/${APK_PREFIX}-${APP_VER}.apk"
+            local OUT_APK="release-assets/${APK_PREFIX}-${APP_VER}.apk"
 
-            cp "$APK_IN" "$TMP_CLEAN"
-            zip -d "$TMP_CLEAN" \
-              "META-INF/version-control-info.textproto" \
-              "META-INF/com/android/build/*" \
-              "META-INF/*.SF" \
-              "META-INF/*.RSA" \
-              "META-INF/*.DSA" \
-              "META-INF/*.EC" \
-              "META-INF/MANIFEST.MF" >/dev/null 2>&1 || true
+            "$PYTHON_CMD" - "$APK_IN" "$TMP_CLEAN" <<'PY'
+          import sys, zipfile
+          src, dst = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+              for item in zin.infolist():
+                  name = item.filename
+                  if (
+                      name == "META-INF/version-control-info.textproto"
+                      or name == "META-INF/MANIFEST.MF"
+                      or name.startswith("META-INF/com/android/build/")
+                      or (name.startswith("META-INF/") and name.endswith((".SF", ".RSA", ".DSA", ".EC")))
+                  ):
+                      continue
+                  data = zin.read(name)
+                  zi = zipfile.ZipInfo(item.filename, date_time=item.date_time)
+                  zi.compress_type = item.compress_type
+                  zi.external_attr = item.external_attr
+                  zout.writestr(zi, data)
+          PY
 
-            "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
+            "$ZIPALIGN" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
 
-            "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks "$SIGN_KEYSTORE" \
-              --ks-key-alias "$ALIAS_NAME" \
-              --ks-pass env:REAL_STORE_PASS \
-              --key-pass env:REAL_KEY_PASS \
-              --v1-signing-enabled true \
-              --v2-signing-enabled true \
-              --v3-signing-enabled true \
-              --out "$OUT_APK" \
-              "$TMP_ALIGNED"
+            if [ -f "$APKSIGNER_JAR" ]; then
+              java -jar "$(cygpath -w "$APKSIGNER_JAR")" sign \
+                --ks "$(cygpath -w "$SIGN_KEYSTORE")" \
+                --ks-key-alias "$ALIAS_NAME" \
+                --ks-pass env:REAL_STORE_PASS \
+                --key-pass env:REAL_KEY_PASS \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "$(cygpath -w "$OUT_APK")" \
+                "$(cygpath -w "$TMP_ALIGNED")"
 
-            rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+              rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+              java -jar "$(cygpath -w "$APKSIGNER_JAR")" verify --min-sdk-version 21 "$(cygpath -w "$OUT_APK")"
+            else
+              "$APKSIGNER_BIN" sign \
+                --ks "$SIGN_KEYSTORE" \
+                --ks-key-alias "$ALIAS_NAME" \
+                --ks-pass env:REAL_STORE_PASS \
+                --key-pass env:REAL_KEY_PASS \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out "$OUT_APK" \
+                "$TMP_ALIGNED"
 
-            "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 21 "$OUT_APK"
+              rm -f "$TMP_CLEAN" "$TMP_ALIGNED"
+              "$APKSIGNER_BIN" verify --min-sdk-version 21 "$OUT_APK"
+            fi
+
             echo "OK [$VARIANT]: $(ls -lh "$OUT_APK" | awk '{print $9, $5}')"
           }
 
-          PIDS=()
-          [ "$BUILD_APP" = "true" ] && { sign_variant "Apklis" "app/build/outputs/apk/release" "MiTV-Apklis" & PIDS+=($!); }
-          [ "$BUILD_RADIO" = "true" ] && { sign_variant "Radio" "radio/build/outputs/apk/release" "MiRadio-Apklis" & PIDS+=($!); }
-          [ "$BUILD_MITVPLUS" = "true" ] && { sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV" & PIDS+=($!); }
-          [ "$BUILD_MITVPLUS" = "true" ] && { sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil" & PIDS+=($!); }
+          [ "$BUILD_APP" = "true" ] && sign_variant "Apklis" "app/build/outputs/apk/release" "MiTV-Apklis"
+          [ "$BUILD_RADIO" = "true" ] && sign_variant "Radio" "radio/build/outputs/apk/release" "MiRadio-Apklis"
+          [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV"
+          [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil"
 
-          FAILED=0
-          for PID in "${PIDS[@]}"; do
-            wait "$PID" || FAILED=1
-          done
-          rm -rf mitvplus-release-apks
-          [ "$FAILED" -eq 0 ]
+      - name: Set up Rust stable toolchain
+        if: steps.prep.outputs.build_exe == 'true'
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Upload APKs workflow artifact
-        uses: actions/upload-artifact@v4
+      - name: Cache Rust dependencies
+        if: steps.prep.outputs.build_exe == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
-          name: release-apks
-          path: release-apks/*.apk
-          retention-days: 30
+          workspaces: mitvplus/exe/src-tauri
+
+      - name: Install Tauri CLI v2
+        if: steps.prep.outputs.build_exe == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli
+
+      - name: Prepare Windows shared resources & hls.min.js
+        if: steps.prep.outputs.build_exe == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "mitvplus/exe/src-tauri/resources" | Out-Null
+          New-Item -ItemType Directory -Force -Path "mitvplus/exe/ui/vendor" | Out-Null
+
+          Copy-Item "mitvplus/src/main/assets/portal_snapshot.json" "mitvplus/exe/src-tauri/resources/portal_snapshot.json" -Force
+          Copy-Item "mitvplus/src/main/assets/seeds_fallback.json" "mitvplus/exe/src-tauri/resources/seeds_fallback.json" -Force
+
+          $hlsDest = "mitvplus/exe/ui/vendor/hls.min.js"
+          $hlsUrls = @(
+            "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js",
+            "https://unpkg.com/hls.js@1/dist/hls.min.js"
+          )
+          $downloaded = $false
+          foreach ($u in $hlsUrls) {
+            try {
+              Invoke-WebRequest -Uri $u -OutFile $hlsDest -UseBasicParsing -TimeoutSec 30
+              if ((Test-Path $hlsDest) -and ((Get-Item $hlsDest).Length -gt 50000)) {
+                $downloaded = $true
+                break
+              }
+            } catch {
+              Write-Warning "No se pudo descargar desde $u : $_"
+            }
+          }
+          if (-not $downloaded) {
+            Write-Error "No se pudo descargar hls.min.js para el reproductor."
+            exit 1
+          }
+          Write-Host "OK: hls.min.js $((Get-Item $hlsDest).Length) bytes"
+
+      - name: Validate Windows UI JavaScript syntax
+        if: steps.prep.outputs.build_exe == 'true'
+        shell: pwsh
+        run: |
+          if (Get-Command node -ErrorAction SilentlyContinue) {
+            node --check mitvplus/exe/ui/app.js
+          }
+
+      - name: Run Rust crypto & protocol tests
+        if: steps.prep.outputs.build_exe == 'true'
+        shell: pwsh
+        env:
+          APP_VER: ${{ steps.prep.outputs.app_version }}
+          MITVPLUS_APP_VERSION: ${{ steps.prep.outputs.app_version }}
+          RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
+        run: |
+          cargo test --manifest-path mitvplus/exe/src-tauri/Cargo.toml
+
+      - name: Build Windows NSIS installer (MiTVPlus-EXE)
+        if: steps.prep.outputs.build_exe == 'true'
+        shell: pwsh
+        env:
+          APP_VER: ${{ steps.prep.outputs.app_version }}
+          MITVPLUS_APP_VERSION: ${{ steps.prep.outputs.app_version }}
+          RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
+        run: |
+          Push-Location mitvplus/exe
+          cargo tauri build --bundles nsis
+          Pop-Location
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $nsisExe = Get-ChildItem -Path "mitvplus/exe/src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsisExe) {
+            Write-Error "No se encontró el instalador NSIS generado."
+            exit 1
+          }
+          $outInstaller = "release-assets/MiTVPlus-EXE-$env:APP_VER.exe"
+          Copy-Item $nsisExe.FullName $outInstaller -Force
+          Get-ChildItem release-assets | Format-Table Name, Length
 
       - name: Upload APKLIS/Gratis APKs to FTP and clean up previous versions
-        if: needs.prepare.outputs.build_app == 'true' || needs.prepare.outputs.build_radio == 'true'
+        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true'
         continue-on-error: true
+        shell: bash
         env:
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USER: ${{ secrets.FTP_USER }}
@@ -413,7 +559,7 @@ jobs:
 
           declare -a CANDIDATE_NAMES=()
           declare -a UP_PIDS=()
-          for APK_PATH in release-apks/*.apk; do
+          for APK_PATH in release-assets/*.apk; do
             [ -f "$APK_PATH" ] || continue
             APK_NAME=$(basename "$APK_PATH")
             LOWER_NAME=$(printf '%s' "$APK_NAME" | tr '[:upper:]' '[:lower:]')
@@ -439,14 +585,12 @@ jobs:
           done
 
           declare -a UPLOADED_NAMES=()
-          FAILED=0
           for i in "${!UP_PIDS[@]}"; do
             PID="${UP_PIDS[$i]}"
             NAME="${CANDIDATE_NAMES[$i]}"
             if wait "$PID"; then
               UPLOADED_NAMES+=("$NAME")
             else
-              FAILED=1
               echo "::warning::Error al subir $NAME al FTP. Se continúa sin marcar el workflow como fallido."
             fi
           done
@@ -514,140 +658,38 @@ jobs:
           done <<< "$REMOTE_LIST"
           exit 0
 
-  build-windows-exe:
-    name: Build Windows 11 x64 Installer (.exe)
-    needs: prepare
-    if: needs.prepare.outputs.build_exe == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-
-      - name: Set up Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: mitvplus/exe/src-tauri
-
-      - name: Install Tauri CLI v2
-        uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli
-
-      - name: Prepare shared resources & hls.min.js
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "mitvplus/exe/src-tauri/resources" | Out-Null
-          New-Item -ItemType Directory -Force -Path "mitvplus/exe/ui/vendor" | Out-Null
-
-          Copy-Item "mitvplus/src/main/assets/portal_snapshot.json" "mitvplus/exe/src-tauri/resources/portal_snapshot.json" -Force
-          Copy-Item "mitvplus/src/main/assets/seeds_fallback.json" "mitvplus/exe/src-tauri/resources/seeds_fallback.json" -Force
-
-          $hlsDest = "mitvplus/exe/ui/vendor/hls.min.js"
-          $hlsUrls = @(
-            "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js",
-            "https://unpkg.com/hls.js@1/dist/hls.min.js"
-          )
-          $downloaded = $false
-          foreach ($u in $hlsUrls) {
-            try {
-              Invoke-WebRequest -Uri $u -OutFile $hlsDest -UseBasicParsing -TimeoutSec 30
-              if ((Test-Path $hlsDest) -and ((Get-Item $hlsDest).Length -gt 50000)) {
-                $downloaded = $true
-                break
-              }
-            } catch {
-              Write-Warning "No se pudo descargar desde $u : $_"
-            }
-          }
-          if (-not $downloaded) {
-            Write-Error "No se pudo descargar hls.min.js para el reproductor."
-            exit 1
-          }
-          Write-Host "OK: hls.min.js $((Get-Item $hlsDest).Length) bytes"
-
-      - name: Validate UI JavaScript syntax
-        shell: pwsh
-        run: |
-          if (Get-Command node -ErrorAction SilentlyContinue) {
-            node --check mitvplus/exe/ui/app.js
-          }
-
-      - name: Run Rust crypto & protocol tests
-        shell: pwsh
-        run: |
-          cargo test --manifest-path mitvplus/exe/src-tauri/Cargo.toml
-
-      - name: Build lightweight NSIS installer (.exe)
-        shell: pwsh
-        env:
-          APP_VER: ${{ needs.prepare.outputs.app_version }}
-        run: |
-          Push-Location mitvplus/exe
-          cargo tauri build --bundles nsis
-          Pop-Location
-
-          New-Item -ItemType Directory -Force -Path "release-win" | Out-Null
-          $nsisExe = Get-ChildItem -Path "mitvplus/exe/src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
-          if (-not $nsisExe) {
-            Write-Error "No se encontro el instalador NSIS generado."
-            exit 1
-          }
-          $outInstaller = "release-win/MiTVPlus-Win11-Setup-$env:APP_VER.exe"
-          Copy-Item $nsisExe.FullName $outInstaller -Force
-          Get-ChildItem release-win | Format-Table Name, Length
-
-      - name: Upload Windows .exe workflow artifact
+      - name: Upload unified release workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-win
-          path: release-win/*.exe
+          name: release-assets-${{ steps.prep.outputs.app_version }}
+          path: release-assets/*
+          if-no-files-found: ignore
           retention-days: 30
 
-  publish-release:
-    name: Publish unified GitHub Release (APKs + .exe)
-    needs: [prepare, build-apks, build-windows-exe]
-    if: always() && !cancelled() && (needs.build-apks.result == 'success' || needs.build-windows-exe.result == 'success') && needs.build-apks.result != 'failure' && needs.build-windows-exe.result != 'failure'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Download built APK artifacts
-        if: needs.build-apks.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: release-apks
-          path: release-assets
-
-      - name: Download built Windows .exe artifact
-        if: needs.build-windows-exe.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: release-win
-          path: release-assets
-
-      - name: Create or update unified GitHub Release
+      - name: Create or update unified GitHub Release (APKs + .exe)
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          APP_VER: ${{ needs.prepare.outputs.app_version }}
+          APP_VER: ${{ steps.prep.outputs.app_version }}
         run: |
+          shopt -s nullglob
+          FILES=(release-assets/*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No hay artefactos compilados en esta ejecución; se omite GitHub Release."
+            exit 0
+          fi
+
           ls -lh release-assets/
           TAG="v${APP_VER}"
           TITLE="Mi TV, Mi Radio & Mi TV + v${APP_VER}"
-          NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)**, **Mi TV + (TV + Móvil - cu.mitvplus.raat)** y **Mi TV + Windows 11 (.exe)**."
+          NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)**, **Mi TV + (TV + Móvil - cu.mitvplus.raat)** y **Mi TV + (EXE - Windows)**."
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* \
+            gh release upload "$TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
               --title "$TITLE" \
               --notes "$NOTES" \

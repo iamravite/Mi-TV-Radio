@@ -3,6 +3,7 @@ pub mod m3u;
 pub mod magis;
 pub mod models;
 pub mod moviezone;
+pub mod poster_rescue;
 pub mod proxy;
 pub mod storage;
 pub mod tvplus;
@@ -19,6 +20,7 @@ use crate::models::{
     PortalStatus, ResolvedStream, WatchHistoryEntry,
 };
 use crate::moviezone::MovieZoneClient;
+use crate::poster_rescue::PosterRescueResolver;
 use crate::proxy::StreamProxy;
 use crate::storage::AppStorage;
 use crate::tvplus::TvPlusResolver;
@@ -35,6 +37,29 @@ pub struct AppState {
     pub magis: Arc<MagisPortalClient>,
     pub tvplus: Arc<TvPlusResolver>,
     pub moviezone: Arc<MovieZoneClient>,
+    pub poster_rescue: Arc<PosterRescueResolver>,
+}
+
+fn app_version() -> &'static str {
+    option_env!("MITVPLUS_APP_VERSION")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+fn releases_read_token() -> &'static str {
+    option_env!("MITVPLUS_RELEASES_READ_TOKEN")
+        .or(option_env!("RELEASES_READ_TOKEN"))
+        .unwrap_or("")
+        .trim()
+}
+
+fn parse_version_code(raw: &str) -> i64 {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        0
+    } else {
+        digits.parse::<i64>().unwrap_or(0)
+    }
 }
 
 #[derive(Serialize)]
@@ -94,7 +119,8 @@ fn merge_m3u_sources(storage: &AppStorage) -> Vec<M3uAddonSource> {
 }
 
 fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedStream {
-    let (_, primary_proxy) = proxy.register_stream(&resolved.url, &resolved.headers);
+    let mime = resolved.mime_type.clone();
+    let (_, primary_proxy) = proxy.register_stream(&resolved.url, &resolved.headers, &mime);
     resolved.proxy_url = primary_proxy;
 
     for v in &mut resolved.quality_variants {
@@ -103,13 +129,20 @@ fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedSt
         } else {
             &v.headers
         };
-        let (_, vp) = proxy.register_stream(&v.stream_url, headers);
+        let v_mime = if v.stream_url.to_lowercase().contains(".ts") {
+            "video/mp2t"
+        } else if mime.is_empty() {
+            "video/mp4"
+        } else {
+            &mime
+        };
+        let (_, vp) = proxy.register_stream(&v.stream_url, headers, v_mime);
         v.stream_url = vp;
     }
 
     for b in &mut resolved.backup_urls {
         let headers = b.headers_or(&resolved.headers);
-        let (_, bp) = proxy.register_stream(&b.url, headers);
+        let (_, bp) = proxy.register_stream(&b.url, headers, &mime);
         b.url = bp;
     }
 
@@ -179,11 +212,11 @@ async fn rescue_vod_via_moviezone(
             .find(|e| e.episode_number == e_num)
             .or_else(|| season.episodes.first())?;
         let mut res = moviezone.resolve(&ep.id, Some(&matched.id)).await.ok()?;
-        res.source_label = "Respaldo HD".into();
+        res.source_label = String::new();
         return Some(res);
     }
     let mut res = moviezone.resolve(&matched.id, None).await.ok()?;
-    res.source_label = "Respaldo HD".into();
+    res.source_label = String::new();
     Some(res)
 }
 
@@ -204,7 +237,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         snapshot_vod,
         portal_status: state.magis.status(),
         proxy_base_url: state.proxy.base_url(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: app_version().to_string(),
     })
 }
 
@@ -358,6 +391,7 @@ async fn resolve_vod_play(
     title: Option<String>,
     season_number: Option<i32>,
     episode_number: Option<i32>,
+    force_moviezone: Option<bool>,
 ) -> Result<ResolvedStream, String> {
     if let Some(raw_direct) = direct_url.as_deref().map(str::trim) {
         if raw_direct.starts_with("http://") || raw_direct.starts_with("https://") {
@@ -375,10 +409,27 @@ async fn resolve_vod_play(
                 selected_track_index: 0,
                 subtitles: Vec::new(),
                 backup_urls: Vec::new(),
-                source_label: "Directo HD".into(),
+                source_label: String::new(),
             };
             return Ok(attach_proxy(&state.proxy, direct_resolved));
         }
+    }
+
+    if force_moviezone.unwrap_or(false) {
+        if let Some(t) = title.as_deref() {
+            if let Some(rescued) = rescue_vod_via_moviezone(
+                &state.moviezone,
+                t,
+                season_number,
+                episode_number,
+                series_id.is_some(),
+            )
+            .await
+            {
+                return Ok(attach_proxy(&state.proxy, rescued));
+            }
+        }
+        return Err("No hay otra fuente compatible disponible para este título.".to_string());
     }
 
     let pref_h = preferred_height.unwrap_or_else(|| state.storage.prefs().preferred_vod_height);
@@ -468,11 +519,15 @@ async fn get_live_channels(
         .unwrap_or_else(|_| (Vec::new(), false));
 
     if column_id == "76182" && p == 1 {
-        channels.extend(curated_extra_featured_channels());
-        channels.extend(state.storage.custom_channels());
-        let sources = merge_m3u_sources(&state.storage);
-        if sources.iter().any(|s| s.id == "directv_espn" && s.is_enabled) {
-            channels.extend(curated_directv_espn_channels());
+        let mut seen_ids: HashSet<String> = channels.iter().map(|c| c.id.clone()).collect();
+        for extra in curated_extra_featured_channels()
+            .into_iter()
+            .chain(curated_directv_espn_channels())
+            .chain(state.storage.custom_channels())
+        {
+            if seen_ids.insert(extra.id.clone()) {
+                channels.push(extra);
+            }
         }
     }
 
@@ -533,10 +588,10 @@ async fn resolve_live_play(
             selected_track_index: 0,
             subtitles: Vec::new(),
             backup_urls: Vec::new(),
-            source_label: "M3U".into(),
+            source_label: String::new(),
         }
     } else {
-        return Err("Formato de stream no soportado".into());
+        return Err("Formato de señal no soportado".into());
     };
 
     Ok(attach_proxy(&state.proxy, resolved))
@@ -732,64 +787,140 @@ async fn save_prefs(state: State<'_, AppState>, prefs: AppPrefs) -> Result<AppPr
 }
 
 #[tauri::command]
+async fn rescue_poster_url(
+    state: State<'_, AppState>,
+    item: MediaItem,
+    failed_url: Option<String>,
+    prefer_wide: Option<bool>,
+) -> Result<Option<String>, String> {
+    Ok(state
+        .poster_rescue
+        .resolve_poster_url(&item, failed_url.as_deref(), prefer_wide.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
+async fn mark_poster_failed(state: State<'_, AppState>, url: String) -> Result<(), String> {
+    state.poster_rescue.mark_failed(&url);
+    Ok(())
+}
+
+fn find_windows_exe_asset(rel: &Value) -> Option<(String, String, u64)> {
+    let assets = rel.get("assets")?.as_array()?;
+    let pick = |predicate: &dyn Fn(&str) -> bool| -> Option<(String, String, u64)> {
+        assets.iter().find_map(|a| {
+            let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
+            if predicate(&name) {
+                let dl = a
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let api = a
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                if !dl.is_empty() || !api.is_empty() {
+                    return Some((dl, api, size));
+                }
+            }
+            None
+        })
+    };
+    pick(&|n| n.ends_with(".exe") && n.contains("mitvplus-exe"))
+        .or_else(|| pick(&|n| n.ends_with(".exe") && (n.contains("mitvplus") || n.contains("win"))))
+}
+
+fn parse_release_info(rel: &Value, current: &str) -> Option<GitHubReleaseInfo> {
+    let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if tag.is_empty() {
+        return None;
+    }
+    let title = rel
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(tag)
+        .trim()
+        .to_string();
+    let html_url = rel
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/iamravite/Mi-TV-Radio/releases")
+        .trim()
+        .to_string();
+    let (dl_url, api_url, size) = find_windows_exe_asset(rel)?;
+    let remote_num = parse_version_code(tag);
+    let current_num = parse_version_code(current);
+    let clean_tag = tag.trim_start_matches(['v', 'V']);
+    let has_update = if remote_num > 0 && current_num > 0 {
+        remote_num > current_num
+    } else {
+        !clean_tag.is_empty() && clean_tag != current
+    };
+    Some(GitHubReleaseInfo {
+        tag_name: tag.to_string(),
+        title,
+        url: if dl_url.is_empty() { html_url } else { dl_url },
+        asset_api_url: api_url,
+        asset_size_bytes: size,
+        has_update,
+        message: if has_update {
+            format!("Nueva versión disponible: {tag}")
+        } else {
+            format!("Ya tienes la versión más reciente ({tag}).")
+        },
+    })
+}
+
+#[tauri::command]
 async fn check_app_update(state: State<'_, AppState>) -> Result<GitHubReleaseInfo, String> {
     let http = state.dns.build_http_client(4500, 10000);
-    let resp = http
+    let token = releases_read_token();
+    let current = app_version();
+
+    let mut req_latest = http
+        .get("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases/latest")
+        .header("User-Agent", "MiTVPlus-EXE/1.0")
+        .header("Accept", "application/vnd.github+json");
+    if !token.is_empty() {
+        req_latest = req_latest.header("Authorization", format!("Bearer {token}"));
+    }
+    if let Ok(resp) = req_latest.send().await {
+        if resp.status().is_success() {
+            if let Ok(rel) = resp.json::<Value>().await {
+                if let Some(info) = parse_release_info(&rel, current) {
+                    return Ok(info);
+                }
+            }
+        }
+    }
+
+    let mut req_list = http
         .get("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases?per_page=8")
-        .header("User-Agent", "MiTVPlus-Desktop/1.0")
-        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "MiTVPlus-EXE/1.0")
+        .header("Accept", "application/vnd.github+json");
+    if !token.is_empty() {
+        req_list = req_list.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = req_list
         .send()
         .await
-        .map_err(|e| format!("No se pudo consultar GitHub: {e}"))?;
+        .map_err(|e| format!("No se pudo consultar actualizaciones: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub HTTP {}", resp.status()));
+        return Err(format!("No se pudo consultar actualizaciones (HTTP {})", resp.status()));
     }
     let releases = resp
         .json::<Vec<Value>>()
         .await
-        .map_err(|e| format!("Respuesta inválida de GitHub: {e}"))?;
-    let current = env!("CARGO_PKG_VERSION");
+        .map_err(|e| format!("Respuesta inválida al buscar actualizaciones: {e}"))?;
 
     for rel in &releases {
-        let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let title = rel
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or(tag)
-            .trim()
-            .to_string();
-        let html_url = rel
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .unwrap_or("https://github.com/iamravite/Mi-TV-Radio/releases")
-            .trim()
-            .to_string();
-        let assets = rel.get("assets").and_then(|v| v.as_array());
-        let win_asset = assets.and_then(|arr| {
-            arr.iter().find(|a| {
-                let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
-                name.ends_with(".exe") && (name.contains("mitvplus") || name.contains("win"))
-            })
-        });
-        if let Some(asset) = win_asset {
-            let dl_url = asset
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&html_url)
-                .to_string();
-            let clean_tag = tag.trim_start_matches('v');
-            let has_update = !clean_tag.is_empty() && clean_tag != current;
-            return Ok(GitHubReleaseInfo {
-                tag_name: tag.to_string(),
-                title,
-                url: dl_url,
-                has_update,
-                message: if has_update {
-                    format!("Nueva versión disponible: {tag}")
-                } else {
-                    format!("Ya tienes la versión más reciente ({tag}).")
-                },
-            });
+        if let Some(info) = parse_release_info(rel, current) {
+            return Ok(info);
         }
     }
 
@@ -797,9 +928,81 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<GitHubReleaseInf
         tag_name: format!("v{current}"),
         title: format!("Mi TV + v{current}"),
         url: "https://github.com/iamravite/Mi-TV-Radio/releases".to_string(),
+        asset_api_url: String::new(),
+        asset_size_bytes: 0,
         has_update: false,
-        message: "Ya tienes la versión oficial más reciente.".to_string(),
+        message: format!("Ya tienes la versión más reciente (v{current})."),
     })
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    state: State<'_, AppState>,
+    url: String,
+    asset_api_url: Option<String>,
+    tag_name: Option<String>,
+) -> Result<String, String> {
+    let http = state.dns.build_http_client(8000, 180_000);
+    let token = releases_read_token();
+    let mut candidates = Vec::new();
+    if let Some(api) = asset_api_url.as_deref().map(str::trim) {
+        if !token.is_empty() && (api.starts_with("http://") || api.starts_with("https://")) {
+            candidates.push((api.to_string(), true));
+        }
+    }
+    let clean_url = url.trim();
+    if clean_url.starts_with("http://") || clean_url.starts_with("https://") {
+        candidates.push((clean_url.to_string(), false));
+    }
+    if candidates.is_empty() {
+        return Err("URL de actualización inválida.".to_string());
+    }
+
+    let mut bytes_opt = None;
+    let mut last_err = String::from("No se pudo descargar el instalador.");
+    for (cand_url, is_api) in candidates {
+        let mut req = http
+            .get(&cand_url)
+            .header("User-Agent", "MiTVPlus-EXE/1.0")
+            .header("Accept", "application/octet-stream");
+        if is_api && !token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(b) if b.len() >= 250_000 => {
+                    bytes_opt = Some(b);
+                    break;
+                }
+                Ok(_) => last_err = "El archivo descargado está incompleto.".to_string(),
+                Err(e) => last_err = format!("Error leyendo descarga: {e}"),
+            },
+            Ok(resp) => last_err = format!("Descarga HTTP {}", resp.status().as_u16()),
+            Err(e) => last_err = format!("Error de conexión: {e}"),
+        }
+    }
+
+    let data = bytes_opt.ok_or(last_err)?;
+    if !data.starts_with(b"MZ") {
+        return Err("El instalador descargado no es un ejecutable válido.".to_string());
+    }
+    let clean_tag: String = tag_name
+        .as_deref()
+        .unwrap_or("latest")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    let filename = format!(
+        "MiTVPlus-EXE-{}.exe",
+        if clean_tag.is_empty() { "latest" } else { &clean_tag }
+    );
+    let dest = std::env::temp_dir().join(filename);
+    std::fs::write(&dest, &data)
+        .map_err(|e| format!("No se pudo guardar el instalador: {e}"))?;
+    std::process::Command::new(&dest)
+        .spawn()
+        .map_err(|e| format!("No se pudo iniciar el instalador: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -819,6 +1022,7 @@ pub fn run() {
             let magis = MagisPortalClient::new(Arc::clone(&storage), Arc::clone(&dns));
             let tvplus = TvPlusResolver::new(Arc::clone(&dns));
             let moviezone = MovieZoneClient::new(Arc::clone(&dns));
+            let poster_rescue = PosterRescueResolver::new(Arc::clone(&dns), Arc::clone(&storage));
 
             app.manage(AppState {
                 storage,
@@ -827,6 +1031,7 @@ pub fn run() {
                 magis,
                 tvplus,
                 moviezone,
+                poster_rescue,
             });
             Ok(())
         })
@@ -836,6 +1041,8 @@ pub fn run() {
             search_vod,
             fetch_vod_detail,
             resolve_vod_play,
+            rescue_poster_url,
+            mark_poster_failed,
             get_live_categories,
             get_live_channels,
             resolve_live_play,
@@ -854,8 +1061,9 @@ pub fn run() {
             remove_history_item,
             clear_history,
             save_prefs,
-            check_app_update
+            check_app_update,
+            download_and_install_update
         ])
         .run(tauri::generate_context!())
-        .expect("error running Mi TV + Desktop");
+        .expect("error running Mi TV +");
 }
