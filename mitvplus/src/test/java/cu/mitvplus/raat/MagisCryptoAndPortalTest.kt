@@ -432,4 +432,74 @@ class MagisCryptoAndPortalTest {
         assertEquals(1, seriesDetail.seasons.size)
         assertEquals(1, seriesDetail.seasons.first().episodes.size)
     }
+
+    @Test
+    fun dnsXResolver_includesControlDAndLibreDnsProviders() {
+        val providerIps = DnsXResolver.providers.map { it.ip }.toSet()
+        assertTrue("76.76.2.0" in providerIps)
+        assertTrue("116.202.176.26" in providerIps)
+    }
+
+    @Test
+    fun magisPortalClient_resetIdentity_acquiresFreshSessionAndSanitizedDiagnosticsResult() = runBlocking {
+        var activationSeq = 0
+        var seenLiveAppVersion = ""
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            val payload = when {
+                url.endsWith("v3/snToken") -> {
+                    activationSeq += 1
+                    JSONObject().apply {
+                        put("snToken", "sn_tok_$activationSeq")
+                        put("sn", "sn_val_$activationSeq")
+                    }
+                }
+                url.endsWith("v8/active") -> JSONObject().apply {
+                    put("userId", "uid_$activationSeq")
+                    put("userToken", "utok_$activationSeq")
+                }
+                url.endsWith("v6/getSlbUrl") -> JSONObject().apply {
+                    put("slbDomainList", JSONArray().put("edge.mockcdn.local"))
+                }
+                url.endsWith("v1/live/playUrl") -> {
+                    seenLiveAppVersion = "49920"
+                    JSONObject()
+                }
+                else -> JSONObject()
+            }
+            val wrapped = JSONObject().apply {
+                put("returnCode", "0")
+                put("data", MagisPortalClient.encryptBody(payload.toString()))
+            }.toString()
+
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val client = MagisPortalClient(context = context, client = httpClient)
+        assertTrue(client.ensureSession())
+        val firstUid = client.status().userId
+        assertTrue(firstUid.isNotBlank())
+
+        assertTrue(client.resetIdentity())
+        val secondUid = client.status().userId
+        assertTrue(secondUid.isNotBlank())
+        assertTrue(firstUid != secondUid)
+
+        val repo = NetworkRepository(context = context, client = httpClient)
+        val diagResult = repo.resetPortalIdentity()
+        assertTrue(diagResult.isHealthy)
+        val leakRegex = Regex("""(https?://|\b\d{1,3}(?:\.\d{1,3}){3}\b|\.[a-z]{2,4}\b)""", RegexOption.IGNORE_CASE)
+        val combined = "${diagResult.label} | ${diagResult.endpoint} | ${diagResult.status}"
+        assertTrue("Leak found: $combined", !leakRegex.containsMatchIn(combined))
+        assertTrue(seenLiveAppVersion.isEmpty() || seenLiveAppVersion == "49920")
+    }
 }

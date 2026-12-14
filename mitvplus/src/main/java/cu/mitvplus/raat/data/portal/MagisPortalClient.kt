@@ -84,7 +84,7 @@ class MagisPortalClient(
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
         private const val APK_VERSION = "49920"
-        private const val LIVE_APP_VERSION = "49902"
+        private const val LIVE_APP_VERSION = "49920"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -800,107 +800,138 @@ class MagisPortalClient(
 
     suspend fun ensureSession(): Boolean = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
-            val now = System.currentTimeMillis()
-            if (sessionReady && userId.isNotBlank() && userToken.isNotBlank() &&
-                (sessionAtMs == 0L || now - sessionAtMs < SESSION_MAX_AGE_MS)
-            ) {
-                return@withLock true
+            ensureSessionLocked()
+        }
+    }
+
+    suspend fun resetIdentity(): Boolean = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            clearStoredSession()
+            deadSeeds.clear()
+            context?.let { ctx ->
+                runCatching { File(ctx.filesDir, "xuper_dead_seeds.json").delete() }
             }
             sessionReady = false
-
-            // 1) Try clean device activation (v3/snToken + v8/active) up to 2 attempts
-            var activationErr: Exception? = null
-            for (attempt in 0 until 2) {
-                try {
-                    val fp = deviceDict().apply {
-                        put("board", "goldfish_arm64")
-                        put("brand", "google")
-                        put("cpuAbi", "arm64-v8a")
-                        put("device", "emu64a")
-                        put("diskInfo", "8GB")
-                        put("display", "sdk_gphone64_arm64")
-                        put(
-                            "fingerprint",
-                            "google/sdk_gphone64_arm64/emu64a:14/UE1A.230829.036/11228894:user/release-keys"
-                        )
-                        put("hardware", "ranchu")
-                        put("host", "abfarm")
-                        put("manufacturer", "Google")
-                        put("ramSize", "4GB")
-                        put("romSize", "8GB")
-                        put("tags", "release-keys")
-                        put("verId", "")
-                        put("androidId", randomHex(8))
-                        put("cpuId", randomHex(8))
-                        put("serialNumber", randomHex(8))
-                        put("etheMac", randomMac())
-                        put("gatewayMac", randomMac())
-                        put("wifiMac", randomMac())
-                    }
-                    val snRes = postEncrypted("v3/snToken", fp)
-                    val tok = snRes.optString("snToken", "").trim()
-                    if (tok.isEmpty()) error("el portal no devolvió snToken")
-                    val computedSn = snRes.optString("sn", "").trim().ifEmpty {
-                        md5Hex(tok + SNTOKEN_SALT)
-                    }.lowercase()
-                    snToken = tok
-                    sn = computedSn
-
-                    val actBean = deviceDict().apply {
-                        put("snToken", tok)
-                        put("authVersion", "")
-                        put("authCode", "")
-                        put("preCode", "")
-                        put("macAddr", FIXED_MAC)
-                        put("reserve1", "")
-                        put("openNum", 4)
-                        put("channel", "default")
-                        put("matadata", "")
-                        put("signdata", "")
-                    }
-                    val actRes = postEncrypted("v8/active", actBean)
-                    val uid = actRes.optString("userId", "").trim()
-                    val uTok = actRes.optString("userToken", "").trim()
-                    if (uTok.isEmpty()) error("el portal no activó el dispositivo")
-                    userId = uid
-                    userToken = uTok
-                    sessionReady = true
-                    activeSeed = null
-                    usesSeed = false
-                    isShared = false
-                    sessionAtMs = System.currentTimeMillis()
-                    lastError = ""
-                    saveStoredSession()
-                    return@withLock true
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (pe: PortalException) {
-                    activationErr = pe
-                    lastError = pe.message.orEmpty()
-                    if (pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
-                        break // Immediate fallback to shared login / seed rescue
-                    }
-                } catch (ex: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    activationErr = ex
-                    lastError = ex.message.orEmpty()
-                }
-            }
-
-            // 2) Fallback: shared Kino account
-            if (loginSharedAccount()) {
-                return@withLock true
-            }
-
-            // 3) Fallback: seed rescue pool (Kino backend -> GitHub -> assets/seeds_fallback.json)
-            val tried = mutableSetOf<String>()
-            if (rescueSeed(tried) != null) {
-                return@withLock true
-            }
-
-            lastError = activationErr?.message ?: "No se pudo iniciar sesión en el portal"
-            false
+            userId = ""
+            userToken = ""
+            snToken = ""
+            sn = ""
+            activeSeed = null
+            usesSeed = false
+            isShared = false
+            sessionAtMs = 0L
+            lastError = ""
+            slbCache = null
+            treeCache.clear()
+            searchCache.clear()
+            playCache.clear()
+            liveResolveCache.clear()
+            DnsXResolver.clearCache()
+            ensureSessionLocked()
         }
+    }
+
+    private suspend fun ensureSessionLocked(): Boolean {
+        val now = System.currentTimeMillis()
+        if (sessionReady && userId.isNotBlank() && userToken.isNotBlank() &&
+            (sessionAtMs == 0L || now - sessionAtMs < SESSION_MAX_AGE_MS)
+        ) {
+            return true
+        }
+        sessionReady = false
+
+        // 1) Try clean device activation (v3/snToken + v8/active) up to 2 attempts
+        var activationErr: Exception? = null
+        for (attempt in 0 until 2) {
+            try {
+                val fp = deviceDict().apply {
+                    put("board", "goldfish_arm64")
+                    put("brand", "google")
+                    put("cpuAbi", "arm64-v8a")
+                    put("device", "emu64a")
+                    put("diskInfo", "8GB")
+                    put("display", "sdk_gphone64_arm64")
+                    put(
+                        "fingerprint",
+                        "google/sdk_gphone64_arm64/emu64a:14/UE1A.230829.036/11228894:user/release-keys"
+                    )
+                    put("hardware", "ranchu")
+                    put("host", "abfarm")
+                    put("manufacturer", "Google")
+                    put("ramSize", "4GB")
+                    put("romSize", "8GB")
+                    put("tags", "release-keys")
+                    put("verId", "")
+                    put("androidId", randomHex(8))
+                    put("cpuId", randomHex(8))
+                    put("serialNumber", randomHex(8))
+                    put("etheMac", randomMac())
+                    put("gatewayMac", randomMac())
+                    put("wifiMac", randomMac())
+                }
+                val snRes = postEncrypted("v3/snToken", fp)
+                val tok = snRes.optString("snToken", "").trim()
+                if (tok.isEmpty()) error("el portal no devolvió snToken")
+                val computedSn = snRes.optString("sn", "").trim().ifEmpty {
+                    md5Hex(tok + SNTOKEN_SALT)
+                }.lowercase()
+                snToken = tok
+                sn = computedSn
+
+                val actBean = deviceDict().apply {
+                    put("snToken", tok)
+                    put("authVersion", "")
+                    put("authCode", "")
+                    put("preCode", "")
+                    put("macAddr", FIXED_MAC)
+                    put("reserve1", "")
+                    put("openNum", 4)
+                    put("channel", "default")
+                    put("matadata", "")
+                    put("signdata", "")
+                }
+                val actRes = postEncrypted("v8/active", actBean)
+                val uid = actRes.optString("userId", "").trim()
+                val uTok = actRes.optString("userToken", "").trim()
+                if (uTok.isEmpty()) error("el portal no activó el dispositivo")
+                userId = uid
+                userToken = uTok
+                sessionReady = true
+                activeSeed = null
+                usesSeed = false
+                isShared = false
+                sessionAtMs = System.currentTimeMillis()
+                lastError = ""
+                saveStoredSession()
+                return true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (pe: PortalException) {
+                activationErr = pe
+                lastError = pe.message.orEmpty()
+                if (pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
+                    break // Immediate fallback to shared login / seed rescue
+                }
+            } catch (ex: Exception) {
+                currentCoroutineContext().ensureActive()
+                activationErr = ex
+                lastError = ex.message.orEmpty()
+            }
+        }
+
+        // 2) Fallback: shared Kino account
+        if (loginSharedAccount()) {
+            return true
+        }
+
+        // 3) Fallback: seed rescue pool (Kino backend -> GitHub -> assets/seeds_fallback.json)
+        val tried = mutableSetOf<String>()
+        if (rescueSeed(tried) != null) {
+            return true
+        }
+
+        lastError = activationErr?.message ?: "No se pudo iniciar sesión en el portal"
+        return false
     }
 
     private suspend fun callWithSession(

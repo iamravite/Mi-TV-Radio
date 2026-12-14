@@ -3225,6 +3225,169 @@ class ExampleRobolectricTest {
     )
     assertTrue(hlsVodSource is androidx.media3.exoplayer.source.MergingMediaSource)
   }
+
+  @Test
+  fun `seriesAutoAdvanceSkipsDuplicatesReconnectsPrematureCutsAndGuardsAntiBounce`() {
+    val support = cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+    val ep1 = EpisodeItem(
+      id = "ep_1",
+      seasonNumber = 1,
+      episodeNumber = 1,
+      title = "Piloto",
+      durationMinutes = 42,
+      streamUrl = "https://cdn.example.com/1.mp4",
+      synopsis = ""
+    )
+    val ep1Duplicate = EpisodeItem(
+      id = "ep_1_dup",
+      seasonNumber = 1,
+      episodeNumber = 1,
+      title = "Piloto (Copia)",
+      durationMinutes = 42,
+      streamUrl = "https://cdn.example.com/1b.mp4",
+      synopsis = ""
+    )
+    val ep2 = EpisodeItem(
+      id = "ep_2",
+      seasonNumber = 1,
+      episodeNumber = 2,
+      title = "Segundo",
+      durationMinutes = 44,
+      streamUrl = "https://cdn.example.com/2.mp4",
+      synopsis = ""
+    )
+    val series = MediaItem(
+      id = "sr_auto",
+      title = "Serie Auto",
+      year = 2026,
+      rating = 8.9,
+      durationMinutes = 45,
+      kind = MediaKind.SERIES,
+      sections = setOf(HomeTab.SERIES),
+      railName = "Series",
+      genres = listOf("Drama"),
+      director = "Dir",
+      cast = emptyList(),
+      synopsis = "Sinopsis",
+      posterUrl = "",
+      backdropUrl = "",
+      streamUrl = "",
+      seasons = listOf(cu.mitvplus.raat.data.model.SeasonInfo(1, "Temporada 1", listOf(ep1, ep1Duplicate, ep2)))
+    )
+
+    // 1. Premature cut (<60s with long real duration) -> 1x ReconnectAt same position
+    val premature = support.decideVodEndAction(
+      item = series,
+      currentEpisode = ep1,
+      currentPosMs = 18_500L,
+      realDurationMs = 2_400_000L,
+      alreadyReconnectedForEpisode = false,
+      lastAutoAdvanceKey = null,
+      lastAutoAdvanceAtMs = 0L,
+      nowMs = 100_000L
+    )
+    assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.ReconnectAt(18_500L), premature)
+
+    // 2. After reconnect attempt already used, advance and skip duplicate T1E1 -> jump directly to ep2
+    val advance = support.decideVodEndAction(
+      item = series,
+      currentEpisode = ep1,
+      currentPosMs = 18_500L,
+      realDurationMs = 2_400_000L,
+      alreadyReconnectedForEpisode = true,
+      lastAutoAdvanceKey = null,
+      lastAutoAdvanceAtMs = 0L,
+      nowMs = 105_000L
+    )
+    assertTrue(advance is cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode)
+    assertEquals("ep_2", (advance as cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode).nextEpisode.id)
+
+    // 3. Anti-bounce blocks duplicate rapid advance within 90s on the same episode
+    val blocked = support.decideVodEndAction(
+      item = series,
+      currentEpisode = ep1,
+      currentPosMs = 2_395_000L,
+      realDurationMs = 2_400_000L,
+      alreadyReconnectedForEpisode = true,
+      lastAutoAdvanceKey = support.buildEpisodeKey(series.id, ep1),
+      lastAutoAdvanceAtMs = 105_000L,
+      nowMs = 140_000L
+    )
+    assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.None, blocked)
+
+    // 4. Final episode returns SeriesCompleted
+    val finale = support.decideVodEndAction(
+      item = series,
+      currentEpisode = ep2,
+      currentPosMs = 2_590_000L,
+      realDurationMs = 2_600_000L,
+      alreadyReconnectedForEpisode = false,
+      lastAutoAdvanceKey = null,
+      lastAutoAdvanceAtMs = 0L,
+      nowMs = 200_000L
+    )
+    assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.SeriesCompleted, finale)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun `diagnosticsResetIdentityButtonAndDefaultContainAspectRatioRenderCleanly`() {
+    var resetClicks = 0
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SettingsScreen(
+          initialPanel = SettingsPanel.DIAGNOSTICS,
+          preferences = UserPreferencesState(),
+          allVodItems = emptyList(),
+          diagnosticResults = emptyList(),
+          isRunningDiagnostics = false,
+          isResettingIdentity = false,
+          m3uStatusMessage = null,
+          isM3uBusy = false,
+          updateState = AppUpdateUiState(),
+          onUpdatePlayback = { _, _, _, _, _, _, _, _ -> },
+          onToggleM3uSource = {},
+          onAddCustomM3uSource = { _, _ -> },
+          onRemoveM3uSource = {},
+          onRunDiagnostics = {},
+          onResetIdentity = { resetClicks++ },
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onClearWatchHistory = {},
+          onRemoveSavedTitle = {},
+          onOpenDetail = {},
+          onBack = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("diagnostics_run_button").assertExists()
+    composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").assertExists()
+
+    if (!BuildConfig.IS_MOBILE) {
+      composeTestRule.onNodeWithTag("settings_tab_diagnostics").assertIsFocused()
+      composeTestRule.onNodeWithTag("settings_tab_diagnostics").performKeyInput {
+        pressKey(Key.DirectionRight)
+      }
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("diagnostics_run_button").assertIsFocused()
+      composeTestRule.onNodeWithTag("diagnostics_run_button").performKeyInput {
+        pressKey(Key.DirectionRight)
+      }
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").assertIsFocused()
+      composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").performKeyInput {
+        pressKey(Key.DirectionLeft)
+      }
+      composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("diagnostics_run_button").assertIsFocused()
+    }
+
+    composeTestRule.onNodeWithTag("diagnostics_reset_identity_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1, resetClicks)
+  }
 }
 
 

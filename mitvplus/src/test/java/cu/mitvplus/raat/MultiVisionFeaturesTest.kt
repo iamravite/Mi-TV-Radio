@@ -23,10 +23,10 @@ import java.util.Locale
 class MultiVisionFeaturesTest {
 
     @Test
-    fun defaultPreferences_enforce720pResolutionAnd16By9AspectRatio() {
+    fun defaultPreferences_enforce720pResolutionAndContainAspectRatio() {
         val prefs = UserPreferencesState()
         assertEquals(720, prefs.preferredResolutionHeight)
-        assertEquals(cu.mitvplus.raat.data.model.AspectRatioMode.RATIO_16_9, prefs.aspectRatioMode)
+        assertEquals(cu.mitvplus.raat.data.model.AspectRatioMode.CONTAIN, prefs.aspectRatioMode)
     }
 
     @Test
@@ -1107,6 +1107,108 @@ class MultiVisionFeaturesTest {
         val repo = cu.mitvplus.raat.data.NetworkRepository(context = null, client = offlineClient)
         val result = repo.fetchPortalCatalogForTab(HomeTab.MOVIES)
         assertTrue(result.isSuccess || result.isFailure)
+    }
+
+    @Test
+    fun dnsXResolver_hasControlDAndLibreDnsProviders() {
+        val ips = cu.mitvplus.raat.data.portal.DnsXResolver.providers.map { it.ip }.toSet()
+        assertTrue("76.76.2.0" in ips)
+        assertTrue("116.202.176.26" in ips)
+    }
+
+    @androidx.media3.common.util.UnstableApi
+    @Test
+    fun vodEndAction_handlesPrematureCutDuplicateSkipAntiBounceAndFinale() {
+        val support = cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+        val ep1 = cu.mitvplus.raat.data.model.EpisodeItem(
+            id = "ep_1",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            title = "Cap 1",
+            durationMinutes = 42,
+            streamUrl = "https://cdn.example.com/1.mp4",
+            synopsis = ""
+        )
+        val ep1Dup = ep1.copy(id = "ep_1_dup", title = "Cap 1 Dup")
+        val ep2 = cu.mitvplus.raat.data.model.EpisodeItem(
+            id = "ep_2",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            title = "Cap 2",
+            durationMinutes = 44,
+            streamUrl = "https://cdn.example.com/2.mp4",
+            synopsis = ""
+        )
+        val series = MediaItem(
+            id = "sr_jvm",
+            title = "Serie JVM",
+            year = 2026,
+            rating = 8.5,
+            durationMinutes = 45,
+            kind = MediaKind.SERIES,
+            sections = setOf(HomeTab.SERIES),
+            railName = "Series",
+            genres = listOf("Drama"),
+            director = "Dir",
+            cast = emptyList(),
+            synopsis = "",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "",
+            seasons = listOf(cu.mitvplus.raat.data.model.SeasonInfo(1, "T1", listOf(ep1, ep1Dup, ep2)))
+        )
+
+        assertEquals(
+            cu.mitvplus.raat.ui.screens.VodEndAction.ReconnectAt(12_000L),
+            support.decideVodEndAction(
+                item = series,
+                currentEpisode = ep1,
+                currentPosMs = 12_000L,
+                realDurationMs = 2_400_000L,
+                alreadyReconnectedForEpisode = false,
+                lastAutoAdvanceKey = null,
+                lastAutoAdvanceAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+        val adv = support.decideVodEndAction(
+            item = series,
+            currentEpisode = ep1,
+            currentPosMs = 12_000L,
+            realDurationMs = 2_400_000L,
+            alreadyReconnectedForEpisode = true,
+            lastAutoAdvanceKey = null,
+            lastAutoAdvanceAtMs = 0L,
+            nowMs = 15_000L
+        )
+        assertTrue(adv is cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode)
+        assertEquals("ep_2", (adv as cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode).nextEpisode.id)
+        assertEquals(
+            cu.mitvplus.raat.ui.screens.VodEndAction.None,
+            support.decideVodEndAction(
+                item = series,
+                currentEpisode = ep1,
+                currentPosMs = 2_390_000L,
+                realDurationMs = 2_400_000L,
+                alreadyReconnectedForEpisode = true,
+                lastAutoAdvanceKey = support.buildEpisodeKey(series.id, ep1),
+                lastAutoAdvanceAtMs = 15_000L,
+                nowMs = 45_000L
+            )
+        )
+        assertEquals(
+            cu.mitvplus.raat.ui.screens.VodEndAction.SeriesCompleted,
+            support.decideVodEndAction(
+                item = series,
+                currentEpisode = ep2,
+                currentPosMs = 2_600_000L,
+                realDurationMs = 2_600_000L,
+                alreadyReconnectedForEpisode = false,
+                lastAutoAdvanceKey = null,
+                lastAutoAdvanceAtMs = 0L,
+                nowMs = 95_000L
+            )
+        )
     }
 }
 

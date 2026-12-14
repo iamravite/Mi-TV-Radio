@@ -34,6 +34,8 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import cu.mitvplus.raat.data.model.DetectedAudioTrack
+import cu.mitvplus.raat.data.model.EpisodeItem
+import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
@@ -63,6 +65,13 @@ internal data class ExternalSubtitleCue(
     val endMs: Long,
     val text: String
 )
+
+internal sealed interface VodEndAction {
+    data class ReconnectAt(val resumePositionMs: Long) : VodEndAction
+    data class AdvanceToEpisode(val nextEpisode: EpisodeItem, val episodeKey: String) : VodEndAction
+    data object SeriesCompleted : VodEndAction
+    data object None : VodEndAction
+}
 
 @OptIn(UnstableApi::class)
 internal object VodSubtitleSupport {
@@ -1039,5 +1048,82 @@ internal object VodSubtitleSupport {
             normalizedSubtitleCache[cacheKey] = normalized
         }
         return parseExternalSubtitleCues(normalized)
+    }
+
+    fun buildEpisodeKey(mediaId: String, episode: EpisodeItem?): String {
+        val epPart = episode?.id?.takeIf { it.isNotBlank() }
+            ?: episode?.let { "s${it.seasonNumber}_e${it.episodeNumber}" }
+            ?: "movie"
+        return "$mediaId|$epPart"
+    }
+
+    fun findNextDistinctEpisode(
+        item: MediaItem,
+        currentEpisode: EpisodeItem?
+    ): EpisodeItem? {
+        val allEps = item.seasons.flatMap { it.episodes }
+        if (allEps.isEmpty()) return null
+        val curIdx = when {
+            currentEpisode == null -> -1
+            currentEpisode.id.isNotBlank() -> {
+                val byId = allEps.indexOfFirst { it.id == currentEpisode.id }
+                if (byId >= 0) byId
+                else allEps.indexOfFirst {
+                    it.seasonNumber == currentEpisode.seasonNumber &&
+                        it.episodeNumber == currentEpisode.episodeNumber
+                }
+            }
+            else -> allEps.indexOfFirst {
+                it.seasonNumber == currentEpisode.seasonNumber &&
+                    it.episodeNumber == currentEpisode.episodeNumber
+            }
+        }
+        if (curIdx < 0) return null
+        val cur = allEps[curIdx]
+        for (idx in (curIdx + 1) until allEps.size) {
+            val candidate = allEps[idx]
+            val sameId = candidate.id.isNotBlank() && candidate.id == cur.id
+            val sameNumbering = cur.seasonNumber > 0 && cur.episodeNumber > 0 &&
+                candidate.seasonNumber == cur.seasonNumber &&
+                candidate.episodeNumber == cur.episodeNumber
+            if (!sameId && !sameNumbering) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    fun decideVodEndAction(
+        item: MediaItem,
+        currentEpisode: EpisodeItem?,
+        currentPosMs: Long,
+        realDurationMs: Long,
+        alreadyReconnectedForEpisode: Boolean,
+        lastAutoAdvanceKey: String?,
+        lastAutoAdvanceAtMs: Long,
+        nowMs: Long
+    ): VodEndAction {
+        val epKey = buildEpisodeKey(item.id, currentEpisode)
+        val isPrematureCut = !alreadyReconnectedForEpisode &&
+            currentPosMs > 0L &&
+            currentPosMs < 60_000L &&
+            (realDurationMs <= 0L || currentPosMs < realDurationMs - 15_000L)
+        if (isPrematureCut) {
+            return VodEndAction.ReconnectAt(currentPosMs)
+        }
+        val allEps = item.seasons.flatMap { it.episodes }
+        if (allEps.isEmpty()) {
+            return VodEndAction.None
+        }
+        val elapsedSinceAdvance = nowMs - lastAutoAdvanceAtMs
+        if (lastAutoAdvanceKey == epKey && elapsedSinceAdvance in 0L until 90_000L) {
+            return VodEndAction.None
+        }
+        val nextEp = findNextDistinctEpisode(item, currentEpisode)
+        return if (nextEp != null) {
+            VodEndAction.AdvanceToEpisode(nextEpisode = nextEp, episodeKey = epKey)
+        } else {
+            VodEndAction.SeriesCompleted
+        }
     }
 }

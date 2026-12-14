@@ -314,6 +314,13 @@ fun Media3PlayerHost(
     var liveBaselineRenderedFrames by remember(activeTarget) { mutableIntStateOf(0) }
     var externalOverlaySubCues by remember(activeTarget) { mutableStateOf<List<ExternalSubtitleCue>>(emptyList()) }
     var activeExternalOverlayCueText by remember(activeTarget) { mutableStateOf("") }
+    var vodEndedEventNonce by remember { mutableIntStateOf(0) }
+    var endedVodPositionMs by remember { mutableLongStateOf(0L) }
+    var endedVodRealDurationMs by remember { mutableLongStateOf(0L) }
+    var lastHandledEndedInstanceKey by remember { mutableStateOf("") }
+    var prematureEndReconnectedKey by remember { mutableStateOf("") }
+    var lastAutoAdvanceKey by remember { mutableStateOf<String?>(null) }
+    var lastAutoAdvanceAtMs by remember { mutableLongStateOf(0L) }
 
     val effectiveVodItem = remember(activeTarget, hydratedVodItem) {
         (activeTarget as? PlayerTarget.Vod)?.let { vod ->
@@ -1230,6 +1237,11 @@ fun Media3PlayerHost(
                     isInPlaceAudioSwitch = false
                     isInPlaceVodSwitch = false
                     exoPlayer.volume = 1f
+                    if (latestTargetState is PlayerTarget.Vod) {
+                        endedVodPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        endedVodRealDurationMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                        vodEndedEventNonce += 1
+                    }
                 }
 
                 isBuffering = if (latestTargetState is PlayerTarget.Vod) {
@@ -2395,13 +2407,7 @@ fun Media3PlayerHost(
         }
     }
 
-    fun playNextEpisode() {
-        val vod = activeTarget as? PlayerTarget.Vod ?: return
-        val baseItem = effectiveVodItem ?: vod.item
-        val allEps = baseItem.seasons.flatMap { it.episodes }
-        if (allEps.isEmpty()) return
-        val idx = allEps.indexOfFirst { it.id == vod.episode?.id }
-        val next = allEps.getOrNull(idx + 1) ?: return
+    fun switchToVodEpisode(baseItem: MediaItem, next: EpisodeItem) {
         saveVodProgressSnapshot()
         hardStopCurrentStream()
         activeStreamOverrideUrl = null
@@ -2425,6 +2431,54 @@ fun Media3PlayerHost(
         activeTarget = nextTarget
         onTargetChanged(nextTarget)
         bumpOsd()
+    }
+
+    fun playNextEpisode() {
+        val vod = activeTarget as? PlayerTarget.Vod ?: return
+        val baseItem = effectiveVodItem ?: vod.item
+        val next = VodSubtitleSupport.findNextDistinctEpisode(baseItem, vod.episode) ?: return
+        switchToVodEpisode(baseItem, next)
+    }
+
+    LaunchedEffect(vodEndedEventNonce) {
+        if (vodEndedEventNonce <= 0) return@LaunchedEffect
+        val vod = activeTarget as? PlayerTarget.Vod ?: return@LaunchedEffect
+        val baseItem = effectiveVodItem ?: vod.item
+        val episodeKey = VodSubtitleSupport.buildEpisodeKey(baseItem.id, vod.episode)
+        val instanceKey = "$episodeKey|$retryCounter|$backupIndex"
+        if (lastHandledEndedInstanceKey == instanceKey) return@LaunchedEffect
+        lastHandledEndedInstanceKey = instanceKey
+
+        when (
+            val action = VodSubtitleSupport.decideVodEndAction(
+                item = baseItem,
+                currentEpisode = vod.episode,
+                currentPosMs = endedVodPositionMs,
+                realDurationMs = endedVodRealDurationMs,
+                alreadyReconnectedForEpisode = prematureEndReconnectedKey == episodeKey,
+                lastAutoAdvanceKey = lastAutoAdvanceKey,
+                lastAutoAdvanceAtMs = lastAutoAdvanceAtMs,
+                nowMs = System.currentTimeMillis()
+            )
+        ) {
+            is VodEndAction.ReconnectAt -> {
+                prematureEndReconnectedKey = episodeKey
+                resumeSeekTargetMs = action.resumePositionMs
+                resumeSeekAttempts = 0
+                isWaitingResumeSync = action.resumePositionMs > 1000L
+                isBuffering = true
+                retryCounter += 1
+            }
+            is VodEndAction.AdvanceToEpisode -> {
+                lastAutoAdvanceKey = action.episodeKey
+                lastAutoAdvanceAtMs = System.currentTimeMillis()
+                switchToVodEpisode(baseItem, action.nextEpisode)
+            }
+            VodEndAction.SeriesCompleted, VodEndAction.None -> {
+                showOsd = true
+                osdInteractionTick += 1L
+            }
+        }
     }
 
     val resizeMode = when (preferences.aspectRatioMode) {

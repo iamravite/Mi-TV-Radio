@@ -154,6 +154,7 @@ fun SettingsScreen(
     allVodItems: List<MediaItem>,
     diagnosticResults: List<NetworkCheckResult>,
     isRunningDiagnostics: Boolean,
+    isResettingIdentity: Boolean = false,
     m3uStatusMessage: String?,
     isM3uBusy: Boolean,
     updateState: AppUpdateUiState,
@@ -172,6 +173,7 @@ fun SettingsScreen(
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onResetIdentity: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onClearWatchHistory: () -> Unit,
@@ -396,7 +398,9 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
-                            onRunDiagnostics = onRunDiagnostics
+                            isResettingIdentity = isResettingIdentity,
+                            onRunDiagnostics = onRunDiagnostics,
+                            onResetIdentity = onResetIdentity
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -589,9 +593,11 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
+                            isResettingIdentity = isResettingIdentity,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
-                            onRunDiagnostics = onRunDiagnostics
+                            onRunDiagnostics = onRunDiagnostics,
+                            onResetIdentity = onResetIdentity
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -1039,7 +1045,7 @@ private fun PlaybackSettingsPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AspectRatioMode.entries.forEachIndexed { idx, ratio ->
-                        val ratioText = if (ratio == AspectRatioMode.RATIO_16_9) {
+                        val ratioText = if (ratio == AspectRatioMode.CONTAIN) {
                             "${ratio.label} (Por defecto)"
                         } else {
                             ratio.label
@@ -1910,48 +1916,74 @@ private fun M3uSettingsPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
     isRunning: Boolean,
+    isResettingIdentity: Boolean = false,
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
-    onRunDiagnostics: () -> Unit
+    onRunDiagnostics: () -> Unit,
+    onResetIdentity: () -> Unit = {}
 ) {
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val metrics = context.resources.displayMetrics
     val isMobile = BuildConfig.IS_MOBILE
+    val resetIdentityRequester = remember { FocusRequester() }
+    val isBusy = isRunning || isResettingIdentity
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsPanelHeader(
             title = "Diagnóstico de Red",
             subtitle = "Pantalla ${metrics.widthPixels}×${metrics.heightPixels}px · ${config.screenWidthDp}×${config.screenHeightDp}dp · Escala 720p HD",
-            icon = Icons.Filled.NetworkCheck,
-            trailing = {
-                XuperTvPillButton(
-                    text = if (isRunning) "Analizando…" else "Probar red",
-                    icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
-                    isSelected = true,
-                    onClick = { if (!isRunning) onRunDiagnostics() },
-                    testTag = "diagnostics_run_button",
-                    modifier = Modifier
-                        .focusRequester(entryRequester)
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (!isMobile &&
-                                keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                            ) {
-                                onFocusSidebar()
-                                return@onPreviewKeyEvent true
-                            }
-                            false
-                        }
-                )
-            }
+            icon = Icons.Filled.NetworkCheck
         )
 
-        if (isRunning) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            XuperTvPillButton(
+                text = if (isRunning) "Analizando…" else "Probar red",
+                icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
+                isSelected = true,
+                onClick = { if (!isBusy) onRunDiagnostics() },
+                testTag = "diagnostics_run_button",
+                modifier = Modifier
+                    .focusRequester(entryRequester)
+                    .focusProperties {
+                        right = resetIdentityRequester
+                    }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (!isMobile &&
+                            keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                            keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                        ) {
+                            onFocusSidebar()
+                            return@onPreviewKeyEvent true
+                        }
+                        false
+                    }
+            )
+
+            XuperTvPillButton(
+                text = if (isResettingIdentity) "Renovando…" else "Nueva Identidad",
+                icon = Icons.Filled.Refresh,
+                isSelected = false,
+                onClick = { if (!isBusy) onResetIdentity() },
+                testTag = "diagnostics_reset_identity_button",
+                modifier = Modifier
+                    .focusRequester(resetIdentityRequester)
+                    .focusProperties {
+                        left = entryRequester
+                    }
+            )
+        }
+
+        if (isBusy) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1971,7 +2003,11 @@ private fun DiagnosticsPanel(
                         strokeWidth = 2.5.dp
                     )
                     Text(
-                        text = "Verificando conectividad HTTPS y latencia de servidores…",
+                        text = if (isResettingIdentity) {
+                            "Renovando identidad y limpiando sesión del catálogo…"
+                        } else {
+                            "Verificando conectividad HTTPS y latencia de servidores…"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextPrimary
                     )
@@ -1979,7 +2015,7 @@ private fun DiagnosticsPanel(
             }
         }
 
-        if (results.isEmpty() && !isRunning) {
+        if (results.isEmpty() && !isBusy) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1989,7 +2025,7 @@ private fun DiagnosticsPanel(
                     .padding(20.dp)
             ) {
                 Text(
-                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS, latencia y disponibilidad de señales y listas IPTV.",
+                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia, o 'Nueva Identidad' si alguna señal o episodio deja de responder.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary
                 )

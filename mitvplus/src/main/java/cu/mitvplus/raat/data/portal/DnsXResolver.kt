@@ -69,7 +69,9 @@ object DnsXResolver : Dns {
         DohProvider("223.5.5.5", "dns.alidns.com", "/resolve"),
         DohProvider("185.222.222.222", "doh.dns.sb", "/dns-query"),
         DohProvider("45.90.28.0", "dns.nextdns.io", "/dns-query"),
-        DohProvider("193.110.81.0", "dns0.eu", "/dns-query")
+        DohProvider("193.110.81.0", "dns0.eu", "/dns-query"),
+        DohProvider("76.76.2.0", "freedns.controld.com", "/p0/dns-query"),
+        DohProvider("116.202.176.26", "doh.libredns.gr", "/dns-query")
     )
 
     val staticBootstrap: Map<String, List<String>> = mapOf(
@@ -258,9 +260,9 @@ object DnsXResolver : Dns {
     private fun queryDohSynchronously(host: String): List<InetAddress> {
         val now = System.currentTimeMillis()
         val ready = providers.filter { now >= (providerDownUntil[it.ip] ?: 0L) }
-        val pool = ready.ifEmpty { providers.take(2) }
+        val pool = ready.ifEmpty { providers.take(4) }
 
-        for (provider in pool.take(2)) {
+        for (provider in pool.take(4)) {
             try {
                 val url = "https://${provider.ip}${provider.path}?name=$host&type=A"
                 val client = dohClientsByIp[provider.ip] ?: dohClient
@@ -284,6 +286,8 @@ object DnsXResolver : Dns {
                         }
                     } else if (resp.code == 429 || resp.code >= 500) {
                         providerDownUntil[provider.ip] = now + PROVIDER_COOLDOWN_MS
+                    } else if (resp.code in 400..499) {
+                        providerDownUntil.remove(provider.ip)
                     }
                 }
             } catch (_: Exception) {

@@ -543,4 +543,27 @@ class NetworkRepository(
         }
         results
     }
+
+    suspend fun resetPortalIdentity(): NetworkCheckResult = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val ok = runCatching { portalClient.resetIdentity() }.getOrDefault(false)
+        val statusInfo = portalClient.status()
+        val elapsed = System.currentTimeMillis() - start
+        val modeDesc = when {
+            !ok -> M3uAndCatalogParser.sanitizeUserErrorMessage(
+                statusInfo.lastError,
+                "No se pudo activar una nueva identidad de conexión"
+            )
+            statusInfo.isShared -> "Sesión renovada (cuenta de respaldo activa)"
+            statusInfo.usesSeed -> "Sesión renovada (token de respaldo activo)"
+            else -> "Identidad renovada correctamente"
+        }
+        NetworkCheckResult(
+            label = "Nueva Identidad de Conexión",
+            endpoint = "Sesión del catálogo y señales",
+            status = modeDesc,
+            latencyMs = elapsed,
+            isHealthy = ok
+        )
+    }
 }

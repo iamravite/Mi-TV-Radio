@@ -82,7 +82,7 @@ class PreferencesRepository(private val context: Context) {
             perChannelSubtitleOverrides = parsePerChannelSubtitles(prefs[Keys.PER_CHANNEL_SUBTITLES_JSON]),
             preferredResolutionHeight = prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] ?: 720,
             perChannelResolutionHeight = parsePerChannelResolutions(prefs[Keys.PER_CHANNEL_RESOLUTION_JSON]),
-            aspectRatioMode = enumOrDefault(prefs[Keys.ASPECT_RATIO], AspectRatioMode.RATIO_16_9),
+            aspectRatioMode = enumOrDefault(prefs[Keys.ASPECT_RATIO], AspectRatioMode.CONTAIN),
             subtitleEnabled = prefs[Keys.SUBTITLE_ENABLED] ?: false,
             subtitleLanguage = prefs[Keys.SUBTITLE_LANG] ?: "Español",
             audioLanguage = prefs[Keys.AUDIO_LANG] ?: "Español Latino",

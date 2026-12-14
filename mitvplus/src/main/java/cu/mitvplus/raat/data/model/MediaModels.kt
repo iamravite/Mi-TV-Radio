@@ -276,7 +276,7 @@ data class UserPreferencesState(
     val perChannelSubtitleOverrides: Map<String, LiveChannelSubtitleOverride> = emptyMap(),
     val perChannelResolutionHeight: Map<String, Int> = emptyMap(),
     val preferredResolutionHeight: Int = 720, // Default 720p HD (avoids 1080p Full HD by default)
-    val aspectRatioMode: AspectRatioMode = AspectRatioMode.RATIO_16_9,
+    val aspectRatioMode: AspectRatioMode = AspectRatioMode.CONTAIN,
     val subtitleEnabled: Boolean = false,
     val subtitleLanguage: String = "Español",
     val audioLanguage: String = "Español Latino",

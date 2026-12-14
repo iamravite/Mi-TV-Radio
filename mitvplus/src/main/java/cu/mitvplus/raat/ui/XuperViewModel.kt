@@ -142,6 +142,7 @@ data class XuperUiState(
     val isNumericLiveSearchKeyboard: Boolean = false,
     val diagnosticResults: List<NetworkCheckResult> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
+    val isResettingIdentity: Boolean = false,
     val m3uStatusMessage: String? = null,
     val isM3uBusy: Boolean = false,
     val focusRestoreNonce: Int = 0,
@@ -2006,6 +2007,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     diagnosticResults = results,
                     isRunningDiagnostics = false
+                )
+            }
+        }
+    }
+
+    fun resetIdentity() {
+        if (_uiState.value.isResettingIdentity || _uiState.value.isRunningDiagnostics) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isResettingIdentity = true) }
+            val resetResult = networkRepo.resetPortalIdentity()
+            detailCache.clear()
+            _uiState.update { state ->
+                val withoutPrevReset = state.diagnosticResults.filterNot {
+                    it.label == resetResult.label
+                }
+                state.copy(
+                    diagnosticResults = listOf(resetResult) + withoutPrevReset,
+                    isResettingIdentity = false
                 )
             }
         }
