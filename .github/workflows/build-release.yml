@@ -5,7 +5,12 @@ on:
     branches: [ main, master ]
     paths-ignore:
       - '**/*.md'
-      - 'public/assets/aistudio/**'
+      - 'public/**'
+      - 'firetv/**'
+      - 'metadata.json'
+      - '.env.example'
+      - '.gitignore'
+      - '**/.gitignore'
   workflow_dispatch:
     inputs:
       variants:
@@ -18,6 +23,8 @@ on:
           - apklis
           - radio
           - mitvplus
+          - mitvplus-tv
+          - mitvplus-movil
 
 concurrency:
   group: build-release-${{ github.ref }}
@@ -29,8 +36,8 @@ permissions:
 jobs:
   build-release:
     name: Build, Sign & Release (All APKs)
-    runs-on: windows-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -56,14 +63,17 @@ jobs:
 
           BUILD_APP=false
           BUILD_RADIO=false
-          BUILD_MITVPLUS=false
+          BUILD_MITVPLUS_TV=false
+          BUILD_MITVPLUS_MOVIL=false
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$MANUAL_VARIANT" in
-              apklis)   BUILD_APP=true ;;
-              radio)    BUILD_RADIO=true ;;
-              mitvplus) BUILD_MITVPLUS=true ;;
-              *)        BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true ;;
+              apklis)         BUILD_APP=true ;;
+              radio)          BUILD_RADIO=true ;;
+              mitvplus)       BUILD_MITVPLUS_TV=true; BUILD_MITVPLUS_MOVIL=true ;;
+              mitvplus-tv)    BUILD_MITVPLUS_TV=true ;;
+              mitvplus-movil) BUILD_MITVPLUS_MOVIL=true ;;
+              *)              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS_TV=true; BUILD_MITVPLUS_MOVIL=true ;;
             esac
           else
             CHANGED_FILES=""
@@ -72,23 +82,36 @@ jobs:
             fi
 
             if [ -z "$CHANGED_FILES" ] || echo "$CHANGED_FILES" | grep -qE '^(build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradlew|gradle/|\.github/workflows/build-release\.yml)'; then
-              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
+              BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS_TV=true; BUILD_MITVPLUS_MOVIL=true
             else
               echo "$CHANGED_FILES" | grep -q '^app/' && BUILD_APP=true || true
               echo "$CHANGED_FILES" | grep -q '^radio/' && BUILD_RADIO=true || true
-              echo "$CHANGED_FILES" | grep -q '^mitvplus/' && BUILD_MITVPLUS=true || true
+              if echo "$CHANGED_FILES" | grep -q '^mitvplus/'; then
+                BUILD_MITVPLUS_TV=true
+                BUILD_MITVPLUS_MOVIL=true
+              fi
 
-              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS" = "false" ]; then
+              if [ "$BUILD_APP" = "false" ] && [ "$BUILD_RADIO" = "false" ] && [ "$BUILD_MITVPLUS_TV" = "false" ] && [ "$BUILD_MITVPLUS_MOVIL" = "false" ]; then
                 if echo "$CHANGED_FILES" | grep -q '^firetv/'; then
                   echo "Solo cambió :firetv; se omite compilación."
                 else
-                  BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS=true
+                  BUILD_APP=true; BUILD_RADIO=true; BUILD_MITVPLUS_TV=true; BUILD_MITVPLUS_MOVIL=true
                 fi
               fi
             fi
           fi
 
-          APP_VER=$(powershell.exe -NoProfile -Command '[System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "Cuba Standard Time").ToString("yyMMdd")' | tr -d '\r\n' || true)
+          BUILD_MITVPLUS=false
+          if [ "$BUILD_MITVPLUS_TV" = "true" ] || [ "$BUILD_MITVPLUS_MOVIL" = "true" ]; then
+            BUILD_MITVPLUS=true
+          fi
+
+          HAS_ANY_BUILD=false
+          if [ "$BUILD_APP" = "true" ] || [ "$BUILD_RADIO" = "true" ] || [ "$BUILD_MITVPLUS" = "true" ]; then
+            HAS_ANY_BUILD=true
+          fi
+
+          APP_VER=$(TZ="America/Havana" date +"%y%m%d" 2>/dev/null || true)
           if ! printf '%s' "$APP_VER" | grep -qE '^[0-9]{6}$'; then
             APP_VER=$(date -u +"%y%m%d")
           fi
@@ -100,14 +123,17 @@ jobs:
             echo "build_app=$BUILD_APP"
             echo "build_radio=$BUILD_RADIO"
             echo "build_mitvplus=$BUILD_MITVPLUS"
+            echo "build_mitvplus_tv=$BUILD_MITVPLUS_TV"
+            echo "build_mitvplus_movil=$BUILD_MITVPLUS_MOVIL"
+            echo "has_any_build=$HAS_ANY_BUILD"
           } >> "$GITHUB_OUTPUT"
 
           echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
 
-          echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus=$BUILD_MITVPLUS"
+          echo "OK: Versión $APP_VER | app=$BUILD_APP radio=$BUILD_RADIO mitvplus_tv=$BUILD_MITVPLUS_TV mitvplus_movil=$BUILD_MITVPLUS_MOVIL"
 
       - name: Validate signing secrets & generate google-services.json
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        if: steps.prep.outputs.has_any_build == 'true'
         shell: bash
         env:
           BUILD_APP: ${{ steps.prep.outputs.build_app }}
@@ -123,9 +149,9 @@ jobs:
             exit 1
           fi
 
-          PYTHON_CMD="python"
-          if command -v python3 >/dev/null 2>&1; then
-            PYTHON_CMD="python3"
+          PYTHON_CMD="python3"
+          if ! command -v python3 >/dev/null 2>&1; then
+            PYTHON_CMD="python"
           fi
 
           if [ "$BUILD_APP" = "true" ] || [ "$BUILD_RADIO" = "true" ]; then
@@ -171,32 +197,27 @@ jobs:
           fi
 
       - name: Set up JDK 21
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        if: steps.prep.outputs.has_any_build == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle 9.3.1
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+      - name: Set up Gradle cache
+        if: steps.prep.outputs.has_any_build == 'true'
         uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '9.3.1'
 
       - name: Ensure Android SDK 36 and build-tools 36.0.0
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        if: steps.prep.outputs.has_any_build == 'true'
         shell: bash
         run: |
-          RAW_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:\\Android\\android-sdk}}"
-          SDK_ROOT_POSIX=$(cygpath -u "$RAW_SDK" 2>/dev/null || printf '%s' "$RAW_SDK")
-          SDK_ROOT_WIN=$(cygpath -w "$SDK_ROOT_POSIX" 2>/dev/null || printf '%s' "$RAW_SDK")
-
-          echo "ANDROID_HOME=$SDK_ROOT_WIN" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT_WIN" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
           MISSING=()
-          [ -d "$SDK_ROOT_POSIX/platforms/android-36" ] || MISSING+=("platforms;android-36")
-          [ -d "$SDK_ROOT_POSIX/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
+          [ -d "$SDK_ROOT/platforms/android-36" ] || MISSING+=("platforms;android-36")
+          [ -d "$SDK_ROOT/build-tools/36.0.0" ] || MISSING+=("build-tools;36.0.0")
 
           if [ "${#MISSING[@]}" -eq 0 ]; then
             echo "OK: Android SDK 36 y build-tools 36.0.0 ya están instalados."
@@ -205,35 +226,30 @@ jobs:
 
           SDKMANAGER=""
           for CAND in \
-            "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager.bat" \
-            "$SDK_ROOT_POSIX/cmdline-tools/latest/bin/sdkmanager"; do
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/tools/bin/sdkmanager"; do
             if [ -f "$CAND" ]; then
               SDKMANAGER="$CAND"
               break
             fi
           done
           if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT_POSIX/cmdline-tools" -maxdepth 3 \( -name "sdkmanager.bat" -o -name "sdkmanager" \) -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name "sdkmanager" -type f 2>/dev/null | sort -V | tail -n 1 || true)
           fi
 
           if [ -n "$SDKMANAGER" ]; then
             echo "Instalando paquetes faltantes: ${MISSING[*]}"
-            if [[ "$SDKMANAGER" == *.bat ]]; then
-              SDKMANAGER_WIN=$(cygpath -w "$SDKMANAGER")
-              yes | cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true
-              cmd.exe //c "$SDKMANAGER_WIN" --sdk_root="$SDK_ROOT_WIN" --channel=0 "${MISSING[@]}" >/dev/null
-            else
-              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --licenses >/dev/null 2>&1 || true
-              "$SDKMANAGER" --sdk_root="$SDK_ROOT_WIN" --channel=0 "${MISSING[@]}" >/dev/null
-            fi
+            chmod +x "$SDKMANAGER" || true
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --channel=0 "${MISSING[@]}" >/dev/null
             echo "OK: Paquetes SDK instalados."
           else
-            echo "::error::Android sdkmanager not found under $SDK_ROOT_POSIX"
+            echo "::error::Android sdkmanager not found under $SDK_ROOT"
             exit 1
           fi
 
       - name: Build Release APKs (Mi TV, Mi Radio, Mi TV + TV & Movil)
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        if: steps.prep.outputs.has_any_build == 'true'
         shell: bash
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
@@ -242,11 +258,13 @@ jobs:
           APP_VERSION: ${{ steps.prep.outputs.app_version }}
           BUILD_APP: ${{ steps.prep.outputs.build_app }}
           BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
-          BUILD_MITVPLUS: ${{ steps.prep.outputs.build_mitvplus }}
+          BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
+          BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
         run: |
+          chmod +x ./gradlew
           rm -f my-upload-key.jks
-          trap 'rm -f my-upload-key.jks' EXIT
+          trap 'rm -f my-upload-key.jks; ./gradlew --stop >/dev/null 2>&1 || true' EXIT
           keytool -genkeypair -noprompt \
             -keystore my-upload-key.jks \
             -alias upload \
@@ -257,57 +275,76 @@ jobs:
             -keypass "tempbuild2026" \
             -dname "CN=Mi TV Build, OU=RAAT, O=CL8RAV, L=La Habana, C=CU" 2>/dev/null
 
+          NPROC=$(nproc 2>/dev/null || echo 4)
+          MEM_MB=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 7168)
+          if [ "$MEM_MB" -ge 12000 ]; then
+            GRADLE_JVM_ARGS="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -XX:ReservedCodeCacheSize=512m -Dfile.encoding=UTF-8"
+          else
+            GRADLE_JVM_ARGS="-Xmx4g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+          fi
+
           TASKS=()
           [ "$BUILD_APP" = "true" ] && TASKS+=(:app:assembleRelease)
           [ "$BUILD_RADIO" = "true" ] && TASKS+=(:radio:assembleRelease)
-          [ "$BUILD_MITVPLUS" = "true" ] && TASKS+=(:mitvplus:assembleRelease)
-          echo "Ejecutando tareas Gradle: ${TASKS[*]}"
 
-          GRADLE_CMD="gradle"
-          if [ -f ./gradlew.bat ]; then
-            GRADLE_CMD="./gradlew.bat"
+          PASS1_VARIANT=""
+          if [ "$BUILD_MITVPLUS_TV" = "true" ]; then
+            TASKS+=(:mitvplus:assembleRelease)
+            PASS1_VARIANT="firetv"
+          elif [ "$BUILD_MITVPLUS_MOVIL" = "true" ]; then
+            TASKS+=(:mitvplus:assembleRelease)
+            PASS1_VARIANT="movil"
+          fi
+
+          R8_WORKERS="$NPROC"
+          if [ "${#TASKS[@]}" -gt 1 ] && [ "$NPROC" -gt 2 ]; then
+            R8_WORKERS=2
           fi
 
           EXTRA_PROPS=()
-          if [ "$BUILD_MITVPLUS" = "true" ]; then
-            EXTRA_PROPS+=(-PappVariant=firetv)
+          if [ -n "$PASS1_VARIANT" ]; then
+            EXTRA_PROPS+=(-PappVariant="$PASS1_VARIANT")
           fi
 
-          "$GRADLE_CMD" \
-            "${TASKS[@]}" \
-            -PappVersion="$APP_VERSION" \
-            "${EXTRA_PROPS[@]}" \
-            -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
-            -Dorg.gradle.vfs.watch=false \
-            -Dandroid.r8.maxWorkers=4 \
-            --parallel \
-            --build-cache \
-            --configuration-cache \
-            --no-daemon \
+          COMMON_GRADLE_FLAGS=(
+            -PappVersion="$APP_VERSION"
+            "-Dorg.gradle.jvmargs=$GRADLE_JVM_ARGS"
+            -Dorg.gradle.vfs.watch=false
+            --max-workers="$NPROC"
+            --parallel
+            --build-cache
+            --configuration-cache
             --console=plain
+          )
 
-          if [ "$BUILD_MITVPLUS" = "true" ]; then
-            mkdir -p mitvplus-release-apks/tv mitvplus-release-apks/movil
+          echo "Ejecutando tareas Gradle (${NPROC} cores, ${MEM_MB}MB RAM): ${TASKS[*]}"
+          ./gradlew \
+            "${TASKS[@]}" \
+            "${EXTRA_PROPS[@]}" \
+            -Dandroid.r8.maxWorkers="$R8_WORKERS" \
+            "${COMMON_GRADLE_FLAGS[@]}"
+
+          if [ "$BUILD_MITVPLUS_TV" = "true" ]; then
+            mkdir -p mitvplus-release-apks/tv
             cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/tv/
+          elif [ "$BUILD_MITVPLUS_MOVIL" = "true" ]; then
+            mkdir -p mitvplus-release-apks/movil
+            cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/movil/
+          fi
 
-            echo "Compilando Mi TV + variante movil..."
-            "$GRADLE_CMD" \
+          if [ "$BUILD_MITVPLUS_TV" = "true" ] && [ "$BUILD_MITVPLUS_MOVIL" = "true" ]; then
+            echo "Compilando Mi TV + variante movil (reutilizando Gradle Daemon caliente)..."
+            mkdir -p mitvplus-release-apks/movil
+            ./gradlew \
               :mitvplus:assembleRelease \
-              -PappVersion="$APP_VERSION" \
               -PappVariant=movil \
-              -Dorg.gradle.jvmargs="-Xmx6g -Xms1g -XX:+UseParallelGC -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
-              -Dorg.gradle.vfs.watch=false \
-              -Dandroid.r8.maxWorkers=4 \
-              --parallel \
-              --build-cache \
-              --configuration-cache \
-              --no-daemon \
-              --console=plain
+              -Dandroid.r8.maxWorkers="$NPROC" \
+              "${COMMON_GRADLE_FLAGS[@]}"
             cp mitvplus/build/outputs/apk/release/*.apk mitvplus-release-apks/movil/
           fi
 
       - name: Strip metadata, zipalign and sign APKs (V1 + V2 + V3)
-        if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true' || steps.prep.outputs.build_mitvplus == 'true'
+        if: steps.prep.outputs.has_any_build == 'true'
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -317,17 +354,18 @@ jobs:
           APP_VER: ${{ steps.prep.outputs.app_version }}
           BUILD_APP: ${{ steps.prep.outputs.build_app }}
           BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
-          BUILD_MITVPLUS: ${{ steps.prep.outputs.build_mitvplus }}
+          BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
+          BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
         run: |
-          SDK_ROOT_POSIX=$(cygpath -u "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-C:\\Android\\android-sdk}}")
-          BUILD_TOOLS_DIR="$SDK_ROOT_POSIX/build-tools/36.0.0"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$SDK_ROOT/build-tools/36.0.0"
           if [ ! -d "$BUILD_TOOLS_DIR" ]; then
-            BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT_POSIX"/build-tools/* | sort -V | tail -n 1)
+            BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           fi
 
-          PYTHON_CMD="python"
-          if command -v python3 >/dev/null 2>&1; then
-            PYTHON_CMD="python3"
+          PYTHON_CMD="python3"
+          if ! command -v python3 >/dev/null 2>&1; then
+            PYTHON_CMD="python"
           fi
 
           SIGN_KEYSTORE="release-signing.jks"
@@ -346,12 +384,9 @@ jobs:
             exit 1
           fi
 
-          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign.exe"
-          [ -f "$ZIPALIGN" ] || ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
-
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER_JAR="$BUILD_TOOLS_DIR/lib/apksigner.jar"
-          APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner.bat"
-          [ -f "$APKSIGNER_BIN" ] || APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner"
+          APKSIGNER_BIN="$BUILD_TOOLS_DIR/apksigner"
 
           mkdir -p release-assets
 
@@ -371,7 +406,14 @@ jobs:
             local TMP_ALIGNED="tmp-aligned-${VARIANT}.apk"
             local OUT_APK="release-assets/${APK_PREFIX}-${APP_VER}.apk"
 
-            "$PYTHON_CMD" - "$APK_IN" "$TMP_CLEAN" <<'PY'
+            if command -v zip >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+              cp "$APK_IN" "$TMP_CLEAN"
+              mapfile -t META_ENTRIES < <(unzip -Z1 "$TMP_CLEAN" 2>/dev/null | grep -E '^META-INF/(MANIFEST\.MF|version-control-info\.textproto|com/android/build/.*|.*\.(SF|RSA|DSA|EC))$' || true)
+              if [ "${#META_ENTRIES[@]}" -gt 0 ]; then
+                zip -qd "$TMP_CLEAN" "${META_ENTRIES[@]}"
+              fi
+            else
+              "$PYTHON_CMD" - "$APK_IN" "$TMP_CLEAN" <<'PY'
           import sys, zipfile
           src, dst = sys.argv[1], sys.argv[2]
           with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
@@ -390,25 +432,11 @@ jobs:
                   zi.external_attr = item.external_attr
                   zout.writestr(zi, data)
           PY
+            fi
 
             "$ZIPALIGN" -f -p 4 "$TMP_CLEAN" "$TMP_ALIGNED"
 
-            if [ -f "$APKSIGNER_JAR" ]; then
-              java -jar "$(cygpath -w "$APKSIGNER_JAR")" sign \
-                --ks "$(cygpath -w "$SIGN_KEYSTORE")" \
-                --ks-key-alias "$ALIAS_NAME" \
-                --ks-pass env:REAL_STORE_PASS \
-                --key-pass env:REAL_KEY_PASS \
-                --v1-signing-enabled true \
-                --v2-signing-enabled true \
-                --v3-signing-enabled true \
-                --v4-signing-enabled false \
-                --out "$(cygpath -w "$OUT_APK")" \
-                "$(cygpath -w "$TMP_ALIGNED")"
-
-              rm -f "$TMP_CLEAN" "$TMP_ALIGNED" "${OUT_APK}.idsig"
-              java -jar "$(cygpath -w "$APKSIGNER_JAR")" verify --min-sdk-version 21 "$(cygpath -w "$OUT_APK")"
-            else
+            if [ -x "$APKSIGNER_BIN" ]; then
               "$APKSIGNER_BIN" sign \
                 --ks "$SIGN_KEYSTORE" \
                 --ks-key-alias "$ALIAS_NAME" \
@@ -423,15 +451,41 @@ jobs:
 
               rm -f "$TMP_CLEAN" "$TMP_ALIGNED" "${OUT_APK}.idsig"
               "$APKSIGNER_BIN" verify --min-sdk-version 21 "$OUT_APK"
+            else
+              java -jar "$APKSIGNER_JAR" sign \
+                --ks "$SIGN_KEYSTORE" \
+                --ks-key-alias "$ALIAS_NAME" \
+                --ks-pass env:REAL_STORE_PASS \
+                --key-pass env:REAL_KEY_PASS \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --v4-signing-enabled false \
+                --out "$OUT_APK" \
+                "$TMP_ALIGNED"
+
+              rm -f "$TMP_CLEAN" "$TMP_ALIGNED" "${OUT_APK}.idsig"
+              java -jar "$APKSIGNER_JAR" verify --min-sdk-version 21 "$OUT_APK"
             fi
 
             echo "OK [$VARIANT]: $(ls -lh "$OUT_APK" | awk '{print $9, $5}')"
           }
 
-          [ "$BUILD_APP" = "true" ] && sign_variant "Apklis" "app/build/outputs/apk/release" "MiTV-Apklis"
-          [ "$BUILD_RADIO" = "true" ] && sign_variant "Radio" "radio/build/outputs/apk/release" "MiRadio-Apklis"
-          [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV"
-          [ "$BUILD_MITVPLUS" = "true" ] && sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil"
+          SIGN_PIDS=()
+          [ "$BUILD_APP" = "true" ] && { sign_variant "Apklis" "app/build/outputs/apk/release" "MiTV-Apklis" & SIGN_PIDS+=($!); }
+          [ "$BUILD_RADIO" = "true" ] && { sign_variant "Radio" "radio/build/outputs/apk/release" "MiRadio-Apklis" & SIGN_PIDS+=($!); }
+          [ "$BUILD_MITVPLUS_TV" = "true" ] && { sign_variant "MiTVPlusTV" "mitvplus-release-apks/tv" "MiTVPlus-TV" & SIGN_PIDS+=($!); }
+          [ "$BUILD_MITVPLUS_MOVIL" = "true" ] && { sign_variant "MiTVPlusMovil" "mitvplus-release-apks/movil" "MiTVPlus-Movil" & SIGN_PIDS+=($!); }
+
+          SIGN_FAIL=0
+          for PID in "${SIGN_PIDS[@]}"; do
+            if ! wait "$PID"; then
+              SIGN_FAIL=1
+            fi
+          done
+          if [ "$SIGN_FAIL" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Upload APKLIS/Gratis APKs to FTP and clean up previous versions
         if: steps.prep.outputs.build_app == 'true' || steps.prep.outputs.build_radio == 'true'
@@ -559,15 +613,18 @@ jobs:
           exit 0
 
       - name: Upload unified release workflow artifact
+        if: steps.prep.outputs.has_any_build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-assets-${{ steps.prep.outputs.app_version }}
           path: |
             release-assets/*.apk
+          compression-level: 0
           if-no-files-found: ignore
           retention-days: 30
 
       - name: Create or update unified GitHub Release (APKs)
+        if: steps.prep.outputs.has_any_build == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
