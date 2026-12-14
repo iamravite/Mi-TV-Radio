@@ -108,6 +108,13 @@ impl AppStorage {
         next
     }
 
+    pub fn clear_favorites_vod(&self) {
+        if let Ok(mut guard) = self.favorites_vod.write() {
+            guard.clear();
+        }
+        write_json(&self.data_dir.join("favorites_vod.json"), &Vec::<String>::new());
+    }
+
     pub fn favorites_live(&self) -> Vec<String> {
         self.favorites_live.read().map(|g| g.clone()).unwrap_or_default()
     }
@@ -126,6 +133,49 @@ impl AppStorage {
         next
     }
 
+    pub fn seed_favorites_live(
+        &self,
+        matched_ids: &[String],
+        matched_keys: &[String],
+    ) -> (Vec<String>, Vec<String>, usize, bool) {
+        let mut added_count = 0usize;
+        let next_favs = {
+            let mut guard = self.favorites_live.write().unwrap();
+            for id in matched_ids {
+                if !guard.iter().any(|existing| existing == id) {
+                    guard.push(id.clone());
+                    added_count += 1;
+                }
+            }
+            guard.clone()
+        };
+        if added_count > 0 {
+            write_json(&self.data_dir.join("favorites_live.json"), &next_favs);
+        }
+
+        let mut prefs = self.prefs();
+        let was_unseeded = prefs.seeded_default_favorite_keys.is_empty();
+        let mut keys_changed = false;
+        for key in matched_keys {
+            if !prefs.seeded_default_favorite_keys.iter().any(|k| k == key) {
+                prefs.seeded_default_favorite_keys.push(key.clone());
+                keys_changed = true;
+            }
+        }
+        let auto_enabled = if was_unseeded && !next_favs.is_empty() {
+            prefs.live_favorites_only = true;
+            keys_changed = true;
+            true
+        } else {
+            false
+        };
+        let next_keys = prefs.seeded_default_favorite_keys.clone();
+        if keys_changed {
+            self.set_prefs(prefs);
+        }
+        (next_favs, next_keys, added_count, auto_enabled)
+    }
+
     pub fn history(&self) -> Vec<WatchHistoryEntry> {
         self.history.read().map(|g| g.clone()).unwrap_or_default()
     }
@@ -138,6 +188,16 @@ impl AppStorage {
             if guard.len() > 60 {
                 guard.truncate(60);
             }
+            next = guard.clone();
+        }
+        write_json(&self.data_dir.join("history.json"), &next);
+        next
+    }
+
+    pub fn remove_history_entry(&self, media_id: &str) -> Vec<WatchHistoryEntry> {
+        let mut next = Vec::new();
+        if let Ok(mut guard) = self.history.write() {
+            guard.retain(|e| e.item.id != media_id);
             next = guard.clone();
         }
         write_json(&self.data_dir.join("history.json"), &next);

@@ -10,18 +10,20 @@ pub mod tvplus;
 use crate::dnsx::{DnsMode, DnsXResolver};
 use crate::m3u::{
     curated_directv_espn_channels, curated_extra_featured_channels, default_live_categories,
-    load_portal_snapshot, parse_m3u_text, preset_m3u_sources,
+    find_newly_matched_default_favorites, load_portal_snapshot, parse_m3u_text, preset_m3u_sources,
 };
 use crate::magis::MagisPortalClient;
 use crate::models::{
-    normalize_catalog_items, AppPrefs, LiveCategoryInfo, LiveChannel, M3uAddonSource, MediaItem,
-    NetworkCheckResult, PortalStatus, ResolvedStream, WatchHistoryEntry,
+    ensure_consistent_media_classification, normalize_catalog_items, AppPrefs, FavoriteSeedResult,
+    GitHubReleaseInfo, LiveCategoryInfo, LiveChannel, M3uAddonSource, MediaItem, NetworkCheckResult,
+    PortalStatus, ResolvedStream, WatchHistoryEntry,
 };
 use crate::moviezone::MovieZoneClient;
 use crate::proxy::StreamProxy;
 use crate::storage::AppStorage;
 use crate::tvplus::TvPlusResolver;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{Manager, State};
@@ -49,6 +51,7 @@ pub struct BootstrapPayload {
     pub snapshot_vod: Vec<MediaItem>,
     pub portal_status: PortalStatus,
     pub proxy_base_url: String,
+    pub app_version: String,
 }
 
 #[derive(Serialize)]
@@ -105,11 +108,7 @@ fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedSt
     }
 
     for b in &mut resolved.backup_urls {
-        let headers = if b.headers.is_empty() {
-            &resolved.headers
-        } else {
-            &b.headers
-        };
+        let headers = b.headers_or(&resolved.headers);
         let (_, bp) = proxy.register_stream(&b.url, headers);
         b.url = bp;
     }
@@ -119,6 +118,73 @@ fn attach_proxy(proxy: &StreamProxy, mut resolved: ResolvedStream) -> ResolvedSt
     }
 
     resolved
+}
+
+trait BackupExt {
+    fn headers_or<'a>(&'a self, fallback: &'a HashMap<String, String>) -> &'a HashMap<String, String>;
+}
+impl BackupExt for crate::models::BackupStreamUrl {
+    fn headers_or<'a>(&'a self, fallback: &'a HashMap<String, String>) -> &'a HashMap<String, String> {
+        if self.headers.is_empty() {
+            fallback
+        } else {
+            &self.headers
+        }
+    }
+}
+
+fn clean_search_title(raw: &str) -> String {
+    let no_year = regex::Regex::new(r"\s*\(\d{4}\)$")
+        .map(|re| re.replace(raw.trim(), "").into_owned())
+        .unwrap_or_else(|_| raw.trim().to_string());
+    regex::Regex::new(r"\s*\[.*?\]$")
+        .map(|re| re.replace(no_year.trim(), "").into_owned())
+        .unwrap_or(no_year)
+        .trim()
+        .to_string()
+}
+
+async fn rescue_vod_via_moviezone(
+    moviezone: &MovieZoneClient,
+    title: &str,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+    is_series: bool,
+) -> Option<ResolvedStream> {
+    let clean = clean_search_title(title);
+    if clean.chars().count() < 2 {
+        return None;
+    }
+    let hits = moviezone.search(&clean).await.ok()?;
+    let lower = clean.to_lowercase();
+    let matched = hits
+        .iter()
+        .find(|c| {
+            let ct = c.title.to_lowercase();
+            ct.contains(&lower) || lower.contains(&ct)
+        })
+        .or_else(|| hits.first())?;
+
+    if is_series || episode_number.is_some() {
+        let seasons = moviezone.fetch_seasons(&matched.id, &matched.title).await.ok()?;
+        let s_num = season_number.unwrap_or(1);
+        let e_num = episode_number.unwrap_or(1);
+        let season = seasons
+            .iter()
+            .find(|s| s.season_number == s_num)
+            .or_else(|| seasons.first())?;
+        let ep = season
+            .episodes
+            .iter()
+            .find(|e| e.episode_number == e_num)
+            .or_else(|| season.episodes.first())?;
+        let mut res = moviezone.resolve(&ep.id, Some(&matched.id)).await.ok()?;
+        res.source_label = "Respaldo HD".into();
+        return Some(res);
+    }
+    let mut res = moviezone.resolve(&matched.id, None).await.ok()?;
+    res.source_label = "Respaldo HD".into();
+    Some(res)
 }
 
 #[tauri::command]
@@ -138,6 +204,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, S
         snapshot_vod,
         portal_status: state.magis.status(),
         proxy_base_url: state.proxy.base_url(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
 
@@ -197,14 +264,86 @@ async fn fetch_vod_detail(
             let seasons = state.moviezone.fetch_seasons(&item.id, &item.title).await?;
             let mut updated = item;
             updated.seasons = seasons;
-            return Ok(updated);
+            return Ok(ensure_consistent_media_classification(updated));
         }
-        return Ok(item);
+        return Ok(ensure_consistent_media_classification(item));
     }
-    state
-        .magis
-        .fetch_detail(&item.id, item.is_series_like())
-        .await
+
+    if !item.is_portal {
+        return Ok(ensure_consistent_media_classification(item));
+    }
+
+    match state.magis.fetch_detail(&item.id, item.is_series_like()).await {
+        Ok(detailed) => {
+            let mut merged = item.clone();
+            if detailed.year > 1900 {
+                merged.year = detailed.year;
+            }
+            if detailed.rating > 0.0 {
+                merged.rating = detailed.rating;
+            }
+            if detailed.duration_minutes > 0 {
+                merged.duration_minutes = detailed.duration_minutes;
+            }
+            merged.kind = detailed.kind;
+            let mut sec_set: HashSet<String> = merged.sections.into_iter().collect();
+            for s in detailed.sections {
+                sec_set.insert(s);
+            }
+            merged.sections = sec_set.into_iter().collect();
+            if !detailed.genres.is_empty() {
+                merged.genres = detailed.genres;
+            }
+            if !detailed.director.trim().is_empty() {
+                merged.director = detailed.director;
+            }
+            if !detailed.cast.is_empty() {
+                merged.cast = detailed.cast;
+            }
+            if !detailed.synopsis.trim().is_empty() {
+                merged.synopsis = detailed.synopsis;
+            }
+            if !detailed.poster_url.trim().is_empty() {
+                merged.poster_url = detailed.poster_url;
+            }
+            if !detailed.backdrop_url.trim().is_empty() {
+                merged.backdrop_url = detailed.backdrop_url;
+            }
+            if !detailed.seasons.is_empty() {
+                merged.seasons = detailed.seasons;
+            }
+            if !detailed.portal_type.trim().is_empty() {
+                merged.portal_type = detailed.portal_type;
+            }
+            if !detailed.alias.trim().is_empty() {
+                merged.alias = detailed.alias;
+            }
+            Ok(ensure_consistent_media_classification(merged))
+        }
+        Err(magis_err) => {
+            // Try MovieZone fallback if this item is a series or has no seasons yet
+            if item.is_series_like() {
+                let clean = clean_search_title(&item.title);
+                if clean.chars().count() >= 2 {
+                    if let Ok(hits) = state.moviezone.search(&clean).await {
+                        if let Some(m) = hits.first() {
+                            if let Ok(seasons) = state.moviezone.fetch_seasons(&m.id, &item.title).await {
+                                if !seasons.is_empty() {
+                                    let mut updated = item;
+                                    updated.id = m.id.clone();
+                                    updated.is_movie_zone = true;
+                                    updated.is_portal = false;
+                                    updated.seasons = seasons;
+                                    return Ok(ensure_consistent_media_classification(updated));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(magis_err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -215,7 +354,33 @@ async fn resolve_vod_play(
     track_index: Option<usize>,
     preferred_height: Option<i32>,
     auto_reset: Option<bool>,
+    direct_url: Option<String>,
+    title: Option<String>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
 ) -> Result<ResolvedStream, String> {
+    if let Some(raw_direct) = direct_url.as_deref().map(str::trim) {
+        if raw_direct.starts_with("http://") || raw_direct.starts_with("https://") {
+            let mime = if raw_direct.to_lowercase().contains(".m3u8") {
+                "application/x-mpegurl"
+            } else {
+                "video/mp4"
+            };
+            let direct_resolved = ResolvedStream {
+                url: raw_direct.to_string(),
+                headers: HashMap::new(),
+                mime_type: mime.into(),
+                proxy_url: String::new(),
+                quality_variants: Vec::new(),
+                selected_track_index: 0,
+                subtitles: Vec::new(),
+                backup_urls: Vec::new(),
+                source_label: "Directo HD".into(),
+            };
+            return Ok(attach_proxy(&state.proxy, direct_resolved));
+        }
+    }
+
     let pref_h = preferred_height.unwrap_or_else(|| state.storage.prefs().preferred_vod_height);
     let is_mz = MovieZoneClient::is_movie_zone_id(&content_id)
         || series_id
@@ -225,18 +390,38 @@ async fn resolve_vod_play(
     if !is_mz && auto_reset.unwrap_or(false) {
         state.magis.reset_identity_if_cooled_down(45_000).await;
     }
-    let resolved = if is_mz {
-        state
+
+    if is_mz {
+        let resolved = state
             .moviezone
             .resolve(&content_id, series_id.as_deref())
-            .await?
-    } else {
-        state
-            .magis
-            .resolve_vod(&content_id, series_id.as_deref(), pref_h, track_index)
-            .await?
-    };
-    Ok(attach_proxy(&state.proxy, resolved))
+            .await?;
+        return Ok(attach_proxy(&state.proxy, resolved));
+    }
+
+    match state
+        .magis
+        .resolve_vod(&content_id, series_id.as_deref(), pref_h, track_index)
+        .await
+    {
+        Ok(resolved) => Ok(attach_proxy(&state.proxy, resolved)),
+        Err(magis_err) => {
+            if let Some(t) = title.as_deref() {
+                if let Some(rescued) = rescue_vod_via_moviezone(
+                    &state.moviezone,
+                    t,
+                    season_number,
+                    episode_number,
+                    series_id.is_some(),
+                )
+                .await
+                {
+                    return Ok(attach_proxy(&state.proxy, rescued));
+                }
+            }
+            Err(magis_err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -478,8 +663,20 @@ async fn get_portal_status(state: State<'_, AppState>) -> Result<PortalStatus, S
 }
 
 #[tauri::command]
+async fn reset_portal_identity(state: State<'_, AppState>) -> Result<PortalStatus, String> {
+    state.magis.reset_identity().await;
+    Ok(state.magis.status())
+}
+
+#[tauri::command]
 async fn toggle_favorite_vod(state: State<'_, AppState>, id: String) -> Result<Vec<String>, String> {
     Ok(state.storage.toggle_favorite_vod(&id))
+}
+
+#[tauri::command]
+async fn clear_favorites_vod(state: State<'_, AppState>) -> Result<(), String> {
+    state.storage.clear_favorites_vod();
+    Ok(())
 }
 
 #[tauri::command]
@@ -488,11 +685,37 @@ async fn toggle_favorite_live(state: State<'_, AppState>, id: String) -> Result<
 }
 
 #[tauri::command]
+async fn seed_default_live_favorites(
+    state: State<'_, AppState>,
+    channels: Vec<LiveChannel>,
+) -> Result<FavoriteSeedResult, String> {
+    let prefs = state.storage.prefs();
+    let (matched_ids, matched_keys) =
+        find_newly_matched_default_favorites(&channels, &prefs.seeded_default_favorite_keys);
+    let (favorites_live, seeded_keys, newly_added_count, auto_enabled_favorites) =
+        state.storage.seed_favorites_live(&matched_ids, &matched_keys);
+    Ok(FavoriteSeedResult {
+        favorites_live,
+        seeded_keys,
+        newly_added_count,
+        auto_enabled_favorites,
+    })
+}
+
+#[tauri::command]
 async fn save_history(
     state: State<'_, AppState>,
     entry: WatchHistoryEntry,
 ) -> Result<Vec<WatchHistoryEntry>, String> {
     Ok(state.storage.save_history_entry(entry))
+}
+
+#[tauri::command]
+async fn remove_history_item(
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<Vec<WatchHistoryEntry>, String> {
+    Ok(state.storage.remove_history_entry(&media_id))
 }
 
 #[tauri::command]
@@ -508,10 +731,84 @@ async fn save_prefs(state: State<'_, AppState>, prefs: AppPrefs) -> Result<AppPr
     Ok(prefs)
 }
 
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppState>) -> Result<GitHubReleaseInfo, String> {
+    let http = state.dns.build_http_client(4500, 10000);
+    let resp = http
+        .get("https://api.github.com/repos/iamravite/Mi-TV-Radio/releases?per_page=8")
+        .header("User-Agent", "MiTVPlus-Desktop/1.0")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("No se pudo consultar GitHub: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub HTTP {}", resp.status()));
+    }
+    let releases = resp
+        .json::<Vec<Value>>()
+        .await
+        .map_err(|e| format!("Respuesta inválida de GitHub: {e}"))?;
+    let current = env!("CARGO_PKG_VERSION");
+
+    for rel in &releases {
+        let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let title = rel
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(tag)
+            .trim()
+            .to_string();
+        let html_url = rel
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://github.com/iamravite/Mi-TV-Radio/releases")
+            .trim()
+            .to_string();
+        let assets = rel.get("assets").and_then(|v| v.as_array());
+        let win_asset = assets.and_then(|arr| {
+            arr.iter().find(|a| {
+                let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("").to_lowercase();
+                name.ends_with(".exe") && (name.contains("mitvplus") || name.contains("win"))
+            })
+        });
+        if let Some(asset) = win_asset {
+            let dl_url = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&html_url)
+                .to_string();
+            let clean_tag = tag.trim_start_matches('v');
+            let has_update = !clean_tag.is_empty() && clean_tag != current;
+            return Ok(GitHubReleaseInfo {
+                tag_name: tag.to_string(),
+                title,
+                url: dl_url,
+                has_update,
+                message: if has_update {
+                    format!("Nueva versión disponible: {tag}")
+                } else {
+                    format!("Ya tienes la versión más reciente ({tag}).")
+                },
+            });
+        }
+    }
+
+    Ok(GitHubReleaseInfo {
+        tag_name: format!("v{current}"),
+        title: format!("Mi TV + v{current}"),
+        url: "https://github.com/iamravite/Mi-TV-Radio/releases".to_string(),
+        has_update: false,
+        message: "Ya tienes la versión oficial más reciente.".to_string(),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.maximize();
+            }
             let data_dir = app.path().app_data_dir()?;
             let resource_dir = app.path().resource_dir().ok();
             let storage = Arc::new(AppStorage::new(data_dir, resource_dir));
@@ -548,11 +845,16 @@ pub fn run() {
             set_dns_mode,
             run_network_check,
             get_portal_status,
+            reset_portal_identity,
             toggle_favorite_vod,
+            clear_favorites_vod,
             toggle_favorite_live,
+            seed_default_live_favorites,
             save_history,
+            remove_history_item,
             clear_history,
-            save_prefs
+            save_prefs,
+            check_app_update
         ])
         .run(tauri::generate_context!())
         .expect("error running Mi TV + Desktop");

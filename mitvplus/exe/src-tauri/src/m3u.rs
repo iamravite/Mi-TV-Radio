@@ -388,14 +388,202 @@ pub fn load_portal_snapshot(storage: &AppStorage) -> Vec<MediaItem> {
             ),
             poster_url: poster,
             backdrop_url: backdrop,
-            stream_url: stream_url.clone(),
-            seasons: Vec::new(),
-            is_2026_release: year >= 2026,
-            portal_type,
-            is_portal: !stream_url.starts_with("http"),
-            is_movie_zone: false,
-            alias,
-        }));
+        stream_url: stream_url.clone(),
+        seasons: Vec::new(),
+        is_2026_release: year >= 2026,
+        portal_type,
+        is_portal: !stream_url.starts_with("http"),
+        is_movie_zone: false,
+        alias,
+    }));
     }
     normalize_catalog_items(out)
+}
+
+fn strip_latin_accents_char(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'ē' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'ī' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'ū' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+pub fn normalize_channel_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.to_lowercase().chars() {
+        let mapped = strip_latin_accents_char(ch);
+        if mapped.is_ascii_alphanumeric() {
+            out.push(mapped);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+type FavMatcher = fn(&str) -> bool;
+
+const PRESET_FAVORITE_RULES: &[(&str, FavMatcher)] = &[
+    ("ae_hd", |n| n == "a e hd" || n == "a e" || n == "ae hd"),
+    ("adult_swim", |n| n.starts_with("adult swim")),
+    ("animal_planet_hd", |n| n.starts_with("animal planet")),
+    ("antena_3_hd", |n| n == "antena 3 hd" || n == "antena 3"),
+    ("antena_3_int", |n| n.starts_with("antena 3 intern")),
+    ("azteca_1_hd", |n| n.starts_with("azteca 1") || n.starts_with("azteca uno")),
+    ("canal_13_chile_hd", |n| n.starts_with("canal 13 chile")),
+    ("canal_las_estrellas", |n| {
+        n.contains("canal de las estrellas") || n == "las estrellas" || n == "las estrellas hd"
+    }),
+    ("caracol_col_hd", |n| {
+        n.starts_with("caracol col") || n == "caracol hd" || n == "caracol tv"
+    }),
+    ("caso_cerrado", |n| n.starts_with("caso cerrado")),
+    ("cnn_espanol", |n| {
+        n.starts_with("cnn espanol") || n.starts_with("cnn en espanol")
+    }),
+    ("dark_espana_hd", |n| n.starts_with("dark espana") || n == "dark hd"),
+    ("discovery_channel", |n| {
+        n == "discovery channel" || n == "discovery channel hd"
+    }),
+    ("discovery_hh", |n| {
+        n == "discovery h h" || n == "discovery hh" || n == "discovery h y h"
+    }),
+    ("discovery_hd", |n| n == "discovery hd" || n == "discovery"),
+    ("discovery_home_health", |n| n.starts_with("discovery home")),
+    ("discovery_id_hd", |n| n.starts_with("discovery id") || n == "id discovery"),
+    ("discovery_science", |n| n.starts_with("discovery science")),
+    ("discovery_tlc_hd", |n| n.starts_with("discovery tlc") || n == "tlc hd"),
+    ("discovery_world", |n| n.starts_with("discovery world")),
+    ("dw_espanol", |n| n.starts_with("dw en espanol") || n == "dw espanol"),
+    ("el_gourmet_hd", |n| n.starts_with("el gourmet")),
+    ("ewtn_hd", |n| n.starts_with("ewtn")),
+    ("food_network", |n| n.starts_with("food network")),
+    ("hbo_hd", |n| n == "hbo hd" || n == "hbo"),
+    ("hgtv_hd", |n| n.starts_with("hgtv")),
+    ("history_2_hd", |n| n.starts_with("history 2") || n == "h2 hd"),
+    ("history_hd", |n| {
+        n == "history hd" || n == "history" || n == "history channel"
+    }),
+    ("history_usa_esp", |n| n.starts_with("history usa esp")),
+    ("hola_tv_hd", |n| n.starts_with("hola tv")),
+    ("la_1_hd", |n| n == "la 1 hd" || n == "la 1" || n == "tve la 1"),
+    ("mas_chic_hd", |n| n.starts_with("mas chic")),
+    ("nat_geo_hd", |n| n == "nat geo hd" || n == "nat geo"),
+    ("nat_geo_mundo", |n| n.starts_with("nat geo mundo")),
+    ("nat_geo_wild_hd", |n| n.starts_with("nat geo wild")),
+    ("national_geographic", |n| n.starts_with("national geographic")),
+    ("odisea_hd", |n| n.starts_with("odisea")),
+    ("rcn_hd", |n| n == "rcn hd" || n == "rcn" || n == "canal rcn"),
+    ("revry_latinx", |n| {
+        n.starts_with("revry latinx") || n.starts_with("ravery") || n.starts_with("revry tv")
+    }),
+    ("telecinco_hd", |n| n.starts_with("telecinco")),
+    ("telehit_hd", |n| n == "telehit hd" || n == "telehit"),
+    ("telemundo_51", |n| n.starts_with("telemundo 51")),
+    ("telemundo_east", |n| n.starts_with("telemundo east")),
+    ("telemundo_int", |n| n.starts_with("telemundo intern")),
+    ("teleonce_pr_hd", |n| n.starts_with("teleonce pr") || n == "teleonce"),
+    ("televen", |n| n == "televen" || n == "televen hd"),
+    ("tv_marti", |n| n == "tv marti" || n.starts_with("tv marti ")),
+    ("tve", |n| n == "tve" || n == "tve hd"),
+    ("tve_internacional_hd", |n| {
+        n.starts_with("tve internacio") || n == "iternacional hd" || n == "internacional hd"
+    }),
+    ("unicable_hd", |n| n.starts_with("unicable")),
+    ("unimas_east_hd", |n| n.starts_with("unimas east") || n == "unimas hd"),
+    ("univision_23", |n| n.starts_with("univision 23")),
+    ("univision_east_hd", |n| n.starts_with("univision east")),
+    ("venevision_hd", |n| n.starts_with("venevision")),
+];
+
+pub fn find_newly_matched_default_favorites(
+    channels: &[LiveChannel],
+    already_seeded_keys: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let seeded_set: HashSet<&str> = already_seeded_keys.iter().map(|s| s.as_str()).collect();
+    let pending: Vec<(&str, FavMatcher)> = PRESET_FAVORITE_RULES
+        .iter()
+        .copied()
+        .filter(|(k, _)| !seeded_set.contains(*k))
+        .collect();
+    if pending.is_empty() || channels.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut matched_ids = Vec::new();
+    let mut matched_id_set = HashSet::new();
+    let mut matched_keys = Vec::new();
+    let mut matched_key_set = HashSet::new();
+
+    for ch in channels {
+        let norm = normalize_channel_name(&ch.name);
+        if norm.is_empty() {
+            continue;
+        }
+        for (key, matcher) in &pending {
+            if matched_key_set.contains(*key) {
+                continue;
+            }
+            if matcher(&norm) {
+                if matched_id_set.insert(ch.id.clone()) {
+                    matched_ids.push(ch.id.clone());
+                }
+                if matched_key_set.insert(*key) {
+                    matched_keys.push((*key).to_string());
+                }
+            }
+        }
+    }
+    (matched_ids, matched_keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_favorite_matching_normalizes_accents_and_symbols() {
+        assert_eq!(normalize_channel_name("TV Martí"), "tv marti");
+        assert_eq!(normalize_channel_name("A&E HD"), "a e hd");
+        let channels = vec![
+            LiveChannel {
+                id: "ch1".into(),
+                number: 1,
+                name: "TV Martí".into(),
+                category: "Noticias".into(),
+                logo_url: String::new(),
+                stream_url: "https://example.com/1.m3u8".into(),
+                is_247: false,
+                source_id: "test".into(),
+                channel_code: String::new(),
+                is_portal: false,
+                is_tv_plus: false,
+            },
+            LiveChannel {
+                id: "ch2".into(),
+                number: 2,
+                name: "A&E HD".into(),
+                category: "Cine".into(),
+                logo_url: String::new(),
+                stream_url: "https://example.com/2.m3u8".into(),
+                is_247: false,
+                source_id: "test".into(),
+                channel_code: String::new(),
+                is_portal: false,
+                is_tv_plus: false,
+            },
+        ];
+        let (ids, keys) = find_newly_matched_default_favorites(&channels, &[]);
+        assert_eq!(ids, vec!["ch1", "ch2"]);
+        assert_eq!(keys, vec!["tv_marti", "ae_hd"]);
+    }
 }

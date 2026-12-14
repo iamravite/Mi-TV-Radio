@@ -220,6 +220,34 @@ pub struct WatchHistoryEntry {
     pub last_episode_label: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VodTrackOverride {
+    #[serde(default)]
+    pub audio_language: Option<String>,
+    #[serde(default)]
+    pub subtitle_enabled: Option<bool>,
+    #[serde(default)]
+    pub subtitle_language: Option<String>,
+    #[serde(default)]
+    pub subtitle_size: Option<String>,
+    #[serde(default)]
+    pub subtitle_color: Option<String>,
+    #[serde(default)]
+    pub subtitle_background: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSubtitleOverride {
+    #[serde(default)]
+    pub subtitle_enabled: bool,
+    #[serde(default)]
+    pub subtitle_track_id: Option<String>,
+    #[serde(default)]
+    pub subtitle_language: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppPrefs {
@@ -233,6 +261,32 @@ pub struct AppPrefs {
     pub volume: f64,
     #[serde(default)]
     pub last_channel_id: String,
+    #[serde(default = "default_favorite_sort")]
+    pub favorite_sort_order: String,
+    #[serde(default)]
+    pub live_favorites_only: bool,
+    #[serde(default)]
+    pub seeded_default_favorite_keys: Vec<String>,
+    #[serde(default = "default_true")]
+    pub subtitle_enabled: bool,
+    #[serde(default = "default_subtitle_lang")]
+    pub subtitle_language: String,
+    #[serde(default = "default_audio_lang")]
+    pub audio_language: String,
+    #[serde(default = "default_subtitle_size")]
+    pub subtitle_size: String,
+    #[serde(default = "default_subtitle_color")]
+    pub subtitle_color: String,
+    #[serde(default = "default_subtitle_bg")]
+    pub subtitle_background: String,
+    #[serde(default)]
+    pub recent_channel_ids: Vec<String>,
+    #[serde(default)]
+    pub per_channel_resolutions: HashMap<String, i32>,
+    #[serde(default)]
+    pub per_vod_overrides: HashMap<String, VodTrackOverride>,
+    #[serde(default)]
+    pub per_channel_subtitles: HashMap<String, LiveSubtitleOverride>,
 }
 
 fn default_aspect() -> String {
@@ -251,6 +305,30 @@ fn default_volume() -> f64 {
     1.0
 }
 
+fn default_favorite_sort() -> String {
+    "BY_NAME_ASC".to_string()
+}
+
+fn default_subtitle_lang() -> String {
+    "Español".to_string()
+}
+
+fn default_audio_lang() -> String {
+    "Español Latino".to_string()
+}
+
+fn default_subtitle_size() -> String {
+    "MEDIUM".to_string()
+}
+
+fn default_subtitle_color() -> String {
+    "WHITE".to_string()
+}
+
+fn default_subtitle_bg() -> String {
+    "TRANSLUCENT".to_string()
+}
+
 impl Default for AppPrefs {
     fn default() -> Self {
         Self {
@@ -259,8 +337,40 @@ impl Default for AppPrefs {
             preferred_vod_height: default_vod_height(),
             volume: default_volume(),
             last_channel_id: String::new(),
+            favorite_sort_order: default_favorite_sort(),
+            live_favorites_only: false,
+            seeded_default_favorite_keys: Vec::new(),
+            subtitle_enabled: true,
+            subtitle_language: default_subtitle_lang(),
+            audio_language: default_audio_lang(),
+            subtitle_size: default_subtitle_size(),
+            subtitle_color: default_subtitle_color(),
+            subtitle_background: default_subtitle_bg(),
+            recent_channel_ids: Vec::new(),
+            per_channel_resolutions: HashMap::new(),
+            per_vod_overrides: HashMap::new(),
+            per_channel_subtitles: HashMap::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteSeedResult {
+    pub favorites_live: Vec<String>,
+    pub seeded_keys: Vec<String>,
+    pub newly_added_count: usize,
+    pub auto_enabled_favorites: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubReleaseInfo {
+    pub tag_name: String,
+    pub title: String,
+    pub url: String,
+    pub has_update: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

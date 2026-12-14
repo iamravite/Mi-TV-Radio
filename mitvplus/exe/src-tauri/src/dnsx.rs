@@ -155,6 +155,7 @@ impl DnsXResolver {
     ) -> Client {
         Client::builder()
             .dns_resolver(Arc::clone(self))
+            .danger_accept_invalid_certs(true)
             .connect_timeout(Duration::from_millis(connect_timeout_ms))
             .timeout(Duration::from_millis(request_timeout_ms))
             .pool_max_idle_per_host(4)
@@ -165,8 +166,9 @@ impl DnsXResolver {
     pub fn build_streaming_client(self: &Arc<Self>) -> Client {
         Client::builder()
             .dns_resolver(Arc::clone(self))
-            .connect_timeout(Duration::from_millis(8000))
-            .pool_max_idle_per_host(6)
+            .danger_accept_invalid_certs(true)
+            .connect_timeout(Duration::from_millis(10000))
+            .pool_max_idle_per_host(8)
             .build()
             .unwrap_or_else(|_| Client::new())
     }

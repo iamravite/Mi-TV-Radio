@@ -15,9 +15,10 @@
         "height": 760,
         "minWidth": 880,
         "minHeight": 560,
+        "maximized": true,
         "resizable": true,
         "center": true,
-        "backgroundColor": "#0B0B10"
+        "backgroundColor": "#120608"
       }
     ],
     "security": {

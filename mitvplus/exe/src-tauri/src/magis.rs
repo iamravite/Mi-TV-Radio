@@ -1590,6 +1590,17 @@ impl MagisPortalClient {
                 }
             }
         }
+        // Also provide http:// mirrors of each CDN base as last-resort fallback if an edge TLS socket stalls
+        for cdn in &cdns {
+            for base in &cdn.bases {
+                if let Some(rest) = base.strip_prefix("https://") {
+                    backups.push(BackupStreamUrl {
+                        url: format!("http://{rest}{path_suffix}"),
+                        headers: make_headers(&cdn.auth),
+                    });
+                }
+            }
+        }
 
         let cdn_bases: Vec<String> = cdns.iter().flat_map(|c| c.bases.clone()).collect();
         let subtitles = parse_subtitle_list(
@@ -2336,15 +2347,18 @@ fn rank_vod_tracks(mut tracks: Vec<Value>, preferred_height: i32) -> Vec<Value> 
         let h = track_height(tr);
         let enc = value_as_string(tr.get("encodeFormat")).to_lowercase();
         let fmt = value_as_string(tr.get("videoFormat")).to_lowercase();
+        // WebView2 HTML5 <video> reliably supports MP4 (H264/AVC); HEVC/H265 and .ts often fail with code 4.
         let mut s = if enc.contains("264") || enc.contains("avc") {
             0
         } else if enc.contains("265") || enc.contains("hevc") {
-            80
+            5000
+        } else if enc.is_empty() {
+            200
         } else {
-            160
+            600
         };
-        if fmt != "mp4" {
-            s += 2000;
+        if !fmt.is_empty() && fmt != "mp4" {
+            s += 10000;
         }
         let target = if preferred_height > 0 { preferred_height } else { 720 };
         if (1..=900).contains(&target) {

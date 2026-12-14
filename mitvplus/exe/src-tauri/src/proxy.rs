@@ -77,7 +77,7 @@ impl StreamProxy {
         if let (Ok(mut map), Ok(mut ord)) = (self.streams.write(), self.order.write()) {
             map.insert(sid.clone(), entry);
             ord.push_back(sid.clone());
-            while ord.len() > 48 {
+            while ord.len() > 512 {
                 if let Some(old) = ord.pop_front() {
                     map.remove(&old);
                 }
@@ -181,14 +181,21 @@ async fn forward_request(
     let mut builder = proxy.client.request(req_method, target_url);
 
     let mut has_ua = false;
+    let mut has_accept = false;
     for (k, v) in stream_headers {
         if k.eq_ignore_ascii_case("user-agent") {
             has_ua = true;
+        }
+        if k.eq_ignore_ascii_case("accept") {
+            has_accept = true;
         }
         builder = builder.header(k.as_str(), v.as_str());
     }
     if !has_ua {
         builder = builder.header("User-Agent", "Mozilla/5.0");
+    }
+    if !has_accept {
+        builder = builder.header("Accept", "*/*");
     }
 
     if let Some(range) = req_headers.get("range").and_then(|v| v.to_str().ok()) {
@@ -258,6 +265,7 @@ async fn forward_request(
     }
 
     let mut out = cors_headers(Response::builder().status(status));
+    let mut has_content_type = false;
     for header_name in [
         "content-type",
         "content-length",
@@ -266,12 +274,32 @@ async fn forward_request(
         "cache-control",
     ] {
         if let Some(val) = resp.headers().get(header_name) {
+            if header_name == "content-type" {
+                let raw_ct = val.to_str().unwrap_or("").trim().to_lowercase();
+                if path_lower.ends_with(".mp4")
+                    && (raw_ct.is_empty()
+                        || raw_ct.contains("octet-stream")
+                        || raw_ct.contains("unknown"))
+                {
+                    out = out.header("Content-Type", "video/mp4");
+                    has_content_type = true;
+                    continue;
+                }
+                has_content_type = true;
+            }
             if let (Ok(hn), Ok(hv)) = (
                 HeaderName::from_bytes(header_name.as_bytes()),
                 HeaderValue::from_bytes(val.as_bytes()),
             ) {
                 out = out.header(hn, hv);
             }
+        }
+    }
+    if !has_content_type {
+        if path_lower.ends_with(".mp4") {
+            out = out.header("Content-Type", "video/mp4");
+        } else if path_lower.ends_with(".webm") {
+            out = out.header("Content-Type", "video/webm");
         }
     }
     if resp.headers().get("accept-ranges").is_none() && (path_lower.ends_with(".mp4") || ctype.contains("mp4")) {

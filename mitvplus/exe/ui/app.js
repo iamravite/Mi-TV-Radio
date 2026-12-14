@@ -1,1259 +1,3518 @@
-const invoke = window.__TAURI__?.core?.invoke;
-const getCurrentWindow = window.__TAURI__?.window?.getCurrentWindow;
+/* Mi TV + Desktop — FireTV Exact Aesthetic & Engine */
 
+const invoke = async (cmd, args = {}) => {
+  const tauriInvoke = window.__TAURI__?.core?.invoke;
+  if (!tauriInvoke) {
+    throw new Error("Tauri IPC no disponible en este entorno.");
+  }
+  return tauriInvoke(cmd, args);
+};
+
+// ── Constants & Labels (FireTV Parity) ─────────────────────────────────────
+const ASPECT_OPTIONS = [
+  { id: "CONTAIN", label: "Normal", badge: "Normal (Por defecto)" },
+  { id: "COVER", label: "Pantalla extendida", badge: "Pantalla extendida" },
+  { id: "FILL_16_9", label: "16:9", badge: "16:9" },
+  { id: "RATIO_4_3", label: "4:3", badge: "4:3" },
+];
+
+const RESOLUTION_OPTIONS = [
+  { height: 0, label: "Automático" },
+  { height: 1080, label: "1080p Full HD" },
+  { height: 720, label: "720p HD", recommended: true },
+  { height: 480, label: "480p SD" },
+  { height: 360, label: "360p Ahorro" },
+];
+
+const AUDIO_LANGUAGE_OPTIONS = ["Español Latino", "Español", "Inglés", "Original"];
+
+const SUBTITLE_SIZE_OPTIONS = [
+  { id: "SMALL", label: "Pequeño", px: 16 },
+  { id: "MEDIUM", label: "Normal", px: 20 },
+  { id: "BIG", label: "Grande", px: 24 },
+  { id: "HUGE", label: "Muy grande", px: 28 },
+];
+
+const SUBTITLE_COLOR_OPTIONS = [
+  { id: "WHITE", label: "Blanco", hex: "#F5E6E8" },
+  { id: "YELLOW", label: "Amarillo", hex: "#FFD84D" },
+  { id: "CYAN", label: "Cian", hex: "#5AE8FF" },
+  { id: "LIME", label: "Lima", hex: "#7BFF70" },
+];
+
+const SUBTITLE_BG_OPTIONS = [
+  { id: "OUTLINE", label: "Contorno" },
+  { id: "NONE", label: "Sin fondo" },
+  { id: "BOX", label: "Caja negra" },
+];
+
+const FAVORITE_SORT_ORDERS = [
+  { id: "BY_NAME_ASC", label: "Nombre A-Z" },
+  { id: "BY_NAME_DESC", label: "Nombre Z-A" },
+  { id: "ORIGINAL", label: "Orden original" },
+];
+
+const SEARCH_SUGGESTIONS = [
+  "Acción", "Aventura", "Comedia", "Drama", "Terror", "Ciencia Ficción",
+  "Animación", "Documental", "Romance", "Suspenso", "Crimen", "Fantasía",
+  "Series", "Películas", "Novelas", "Anime", "ESPN", "Deportes", "Telemundo",
+];
+
+const SETTINGS_PANELS = [
+  { id: "PLAYBACK", title: "Reproducción", icon: "📺" },
+  { id: "SUBTITLES", title: "Subtítulos", icon: "💬" },
+  { id: "MY_LIST", title: "Mi Lista", icon: "🔖" },
+  { id: "M3U_SOURCES", title: "Listas M3U", icon: "📡" },
+  { id: "DIAGNOSTICS", title: "Diagnóstico", icon: "🩺" },
+  { id: "ABOUT", title: "Acerca de", icon: "ℹ" },
+];
+
+const TAB_SECTION_MAP = {
+  featured: "FEATURED",
+  movies: "MOVIES",
+  series: "SERIES",
+  kids: "KIDS",
+  anime: "ANIME",
+  novelas: "NOVELAS",
+};
+
+const TAB_TITLE_MAP = {
+  featured: "Inicio",
+  movies: "Películas",
+  series: "Series",
+  kids: "Kids",
+  anime: "Anime",
+  novelas: "Novelas",
+};
+
+// ── Global State ───────────────────────────────────────────────────────────
 const state = {
-  tab: "live",
-  bootstrap: null,
-  vodByTab: {},
-  searchResults: [],
-  searchQuery: "",
-  detailItem: null,
-  selectedSeasonIdx: 0,
+  appVersion: "1.0.0",
+  prefs: {
+    aspectRatio: "CONTAIN",
+    dnsMode: "DIRECT",
+    preferredVodHeight: 720,
+    volume: 1.0,
+    lastChannelId: "",
+    favoriteSortOrder: "BY_NAME_ASC",
+    liveFavoritesOnly: false,
+    seededDefaultFavoriteKeys: [],
+    subtitleEnabled: true,
+    subtitleLanguage: "Español",
+    audioLanguage: "Español Latino",
+    subtitleSize: "MEDIUM",
+    subtitleColor: "WHITE",
+    subtitleBackground: "OUTLINE",
+    recentChannelIds: [],
+    perChannelResolutions: {},
+    perVodOverrides: {},
+    perChannelSubtitles: {},
+  },
+  favoritesVod: new Set(),
+  favoritesLive: new Set(),
+  history: [],
+  m3uSources: [],
   liveCategories: [],
-  liveCatId: "76182",
-  liveCatLabel: "Todos",
-  liveChannels: [],
-  liveHasMore: false,
-  livePage: 1,
-  liveFilter: "",
+  portalStatus: { ready: false, usableSeeds: 0, totalSeeds: 0, lastError: "" },
+  allVodByTab: {},
+  allVodIndex: new Map(),
+  loadingTabs: new Set(),
+
+  // Navigation state
+  tab: "live",
+  screen: "home", // home | explorer | detail | search | mylist | settings
+  screenHistory: [],
+  explorerState: { tab: "movies", railTitle: null, genre: "Todos" },
+  detailItem: null,
+  detailLoading: false,
+  detailSeasonIndex: 0,
+  searchQuery: "",
+  searchSubmitted: "",
+  searchRemoteResults: [],
+  searchLoading: false,
+  settingsPanel: "PLAYBACK",
+  diagnosticsResult: null,
+  diagnosticsLoading: false,
+  updateInfo: null,
+  updateChecking: false,
+  m3uBusy: false,
+  m3uStatusMsg: null,
+
+  // Live TV state
+  activeCategoryId: "76182",
+  activeCategoryName: "Todos",
+  liveChannelsCache: new Map(), // categoryId -> LiveChannel[]
+  allKnownChannels: new Map(), // channel.id -> LiveChannel
+  liveLoading: false,
+  liveStatusMessage: null,
+  liveSeedAttempted: false,
+
+  // Player state
   player: {
-    active: false,
-    isLive: false,
-    title: "",
-    subtitle: "",
-    mediaItem: null,
-    episodes: [],
-    episodeIndex: -1,
-    channelIndex: -1,
+    open: false,
+    mode: "live", // live | vod
+    channel: null,
+    vodItem: null,
+    episode: null,
     resolved: null,
-    backupIdx: 0,
-    autoRecovered: false,
+    activeVariantIdx: 0,
+    triedVariantIndices: new Set(),
+    backupCursor: 0,
+    usedIdentityReset: false,
+    usedMovieZoneRescue: false,
     hls: null,
-    lastSavedAt: 0,
+    subtitlesCues: [],
+    activeSubIdx: 0,
     hudTimer: null,
+    stallTimer: null,
+    historySaveTimer: null,
+    lastSavedHistoryPos: -1,
+    pendingSeekSecs: 0,
+    playbackAttemptId: 0,
+    muted: false,
+    drawerOpen: null, // null | 'channel' | 'episodes'
+    drawerSeasonIdx: 0,
+    settingsModalOpen: false,
+    error: null,
   },
 };
 
-const els = {
-  navBtns: () => Array.from(document.querySelectorAll(".nav-btn")),
-  viewTitle: document.getElementById("view-title"),
-  viewSubtitle: document.getElementById("view-subtitle"),
-  viewContent: document.getElementById("view-content"),
-  portalPill: document.getElementById("portal-pill"),
-  portalPillText: document.getElementById("portal-pill-text"),
-  btnDnsPill: document.getElementById("btn-dns-pill"),
-  btnRefreshTab: document.getElementById("btn-refresh-tab"),
-  quickSearchForm: document.getElementById("quick-search-form"),
-  quickSearchInput: document.getElementById("quick-search-input"),
-  playerModal: document.getElementById("player-modal"),
-  playerStage: document.getElementById("player-stage"),
-  video: document.getElementById("video-el"),
-  spinner: document.getElementById("player-spinner"),
-  statusMsg: document.getElementById("player-status-msg"),
-  hud: document.getElementById("player-hud"),
-  playerTitle: document.getElementById("player-title"),
-  playerSub: document.getElementById("player-subtitle"),
-  btnClosePlayer: document.getElementById("btn-close-player"),
-  selQuality: document.getElementById("sel-quality"),
-  selSubtitles: document.getElementById("sel-subtitles"),
-  selAspect: document.getElementById("sel-aspect"),
-  btnNextBackup: document.getElementById("btn-next-backup"),
-  btnFullscreen: document.getElementById("btn-fullscreen"),
-  seekRow: document.getElementById("seek-row"),
-  seekBar: document.getElementById("seek-bar"),
-  timeCurrent: document.getElementById("time-current"),
-  timeDuration: document.getElementById("time-duration"),
-  btnPlayPause: document.getElementById("btn-play-pause"),
-  btnRw: document.getElementById("btn-rw"),
-  btnFf: document.getElementById("btn-ff"),
-  btnPrevEp: document.getElementById("btn-prev-ep"),
-  btnNextEp: document.getElementById("btn-next-ep"),
-  btnMute: document.getElementById("btn-mute"),
-  volumeBar: document.getElementById("volume-bar"),
-  toast: document.getElementById("toast"),
-};
+// ── DOM References ─────────────────────────────────────────────────────────
+const mainStage = document.getElementById("main-stage");
+const modalRoot = document.getElementById("modal-root");
+const playerModal = document.getElementById("player-modal");
+const playerStage = document.getElementById("player-stage");
+const videoEl = document.getElementById("video-el");
+const playerLoader = document.getElementById("player-loader");
+const playerLoaderImg = document.getElementById("player-loader-img");
+const playerLoaderText = document.getElementById("player-loader-text");
+const playerErrorCard = document.getElementById("player-error-card");
+const playerErrorTitle = document.getElementById("player-error-title");
+const playerErrorMsg = document.getElementById("player-error-msg");
+const playerSubtitles = document.getElementById("player-subtitles");
+const playerHud = document.getElementById("player-hud");
+const playerDrawerChannel = document.getElementById("player-drawer-channel");
+const playerDrawerEpisodes = document.getElementById("player-drawer-episodes");
+const playerSettingsModal = document.getElementById("player-settings-modal");
+const toastEl = document.getElementById("toast");
 
-let toastTimer = null;
-function showToast(msg) {
-  els.toast.textContent = msg;
-  els.toast.classList.remove("hidden");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 3200);
-}
-
-function escapeHtml(str) {
+// ── Utilities ──────────────────────────────────────────────────────────────
+function esc(str) {
   return String(str ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-function fmtTime(secs) {
+function showToast(msg, ms = 2800) {
+  if (!toastEl || !msg) return;
+  toastEl.textContent = msg;
+  toastEl.classList.remove("hidden");
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    toastEl.classList.add("hidden");
+  }, ms);
+}
+
+function normalizePrefs(raw) {
+  const merged = { ...state.prefs, ...(raw || {}) };
+  if (merged.subtitleSize === "NORMAL") merged.subtitleSize = "MEDIUM";
+  if (merged.subtitleBackground === "TRANSLUCENT") merged.subtitleBackground = "OUTLINE";
+  if (!merged.favoriteSortOrder) merged.favoriteSortOrder = "BY_NAME_ASC";
+  if (!merged.perChannelResolutions) merged.perChannelResolutions = {};
+  if (!merged.perVodOverrides) merged.perVodOverrides = {};
+  if (!merged.perChannelSubtitles) merged.perChannelSubtitles = {};
+  return merged;
+}
+
+async function persistPrefs(patch) {
+  state.prefs = normalizePrefs({ ...state.prefs, ...patch });
+  try {
+    state.prefs = normalizePrefs(await invoke("save_prefs", { prefs: state.prefs }));
+  } catch (err) {
+    console.warn("save_prefs error:", err);
+  }
+}
+
+function isSeriesLike(item) {
+  if (!item) return false;
+  if (Array.isArray(item.seasons) && item.seasons.length > 0) return true;
+  if (item.kind === "SERIES" || item.kind === "NOVELA") return true;
+  const pt = (item.portalType || "").toLowerCase();
+  return [
+    "teleplay", "series", "serie", "tvshows", "tvshow", "tv",
+    "serial", "novels", "novela", "collections", "miniseries", "mini-series",
+  ].includes(pt);
+}
+
+function formatTimecode(secs) {
   if (!Number.isFinite(secs) || secs < 0) return "00:00";
   const total = Math.floor(secs);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  return h > 0
-    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-    : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-async function init() {
-  bindEvents();
+function formatDurationMinutes(mins) {
+  const n = Number(mins || 0);
+  if (!n || n <= 0) return "";
+  if (n < 60) return `${n} min`;
+  const h = Math.floor(n / 60);
+  const m = n % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
+function updateCubaClock() {
+  const el = document.getElementById("cuba-clock");
+  if (!el) return;
   try {
-    state.bootstrap = await invoke("get_bootstrap");
-    state.liveCategories = state.bootstrap.liveCategories || [];
-    applyPrefsToUi();
-    updatePortalPill(state.bootstrap.portalStatus);
-    await loadLiveTab();
-    refreshPortalStatusBackground();
-  } catch (err) {
-    showToast("Error iniciando aplicación: " + err);
-  }
-}
-
-function applyPrefsToUi() {
-  const prefs = state.bootstrap?.prefs || {};
-  const isDoh = prefs.dnsMode === "API_DOH";
-  els.btnDnsPill.textContent = isDoh ? "DNS: DoH" : "DNS: Directo";
-  applyAspectRatio(prefs.aspectRatio || "CONTAIN");
-  els.selAspect.value = prefs.aspectRatio || "CONTAIN";
-  const vol = typeof prefs.volume === "number" ? prefs.volume : 1;
-  els.video.volume = vol;
-  els.volumeBar.value = String(vol);
-}
-
-function updatePortalPill(status) {
-  if (!status) return;
-  if (status.ready) {
-    els.portalPill.classList.add("ready");
-    els.portalPillText.textContent = status.isShared
-      ? "Conectado (Compartido)"
-      : status.usesSeed
-      ? "Conectado (Respaldo)"
-      : "Portal activo";
-  } else {
-    els.portalPill.classList.remove("ready");
-    els.portalPillText.textContent = "Portal en espera";
-  }
-}
-
-async function refreshPortalStatusBackground() {
-  try {
-    const cats = await invoke("get_live_categories");
-    if (Array.isArray(cats) && cats.length) {
-      state.liveCategories = cats;
-      if (state.tab === "live") render();
-    }
-    const st = await invoke("get_portal_status");
-    state.bootstrap.portalStatus = st;
-    updatePortalPill(st);
-  } catch {}
-}
-
-function bindEvents() {
-  els.navBtns().forEach((btn) => {
-    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-  });
-
-  els.btnDnsPill.addEventListener("click", async () => {
-    const cur = state.bootstrap?.prefs?.dnsMode || "DIRECT";
-    const next = cur === "API_DOH" ? "DIRECT" : "API_DOH";
-    const updated = await invoke("set_dns_mode", { mode: next });
-    state.bootstrap.prefs = updated;
-    applyPrefsToUi();
-    showToast(next === "API_DOH" ? "Modo DNS-over-HTTPS activado" : "Modo DNS Directo activado");
-  });
-
-  els.btnRefreshTab.addEventListener("click", () => refreshCurrentTab());
-
-  els.quickSearchForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const q = els.quickSearchInput.value.trim();
-    if (!q) return;
-    if (state.tab === "live") {
-      state.liveFilter = q;
-      render();
-      return;
-    }
-    state.searchQuery = q;
-    await switchTab("search");
-  });
-
-  els.quickSearchInput.addEventListener("input", () => {
-    if (state.tab === "live") {
-      state.liveFilter = els.quickSearchInput.value.trim();
-      render();
-    }
-  });
-
-  // Player events
-  els.btnClosePlayer.addEventListener("click", closePlayer);
-  els.btnPlayPause.addEventListener("click", togglePlayPause);
-  els.btnRw.addEventListener("click", () => seekRelative(-10));
-  els.btnFf.addEventListener("click", () => seekRelative(10));
-  els.btnPrevEp.addEventListener("click", () => stepPlaylist(-1));
-  els.btnNextEp.addEventListener("click", () => stepPlaylist(1));
-  els.btnMute.addEventListener("click", toggleMute);
-  els.btnFullscreen.addEventListener("click", toggleFullscreen);
-  els.btnNextBackup.addEventListener("click", switchBackupServer);
-
-  els.volumeBar.addEventListener("input", () => {
-    els.video.volume = Number(els.volumeBar.value);
-    els.video.muted = els.video.volume === 0;
-    els.btnMute.textContent = els.video.muted ? "🔇" : "🔊";
-  });
-
-  els.seekBar.addEventListener("input", () => {
-    if (Number.isFinite(els.video.duration) && els.video.duration > 0) {
-      els.video.currentTime = (Number(els.seekBar.value) / 100) * els.video.duration;
-    }
-  });
-
-  els.selAspect.addEventListener("change", async () => {
-    const val = els.selAspect.value;
-    applyAspectRatio(val);
-    if (state.bootstrap?.prefs) {
-      state.bootstrap.prefs.aspectRatio = val;
-      await invoke("save_prefs", { prefs: state.bootstrap.prefs });
-    }
-  });
-
-  els.selQuality.addEventListener("change", () => {
-    const idx = Number(els.selQuality.value);
-    const variants = state.player.resolved?.qualityVariants || [];
-    const target = variants[idx];
-    if (target) {
-      const resumeAt = state.player.isLive ? 0 : els.video.currentTime;
-      loadStreamUrl(target.streamUrl, state.player.resolved.mimeType, resumeAt);
-      showToast("Calidad: " + target.label);
-    }
-  });
-
-  els.selSubtitles.addEventListener("change", () => {
-    const tracks = Array.from(els.video.textTracks || []);
-    const chosen = Number(els.selSubtitles.value);
-    tracks.forEach((tr, i) => {
-      tr.mode = i === chosen ? "showing" : "disabled";
+    const fmt = new Intl.DateTimeFormat("es-ES", {
+      timeZone: "America/Havana",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
     });
-  });
+    el.textContent = fmt.format(new Date());
+  } catch {
+    el.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+}
 
-  els.video.addEventListener("playing", () => {
-    els.spinner.classList.add("hidden");
-    els.btnPlayPause.textContent = "⏸";
-  });
+function updatePortalBadge() {
+  const dot = document.getElementById("rail-portal-dot");
+  const label = document.getElementById("rail-portal-label");
+  if (!dot || !label) return;
+  const st = state.portalStatus || {};
+  if (st.ready) {
+    dot.classList.add("online");
+    label.textContent = st.usableSeeds > 0 ? `Portal · ${st.usableSeeds}` : "Portal HD";
+  } else {
+    dot.classList.remove("online");
+    label.textContent = "Conectando…";
+  }
+}
 
-  els.video.addEventListener("waiting", () => {
-    els.spinner.classList.remove("hidden");
-    els.statusMsg.textContent = "Cargando búfer...";
-  });
-
-  els.video.addEventListener("timeupdate", () => {
-    const cur = els.video.currentTime || 0;
-    const dur = els.video.duration || 0;
-    els.timeCurrent.textContent = fmtTime(cur);
-    if (Number.isFinite(dur) && dur > 0) {
-      els.timeDuration.textContent = fmtTime(dur);
-      els.seekBar.value = String((cur / dur) * 100);
+function getAllKnownVodItems() {
+  const map = new Map(state.allVodIndex);
+  for (const list of Object.values(state.allVodByTab)) {
+    for (const item of list || []) {
+      map.set(item.id, item);
     }
-    if (!state.player.isLive && state.player.mediaItem && cur - state.player.lastSavedAt >= 10) {
-      state.player.lastSavedAt = cur;
-      saveWatchProgress(cur, dur);
+  }
+  for (const h of state.history) {
+    if (h?.item?.id && !map.has(h.item.id)) {
+      map.set(h.item.id, h.item);
     }
-  });
+  }
+  return Array.from(map.values());
+}
 
-  els.video.addEventListener("ended", () => {
-    if (state.player.isLive) return;
-    const cur = els.video.currentTime || 0;
-    const dur = els.video.duration || 0;
-    // Guard against premature stream drop at < 60s on long movies/episodes
-    if (cur < 60 && (!Number.isFinite(dur) || dur > 90 || cur + 15 < dur)) {
-      showToast("Reconectando señal...");
-      switchBackupServer(true);
+function registerVodItems(items) {
+  for (const it of items || []) {
+    if (!it?.id) continue;
+    const prev = state.allVodIndex.get(it.id);
+    if (!prev || (it.seasons?.length && !prev.seasons?.length)) {
+      state.allVodIndex.set(it.id, it);
+    }
+  }
+}
+
+function registerChannels(channels) {
+  for (const ch of channels || []) {
+    if (ch?.id) {
+      state.allKnownChannels.set(ch.id, ch);
+    }
+  }
+}
+
+function getHistoryMap() {
+  const m = new Map();
+  for (const entry of state.history) {
+    if (entry?.item?.id) m.set(entry.item.id, entry);
+  }
+  return m;
+}
+
+function effectiveVodPrefs(vodId) {
+  const base = state.prefs;
+  const ov = (vodId && base.perVodOverrides?.[vodId]) || {};
+  return {
+    audioLanguage: ov.audioLanguage || base.audioLanguage || "Español Latino",
+    subtitleEnabled:
+      typeof ov.subtitleEnabled === "boolean" ? ov.subtitleEnabled : base.subtitleEnabled,
+    subtitleLanguage: ov.subtitleLanguage || base.subtitleLanguage || "Español",
+    subtitleSize:
+      ov.subtitleSize === "NORMAL" ? "MEDIUM" : ov.subtitleSize || base.subtitleSize || "MEDIUM",
+    subtitleColor: ov.subtitleColor || base.subtitleColor || "WHITE",
+    subtitleBackground:
+      ov.subtitleBackground === "TRANSLUCENT"
+        ? "OUTLINE"
+        : ov.subtitleBackground || base.subtitleBackground || "OUTLINE",
+  };
+}
+
+// ── Navigation Helpers ─────────────────────────────────────────────────────
+function syncRailActiveState() {
+  document.querySelectorAll(".rail-tab").forEach((btn) => {
+    const isTab = state.screen === "home" && btn.dataset.tab === state.tab;
+    btn.classList.toggle("active", isTab);
+  });
+  document
+    .getElementById("btn-rail-search")
+    ?.classList.toggle("active", state.screen === "search");
+  document
+    .getElementById("btn-rail-mylist")
+    ?.classList.toggle("active", state.screen === "mylist");
+  document
+    .getElementById("btn-rail-settings")
+    ?.classList.toggle("active", state.screen === "settings");
+}
+
+function navigateTo(screen, pushHistory = true) {
+  if (pushHistory && state.screen !== screen) {
+    state.screenHistory.push({
+      screen: state.screen,
+      tab: state.tab,
+      explorerState: { ...state.explorerState },
+      detailItem: state.detailItem,
+      settingsPanel: state.settingsPanel,
+    });
+    if (state.screenHistory.length > 20) state.screenHistory.shift();
+  }
+  state.screen = screen;
+  syncRailActiveState();
+  renderCurrentScreen();
+}
+
+function navigateBack() {
+  const prev = state.screenHistory.pop();
+  if (prev) {
+    state.screen = prev.screen;
+    state.tab = prev.tab;
+    state.explorerState = prev.explorerState || state.explorerState;
+    state.detailItem = prev.detailItem || null;
+    state.settingsPanel = prev.settingsPanel || state.settingsPanel;
+  } else {
+    state.screen = "home";
+  }
+  syncRailActiveState();
+  renderCurrentScreen();
+}
+
+function selectRailTab(tab) {
+  state.tab = tab;
+  state.screen = "home";
+  state.screenHistory = [];
+  syncRailActiveState();
+  if (tab === "live") {
+    ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
+  } else {
+    ensureVodTabLoaded(tab);
+  }
+  renderCurrentScreen();
+}
+
+function openSettings(panel = "PLAYBACK") {
+  state.settingsPanel = panel;
+  navigateTo("settings");
+}
+
+async function openVodDetail(item) {
+  if (!item) return;
+  state.detailItem = item;
+  state.detailSeasonIndex = 0;
+  state.detailLoading = true;
+  navigateTo("detail");
+  try {
+    const detailed = await invoke("fetch_vod_detail", { item });
+    if (detailed && state.detailItem?.id === item.id) {
+      state.detailItem = detailed;
+      registerVodItems([detailed]);
+      const hist = getHistoryMap().get(detailed.id);
+      if (hist?.lastEpisodeId && Array.isArray(detailed.seasons)) {
+        const sIdx = detailed.seasons.findIndex((s) =>
+          (s.episodes || []).some((e) => e.id === hist.lastEpisodeId)
+        );
+        if (sIdx >= 0) state.detailSeasonIndex = sIdx;
+      }
+    }
+  } catch (err) {
+    console.warn("fetch_vod_detail error:", err);
+  } finally {
+    state.detailLoading = false;
+    if (state.screen === "detail") renderCurrentScreen();
+  }
+}
+
+// ── Catalog & Live Data Loaders ────────────────────────────────────────────
+async function ensureVodTabLoaded(tab) {
+  if (tab === "live") return;
+  if (Array.isArray(state.allVodByTab[tab]) && state.allVodByTab[tab].length > 0) return;
+  if (state.loadingTabs.has(tab)) return;
+  state.loadingTabs.add(tab);
+  renderCurrentScreen();
+  try {
+    const items = await invoke("fetch_vod_home", { rootKey: tab, page: 1 });
+    state.allVodByTab[tab] = Array.isArray(items) ? items : [];
+    registerVodItems(state.allVodByTab[tab]);
+    state.portalStatus = await invoke("get_portal_status");
+    updatePortalBadge();
+  } catch (err) {
+    console.warn("fetch_vod_home failed:", err);
+  } finally {
+    state.loadingTabs.delete(tab);
+    if (state.screen === "home" && state.tab === tab) {
+      renderCurrentScreen();
+    }
+  }
+}
+
+function getAllPoolChannelsForLive() {
+  const byId = new Map();
+  for (const ch of state.allKnownChannels.values()) {
+    byId.set(ch.id, ch);
+  }
+  return Array.from(byId.values());
+}
+
+async function maybeSeedDefaultLiveFavorites(channels) {
+  if (state.liveSeedAttempted || !Array.isArray(channels) || channels.length === 0) return;
+  state.liveSeedAttempted = true;
+  try {
+    const res = await invoke("seed_default_live_favorites", { channels });
+    if (res) {
+      state.favoritesLive = new Set(res.favoritesLive || []);
+      state.prefs.seededDefaultFavoriteKeys = res.seededKeys || [];
+      if (res.autoEnabledFavorites) {
+        state.prefs.liveFavoritesOnly = true;
+        await persistPrefs({
+          liveFavoritesOnly: true,
+          seededDefaultFavoriteKeys: state.prefs.seededDefaultFavoriteKeys,
+        });
+        showToast("Favoritos destacados activados automáticamente ★");
+      }
+      if (state.screen === "home" && state.tab === "live") {
+        renderCurrentScreen();
+      }
+    }
+  } catch (err) {
+    console.warn("seed_default_live_favorites error:", err);
+  }
+}
+
+async function ensureLiveCategoryLoaded(categoryId, categoryName, forceRefresh = false) {
+  state.activeCategoryId = categoryId || "76182";
+  state.activeCategoryName = categoryName || "Todos";
+
+  if (!forceRefresh && state.liveChannelsCache.has(state.activeCategoryId)) {
+    const cached = state.liveChannelsCache.get(state.activeCategoryId);
+    if (cached && cached.length > 0) {
+      renderCurrentScreen();
       return;
     }
-    if (state.player.episodeIndex >= 0 && state.player.episodeIndex + 1 < state.player.episodes.length) {
-      showToast("Siguiente episodio...");
-      stepPlaylist(1);
-    }
-  });
-
-  els.video.addEventListener("error", () => {
-    if (state.player.active) {
-      switchBackupServer(true);
-    }
-  });
-
-  els.playerStage.addEventListener("mousemove", bumpHud);
-  els.playerStage.addEventListener("click", (e) => {
-    if (e.target === els.video || e.target === els.playerStage) {
-      togglePlayPause();
-      bumpHud();
-    }
-  });
-
-  window.addEventListener("keydown", (e) => {
-    if (!state.player.active) return;
-    bumpHud();
-    if (e.key === "Escape") {
-      closePlayer();
-    } else if (e.key === " " || e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      togglePlayPause();
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      seekRelative(-10);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      seekRelative(10);
-    } else if (e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      toggleFullscreen();
-    } else if (e.key.toLowerCase() === "m") {
-      e.preventDefault();
-      toggleMute();
-    } else if (state.player.isLive && e.key === "ArrowUp") {
-      e.preventDefault();
-      stepPlaylist(-1);
-    } else if (state.player.isLive && e.key === "ArrowDown") {
-      e.preventDefault();
-      stepPlaylist(1);
-    }
-  });
-}
-
-async function switchTab(tab) {
-  state.tab = tab;
-  state.detailItem = null;
-  els.navBtns().forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-
-  const titles = {
-    live: ["TV en Vivo", "Canales HD, deportes y M3U"],
-    featured: ["Inicio", "Destacados y estrenos"],
-    movies: ["Películas", "Catálogo completo HD"],
-    series: ["Series", "Temporadas y episodios"],
-    kids: ["Kids", "Animación y familia"],
-    anime: ["Anime", "Series y películas anime"],
-    novelas: ["Novelas", "Dramas y telenovelas"],
-    search: ["Buscar", "Resultados del catálogo"],
-    mylist: ["Mi Lista", "Favoritos e historial"],
-    settings: ["Ajustes", "Red, DNS, identidad y addons M3U"],
-  };
-  const [t, sub] = titles[tab] || ["Mi TV +", ""];
-  els.viewTitle.textContent = t;
-  els.viewSubtitle.textContent = sub;
-  render();
-
-  if (tab === "live") {
-    if (!state.liveChannels.length) await loadLiveTab();
-  } else if (["featured", "movies", "series", "kids", "anime", "novelas"].includes(tab)) {
-    if (!state.vodByTab[tab]) await loadVodTab(tab);
-  } else if (tab === "search" && state.searchQuery) {
-    await runSearch(state.searchQuery);
   }
-}
 
-async function refreshCurrentTab() {
-  if (state.tab === "live") {
-    state.liveChannels = [];
-    await loadLiveTab();
-  } else if (state.vodByTab[state.tab]) {
-    delete state.vodByTab[state.tab];
-    await loadVodTab(state.tab);
-  } else if (state.tab === "search" && state.searchQuery) {
-    await runSearch(state.searchQuery);
-  } else if (state.tab === "settings") {
-    state.bootstrap.portalStatus = await invoke("get_portal_status");
-    updatePortalPill(state.bootstrap.portalStatus);
-    render();
-  }
-}
+  state.liveLoading = true;
+  state.liveStatusMessage = null;
+  renderCurrentScreen();
 
-async function loadLiveTab(append = false) {
-  if (!append) {
-    state.livePage = 1;
-    els.viewContent.innerHTML = `<div class="empty-state">Cargando canales...</div>`;
-  }
   try {
     const res = await invoke("get_live_channels", {
-      columnId: state.liveCatId,
-      categoryLabel: state.liveCatLabel,
-      page: state.livePage,
-      pageSize: 120,
+      columnId: state.activeCategoryId,
+      categoryLabel: state.activeCategoryName,
+      page: 1,
+      pageSize: 160,
     });
-    state.liveChannels = append
-      ? [...state.liveChannels, ...(res.channels || [])]
-      : res.channels || [];
-    state.liveHasMore = Boolean(res.hasMore);
-    render();
-  } catch (err) {
-    els.viewContent.innerHTML = `<div class="empty-state">Error cargando canales: ${escapeHtml(err)}</div>`;
-  }
-}
+    const list = Array.isArray(res?.channels) ? res.channels : [];
+    state.liveChannelsCache.set(state.activeCategoryId, list);
+    registerChannels(list);
+    state.portalStatus = await invoke("get_portal_status");
+    updatePortalBadge();
 
-async function loadVodTab(tab) {
-  els.viewContent.innerHTML = `<div class="empty-state">Cargando catálogo...</div>`;
-  try {
-    const rootKey = tab === "novelas" ? "series" : tab;
-    let items = await invoke("fetch_vod_home", { rootKey, page: 1 });
-    if (tab === "novelas") {
-      items = items.filter(
-        (i) => i.kind === "NOVELA" || (i.sections || []).includes("NOVELAS") || (i.genres || []).some((g) => g.toLowerCase().includes("novela"))
-      );
+    if (list.length === 0) {
+      state.liveStatusMessage =
+        state.portalStatus?.lastError ||
+        "No se recibieron canales del portal en este momento.";
+    } else if (state.activeCategoryId === "76182") {
+      maybeSeedDefaultLiveFavorites(list);
     }
-    state.vodByTab[tab] = items || [];
-    render();
   } catch (err) {
-    els.viewContent.innerHTML = `<div class="empty-state">Sin conexión temporal: ${escapeHtml(err)}</div>`;
+    state.liveStatusMessage = String(err || "Error cargando canales.");
+  } finally {
+    state.liveLoading = false;
+    if (state.screen === "home" && state.tab === "live") {
+      renderCurrentScreen();
+    }
   }
 }
 
-async function runSearch(query) {
-  els.viewContent.innerHTML = `<div class="empty-state">Buscando "${escapeHtml(query)}"...</div>`;
+function getDisplayedLiveChannels() {
+  if (state.prefs.liveFavoritesOnly) {
+    const pool = getAllPoolChannelsForLive();
+    const favs = pool.filter((ch) => state.favoritesLive.has(ch.id));
+    const order = state.prefs.favoriteSortOrder || "BY_NAME_ASC";
+    if (order === "BY_NAME_ASC") {
+      return [...favs].sort((a, b) => (a.name || "").localeCompare(b.name || "", "es"));
+    }
+    if (order === "BY_NAME_DESC") {
+      return [...favs].sort((a, b) => (b.name || "").localeCompare(a.name || "", "es"));
+    }
+    return [...favs].sort((a, b) => (a.number || 0) - (b.number || 0));
+  }
+  return state.liveChannelsCache.get(state.activeCategoryId) || [];
+}
+
+async function toggleLiveFavorite(channelId) {
+  if (!channelId) return;
   try {
-    state.searchResults = await invoke("search_vod", { query });
-    render();
+    const updated = await invoke("toggle_favorite_live", { id: channelId });
+    state.favoritesLive = new Set(updated || []);
+    const added = state.favoritesLive.has(channelId);
+    showToast(added ? "Agregado a Favoritos ★" : "Quitado de Favoritos");
+    updatePlayerFavButton();
+    if (state.screen === "home" && state.tab === "live") {
+      renderCurrentScreen();
+    }
   } catch (err) {
-    els.viewContent.innerHTML = `<div class="empty-state">Error buscando: ${escapeHtml(err)}</div>`;
+    showToast("No se pudo actualizar favoritos.");
   }
 }
 
-function render() {
-  if (state.detailItem) {
-    renderDetail(state.detailItem);
-    return;
-  }
-  switch (state.tab) {
-    case "live":
-      renderLive();
+function cycleFavoriteSortOrder() {
+  const idx = FAVORITE_SORT_ORDERS.findIndex((o) => o.id === state.prefs.favoriteSortOrder);
+  const next = FAVORITE_SORT_ORDERS[(idx + 1) % FAVORITE_SORT_ORDERS.length];
+  persistPrefs({ favoriteSortOrder: next.id });
+  renderCurrentScreen();
+}
+
+// ── Rendering Router ───────────────────────────────────────────────────────
+function renderCurrentScreen() {
+  switch (state.screen) {
+    case "home":
+      if (state.tab === "live") renderLiveScreen();
+      else renderVodHomeScreen();
+      break;
+    case "explorer":
+      renderExplorerScreen();
+      break;
+    case "detail":
+      renderVodDetailScreen();
       break;
     case "search":
-      renderVodGrid(state.searchResults, `Resultados para "${state.searchQuery}"`);
+      renderSearchScreen();
       break;
     case "mylist":
-      renderMyList();
+      renderMyListScreen();
       break;
     case "settings":
-      renderSettings();
+      renderSettingsScreen();
       break;
     default:
-      renderVodTab(state.tab);
+      renderLiveScreen();
   }
 }
 
-function renderLive() {
-  const catsHtml = (state.liveCategories || [])
-    .map(
-      (c) =>
-        `<button class="cat-chip ${c.id === state.liveCatId ? "active" : ""}" data-cat="${escapeHtml(c.id)}" data-name="${escapeHtml(c.name)}">${escapeHtml(c.name)}</button>`
-    )
-    .join("");
+// ── Screen 1: Live TV Screen (FireTV Parity) ───────────────────────────────
+function renderLiveScreen() {
+  const favOnly = !!state.prefs.liveFavoritesOnly;
+  const sortMeta =
+    FAVORITE_SORT_ORDERS.find((s) => s.id === state.prefs.favoriteSortOrder) ||
+    FAVORITE_SORT_ORDERS[0];
+  const channels = getDisplayedLiveChannels();
 
-  const favSet = new Set(state.bootstrap?.favoritesLive || []);
-  const filter = state.liveFilter.toLowerCase();
-  const filtered = state.liveChannels.filter(
-    (c) => !filter || c.name.toLowerCase().includes(filter) || String(c.number).includes(filter)
-  );
+  const headingText = favOnly
+    ? `★ Favoritos · ${sortMeta.label}`
+    : `Televisión · ${state.activeCategoryName}`;
 
-  const cardsHtml = filtered.length
-    ? filtered
-        .map((ch, idx) => {
-          const isFav = favSet.has(ch.id);
-          const logo = ch.logoUrl
-            ? `<img class="ch-logo" src="${escapeHtml(ch.logoUrl)}" alt="" loading="lazy" />`
-            : `<div class="ch-logo">${ch.number || "TV"}</div>`;
-          return `
-            <div class="channel-card" data-ch-idx="${idx}">
-              ${logo}
-              <div class="ch-info">
-                <div class="ch-name">${escapeHtml(ch.name)}</div>
-                <div class="ch-sub">#${ch.number} · ${escapeHtml(ch.category)}</div>
+  mainStage.innerHTML = `
+    <div class="live-screen">
+      <div class="live-header">
+        <div class="live-title-row">
+          <h1 class="live-heading ${favOnly ? "gold" : ""}">${esc(headingText)}</h1>
+          <span class="badge-count">${channels.length}</span>
+          ${state.liveLoading ? `<div class="spinner" style="width:18px;height:18px;border-width:2px;"></div>` : ""}
+        </div>
+
+        <div class="live-actions">
+          <button id="btn-live-search" class="icon-tile-btn" title="Buscar canal">🔍</button>
+          <button
+            id="btn-live-fav-toggle"
+            class="icon-tile-btn gold-accent ${favOnly ? "active" : ""}"
+            title="Filtrar favoritos (${state.favoritesLive.size})"
+          >
+            ${favOnly ? "★" : "☆"}
+          </button>
+          ${
+            favOnly
+              ? `<button id="btn-live-sort" class="pill-btn gold">${esc(sortMeta.label)}</button>`
+              : ""
+          }
+          <button id="btn-live-categories" class="pill-btn">Categorías</button>
+          <button id="btn-live-addons" class="pill-btn">Addons M3U</button>
+        </div>
+      </div>
+
+      ${
+        state.liveStatusMessage
+          ? `<div class="live-notice-banner">
+              <span>${esc(state.liveStatusMessage)}</span>
+              <div class="live-notice-actions">
+                <button id="btn-live-retry" class="pill-btn compact">↻ Reintentar</button>
+                <button id="btn-live-iptv-backup" class="pill-btn compact gold">+800 IPTV</button>
               </div>
-              <button class="fav-star ${isFav ? "on" : ""}" data-fav-live="${escapeHtml(ch.id)}" title="Favorito">${isFav ? "★" : "☆"}</button>
-            </div>
-          `;
-        })
-        .join("")
-    : `<div class="empty-state">No hay canales disponibles en esta categoría.</div>`;
+            </div>`
+          : ""
+      }
 
-  els.viewContent.innerHTML = `
-    <div class="live-shell">
-      <div class="live-cats">${catsHtml}</div>
-      <div class="live-grid">${cardsHtml}</div>
-      ${state.liveHasMore ? `<div style="text-align:center;margin-top:10px;"><button id="btn-more-live" class="btn-secondary">Cargar más canales</button></div>` : ""}
+      ${
+        state.liveLoading && channels.length === 0
+          ? `<div class="center-state"><div class="spinner"></div><span>Cargando canales en vivo…</span></div>`
+          : channels.length === 0
+            ? `<div class="center-state">
+                <p style="font-size:16px;font-weight:600;color:var(--text-primary);">
+                  ${
+                    favOnly
+                      ? "Aún no tienes canales favoritos en esta lista"
+                      : "No hay canales disponibles en este filtro"
+                  }
+                </p>
+                <button id="btn-live-reset-filter" class="pill-btn selected">Ver todos los canales</button>
+              </div>`
+            : `<div class="live-grid">
+                ${channels
+                  .map((ch) => {
+                    const isSel = state.prefs.lastChannelId === ch.id;
+                    const isFav = state.favoritesLive.has(ch.id);
+                    const initials = (ch.name || "TV").slice(0, 2).toUpperCase();
+                    return `
+                      <div class="live-card ${isSel ? "selected" : ""}" data-ch-id="${esc(ch.id)}">
+                        <div class="live-logo-box">
+                          ${
+                            ch.logoUrl
+                              ? `<img src="${esc(ch.logoUrl)}" alt="${esc(ch.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                                 <span class="live-logo-fallback" style="display:none;">${esc(initials)}</span>`
+                              : `<span class="live-logo-fallback">${esc(initials)}</span>`
+                          }
+                        </div>
+                        <div class="live-card-meta">
+                          <div class="live-card-name">${esc(ch.name)}</div>
+                          <div class="live-card-sub">
+                            <span class="live-dot"></span>
+                            <span>${esc(ch.category || "En Vivo")}</span>
+                          </div>
+                        </div>
+                        <button
+                          class="live-fav-btn ${isFav ? "active" : ""}"
+                          data-fav-ch="${esc(ch.id)}"
+                          title="${isFav ? "Quitar de favoritos" : "Agregar a favoritos"}"
+                          aria-label="Favorito"
+                        >
+                          ${isFav ? "★" : "☆"}
+                        </button>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+      }
     </div>
   `;
 
-  els.viewContent.querySelectorAll("[data-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.liveCatId = btn.dataset.cat;
-      state.liveCatLabel = btn.dataset.name;
-      loadLiveTab(false);
-    });
+  document.getElementById("btn-live-search")?.addEventListener("click", () => {
+    openLiveSearchModal();
   });
 
-  els.viewContent.querySelectorAll("[data-ch-idx]").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("[data-fav-live]")) return;
-      const ch = filtered[Number(card.dataset.chIdx)];
-      if (ch) playLiveChannel(ch, filtered);
-    });
+  document.getElementById("btn-live-fav-toggle")?.addEventListener("click", async () => {
+    await persistPrefs({ liveFavoritesOnly: !state.prefs.liveFavoritesOnly });
+    renderLiveScreen();
   });
 
-  els.viewContent.querySelectorAll("[data-fav-live]").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
+  document.getElementById("btn-live-sort")?.addEventListener("click", () => {
+    cycleFavoriteSortOrder();
+  });
+
+  document.getElementById("btn-live-categories")?.addEventListener("click", () => {
+    openLiveCategoriesModal();
+  });
+
+  document.getElementById("btn-live-addons")?.addEventListener("click", () => {
+    openM3uAddonsModal();
+  });
+
+  document.getElementById("btn-live-retry")?.addEventListener("click", async () => {
+    await invoke("reset_portal_identity").catch(() => {});
+    ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName, true);
+  });
+
+  document.getElementById("btn-live-iptv-backup")?.addEventListener("click", async () => {
+    try {
+      const updated = await invoke("toggle_m3u_source", { sourceId: "iptv_org_latam", enabled: true });
+      state.m3uSources = updated || state.m3uSources;
+      state.liveChannelsCache.delete("addons");
+      state.liveChannelsCache.delete("76182");
+      await persistPrefs({ liveFavoritesOnly: false });
+      ensureLiveCategoryLoaded("addons", "Mis Listas M3U", true);
+      showToast("Lista +800 IPTV activada");
+    } catch (err) {
+      showToast("No se pudo sincronizar IPTV: " + err);
+    }
+  });
+
+  document.getElementById("btn-live-reset-filter")?.addEventListener("click", async () => {
+    if (state.prefs.liveFavoritesOnly) {
+      await persistPrefs({ liveFavoritesOnly: false });
+    }
+    ensureLiveCategoryLoaded("76182", "Todos", true);
+  });
+
+  mainStage.querySelectorAll("[data-fav-ch]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      state.bootstrap.favoritesLive = await invoke("toggle_favorite_live", { id: btn.dataset.favLive });
-      renderLive();
+      toggleLiveFavorite(btn.dataset.favCh);
     });
   });
 
-  const moreBtn = document.getElementById("btn-more-live");
-  if (moreBtn) {
-    moreBtn.addEventListener("click", () => {
-      state.livePage += 1;
-      loadLiveTab(true);
+  mainStage.querySelectorAll(".live-card").forEach((card) => {
+    card.addEventListener("click", () => {
+      const ch = state.allKnownChannels.get(card.dataset.chId);
+      if (ch) playLiveChannel(ch);
     });
-  }
+  });
 }
 
-function renderVodTab(tab) {
-  const items = state.vodByTab[tab];
-  if (!items) {
-    els.viewContent.innerHTML = `<div class="empty-state">Cargando...</div>`;
+// ── Screen 2: VOD Home Rails ───────────────────────────────────────────────
+function groupItemsIntoRails(items) {
+  const railsMap = new Map();
+  for (const item of items || []) {
+    const key = (item.railName || "").trim() || (isSeriesLike(item) ? "Series" : "Catálogo");
+    if (!railsMap.has(key)) railsMap.set(key, []);
+    railsMap.get(key).push(item);
+  }
+  return Array.from(railsMap.entries()).map(([title, list]) => ({ title, items: list }));
+}
+
+function posterCardHtml(item, opts = {}) {
+  const ratingTxt = item.rating > 0 ? `★ ${Number(item.rating).toFixed(1)}` : "";
+  const progress = opts.progressPct || 0;
+  return `
+    <div class="poster-card ${opts.goldHover ? "gold-hover" : ""}" data-vod-id="${esc(item.id)}">
+      <div class="poster-frame">
+        ${
+          item.posterUrl
+            ? `<img src="${esc(item.posterUrl)}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+               <div class="poster-fallback" style="display:none;">${esc(item.title)}</div>`
+            : `<div class="poster-fallback">${esc(item.title)}</div>`
+        }
+        ${opts.topLeftBadge ? `<span class="poster-badge-tl">${esc(opts.topLeftBadge)}</span>` : ""}
+        ${ratingTxt ? `<span class="poster-badge-tr">${esc(ratingTxt)}</span>` : ""}
+        ${
+          progress > 0
+            ? `<div class="poster-progress-track"><div class="poster-progress-fill" style="width:${Math.min(100, Math.max(4, progress))}%"></div></div>`
+            : ""
+        }
+      </div>
+      <div class="poster-title">${esc(item.title)}</div>
+      <div class="poster-sub">${esc(opts.subtitle || (item.year > 1900 ? String(item.year) : item.genres?.[0] || ""))}</div>
+    </div>
+  `;
+}
+
+function renderVodHomeScreen() {
+  const tab = state.tab;
+  const items = state.allVodByTab[tab] || [];
+  const isLoading = state.loadingTabs.has(tab);
+  const rails = groupItemsIntoRails(items);
+  const showHistory = tab === "featured" && state.history.length > 0;
+
+  mainStage.innerHTML = `
+    <div class="vod-home">
+      ${
+        isLoading && items.length === 0
+          ? `<div class="center-state"><div class="spinner"></div><span>Cargando catálogo de ${esc(TAB_TITLE_MAP[tab] || "VOD")}…</span></div>`
+          : ""
+      }
+
+      ${
+        !isLoading && items.length === 0
+          ? `<div class="vod-banner">
+              <span>No se pudo cargar este catálogo ahora.</span>
+              <button id="btn-vod-retry" class="pill-btn compact selected">↻ Reintentar</button>
+            </div>`
+          : ""
+      }
+
+      ${
+        showHistory
+          ? `<section class="rail-section">
+              <div class="rail-header">
+                <h2 class="rail-title" style="color:var(--xuper-gold);">Continuar viendo</h2>
+              </div>
+              <div class="rail-row-wrap">
+                <button class="rail-arrow left" data-scroll-dir="-1">‹</button>
+                <div class="rail-row">
+                  ${state.history
+                    .map((entry) => {
+                      const pct =
+                        entry.durationSecs > 0
+                          ? Math.round((entry.positionSecs / entry.durationSecs) * 100)
+                          : 8;
+                      return posterCardHtml(entry.item, {
+                        goldHover: true,
+                        progressPct: pct,
+                        topLeftBadge: entry.lastEpisodeLabel || null,
+                        subtitle:
+                          entry.lastEpisodeLabel ||
+                          (entry.positionSecs > 5 ? `En ${formatTimecode(entry.positionSecs)}` : ""),
+                      });
+                    })
+                    .join("")}
+                </div>
+                <button class="rail-arrow right" data-scroll-dir="1">›</button>
+              </div>
+            </section>`
+          : ""
+      }
+
+      ${rails
+        .map(
+          (rail, idx) => `
+          <section class="rail-section">
+            <div class="rail-header">
+              <h2 class="rail-title">${esc(rail.title)}</h2>
+              <button class="pill-btn compact" data-see-more="${esc(rail.title)}">Ver más ›</button>
+            </div>
+            <div class="rail-row-wrap" data-rail-idx="${idx}">
+              <button class="rail-arrow left" data-scroll-dir="-1">‹</button>
+              <div class="rail-row">
+                ${rail.items.slice(0, 14).map((item) => posterCardHtml(item)).join("")}
+              </div>
+              <button class="rail-arrow right" data-scroll-dir="1">›</button>
+            </div>
+          </section>
+        `
+        )
+        .join("")}
+    </div>
+  `;
+
+  document.getElementById("btn-vod-retry")?.addEventListener("click", async () => {
+    delete state.allVodByTab[tab];
+    await invoke("reset_portal_identity").catch(() => {});
+    ensureVodTabLoaded(tab);
+  });
+
+  mainStage.querySelectorAll("[data-scroll-dir]").forEach((arrow) => {
+    arrow.addEventListener("click", () => {
+      const row = arrow.parentElement?.querySelector(".rail-row");
+      if (!row) return;
+      const dir = Number(arrow.dataset.scrollDir || 1);
+      row.scrollBy({ left: dir * 560, behavior: "smooth" });
+    });
+  });
+
+  mainStage.querySelectorAll("[data-see-more]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.explorerState = {
+        tab,
+        railTitle: btn.dataset.seeMore,
+        genre: "Todos",
+      };
+      navigateTo("explorer");
+    });
+  });
+
+  bindVodPosterClicks(mainStage);
+}
+
+function bindVodPosterClicks(container) {
+  const byId = new Map(getAllKnownVodItems().map((it) => [it.id, it]));
+  container.querySelectorAll("[data-vod-id]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const item = byId.get(card.dataset.vodId);
+      if (item) openVodDetail(item);
+    });
+  });
+}
+
+// ── Screen 3: Section Explorer Screen ──────────────────────────────────────
+function renderExplorerScreen() {
+  const { tab, railTitle, genre } = state.explorerState;
+  const baseList = (state.allVodByTab[tab] || []).filter(
+    (it) => !railTitle || it.railName === railTitle
+  );
+  const genreSet = new Set(["Todos"]);
+  for (const it of baseList) {
+    for (const g of it.genres || []) {
+      if (g && g.trim()) genreSet.add(g.trim());
+    }
+  }
+  const filtered =
+    genre === "Todos"
+      ? baseList
+      : baseList.filter((it) => (it.genres || []).includes(genre));
+
+  mainStage.innerHTML = `
+    <div class="explorer-screen">
+      <div class="explorer-header">
+        <button id="btn-explorer-back" class="pill-btn">← Volver</button>
+        <h1 style="font-size:24px;font-weight:700;">${esc(railTitle || TAB_TITLE_MAP[tab] || "Catálogo")}</h1>
+        <span class="badge-count">${filtered.length}</span>
+      </div>
+
+      <div class="genre-pills-row">
+        ${Array.from(genreSet)
+          .slice(0, 14)
+          .map(
+            (g) => `
+            <button class="pill-btn compact ${g === genre ? "selected" : ""}" data-genre="${esc(g)}">
+              ${esc(g)}
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+
+      <div class="grid-cards">
+        ${filtered.map((item) => posterCardHtml(item)).join("")}
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-explorer-back")?.addEventListener("click", navigateBack);
+  mainStage.querySelectorAll("[data-genre]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.explorerState.genre = btn.dataset.genre;
+      renderExplorerScreen();
+    });
+  });
+  bindVodPosterClicks(mainStage);
+}
+
+// ── Screen 4: VOD Detail Screen ────────────────────────────────────────────
+function renderVodDetailScreen() {
+  const item = state.detailItem;
+  if (!item) {
+    navigateBack();
     return;
   }
 
-  let html = "";
-  if (tab === "featured" && (state.bootstrap?.history || []).length) {
-    const histItems = state.bootstrap.history.slice(0, 10);
-    html += `
-      <div class="rail-section">
-        <div class="rail-header"><div class="rail-title">Continuar viendo</div></div>
-        <div class="vod-grid">${histItems.map((h) => vodCardHtml(h.item, h)).join("")}</div>
-      </div>
-    `;
+  const seasons = Array.isArray(item.seasons) ? item.seasons : [];
+  const safeSIdx = seasons.length > 0 ? Math.min(state.detailSeasonIndex, seasons.length - 1) : -1;
+  const currentSeason = safeSIdx >= 0 ? seasons[safeSIdx] : null;
+
+  const displayTitle = currentSeason?.displayTitle || item.title;
+  const displayYear = currentSeason?.year > 1900 ? currentSeason.year : item.year;
+  const displayRating = currentSeason?.rating > 0 ? currentSeason.rating : item.rating;
+  const displayDuration =
+    currentSeason?.durationMinutes > 0
+      ? currentSeason.durationMinutes
+      : currentSeason?.episodes?.[0]?.durationMinutes || item.durationMinutes;
+  const displayDirector = currentSeason?.director || item.director;
+  const displayGenres = currentSeason?.genres?.length ? currentSeason.genres : item.genres || [];
+  const displayCast = currentSeason?.cast?.length ? currentSeason.cast : item.cast || [];
+  const displaySynopsis = currentSeason?.synopsis || item.synopsis;
+  const displayBackdrop = currentSeason?.backdropUrl || item.backdropUrl || item.posterUrl;
+
+  const hist = getHistoryMap().get(item.id);
+  let resumeEpisode = null;
+  if (seasons.length > 0) {
+    if (hist?.lastEpisodeId) {
+      for (const s of seasons) {
+        const found = (s.episodes || []).find((e) => e.id === hist.lastEpisodeId);
+        if (found) {
+          resumeEpisode = found;
+          break;
+        }
+      }
+    }
+    if (!resumeEpisode) {
+      resumeEpisode = currentSeason?.episodes?.[0] || seasons[0]?.episodes?.[0] || null;
+    }
   }
 
-  // Group into rails if multiple railNames exist
-  const grouped = new Map();
-  items.forEach((it) => {
-    const key = it.railName || "Catálogo";
-    if (!grouped.has(key)) grouped.set(key, []);
-    grouped.get(key).push(it);
-  });
-
-  grouped.forEach((list, railName) => {
-    html += `
-      <div class="rail-section">
-        <div class="rail-header">
-          <div class="rail-title">${escapeHtml(railName)}</div>
-          <span class="muted">${list.length} títulos</span>
-        </div>
-        <div class="vod-grid">${list.map((it) => vodCardHtml(it)).join("")}</div>
-      </div>
-    `;
-  });
-
-  els.viewContent.innerHTML = html || `<div class="empty-state">Sin contenido disponible.</div>`;
-  bindVodCardClicks(items);
-}
-
-function renderVodGrid(items, heading) {
-  els.viewContent.innerHTML = `
-    <div class="rail-section">
-      <div class="rail-header">
-        <div class="rail-title">${escapeHtml(heading)}</div>
-        <span class="muted">${items.length} resultados</span>
-      </div>
-      <div class="vod-grid">${items.length ? items.map((i) => vodCardHtml(i)).join("") : `<div class="empty-state">Sin coincidencias</div>`}</div>
-    </div>
-  `;
-  bindVodCardClicks(items);
-}
-
-function renderMyList() {
-  const favIds = new Set(state.bootstrap?.favoritesVod || []);
-  const allKnown = [
-    ...(state.bootstrap?.snapshotVod || []),
-    ...Object.values(state.vodByTab).flat(),
-    ...(state.bootstrap?.history || []).map((h) => h.item),
-  ];
-  const byId = new Map();
-  allKnown.forEach((i) => byId.set(i.id, i));
-  const favItems = Array.from(favIds).map((id) => byId.get(id)).filter(Boolean);
-  const histEntries = state.bootstrap?.history || [];
-
-  let html = "";
-  html += `
-    <div class="rail-section">
-      <div class="rail-header"><div class="rail-title">Favoritos</div><span class="muted">${favItems.length}</span></div>
-      <div class="vod-grid">${favItems.length ? favItems.map((i) => vodCardHtml(i)).join("") : `<div class="muted">Aún no tienes favoritos guardados.</div>`}</div>
-    </div>
-    <div class="rail-section">
-      <div class="rail-header"><div class="rail-title">Historial</div><span class="muted">${histEntries.length}</span></div>
-      <div class="vod-grid">${histEntries.length ? histEntries.map((h) => vodCardHtml(h.item, h)).join("") : `<div class="muted">Aún no has reproducido contenido.</div>`}</div>
-    </div>
-  `;
-  els.viewContent.innerHTML = html;
-  bindVodCardClicks([...favItems, ...histEntries.map((h) => h.item)]);
-}
-
-function vodCardHtml(item, histEntry = null) {
-  const poster = item.posterUrl
-    ? `<img src="${escapeHtml(item.posterUrl)}" alt="" loading="lazy" />`
-    : `<div class="vod-fallback">${escapeHtml(item.title)}</div>`;
-  const pct =
-    histEntry && histEntry.durationSecs > 0
-      ? Math.min(100, Math.max(4, (histEntry.positionSecs / histEntry.durationSecs) * 100))
+  const hasResume = Boolean(hist && (hist.positionSecs >= 3 || hist.lastEpisodeId));
+  const resumeFraction =
+    hist && hist.durationSecs > 0 && hist.positionSecs >= 3
+      ? Math.min(100, Math.max(4, Math.round((hist.positionSecs / hist.durationSecs) * 100)))
       : 0;
-  return `
-    <div class="vod-card" data-vod-id="${escapeHtml(item.id)}">
-      <div class="vod-poster-wrap">
-        ${poster}
-        <div class="badge-row">
-          <span class="badge">${item.year || 2025}</span>
-          <span class="badge gold">★ ${(item.rating || 7.5).toFixed(1)}</span>
+  const resumeBannerText = (() => {
+    if (!hist) return "";
+    const epTag = hist.lastEpisodeLabel || (resumeEpisode ? `T${resumeEpisode.seasonNumber}·E${resumeEpisode.episodeNumber}` : "");
+    const t = hist.positionSecs >= 3 ? formatTimecode(hist.positionSecs) : "";
+    if (epTag && t) return `Dejado en ${epTag} · min ${t}`;
+    if (epTag) return `Último episodio visto: ${epTag}`;
+    if (t) return `Dejado en ${t}`;
+    return "";
+  })();
+
+  const targetEp = hasResume
+    ? resumeEpisode
+    : currentSeason?.episodes?.[0] || resumeEpisode;
+  const playLabel = (() => {
+    const t = hist && hist.positionSecs >= 3 ? formatTimecode(hist.positionSecs) : "";
+    if (hasResume && targetEp && t) return `▶ Reanudar T${targetEp.seasonNumber}·E${targetEp.episodeNumber} (${t})`;
+    if (hasResume && targetEp) return `▶ Reanudar T${targetEp.seasonNumber}·E${targetEp.episodeNumber}`;
+    if (t) return `▶ Reanudar (${t})`;
+    return "▶ Reproducir";
+  })();
+
+  const isInMyList = state.favoritesVod.has(item.id);
+  const metaParts = [
+    displayYear > 1900 ? String(displayYear) : "",
+    formatDurationMinutes(displayDuration),
+    displayDirector ? `Dir. ${displayDirector}` : "",
+  ].filter(Boolean);
+
+  const seasonSummary = currentSeason
+    ? `${currentSeason.title} · ${(currentSeason.episodes || []).length} ${
+        (currentSeason.episodes || []).length === 1 ? "episodio" : "episodios"
+      }`
+    : "";
+
+  const relatedItems = getAllKnownVodItems()
+    .filter(
+      (cand) =>
+        cand.id !== item.id &&
+        (cand.kind === item.kind ||
+          (cand.genres || []).some((g) => displayGenres.includes(g)))
+    )
+    .slice(0, 12);
+
+  mainStage.innerHTML = `
+    <div class="detail-screen">
+      ${
+        displayBackdrop
+          ? `<div class="detail-backdrop"><img src="${esc(displayBackdrop)}" alt="" /></div>`
+          : ""
+      }
+
+      <div class="detail-content">
+        <div class="detail-hero-row">
+          <div class="detail-info-col">
+            <div>
+              <button id="btn-detail-back" class="pill-btn">← Volver</button>
+            </div>
+
+            <h1 class="detail-title">${esc(displayTitle)}</h1>
+
+            <div class="detail-meta-row">
+              ${displayRating > 0 ? `<span class="detail-rating">★ ${Number(displayRating).toFixed(1)}</span>` : ""}
+              ${metaParts.length ? `<span>${esc(metaParts.join(" · "))}</span>` : ""}
+              ${state.detailLoading ? `<span class="badge-count">Cargando ficha…</span>` : ""}
+            </div>
+
+            ${seasonSummary ? `<span class="detail-season-badge">${esc(seasonSummary)}</span>` : ""}
+
+            ${
+              displayGenres.length
+                ? `<div class="detail-genre-row">
+                    ${displayGenres
+                      .slice(0, 5)
+                      .map((g) => `<span class="detail-genre-chip">${esc(g)}</span>`)
+                      .join("")}
+                  </div>`
+                : ""
+            }
+
+            <p class="detail-synopsis">${esc(displaySynopsis || "Sinopsis no disponible.")}</p>
+
+            ${
+              displayCast.length
+                ? `<p class="detail-cast">Reparto: ${esc(displayCast.join(", "))}</p>`
+                : ""
+            }
+          </div>
+
+          <div id="detail-preview-play" class="detail-preview-box" title="Reproducir en pantalla completa">
+            ${
+              displayBackdrop
+                ? `<img src="${esc(displayBackdrop)}" alt="${esc(displayTitle)}" />`
+                : `<div class="poster-fallback">${esc(displayTitle)}</div>`
+            }
+            <div class="detail-preview-play-pill">▶</div>
+            <div class="detail-preview-scrim">
+              <strong style="font-size:15px;">${esc(displayTitle)}</strong>
+              <span style="font-size:12px;color:var(--text-secondary);">
+                ${
+                  targetEp
+                    ? `T${targetEp.seasonNumber} · E${targetEp.episodeNumber} · ${esc(targetEp.title)}`
+                    : esc(formatDurationMinutes(displayDuration) || "Clic para reproducir")
+                }
+              </span>
+            </div>
+          </div>
         </div>
-        ${pct > 0 ? `<div class="progress-bar-wrap"><div class="progress-bar-fill" style="width:${pct}%"></div></div>` : ""}
-      </div>
-      <div class="vod-info">
-        <div class="vod-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
-        <div class="vod-meta">${item.portalType === "teleplay" ? "Serie" : "Película"} · ${(item.genres || [])[0] || "HD"}</div>
+
+        ${
+          hasResume && resumeBannerText
+            ? `<div class="detail-resume-banner">
+                <div class="detail-resume-text">▶ ${esc(resumeBannerText)}</div>
+                ${
+                  resumeFraction > 0
+                    ? `<div class="progress-track-inline"><div class="progress-fill-inline" style="width:${resumeFraction}%"></div></div>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+
+        <div class="detail-actions-row">
+          <button id="btn-detail-play" class="pill-btn selected">${esc(playLabel)}</button>
+          <button id="btn-detail-mylist" class="pill-btn gold">
+            ${isInMyList ? "★ En Mi Lista" : "☆ Mi Lista"}
+          </button>
+          <button id="btn-detail-subs" class="pill-btn">💬 Subtítulos y Audio</button>
+        </div>
+
+        ${
+          seasons.length > 0 && currentSeason
+            ? `<div style="display:flex;flex-direction:column;gap:12px;">
+                <h2 style="font-size:21px;font-weight:700;">Temporadas</h2>
+                <div class="genre-pills-row">
+                  ${seasons
+                    .map(
+                      (s, idx) => `
+                      <button class="pill-btn compact ${idx === safeSIdx ? "selected" : ""}" data-season-idx="${idx}">
+                        ${esc(s.title)}
+                      </button>
+                    `
+                    )
+                    .join("")}
+                </div>
+                <div class="episodes-row">
+                  ${(currentSeason.episodes || [])
+                    .map((ep, idx) => {
+                      const isLast = hist?.lastEpisodeId === ep.id;
+                      return `
+                        <div class="episode-card ${isLast ? "last-watched" : ""}" data-ep-idx="${idx}">
+                          <div class="episode-badge">
+                            <span>T${ep.seasonNumber} · E${ep.episodeNumber}</span>
+                            ${
+                              ep.durationMinutes > 0
+                                ? `<span style="color:var(--text-muted);font-weight:600;">${ep.durationMinutes} min</span>`
+                                : ""
+                            }
+                          </div>
+                          <div class="episode-title">${esc(ep.title || `Episodio ${ep.episodeNumber}`)}</div>
+                          ${ep.synopsis ? `<div class="episode-synopsis">${esc(ep.synopsis)}</div>` : ""}
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        ${
+          relatedItems.length > 0
+            ? `<section class="rail-section">
+                <h2 class="rail-title">Títulos Relacionados</h2>
+                <div class="rail-row">
+                  ${relatedItems.map((rel) => posterCardHtml(rel)).join("")}
+                </div>
+              </section>`
+            : ""
+        }
       </div>
     </div>
   `;
-}
 
-function bindVodCardClicks(pool) {
-  const map = new Map();
-  (pool || []).forEach((i) => map.set(i.id, i));
-  (state.bootstrap?.history || []).forEach((h) => map.set(h.item.id, h.item));
+  document.getElementById("btn-detail-back")?.addEventListener("click", navigateBack);
 
-  els.viewContent.querySelectorAll("[data-vod-id]").forEach((card) => {
-    card.addEventListener("click", async () => {
-      const base = map.get(card.dataset.vodId);
-      if (!base) return;
-      state.detailItem = base;
-      state.selectedSeasonIdx = 0;
-      renderDetail(base);
-      try {
-        const enriched = await invoke("fetch_vod_detail", { item: base });
-        if (state.detailItem?.id === base.id) {
-          state.detailItem = enriched;
-          renderDetail(enriched);
-        }
-      } catch {}
+  const launchPlay = (ep) => playVod(item, ep || targetEp);
+  document.getElementById("btn-detail-play")?.addEventListener("click", () => launchPlay(targetEp));
+  document.getElementById("detail-preview-play")?.addEventListener("click", () => launchPlay(targetEp));
+
+  document.getElementById("btn-detail-mylist")?.addEventListener("click", async () => {
+    try {
+      const updated = await invoke("toggle_favorite_vod", { id: item.id });
+      state.favoritesVod = new Set(updated || []);
+      const saved = state.favoritesVod.has(item.id);
+      showToast(saved ? "Guardado en Mi Lista ★" : "Quitado de Mi Lista");
+      renderVodDetailScreen();
+    } catch {
+      showToast("No se pudo actualizar Mi Lista");
+    }
+  });
+
+  document.getElementById("btn-detail-subs")?.addEventListener("click", () => {
+    openVodAudioSubModal(item.id);
+  });
+
+  mainStage.querySelectorAll("[data-season-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.detailSeasonIndex = Number(btn.dataset.seasonIdx || 0);
+      renderVodDetailScreen();
     });
   });
+
+  mainStage.querySelectorAll("[data-ep-idx]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const ep = currentSeason?.episodes?.[Number(card.dataset.epIdx)];
+      if (ep) launchPlay(ep);
+    });
+  });
+
+  bindVodPosterClicks(mainStage);
 }
 
-function renderDetail(item) {
-  const isFav = (state.bootstrap?.favoritesVod || []).includes(item.id);
-  const seasons = item.seasons || [];
-  const isSeries = seasons.length > 0 || item.portalType === "teleplay";
-  const activeSeason = seasons[state.selectedSeasonIdx] || seasons[0];
-  const hist = (state.bootstrap?.history || []).find((h) => h.item.id === item.id);
+// ── Screen 5: Unified Search Screen ────────────────────────────────────────
+async function executeSearch(rawQuery) {
+  const q = (rawQuery ?? state.searchQuery).trim();
+  state.searchQuery = rawQuery ?? state.searchQuery;
+  state.searchSubmitted = q;
+  if (!q) {
+    state.searchRemoteResults = [];
+    renderSearchScreen();
+    return;
+  }
+  state.searchLoading = true;
+  renderSearchScreen();
+  try {
+    const remote = await invoke("search_vod", { query: q });
+    state.searchRemoteResults = Array.isArray(remote) ? remote : [];
+    registerVodItems(state.searchRemoteResults);
+  } catch (err) {
+    console.warn("search_vod error:", err);
+    state.searchRemoteResults = [];
+  } finally {
+    state.searchLoading = false;
+    if (state.screen === "search") renderSearchScreen();
+  }
+}
 
-  els.viewContent.innerHTML = `
-    <div style="margin-bottom:12px;">
-      <button id="btn-back-detail" class="btn-secondary">← Volver al catálogo</button>
-    </div>
-    <div class="detail-hero">
-      ${item.backdropUrl ? `<div class="detail-backdrop" style="background-image:url('${escapeHtml(item.backdropUrl)}')"></div>` : ""}
-      <div class="detail-inner">
-        ${item.posterUrl ? `<img class="detail-poster" src="${escapeHtml(item.posterUrl)}" alt="" />` : ""}
-        <div class="detail-body">
-          <div class="detail-title">${escapeHtml(item.title)}</div>
-          <div class="detail-pills">
-            <span class="pill">★ ${(item.rating || 7.5).toFixed(1)}</span>
-            <span class="pill">${item.year || 2025}</span>
-            <span class="pill">${item.durationMinutes || 95} min</span>
-            ${(item.genres || []).slice(0, 3).map((g) => `<span class="pill">${escapeHtml(g)}</span>`).join("")}
-          </div>
-          <div class="detail-synopsis">${escapeHtml(item.synopsis || "Disponible en Mi TV +.")}</div>
-          ${item.cast?.length ? `<div class="muted">Reparto: ${escapeHtml(item.cast.slice(0, 6).join(", "))}</div>` : ""}
-          <div class="detail-actions">
-            <button id="btn-play-main" class="btn-primary">${hist ? "▶ Reanudar" : "▶ Reproducir"}</button>
-            <button id="btn-toggle-fav-vod" class="btn-secondary">${isFav ? "★ En Mi Lista" : "☆ Agregar a Mi Lista"}</button>
-          </div>
+function renderSearchScreen() {
+  const q = state.searchSubmitted.trim().toLowerCase();
+  const poolChannels = getAllPoolChannelsForLive();
+  const channelMatches = q
+    ? poolChannels.filter(
+        (c) =>
+          (c.name || "").toLowerCase().includes(q) ||
+          (c.category || "").toLowerCase().includes(q)
+      )
+    : [];
+
+  const vodCombined = new Map();
+  for (const it of [...state.searchRemoteResults, ...getAllKnownVodItems()]) {
+    if (it?.id && !vodCombined.has(it.id)) vodCombined.set(it.id, it);
+  }
+  const vodMatches = q
+    ? Array.from(vodCombined.values()).filter(
+        (it) =>
+          (it.title || "").toLowerCase().includes(q) ||
+          (it.genres || []).some((g) => g.toLowerCase().includes(q)) ||
+          (it.synopsis || "").toLowerCase().includes(q)
+      )
+    : [];
+
+  const exactMatches = vodMatches.filter((it) => (it.title || "").toLowerCase() === q);
+  const movieMatches = vodMatches.filter(
+    (it) => (it.title || "").toLowerCase() !== q && !isSeriesLike(it)
+  );
+  const seriesMatches = vodMatches.filter(
+    (it) => (it.title || "").toLowerCase() !== q && isSeriesLike(it)
+  );
+  const popularItems = getAllKnownVodItems().slice(0, 18);
+
+  mainStage.innerHTML = `
+    <div class="search-screen">
+      <div class="search-bar-row">
+        <button id="btn-search-back" class="pill-btn">← Volver</button>
+        <div class="search-input-wrap">
+          <input
+            id="search-input-field"
+            class="cinema-input"
+            type="text"
+            placeholder="Buscar películas, series, novelas o canales en vivo…"
+            value="${esc(state.searchQuery)}"
+          />
         </div>
+        <button id="btn-search-submit" class="pill-btn selected">🔍 Buscar</button>
+        ${
+          state.searchQuery
+            ? `<button id="btn-search-clear" class="pill-btn">✕ Limpiar</button>`
+            : ""
+        }
       </div>
-    </div>
-    ${
-      isSeries && seasons.length
-        ? `
-        <div class="season-tabs">
-          ${seasons.map((s, idx) => `<button class="cat-chip ${idx === state.selectedSeasonIdx ? "active" : ""}" data-season-idx="${idx}">${escapeHtml(s.title)}</button>`).join("")}
-        </div>
-        <div class="ep-grid">
-          ${(activeSeason?.episodes || [])
-            .map(
-              (ep, eIdx) => `
-              <div class="ep-card" data-ep-idx="${eIdx}">
-                <div class="ep-num">${ep.episodeNumber}</div>
-                <div style="min-width:0;flex:1;">
-                  <div class="ch-name">${escapeHtml(ep.title)}</div>
-                  <div class="ch-sub">${ep.durationMinutes || 45} min</div>
-                </div>
+
+      <div class="suggestions-row">
+        ${SEARCH_SUGGESTIONS.map(
+          (tag) => `<button class="pill-btn compact" data-sug="${esc(tag)}">${esc(tag)}</button>`
+        ).join("")}
+      </div>
+
+      ${
+        state.searchLoading
+          ? `<div class="center-state"><div class="spinner"></div><span>Buscando "${esc(state.searchSubmitted)}"…</span></div>`
+          : !q
+            ? `
+              <h2 class="search-group-title gold">Populares</h2>
+              <div class="grid-cards">
+                ${popularItems.map((it) => posterCardHtml(it)).join("")}
               </div>
             `
-            )
-            .join("")}
-        </div>
-      `
-        : ""
-    }
+            : channelMatches.length === 0 && vodMatches.length === 0
+              ? `<div class="center-state">
+                  <p style="font-size:17px;color:var(--text-primary);font-weight:600;">
+                    No se encontraron resultados para "${esc(state.searchSubmitted)}"
+                  </p>
+                </div>`
+              : `
+                ${
+                  exactMatches.length > 0
+                    ? `<h2 class="search-group-title gold">★ Coincidencias exactas (${exactMatches.length})</h2>
+                       <div class="grid-cards">${exactMatches.map((it) => posterCardHtml(it)).join("")}</div>`
+                    : ""
+                }
+                ${
+                  channelMatches.length > 0
+                    ? `<h2 class="search-group-title">Canales de TV (${channelMatches.length})</h2>
+                       <div class="live-grid">
+                         ${channelMatches
+                           .slice(0, 24)
+                           .map(
+                             (ch) => `
+                             <div class="live-card" data-search-ch="${esc(ch.id)}">
+                               <div class="live-logo-box">
+                                 ${
+                                   ch.logoUrl
+                                     ? `<img src="${esc(ch.logoUrl)}" alt="${esc(ch.name)}" loading="lazy" />`
+                                     : `<span class="live-logo-fallback">TV</span>`
+                                 }
+                               </div>
+                               <div class="live-card-meta">
+                                 <div class="live-card-name">${esc(ch.name)}</div>
+                                 <div class="live-card-sub"><span class="live-dot"></span><span>${esc(ch.category || "En Vivo")}</span></div>
+                               </div>
+                             </div>
+                           `
+                           )
+                           .join("")}
+                       </div>`
+                    : ""
+                }
+                ${
+                  movieMatches.length > 0
+                    ? `<h2 class="search-group-title">Películas (${movieMatches.length})</h2>
+                       <div class="grid-cards">${movieMatches.map((it) => posterCardHtml(it)).join("")}</div>`
+                    : ""
+                }
+                ${
+                  seriesMatches.length > 0
+                    ? `<h2 class="search-group-title">Series y Novelas (${seriesMatches.length})</h2>
+                       <div class="grid-cards">${seriesMatches.map((it) => posterCardHtml(it)).join("")}</div>`
+                    : ""
+                }
+              `
+      }
+    </div>
   `;
 
-  document.getElementById("btn-back-detail").addEventListener("click", () => {
-    state.detailItem = null;
-    render();
+  document.getElementById("btn-search-back")?.addEventListener("click", navigateBack);
+  const input = document.getElementById("search-input-field");
+  input?.addEventListener("input", (e) => {
+    state.searchQuery = e.target.value;
   });
-
-  document.getElementById("btn-toggle-fav-vod").addEventListener("click", async () => {
-    state.bootstrap.favoritesVod = await invoke("toggle_favorite_vod", { id: item.id });
-    renderDetail(item);
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") executeSearch(input.value);
   });
-
-  document.getElementById("btn-play-main").addEventListener("click", () => {
-    if (activeSeason?.episodes?.length) {
-      playVodEpisode(item, activeSeason.episodes, 0, hist?.positionSecs || 0);
-    } else {
-      playVodMovie(item, hist?.positionSecs || 0);
-    }
+  document.getElementById("btn-search-submit")?.addEventListener("click", () => {
+    executeSearch(input?.value ?? state.searchQuery);
   });
-
-  els.viewContent.querySelectorAll("[data-season-idx]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.selectedSeasonIdx = Number(btn.dataset.seasonIdx);
-      renderDetail(item);
-    });
+  document.getElementById("btn-search-clear")?.addEventListener("click", () => {
+    state.searchQuery = "";
+    state.searchSubmitted = "";
+    state.searchRemoteResults = [];
+    renderSearchScreen();
   });
-
-  els.viewContent.querySelectorAll("[data-ep-idx]").forEach((card) => {
+  mainStage.querySelectorAll("[data-sug]").forEach((btn) => {
+    btn.addEventListener("click", () => executeSearch(btn.dataset.sug));
+  });
+  mainStage.querySelectorAll("[data-search-ch]").forEach((card) => {
     card.addEventListener("click", () => {
-      const idx = Number(card.dataset.epIdx);
-      playVodEpisode(item, activeSeason.episodes, idx, 0);
+      const ch = state.allKnownChannels.get(card.dataset.searchCh);
+      if (ch) playLiveChannel(ch);
     });
   });
+  bindVodPosterClicks(mainStage);
 }
 
-function renderSettings() {
-  const st = state.bootstrap?.portalStatus || {};
-  const prefs = state.bootstrap?.prefs || {};
-  const sources = state.bootstrap?.m3uSources || [];
+// ── Screen 6: My List Dedicated View ───────────────────────────────────────
+function renderMyListScreen() {
+  const byId = new Map(getAllKnownVodItems().map((it) => [it.id, it]));
+  const histMap = getHistoryMap();
+  const orderedIds = Array.from(
+    new Set([
+      ...state.history.map((h) => h.item?.id).filter(Boolean),
+      ...Array.from(state.favoritesVod),
+    ])
+  );
+  const savedItems = orderedIds.map((id) => byId.get(id)).filter(Boolean);
 
-  els.viewContent.innerHTML = `
-    <div class="settings-grid">
-      <div class="panel-card">
-        <h3>Estado del Portal e Identidad</h3>
-        <div class="row-between"><span class="muted">Estado</span><strong>${st.ready ? "Conectado" : "Sin sesión"}</strong></div>
-        <div class="row-between"><span class="muted">Servidor</span><span>${escapeHtml(st.preferredHost || "Auto")}</span></div>
-        <div class="row-between"><span class="muted">Semillas disponibles</span><span>${st.usableSeeds ?? 0} / ${st.totalSeeds ?? 0}</span></div>
-        <div class="form-row">
-          <button id="btn-net-check" class="btn-secondary">Probar Red</button>
+  mainStage.innerHTML = `
+    <div class="explorer-screen">
+      <div class="explorer-header" style="justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <button id="btn-mylist-back" class="pill-btn">← Volver</button>
+          <h1 style="font-size:24px;font-weight:700;">Mi Lista e Historial</h1>
+          <span class="badge-count">${savedItems.length} títulos</span>
         </div>
-        <div class="muted" style="font-size:12px;">La identidad de sesión se renueva automáticamente si alguna señal o episodio presenta bloqueos.</div>
-        <div id="net-diag-result" class="muted"></div>
+        ${
+          state.history.length > 0
+            ? `<button id="btn-mylist-clear-hist" class="pill-btn compact">🗑 Borrar historial</button>`
+            : ""
+        }
       </div>
 
-      <div class="panel-card">
-        <h3>Red y Reproducción</h3>
-        <div class="row-between">
-          <span>Modo DNS</span>
-          <select id="set-dns-mode" class="hud-select">
-            <option value="DIRECT" ${prefs.dnsMode !== "API_DOH" ? "selected" : ""}>Directo (Sistema primero)</option>
-            <option value="API_DOH" ${prefs.dnsMode === "API_DOH" ? "selected" : ""}>DoH (Multi-DNS cifrado)</option>
-          </select>
-        </div>
-        <div class="row-between">
-          <span>Calidad VOD preferida</span>
-          <select id="set-vod-q" class="hud-select">
-            <option value="1080" ${prefs.preferredVodHeight === 1080 ? "selected" : ""}>1080p Full HD</option>
-            <option value="720" ${prefs.preferredVodHeight === 720 ? "selected" : ""}>720p HD</option>
-            <option value="480" ${prefs.preferredVodHeight === 480 ? "selected" : ""}>480p SD</option>
-          </select>
-        </div>
-        <div class="row-between">
-          <span>Historial de reproducción</span>
-          <button id="btn-clear-history" class="btn-secondary">Limpiar historial</button>
-        </div>
-      </div>
+      ${
+        savedItems.length === 0
+          ? `<div class="center-state">
+              <p style="font-size:17px;font-weight:700;color:var(--text-primary);">Tu lista aún está vacía</p>
+              <p>Guarda títulos en Mi Lista o inicia una reproducción para verlos aquí.</p>
+            </div>`
+          : `<div class="grid-cards">
+              ${savedItems
+                .map((it) => {
+                  const h = histMap.get(it.id);
+                  const pct =
+                    h && h.durationSecs > 0 && h.positionSecs >= 3
+                      ? Math.round((h.positionSecs / h.durationSecs) * 100)
+                      : 0;
+                  return `
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      ${posterCardHtml(it, {
+                        goldHover: true,
+                        progressPct: pct,
+                        topLeftBadge: h?.lastEpisodeLabel || null,
+                      })}
+                      <button class="pill-btn compact" data-remove-saved="${esc(it.id)}">✕ Quitar</button>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+      }
+    </div>
+  `;
 
-      <div class="panel-card" style="grid-column: 1 / -1;">
-        <h3>Addons IPTV y Listas M3U</h3>
-        <form id="form-add-m3u" class="form-row">
-          <input id="m3u-name" class="text-input" placeholder="Nombre de lista (ej. Mi Lista IPTV)" required />
-          <input id="m3u-url" class="text-input" placeholder="https://.../playlist.m3u" required />
-          <button type="submit" class="btn-primary">+ Agregar M3U</button>
-        </form>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px;">
-          ${sources
-            .map(
-              (s) => `
-            <div class="ep-card" style="cursor:default;justify-content:space-between;">
-              <div style="min-width:0;flex:1;">
-                <div class="ch-name">${escapeHtml(s.name)}</div>
-                <div class="ch-sub">${escapeHtml(s.description)}${s.channelCount ? ` · ${s.channelCount} canales` : ""}</div>
-              </div>
-              <div style="display:flex;gap:6px;align-items:center;">
-                <button class="chip-btn" data-toggle-m3u="${escapeHtml(s.id)}" data-enabled="${s.isEnabled}">
-                  ${s.isEnabled ? "Activo ✓" : "Activar"}
-                </button>
-                ${!s.isPreset ? `<button class="btn-secondary" data-del-m3u="${escapeHtml(s.id)}">✕</button>` : ""}
-              </div>
-            </div>
+  document.getElementById("btn-mylist-back")?.addEventListener("click", navigateBack);
+  document.getElementById("btn-mylist-clear-hist")?.addEventListener("click", async () => {
+    await invoke("clear_history");
+    state.history = [];
+    renderMyListScreen();
+    showToast("Historial borrado");
+  });
+  mainStage.querySelectorAll("[data-remove-saved]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await removeSavedTitle(btn.dataset.removeSaved);
+      renderMyListScreen();
+    });
+  });
+  bindVodPosterClicks(mainStage);
+}
+
+async function removeSavedTitle(mediaId) {
+  if (!mediaId) return;
+  try {
+    if (state.favoritesVod.has(mediaId)) {
+      const updatedFavs = await invoke("toggle_favorite_vod", { id: mediaId });
+      state.favoritesVod = new Set(updatedFavs || []);
+    }
+    state.history = await invoke("remove_history_item", { mediaId });
+  } catch (err) {
+    console.warn("removeSavedTitle error:", err);
+  }
+}
+
+// ── Screen 7: Exact 2-Column FireTV Settings Screen ────────────────────────
+function getSidebarSubtitle(panelId) {
+  const p = state.prefs;
+  const savedCount = new Set([
+    ...state.history.map((h) => h.item?.id).filter(Boolean),
+    ...Array.from(state.favoritesVod),
+  ]).size;
+  const enabledM3u = state.m3uSources.filter((s) => s.isEnabled).length;
+  switch (panelId) {
+    case "PLAYBACK": {
+      const res = p.preferredVodHeight === 0 ? "Auto" : `${p.preferredVodHeight}p`;
+      const asp = ASPECT_OPTIONS.find((a) => a.id === p.aspectRatio)?.label || "Normal";
+      const dns = p.dnsMode === "API_DOH" ? "DNS API" : "DNS Directo";
+      return `${res} · ${asp} · ${dns}`;
+    }
+    case "SUBTITLES":
+      return `${p.audioLanguage} · ${p.subtitleEnabled ? "Sub. Activos" : "Sub. Desactivados"}`;
+    case "MY_LIST":
+      return savedCount === 1 ? "1 título guardado" : `${savedCount} títulos guardados`;
+    case "M3U_SOURCES":
+      return enabledM3u === 1 ? "1 lista activa" : `${enabledM3u} listas activas`;
+    case "DIAGNOSTICS":
+      return "Red y pantalla 720p";
+    case "ABOUT":
+      return state.updateInfo?.hasUpdate
+        ? `Nueva ${state.updateInfo.tagName}`
+        : `v${state.appVersion} · Autor`;
+    default:
+      return "";
+  }
+}
+
+function renderSettingsScreen() {
+  const active = state.settingsPanel;
+  mainStage.innerHTML = `
+    <div class="settings-shell">
+      <aside class="settings-sidebar">
+        <div class="settings-sidebar-top">
+          <button id="btn-settings-back" class="pill-btn compact">← Volver</button>
+          <div>
+            <div class="settings-sidebar-title">Ajustes</div>
+            <div class="settings-sidebar-sub">Centro de control</div>
+          </div>
+        </div>
+        <div class="rail-divider"></div>
+        <div class="settings-nav-list">
+          ${SETTINGS_PANELS.map(
+            (panel) => `
+            <button class="settings-nav-item ${panel.id === active ? "active" : ""}" data-panel="${panel.id}">
+              <span class="settings-accent-bar"></span>
+              <span class="settings-nav-icon">${panel.icon}</span>
+              <span class="settings-nav-meta">
+                <div class="settings-nav-name">${esc(panel.title)}</div>
+                <div class="settings-nav-desc">${esc(getSidebarSubtitle(panel.id))}</div>
+              </span>
+            </button>
           `
-            )
-            .join("")}
+          ).join("")}
         </div>
+      </aside>
+
+      <section id="settings-detail-pane" class="settings-detail-pane"></section>
+    </div>
+  `;
+
+  document.getElementById("btn-settings-back")?.addEventListener("click", navigateBack);
+  mainStage.querySelectorAll("[data-panel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.settingsPanel = btn.dataset.panel;
+      renderSettingsScreen();
+    });
+  });
+
+  const pane = document.getElementById("settings-detail-pane");
+  if (!pane) return;
+
+  switch (active) {
+    case "PLAYBACK":
+      renderSettingsPlaybackPanel(pane);
+      break;
+    case "SUBTITLES":
+      renderSettingsSubtitlesPanel(pane);
+      break;
+    case "MY_LIST":
+      renderSettingsMyListPanel(pane);
+      break;
+    case "M3U_SOURCES":
+      renderSettingsM3uPanel(pane);
+      break;
+    case "DIAGNOSTICS":
+      renderSettingsDiagnosticsPanel(pane);
+      break;
+    case "ABOUT":
+      renderSettingsAboutPanel(pane);
+      break;
+  }
+}
+
+function renderSettingsPlaybackPanel(pane) {
+  const p = state.prefs;
+  const currentRes =
+    RESOLUTION_OPTIONS.find((r) => r.height === p.preferredVodHeight)?.label ||
+    `${p.preferredVodHeight}p`;
+  const currentAspect = ASPECT_OPTIONS.find((a) => a.id === p.aspectRatio)?.label || "Normal";
+  const chResCount = Object.keys(p.perChannelResolutions || {}).length;
+
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">📺</div>
+        <div>
+          <div class="settings-panel-title">Reproducción y Pantalla</div>
+          <div class="settings-panel-subtitle">Ajusta calidad y formato de imagen</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title gold">Resolución Máxima Preferida</span>
+        <span class="settings-active-badge">${esc(currentRes)}</span>
+      </div>
+      <div class="flow-pills">
+        ${RESOLUTION_OPTIONS.map(
+          (r) => `
+          <button class="pill-btn compact ${p.preferredVodHeight === r.height ? "selected" : ""}" data-set-res="${r.height}">
+            ${esc(r.recommended ? `${r.label} (Recomendada)` : r.label)}
+          </button>
+        `
+        ).join("")}
+        ${
+          chResCount > 0
+            ? `<button id="btn-reset-ch-res" class="pill-btn compact">Restablecer canales (${chResCount})</button>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Relación de Aspecto</span>
+        <span class="settings-active-badge">${esc(currentAspect)}</span>
+      </div>
+      <div class="flow-pills">
+        ${ASPECT_OPTIONS.map(
+          (a) => `
+          <button class="pill-btn compact ${p.aspectRatio === a.id ? "selected" : ""}" data-set-aspect="${a.id}">
+            ${esc(a.badge)}
+          </button>
+        `
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Sistema DNS de la Aplicación</span>
+        <span class="settings-active-badge">${
+          p.dnsMode === "API_DOH" ? "Propio de la API (DoH)" : "Directo (Sistema)"
+        }</span>
+      </div>
+      <p style="font-size:13px;color:var(--text-secondary);">
+        ${
+          p.dnsMode === "DIRECT"
+            ? "Directo: usa el DNS de tu red/router (más rápido en conexiones sin bloqueo)."
+            : "Propio de la API: usa DNS cifrado (DoH) integrado para evitar bloqueos de operadora."
+        }
+      </p>
+      <div class="flow-pills">
+        <button class="pill-btn compact ${p.dnsMode === "DIRECT" ? "selected" : ""}" data-set-dns="DIRECT">
+          Directo (Sistema) (Por defecto)
+        </button>
+        <button class="pill-btn compact ${p.dnsMode === "API_DOH" ? "selected" : ""}" data-set-dns="API_DOH">
+          Propio de la API (DoH)
+        </button>
       </div>
     </div>
   `;
 
-  document.getElementById("btn-net-check").addEventListener("click", async () => {
-    const out = document.getElementById("net-diag-result");
-    out.textContent = "Probando DNS, DoH y servidores...";
-    const res = await invoke("run_network_check");
-    out.textContent = res.summary;
-  });
-
-  document.getElementById("set-dns-mode").addEventListener("change", async (e) => {
-    state.bootstrap.prefs = await invoke("set_dns_mode", { mode: e.target.value });
-    applyPrefsToUi();
-    showToast("DNS actualizado");
-  });
-
-  document.getElementById("set-vod-q").addEventListener("change", async (e) => {
-    state.bootstrap.prefs.preferredVodHeight = Number(e.target.value);
-    state.bootstrap.prefs = await invoke("save_prefs", { prefs: state.bootstrap.prefs });
-    showToast("Calidad preferida guardada");
-  });
-
-  document.getElementById("btn-clear-history").addEventListener("click", async () => {
-    await invoke("clear_history");
-    state.bootstrap.history = [];
-    showToast("Historial limpiado");
-  });
-
-  document.getElementById("form-add-m3u").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = document.getElementById("m3u-name").value.trim();
-    const url = document.getElementById("m3u-url").value.trim();
-    try {
-      showToast("Descargando lista M3U...");
-      const res = await invoke("add_custom_m3u", { name, url });
-      state.bootstrap.m3uSources = res.sources;
-      renderSettings();
-      showToast(`Agregados ${res.channels.length} canales`);
-    } catch (err) {
-      showToast("Error M3U: " + err);
-    }
-  });
-
-  els.viewContent.querySelectorAll("[data-toggle-m3u]").forEach((btn) => {
+  pane.querySelectorAll("[data-set-res]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const next = btn.dataset.enabled !== "true";
+      await persistPrefs({ preferredVodHeight: Number(btn.dataset.setRes) });
+      renderSettingsScreen();
+    });
+  });
+
+  document.getElementById("btn-reset-ch-res")?.addEventListener("click", async () => {
+    await persistPrefs({ perChannelResolutions: {} });
+    renderSettingsScreen();
+    showToast("Resoluciones por canal restablecidas");
+  });
+
+  pane.querySelectorAll("[data-set-aspect]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ aspectRatio: btn.dataset.setAspect });
+      applyVideoAspectClass();
+      renderSettingsScreen();
+    });
+  });
+
+  pane.querySelectorAll("[data-set-dns]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
       try {
-        showToast(next ? "Sincronizando canales M3U..." : "Desactivando fuente...");
-        state.bootstrap.m3uSources = await invoke("toggle_m3u_source", {
-          sourceId: btn.dataset.toggleM3u,
-          enabled: next,
-        });
-        renderSettings();
+        state.prefs = normalizePrefs(await invoke("set_dns_mode", { mode: btn.dataset.setDns }));
+        renderSettingsScreen();
+        showToast("Modo DNS actualizado");
       } catch (err) {
-        showToast("Error M3U: " + err);
+        showToast("Error cambiando DNS: " + err);
       }
     });
   });
-
-  els.viewContent.querySelectorAll("[data-del-m3u]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      state.bootstrap.m3uSources = await invoke("remove_m3u_source", { sourceId: btn.dataset.delM3u });
-      renderSettings();
-    });
-  });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Playback Engine
-// ─────────────────────────────────────────────────────────────────────────────
-
-async function playLiveChannel(ch, channelList) {
-  openPlayerShell({
-    isLive: true,
-    title: ch.name,
-    subtitle: `#${ch.number} · ${ch.category}`,
-    episodes: channelList,
-    episodeIndex: channelList.findIndex((c) => c.id === ch.id),
-  });
-  try {
-    const resolved = await invoke("resolve_live_play", {
-      streamUrl: ch.streamUrl,
-      channelCode: ch.channelCode || "",
-      isTvPlus: Boolean(ch.isTvPlus),
-      force: false,
-      trackIndex: null,
-      preferredHeight: 720,
-    });
-    startResolvedPlayback(resolved, 0);
-  } catch (err) {
-    els.spinner.classList.add("hidden");
-    showToast("No se pudo abrir canal: " + err);
+function getSubtitleStyleProps(cfg) {
+  const sizeObj =
+    SUBTITLE_SIZE_OPTIONS.find((s) => s.id === cfg.subtitleSize) || SUBTITLE_SIZE_OPTIONS[1];
+  const colorObj =
+    SUBTITLE_COLOR_OPTIONS.find((c) => c.id === cfg.subtitleColor) || SUBTITLE_COLOR_OPTIONS[0];
+  let bgCss = "transparent";
+  let shadowCss = "0 1px 4px #000, 0 0 8px #000";
+  if (cfg.subtitleBackground === "BOX") {
+    bgCss = "rgba(0, 0, 0, 0.92)";
+    shadowCss = "none";
+  } else if (cfg.subtitleBackground === "OUTLINE") {
+    bgCss = "rgba(10, 2, 4, 0.72)";
+    shadowCss = "-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000";
   }
-}
-
-async function playVodMovie(item, resumeSecs = 0) {
-  openPlayerShell({
-    isLive: false,
-    title: item.title,
-    subtitle: `${item.year || 2025} · HD`,
-    mediaItem: item,
-  });
-  try {
-    const resolved = await invoke("resolve_vod_play", {
-      contentId: item.id,
-      seriesId: null,
-      trackIndex: null,
-      preferredHeight: state.bootstrap?.prefs?.preferredVodHeight || 720,
-    });
-    startResolvedPlayback(resolved, resumeSecs);
-  } catch (err) {
-    els.spinner.classList.add("hidden");
-    showToast("Error reproduciendo película: " + err);
-  }
-}
-
-async function playVodEpisode(seriesItem, episodes, epIndex, resumeSecs = 0) {
-  const ep = episodes[epIndex];
-  if (!ep) return;
-  openPlayerShell({
-    isLive: false,
-    title: seriesItem.title,
-    subtitle: `T${ep.seasonNumber} · E${ep.episodeNumber} · ${ep.title}`,
-    mediaItem: seriesItem,
-    episodes,
-    episodeIndex: epIndex,
-  });
-  try {
-    const resolved = await invoke("resolve_vod_play", {
-      contentId: ep.id,
-      seriesId: ep.seriesId || seriesItem.id,
-      trackIndex: null,
-      preferredHeight: state.bootstrap?.prefs?.preferredVodHeight || 720,
-    });
-    startResolvedPlayback(resolved, resumeSecs);
-  } catch (err) {
-    els.spinner.classList.add("hidden");
-    showToast("Error reproduciendo episodio: " + err);
-  }
-}
-
-function openPlayerShell({ isLive, title, subtitle, mediaItem = null, episodes = [], episodeIndex = -1 }) {
-  cleanupMedia();
-  state.player.active = true;
-  state.player.isLive = isLive;
-  state.player.title = title;
-  state.player.subtitle = subtitle;
-  state.player.mediaItem = mediaItem;
-  state.player.episodes = episodes;
-  state.player.episodeIndex = episodeIndex;
-  state.player.resolved = null;
-  state.player.backupIdx = 0;
-  state.player.autoRecovered = false;
-  state.player.lastSavedAt = 0;
-
-  els.playerTitle.textContent = title;
-  els.playerSub.textContent = subtitle;
-  els.seekRow.classList.toggle("hidden", isLive);
-  els.btnRw.classList.toggle("hidden", isLive);
-  els.btnFf.classList.toggle("hidden", isLive);
-  const hasList = episodes.length > 1;
-  els.btnPrevEp.classList.toggle("hidden", !hasList);
-  els.btnNextEp.classList.toggle("hidden", !hasList);
-  els.selQuality.classList.add("hidden");
-  els.selSubtitles.classList.add("hidden");
-  els.btnNextBackup.classList.add("hidden");
-  els.spinner.classList.remove("hidden");
-  els.statusMsg.textContent = "Conectando señal...";
-  els.playerModal.classList.remove("hidden");
-  bumpHud();
-}
-
-function startResolvedPlayback(resolved, resumeSecs = 0) {
-  state.player.resolved = resolved;
-  state.player.backupIdx = 0;
-
-  // Populate qualities
-  const variants = resolved.qualityVariants || [];
-  if (variants.length > 1) {
-    els.selQuality.innerHTML = variants
-      .map((v, i) => `<option value="${i}" ${i === resolved.selectedTrackIndex ? "selected" : ""}>${escapeHtml(v.label)}</option>`)
-      .join("");
-    els.selQuality.classList.remove("hidden");
-  }
-
-  // Populate subtitles
-  els.video.querySelectorAll("track").forEach((t) => t.remove());
-  const subs = resolved.subtitles || [];
-  if (subs.length > 0) {
-    els.selSubtitles.innerHTML =
-      `<option value="-1">Subtítulos: Off</option>` +
-      subs.map((s, i) => `<option value="${i}">${escapeHtml(s.language)}</option>`).join("");
-    els.selSubtitles.classList.remove("hidden");
-    subs.forEach((s) => {
-      const track = document.createElement("track");
-      track.kind = "subtitles";
-      track.label = s.language;
-      track.src = s.proxyUrl || s.url;
-      track.default = false;
-      els.video.appendChild(track);
-    });
-  }
-
-  const backups = resolved.backupUrls || [];
-  els.btnNextBackup.classList.toggle("hidden", backups.length === 0);
-
-  loadStreamUrl(resolved.proxyUrl || resolved.url, resolved.mimeType, resumeSecs);
-}
-
-function loadStreamUrl(streamUrl, mimeType, resumeSecs = 0) {
-  if (state.player.hls) {
-    state.player.hls.destroy();
-    state.player.hls = null;
-  }
-  const isHls =
-    (mimeType || "").includes("mpegurl") ||
-    streamUrl.includes(".m3u8") ||
-    state.player.isLive;
-
-  const seekAndPlay = () => {
-    if (resumeSecs > 5 && !state.player.isLive) {
-      try {
-        els.video.currentTime = resumeSecs;
-      } catch {}
-    }
-    els.video.play().catch(() => {});
+  return {
+    fontSize: `${sizeObj.px}px`,
+    color: colorObj.hex,
+    background: bgCss,
+    textShadow: shadowCss,
+    sizeLabel: sizeObj.label,
+    colorLabel: colorObj.label,
+    bgLabel:
+      SUBTITLE_BG_OPTIONS.find((b) => b.id === cfg.subtitleBackground)?.label || "Contorno",
   };
-
-  if (isHls && window.Hls && window.Hls.isSupported()) {
-    const hls = new window.Hls({
-      lowLatencyMode: state.player.isLive,
-      enableWorker: true,
-      maxBufferLength: state.player.isLive ? 14 : 30,
-    });
-    state.player.hls = hls;
-    hls.loadSource(streamUrl);
-    hls.attachMedia(els.video);
-    hls.on(window.Hls.Events.MANIFEST_PARSED, seekAndPlay);
-    hls.on(window.Hls.Events.ERROR, (_evt, data) => {
-      if (!data?.fatal) return;
-      const code = data?.response?.code || 0;
-      const backups = state.player.resolved?.backupUrls || [];
-      if ([401, 403, 410, 451].includes(code) &&
-          !state.player.autoRecovered &&
-          (!backups.length || state.player.backupIdx >= backups.length)) {
-        const resumeAt = state.player.isLive ? 0 : (els.video.currentTime || 0);
-        attemptAutoIdentityRecovery(resumeAt).then((ok) => {
-          if (!ok) {
-            els.spinner.classList.add("hidden");
-            showToast("Error de reproducción en la señal actual");
-          }
-        });
-        return;
-      }
-      switchBackupServer(true);
-    });
-  } else {
-    els.video.src = streamUrl;
-    els.video.addEventListener("loadedmetadata", seekAndPlay, { once: true });
-    els.video.play().catch(() => {});
-  }
 }
 
-async function attemptAutoIdentityRecovery(resumeAt = 0) {
-  if (!state.player.active || state.player.autoRecovered) return false;
-  state.player.autoRecovered = true;
+function renderSettingsSubtitlesPanel(pane) {
+  const p = state.prefs;
+  const st = getSubtitleStyleProps(p);
 
-  try {
-    let resolved = null;
-    if (state.player.isLive) {
-      const ch = state.player.episodes[state.player.episodeIndex];
-      if (!ch) return false;
-      const isPortalOrTvPlus = Boolean(
-        ch.isTvPlus ||
-        (ch.streamUrl || "").startsWith("portal:") ||
-        (ch.streamUrl || "").startsWith("tvplus:") ||
-        (ch.channelCode || "").trim()
-      );
-      if (!isPortalOrTvPlus) return false;
-      els.spinner.classList.remove("hidden");
-      els.statusMsg.textContent = "Renovando acceso y reconectando...";
-      resolved = await invoke("resolve_live_play", {
-        streamUrl: ch.streamUrl,
-        channelCode: ch.channelCode || "",
-        isTvPlus: Boolean(ch.isTvPlus),
-        force: true,
-        trackIndex: null,
-        preferredHeight: 720,
-        autoReset: true,
-      });
-    } else if (state.player.mediaItem) {
-      const ep = state.player.episodes[state.player.episodeIndex];
-      const contentId = ep ? ep.id : state.player.mediaItem.id;
-      const seriesId = ep ? (ep.seriesId || state.player.mediaItem.id) : null;
-      els.spinner.classList.remove("hidden");
-      els.statusMsg.textContent = "Renovando acceso y reconectando...";
-      resolved = await invoke("resolve_vod_play", {
-        contentId,
-        seriesId,
-        trackIndex: null,
-        preferredHeight: state.bootstrap?.prefs?.preferredVodHeight || 720,
-        autoReset: true,
-      });
-    }
-    if (!resolved) return false;
-    startResolvedPlayback(resolved, resumeAt);
-    invoke("get_portal_status").then((st) => {
-      if (state.bootstrap) state.bootstrap.portalStatus = st;
-      updatePortalPill(st);
-    }).catch(() => {});
-    return true;
-  } catch {
-    return false;
-  }
-}
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">💬</div>
+        <div>
+          <div class="settings-panel-title">Subtítulos y Audio</div>
+          <div class="settings-panel-subtitle">
+            Valores por defecto para todos los VOD (cambiarlos en un título no altera esta configuración)
+          </div>
+        </div>
+      </div>
+      <button id="btn-set-subs-toggle" class="pill-btn compact ${p.subtitleEnabled ? "selected" : ""}">
+        ${p.subtitleEnabled ? "Activados" : "Desactivados"}
+      </button>
+    </div>
 
-function switchBackupServer(automatic = false) {
-  const backups = state.player.resolved?.backupUrls || [];
-  if (!backups.length || state.player.backupIdx >= backups.length) {
-    if (automatic && !state.player.autoRecovered) {
-      const resumeAt = state.player.isLive ? 0 : (els.video.currentTime || 0);
-      attemptAutoIdentityRecovery(resumeAt).then((ok) => {
-        if (!ok) {
-          els.spinner.classList.add("hidden");
-          showToast("Error de reproducción en la señal actual");
+    <div class="sub-preview-box">
+      <span class="sub-preview-label">VISTA PREVIA EN PANTALLA</span>
+      <span
+        class="sub-preview-sample"
+        style="font-size:${st.fontSize};color:${p.subtitleEnabled ? st.color : "var(--text-muted)"};background:${p.subtitleEnabled ? st.background : "transparent"};text-shadow:${p.subtitleEnabled ? st.textShadow : "none"};"
+      >
+        ${
+          p.subtitleEnabled
+            ? "Vista previa de subtítulos en pantalla"
+            : "Subtítulos desactivados actualmente"
         }
-      });
+      </span>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title gold">Idioma de Audio Preferido</span>
+        <span class="settings-active-badge">${esc(p.audioLanguage)}</span>
+      </div>
+      <div class="flow-pills">
+        ${AUDIO_LANGUAGE_OPTIONS.map(
+          (lang) => `
+          <button class="pill-btn compact ${p.audioLanguage === lang ? "selected" : ""}" data-audio-lang="${esc(lang)}">
+            ${esc(lang)}
+          </button>
+        `
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Tamaño del Texto</span>
+        <span class="settings-active-badge">${esc(st.sizeLabel)}</span>
+      </div>
+      <div class="flow-pills">
+        ${SUBTITLE_SIZE_OPTIONS.map(
+          (s) => `
+          <button class="pill-btn compact ${p.subtitleSize === s.id ? "selected" : ""}" data-sub-size="${s.id}">
+            ${esc(s.label)}
+          </button>
+        `
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Color del Texto</span>
+        <span class="settings-active-badge">${esc(st.colorLabel)}</span>
+      </div>
+      <div class="flow-pills">
+        ${SUBTITLE_COLOR_OPTIONS.map(
+          (c) => `
+          <button class="pill-btn compact ${p.subtitleColor === c.id ? "selected" : ""}" data-sub-color="${c.id}">
+            ${esc(c.label)}
+          </button>
+        `
+        ).join("")}
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Fondo de Subtítulos</span>
+        <span class="settings-active-badge">${esc(st.bgLabel)}</span>
+      </div>
+      <div class="flow-pills">
+        ${SUBTITLE_BG_OPTIONS.map(
+          (b) => `
+          <button class="pill-btn compact ${p.subtitleBackground === b.id ? "selected" : ""}" data-sub-bg="${b.id}">
+            ${esc(b.label)}
+          </button>
+        `
+        ).join("")}
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-set-subs-toggle")?.addEventListener("click", async () => {
+    await persistPrefs({ subtitleEnabled: !state.prefs.subtitleEnabled });
+    renderSettingsScreen();
+  });
+  pane.querySelectorAll("[data-audio-lang]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ audioLanguage: btn.dataset.audioLang });
+      renderSettingsScreen();
+    });
+  });
+  pane.querySelectorAll("[data-sub-size]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ subtitleSize: btn.dataset.subSize });
+      renderSettingsScreen();
+    });
+  });
+  pane.querySelectorAll("[data-sub-color]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ subtitleColor: btn.dataset.subColor });
+      renderSettingsScreen();
+    });
+  });
+  pane.querySelectorAll("[data-sub-bg]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ subtitleBackground: btn.dataset.subBg });
+      renderSettingsScreen();
+    });
+  });
+}
+
+function renderSettingsMyListPanel(pane) {
+  const byId = new Map(getAllKnownVodItems().map((it) => [it.id, it]));
+  const histMap = getHistoryMap();
+  const orderedIds = Array.from(
+    new Set([
+      ...state.history.map((h) => h.item?.id).filter(Boolean),
+      ...Array.from(state.favoritesVod),
+    ])
+  );
+  const savedItems = orderedIds.map((id) => byId.get(id)).filter(Boolean);
+
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">🔖</div>
+        <div>
+          <div class="settings-panel-title">Mi Lista e Historial</div>
+          <div class="settings-panel-subtitle">
+            Accede rápidamente a tus películas y series guardadas o vistas recientemente
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        ${
+          state.history.length > 0
+            ? `<button id="btn-set-clear-hist" class="pill-btn compact">🗑 Borrar historial</button>`
+            : ""
+        }
+        <span class="settings-active-badge">${savedItems.length} títulos</span>
+      </div>
+    </div>
+
+    ${
+      savedItems.length === 0
+        ? `<div class="center-state">
+            <p style="font-size:17px;font-weight:700;color:var(--text-primary);">Tu lista aún está vacía</p>
+            <p>Inicia una reproducción en cualquier título para guardarlo en tu historial.</p>
+          </div>`
+        : `<div class="grid-cards">
+            ${savedItems
+              .map((it) => {
+                const h = histMap.get(it.id);
+                const pct =
+                  h && h.durationSecs > 0 && h.positionSecs >= 3
+                    ? Math.round((h.positionSecs / h.durationSecs) * 100)
+                    : 0;
+                const hint =
+                  h?.lastEpisodeLabel && h.positionSecs >= 3
+                    ? `${h.lastEpisodeLabel} · ${formatTimecode(h.positionSecs)}`
+                    : h?.lastEpisodeLabel || (h?.positionSecs >= 3 ? `Dejado en ${formatTimecode(h.positionSecs)}` : "");
+                return `
+                  <div style="display:flex;flex-direction:column;gap:6px;">
+                    ${posterCardHtml(it, { goldHover: true, progressPct: pct, subtitle: hint })}
+                    <button class="pill-btn compact" data-set-remove-saved="${esc(it.id)}">✕ Quitar</button>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>`
+    }
+  `;
+
+  document.getElementById("btn-set-clear-hist")?.addEventListener("click", async () => {
+    await invoke("clear_history");
+    state.history = [];
+    renderSettingsScreen();
+    showToast("Historial borrado");
+  });
+
+  pane.querySelectorAll("[data-set-remove-saved]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      await removeSavedTitle(btn.dataset.setRemoveSaved);
+      renderSettingsScreen();
+    });
+  });
+
+  bindVodPosterClicks(pane);
+}
+
+function renderSettingsM3uPanel(pane) {
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">📡</div>
+        <div>
+          <div class="settings-panel-title">Listas IPTV (M3U / M3U8)</div>
+          <div class="settings-panel-subtitle">
+            ${esc(state.m3uStatusMsg || "Activa listas recomendadas o agrega tus propias URLs M3U")}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title gold">Agregar nueva lista remota</span>
+        ${state.m3uBusy ? `<span style="color:var(--xuper-gold);font-size:12px;">Sincronizando…</span>` : ""}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="set-m3u-name" class="cinema-input" style="flex:0.45;min-width:160px;" placeholder="Nombre (ej. Mi Lista)" />
+        <input id="set-m3u-url" class="cinema-input" style="flex:1;min-width:220px;" value="https://" placeholder="https://ejemplo.com/lista.m3u" />
+        <button id="btn-set-m3u-add" class="pill-btn selected">+ Agregar</button>
+      </div>
+    </div>
+
+    ${state.m3uSources
+      .map(
+        (src) => `
+      <div class="m3u-row ${src.isEnabled ? "enabled" : ""}">
+        <span class="m3u-dot"></span>
+        <div style="flex:1;min-width:0;">
+          <div style="font-family:Outfit,sans-serif;font-weight:700;font-size:15px;">${esc(src.name)}</div>
+          <div style="font-size:12.5px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${esc(src.description)}${src.channelCount > 0 ? ` · ${src.channelCount} canales` : ""}
+          </div>
+        </div>
+        <button class="pill-btn compact ${src.isEnabled ? "selected" : ""}" data-m3u-toggle="${esc(src.id)}">
+          ${src.isEnabled ? "Activada" : "Activar"}
+        </button>
+        ${
+          !src.isPreset
+            ? `<button class="pill-btn compact" data-m3u-remove="${esc(src.id)}">Quitar</button>`
+            : ""
+        }
+      </div>
+    `
+      )
+      .join("")}
+  `;
+
+  document.getElementById("btn-set-m3u-add")?.addEventListener("click", async () => {
+    const name = document.getElementById("set-m3u-name")?.value?.trim() || "Lista M3U";
+    const url = document.getElementById("set-m3u-url")?.value?.trim() || "";
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+      showToast("Ingresa una URL http:// o https:// válida");
       return;
     }
-    els.spinner.classList.add("hidden");
-    if (automatic) showToast("Error de reproducción en la señal actual");
-    return;
-  }
-  const next = backups[state.player.backupIdx];
-  state.player.backupIdx += 1;
-  const resumeAt = state.player.isLive ? 0 : els.video.currentTime;
-  showToast(`Cambiando a respaldo (${state.player.backupIdx}/${backups.length})`);
-  loadStreamUrl(next.url, state.player.resolved?.mimeType, resumeAt);
+    state.m3uBusy = true;
+    state.m3uStatusMsg = `Descargando ${name}…`;
+    renderSettingsScreen();
+    try {
+      const res = await invoke("add_custom_m3u", { name, url });
+      state.m3uSources = res.sources || state.m3uSources;
+      state.liveChannelsCache.delete("addons");
+      state.liveChannelsCache.delete("76182");
+      state.m3uStatusMsg = `${name} agregada (${res.channels?.length || 0} canales)`;
+      showToast(state.m3uStatusMsg);
+    } catch (err) {
+      state.m3uStatusMsg = String(err);
+      showToast(String(err));
+    } finally {
+      state.m3uBusy = false;
+      renderSettingsScreen();
+    }
+  });
+
+  pane.querySelectorAll("[data-m3u-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.m3uToggle;
+      const src = state.m3uSources.find((s) => s.id === id);
+      if (!src) return;
+      state.m3uBusy = true;
+      state.m3uStatusMsg = `${src.isEnabled ? "Desactivando" : "Sincronizando"} ${src.name}…`;
+      renderSettingsScreen();
+      try {
+        state.m3uSources = await invoke("toggle_m3u_source", {
+          sourceId: id,
+          enabled: !src.isEnabled,
+        });
+        state.liveChannelsCache.delete("addons");
+        state.liveChannelsCache.delete("76182");
+        state.m3uStatusMsg = "Listas M3U actualizadas";
+      } catch (err) {
+        state.m3uStatusMsg = String(err);
+        showToast(String(err));
+      } finally {
+        state.m3uBusy = false;
+        renderSettingsScreen();
+      }
+    });
+  });
+
+  pane.querySelectorAll("[data-m3u-remove]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        state.m3uSources = await invoke("remove_m3u_source", { sourceId: btn.dataset.m3uRemove });
+        state.liveChannelsCache.delete("addons");
+        state.liveChannelsCache.delete("76182");
+        renderSettingsScreen();
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+  });
 }
 
-function stepPlaylist(delta) {
-  const list = state.player.episodes;
-  if (!list.length) return;
-  const nextIdx = (state.player.episodeIndex + delta + list.length) % list.length;
-  if (state.player.isLive) {
-    playLiveChannel(list[nextIdx], list);
+function renderSettingsDiagnosticsPanel(pane) {
+  const diag = state.diagnosticsResult;
+  const st = state.portalStatus || {};
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">🩺</div>
+        <div>
+          <div class="settings-panel-title">Diagnóstico de Red</div>
+          <div class="settings-panel-subtitle">Ventana ${vw}×${vh}px · Escala 720p HD</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="flow-pills">
+      <button id="btn-diag-run" class="pill-btn selected">
+        ${state.diagnosticsLoading ? "Analizando…" : "🩺 Probar red"}
+      </button>
+      <button id="btn-diag-reset-id" class="pill-btn gold">↻ Renovar sesión del portal</button>
+    </div>
+
+    <div class="diag-row ${st.ready ? "healthy" : "unhealthy"}">
+      <span class="diag-dot"></span>
+      <div style="flex:1;">
+        <div style="font-weight:700;">Estado del Portal Principal</div>
+        <div style="font-size:12.5px;color:var(--text-secondary);">
+          ${esc(
+            st.ready
+              ? `Conectado · ${st.usableSeeds}/${st.totalSeeds} credenciales activas · ${st.preferredHost || "Host activo"}`
+              : st.lastError || "Esperando conexión del portal"
+          )}
+        </div>
+      </div>
+      <span class="settings-active-badge">${st.ready ? "Activo" : "Pendiente"}</span>
+    </div>
+
+    ${
+      state.diagnosticsLoading
+        ? `<div class="settings-group-card"><div style="display:flex;align-items:center;gap:12px;"><div class="spinner" style="width:22px;height:22px;"></div><span>Verificando conectividad HTTPS, DoH y latencia de servidores…</span></div></div>`
+        : diag
+          ? `
+            <div class="diag-row ${diag.hasInternet ? "healthy" : "unhealthy"}">
+              <span class="diag-dot"></span>
+              <div style="flex:1;">
+                <div style="font-weight:700;">Conectividad Internet HTTPS</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">${esc(diag.summary)}</div>
+              </div>
+              <span class="settings-active-badge">${diag.latencyMs}ms</span>
+            </div>
+            <div class="diag-row ${diag.dohWorking ? "healthy" : "unhealthy"}">
+              <span class="diag-dot"></span>
+              <div style="flex:1;">
+                <div style="font-weight:700;">Sistema DNS (${esc(diag.dnsMode)})</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Resolución cifrada DoH</div>
+              </div>
+              <span class="settings-active-badge">${diag.dohWorking ? "OK" : "Sin respuesta"}</span>
+            </div>
+            <div class="diag-row ${diag.portalReachable ? "healthy" : "unhealthy"}">
+              <span class="diag-dot"></span>
+              <div style="flex:1;">
+                <div style="font-weight:700;">Servidores de Catálogo y VOD</div>
+                <div style="font-size:12.5px;color:var(--text-secondary);">Acceso directo a portal y MovieZone</div>
+              </div>
+              <span class="settings-active-badge">${diag.portalReachable ? "Accesible" : "Bloqueado"}</span>
+            </div>
+          `
+          : `<div class="settings-group-card">
+              <p style="font-size:13.5px;color:var(--text-secondary);">
+                Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio sufre bloqueos, la sesión se renovará automáticamente al reintentar.
+              </p>
+            </div>`
+    }
+  `;
+
+  document.getElementById("btn-diag-run")?.addEventListener("click", async () => {
+    if (state.diagnosticsLoading) return;
+    state.diagnosticsLoading = true;
+    renderSettingsScreen();
+    try {
+      state.diagnosticsResult = await invoke("run_network_check");
+    } catch (err) {
+      showToast("Error en diagnóstico: " + err);
+    } finally {
+      state.diagnosticsLoading = false;
+      renderSettingsScreen();
+    }
+  });
+
+  document.getElementById("btn-diag-reset-id")?.addEventListener("click", async () => {
+    try {
+      state.portalStatus = await invoke("reset_portal_identity");
+      updatePortalBadge();
+      renderSettingsScreen();
+      showToast("Sesión del portal renovada");
+    } catch (err) {
+      showToast("No se pudo renovar sesión: " + err);
+    }
+  });
+}
+
+function renderSettingsAboutPanel(pane) {
+  const up = state.updateInfo;
+  pane.innerHTML = `
+    <div class="settings-panel-header">
+      <div class="settings-panel-header-left">
+        <div class="settings-header-icon">ℹ</div>
+        <div>
+          <div class="settings-panel-title">Mi TV +</div>
+          <div class="settings-panel-subtitle">Versión ${esc(state.appVersion)} · Desktop Windows</div>
+        </div>
+      </div>
+      <span class="settings-active-badge">v${esc(state.appVersion)}</span>
+    </div>
+
+    <div class="about-dev-card">
+      <img src="assets/img/img_dev_rafael.jpg" alt="Rafael Angel Avila Tejeda" class="about-dev-avatar" />
+      <div>
+        <div class="about-dev-tag">DESARROLLADOR</div>
+        <div class="about-dev-name">Rafael Angel Avila Tejeda</div>
+        <div class="about-dev-role">Pediatra | Locutor | Developer | CL8RAV</div>
+      </div>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title">Acerca de la aplicación</span>
+      </div>
+      <p style="font-size:13.5px;color:var(--text-primary);line-height:1.45;">
+        Mi TV + es un reproductor nativo de televisión en vivo y video bajo demanda en español con carga rápida y control de calidad.
+      </p>
+      <p style="font-size:12.5px;color:var(--text-secondary);line-height:1.45;">
+        Las transmisiones pueden dejar de funcionar en cualquier momento si la fuente las retira o cambia. Esta aplicación solo actúa como reproductor y no aloja ni distribuye contenido alguno.
+      </p>
+      <p style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+        Aviso: algunos contenidos pueden no estar disponibles por restricciones geográficas o certificados del servidor de origen. Si una señal no carga, prueba con otra.
+      </p>
+    </div>
+
+    <div class="settings-group-card">
+      <div class="settings-group-head">
+        <span class="settings-group-title gold">Actualización de Mi TV +</span>
+      </div>
+      <p style="font-size:13px;color:${up?.hasUpdate ? "var(--live-emerald)" : "var(--text-secondary)"};">
+        ${esc(up?.message || "Verifica si existe una nueva versión oficial disponible.")}
+      </p>
+      <div class="flow-pills">
+        <button id="btn-check-update" class="pill-btn ${up?.hasUpdate ? "selected" : ""}">
+          ${
+            state.updateChecking
+              ? "Buscando…"
+              : up?.hasUpdate
+                ? `Descargar ${esc(up.tagName)}`
+                : "↻ Buscar actualización"
+          }
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("btn-check-update")?.addEventListener("click", async () => {
+    if (state.updateChecking) return;
+    if (state.updateInfo?.hasUpdate && state.updateInfo?.url) {
+      window.open(state.updateInfo.url, "_blank");
+      return;
+    }
+    state.updateChecking = true;
+    renderSettingsScreen();
+    try {
+      state.updateInfo = await invoke("check_app_update");
+      showToast(state.updateInfo?.message || "Verificación completada");
+    } catch (err) {
+      showToast("Error consultando actualizaciones: " + err);
+    } finally {
+      state.updateChecking = false;
+      renderSettingsScreen();
+    }
+  });
+}
+
+// ── General Modals (Live Categories, Addons M3U, Live Search, VOD Audio/Subs) ─
+function closeModal() {
+  modalRoot.classList.add("hidden");
+  modalRoot.innerHTML = "";
+}
+
+function openModalHtml(title, bodyHtml) {
+  modalRoot.innerHTML = `
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 style="font-size:20px;font-weight:700;">${esc(title)}</h2>
+        <button id="btn-modal-close" class="pill-btn compact">✕ Cerrar</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </div>
+  `;
+  modalRoot.classList.remove("hidden");
+  document.getElementById("btn-modal-close")?.addEventListener("click", closeModal);
+}
+
+modalRoot.addEventListener("click", (e) => {
+  if (e.target === modalRoot) closeModal();
+});
+
+async function openLiveCategoriesModal() {
+  if (state.liveCategories.length === 0) {
+    state.liveCategories = await invoke("get_live_categories").catch(() => []);
+  }
+  const cats = state.liveCategories;
+  openModalHtml(
+    "Categorías de TV",
+    `<div class="categories-grid">
+      ${cats
+        .map(
+          (c) => `
+        <button class="pill-btn ${state.activeCategoryId === c.id ? "selected" : ""}" data-pick-cat="${esc(c.id)}" data-pick-name="${esc(c.name)}">
+          ${esc(c.name)}
+        </button>
+      `
+        )
+        .join("")}
+    </div>`
+  );
+  modalRoot.querySelectorAll("[data-pick-cat]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (state.prefs.liveFavoritesOnly) {
+        await persistPrefs({ liveFavoritesOnly: false });
+      }
+      const id = btn.dataset.pickCat;
+      const name = btn.dataset.pickName;
+      closeModal();
+      ensureLiveCategoryLoaded(id, name);
+    });
+  });
+}
+
+function openM3uAddonsModal() {
+  openModalHtml(
+    "Addons y Listas M3U",
+    `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="modal-m3u-name" class="cinema-input" style="flex:0.45;min-width:140px;" placeholder="Nombre" />
+        <input id="modal-m3u-url" class="cinema-input" style="flex:1;min-width:200px;" value="https://" />
+        <button id="btn-modal-m3u-add" class="pill-btn selected">+ Agregar</button>
+      </div>
+      ${state.m3uSources
+        .map(
+          (src) => `
+          <div class="m3u-row ${src.isEnabled ? "enabled" : ""}">
+            <span class="m3u-dot"></span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:700;">${esc(src.name)}</div>
+              <div style="font-size:12px;color:var(--text-secondary);">${esc(src.description)}</div>
+            </div>
+            <button class="pill-btn compact ${src.isEnabled ? "selected" : ""}" data-modal-m3u-toggle="${esc(src.id)}">
+              ${src.isEnabled ? "Activada" : "Activar"}
+            </button>
+          </div>
+        `
+        )
+        .join("")}
+    `
+  );
+  document.getElementById("btn-modal-m3u-add")?.addEventListener("click", async () => {
+    const name = document.getElementById("modal-m3u-name")?.value?.trim() || "Lista M3U";
+    const url = document.getElementById("modal-m3u-url")?.value?.trim() || "";
+    try {
+      const res = await invoke("add_custom_m3u", { name, url });
+      state.m3uSources = res.sources || state.m3uSources;
+      state.liveChannelsCache.delete("addons");
+      state.liveChannelsCache.delete("76182");
+      closeModal();
+      ensureLiveCategoryLoaded("addons", "Mis Listas M3U", true);
+      showToast("Lista M3U agregada");
+    } catch (err) {
+      showToast(String(err));
+    }
+  });
+  modalRoot.querySelectorAll("[data-modal-m3u-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.modalM3uToggle;
+      const src = state.m3uSources.find((s) => s.id === id);
+      if (!src) return;
+      try {
+        state.m3uSources = await invoke("toggle_m3u_source", {
+          sourceId: id,
+          enabled: !src.isEnabled,
+        });
+        state.liveChannelsCache.delete("addons");
+        state.liveChannelsCache.delete("76182");
+        closeModal();
+        ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName, true);
+      } catch (err) {
+        showToast(String(err));
+      }
+    });
+  });
+}
+
+function openLiveSearchModal() {
+  const pool = getAllPoolChannelsForLive();
+  openModalHtml(
+    "Buscar Canal de TV",
+    `
+      <input id="modal-live-q" class="cinema-input" placeholder="Escribe nombre o país del canal…" autofocus />
+      <div id="modal-live-results" class="live-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));"></div>
+    `
+  );
+  const resEl = document.getElementById("modal-live-results");
+  const input = document.getElementById("modal-live-q");
+  const draw = (term) => {
+    const q = (term || "").trim().toLowerCase();
+    const list = (q ? pool.filter((c) => (c.name || "").toLowerCase().includes(q) || (c.category || "").toLowerCase().includes(q)) : pool).slice(0, 40);
+    resEl.innerHTML = list
+      .map(
+        (ch) => `
+        <div class="live-card" data-modal-ch="${esc(ch.id)}">
+          <div class="live-logo-box">
+            ${ch.logoUrl ? `<img src="${esc(ch.logoUrl)}" alt="" />` : `<span class="live-logo-fallback">TV</span>`}
+          </div>
+          <div class="live-card-meta">
+            <div class="live-card-name">${esc(ch.name)}</div>
+            <div class="live-card-sub"><span class="live-dot"></span><span>${esc(ch.category || "En Vivo")}</span></div>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+    resEl.querySelectorAll("[data-modal-ch]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const ch = state.allKnownChannels.get(card.dataset.modalCh);
+        closeModal();
+        if (ch) playLiveChannel(ch);
+      });
+    });
+  };
+  input?.addEventListener("input", (e) => draw(e.target.value));
+  draw("");
+}
+
+function openVodAudioSubModal(vodId) {
+  const cfg = effectiveVodPrefs(vodId);
+  const saveVodOv = async (patch) => {
+    const nextOv = { ...(state.prefs.perVodOverrides?.[vodId] || {}), ...patch };
+    const allOv = { ...(state.prefs.perVodOverrides || {}), [vodId]: nextOv };
+    await persistPrefs({ perVodOverrides: allOv });
+    openVodAudioSubModal(vodId);
+  };
+
+  openModalHtml(
+    "Audio y Subtítulos",
+    `
+      <div class="settings-group-card">
+        <div class="settings-group-head">
+          <span class="settings-group-title gold">Subtítulos</span>
+          <button id="btn-m-sub-toggle" class="pill-btn compact ${cfg.subtitleEnabled ? "selected" : ""}">
+            ${cfg.subtitleEnabled ? "Activados" : "Desactivados"}
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-group-card">
+        <span class="settings-group-title">Audio</span>
+        <div class="flow-pills">
+          ${AUDIO_LANGUAGE_OPTIONS.map(
+            (l) => `<button class="pill-btn compact ${cfg.audioLanguage === l ? "selected" : ""}" data-m-audio="${esc(l)}">${esc(l)}</button>`
+          ).join("")}
+        </div>
+      </div>
+
+      <div class="settings-group-card">
+        <span class="settings-group-title">Tamaño</span>
+        <div class="flow-pills">
+          ${SUBTITLE_SIZE_OPTIONS.map(
+            (s) => `<button class="pill-btn compact ${cfg.subtitleSize === s.id ? "selected" : ""}" data-m-size="${s.id}">${esc(s.label)}</button>`
+          ).join("")}
+        </div>
+      </div>
+
+      <div class="settings-group-card">
+        <span class="settings-group-title">Color</span>
+        <div class="flow-pills">
+          ${SUBTITLE_COLOR_OPTIONS.map(
+            (c) => `<button class="pill-btn compact ${cfg.subtitleColor === c.id ? "selected" : ""}" data-m-color="${c.id}">${esc(c.label)}</button>`
+          ).join("")}
+        </div>
+      </div>
+
+      <div class="settings-group-card">
+        <span class="settings-group-title">Fondo</span>
+        <div class="flow-pills">
+          ${SUBTITLE_BG_OPTIONS.map(
+            (b) => `<button class="pill-btn compact ${cfg.subtitleBackground === b.id ? "selected" : ""}" data-m-bg="${b.id}">${esc(b.label)}</button>`
+          ).join("")}
+        </div>
+      </div>
+    `
+  );
+  document.getElementById("btn-m-sub-toggle")?.addEventListener("click", () => saveVodOv({ subtitleEnabled: !cfg.subtitleEnabled }));
+  modalRoot.querySelectorAll("[data-m-audio]").forEach((b) => b.addEventListener("click", () => saveVodOv({ audioLanguage: b.dataset.mAudio })));
+  modalRoot.querySelectorAll("[data-m-size]").forEach((b) => b.addEventListener("click", () => saveVodOv({ subtitleSize: b.dataset.mSize })));
+  modalRoot.querySelectorAll("[data-m-color]").forEach((b) => b.addEventListener("click", () => saveVodOv({ subtitleColor: b.dataset.mColor })));
+  modalRoot.querySelectorAll("[data-m-bg]").forEach((b) => b.addEventListener("click", () => saveVodOv({ subtitleBackground: b.dataset.mBg })));
+}
+
+// ── Cinema Player Engine (Live + Fixed VOD + Codec Fallback + Subtitles) ───
+function applyVideoAspectClass() {
+  videoEl.className = "";
+  switch (state.prefs.aspectRatio) {
+    case "COVER":
+      videoEl.classList.add("aspect-cover");
+      break;
+    case "FILL_16_9":
+      videoEl.classList.add("aspect-fill-16-9");
+      break;
+    case "RATIO_4_3":
+      videoEl.classList.add("aspect-4-3");
+      break;
+    default:
+      videoEl.classList.add("aspect-contain");
+  }
+}
+
+function showPlayerLoader(show, msg = "Conectando transmisión…", artworkUrl = "") {
+  if (show) {
+    playerLoaderText.textContent = msg;
+    playerLoaderImg.src = artworkUrl || "assets/img/splash_mitvplus.png";
+    playerLoader.classList.remove("hidden");
   } else {
-    playVodEpisode(state.player.mediaItem, list, nextIdx, 0);
+    playerLoader.classList.add("hidden");
   }
 }
 
-function cleanupMedia() {
+function showPlayerError(title, msg) {
+  showPlayerLoader(false);
+  playerErrorTitle.textContent = title || "Señal no disponible";
+  playerErrorMsg.textContent = msg || "No se pudo reproducir este contenido.";
+  playerErrorCard.classList.remove("hidden");
+}
+
+function hidePlayerError() {
+  playerErrorCard.classList.add("hidden");
+}
+
+function resetVideoElement() {
+  clearTimeout(state.player.stallTimer);
   if (state.player.hls) {
-    state.player.hls.destroy();
+    try {
+      state.player.hls.destroy();
+    } catch {}
     state.player.hls = null;
   }
-  els.video.pause();
-  els.video.removeAttribute("src");
-  els.video.load();
+  try {
+    videoEl.pause();
+    videoEl.removeAttribute("src");
+    videoEl.load();
+  } catch {}
+  state.player.subtitlesCues = [];
+  playerSubtitles.textContent = "";
+  playerSubtitles.classList.add("hidden");
+}
+
+function rankPlayableVariantIndices(variants) {
+  if (!Array.isArray(variants) || variants.length === 0) return [];
+  const scored = variants.map((v, idx) => {
+    const codec = (v.codec || "").toLowerCase();
+    const url = (v.streamUrl || "").toLowerCase();
+    let score = 0;
+    if (codec.includes("265") || codec.includes("hevc") || codec.includes("hvc1")) score += 5000;
+    if (url.includes(".mp4")) score -= 200;
+    else if (url.includes(".m3u8")) score -= 100;
+    else if (url.includes(".mkv") || url.includes(".avi")) score += 3000;
+    return { idx, score };
+  });
+  scored.sort((a, b) => a.score - b.score);
+  return scored.map((s) => s.idx);
+}
+
+function updatePlayerFavButton() {
+  const btn = document.getElementById("btn-player-fav-live");
+  if (!btn) return;
+  if (state.player.mode === "live" && state.player.channel) {
+    const isFav = state.favoritesLive.has(state.player.channel.id);
+    btn.classList.remove("hidden");
+    btn.classList.toggle("active", isFav);
+    btn.textContent = isFav ? "★" : "☆";
+  } else {
+    btn.classList.add("hidden");
+  }
+}
+
+function openPlayerShell(title, subtitle, artworkUrl, isVod) {
+  state.player.open = true;
+  state.player.drawerOpen = null;
+  state.player.settingsModalOpen = false;
+  playerDrawerChannel.classList.add("hidden");
+  playerDrawerEpisodes.classList.add("hidden");
+  playerSettingsModal.classList.add("hidden");
+  hidePlayerError();
+
+  document.getElementById("player-title").textContent = title || "Reproduciendo";
+  document.getElementById("player-subtitle").textContent = subtitle || "";
+  const badge = document.getElementById("player-source-badge");
+  badge.classList.add("hidden");
+
+  document.getElementById("player-seek-row").classList.toggle("hidden", !isVod);
+  document.getElementById("btn-seek-back").classList.toggle("hidden", !isVod);
+  document.getElementById("btn-seek-fwd").classList.toggle("hidden", !isVod);
+
+  const hasEpList = isVod && Array.isArray(state.player.vodItem?.seasons) && state.player.vodItem.seasons.length > 0;
+  const drawerBtn = document.getElementById("btn-player-drawer");
+  if (!isVod) {
+    drawerBtn.textContent = "📺 Canales";
+    drawerBtn.classList.remove("hidden");
+    document.getElementById("btn-player-prev").classList.remove("hidden");
+    document.getElementById("btn-player-next").classList.remove("hidden");
+  } else if (hasEpList) {
+    drawerBtn.textContent = "🎞 Episodios";
+    drawerBtn.classList.remove("hidden");
+    document.getElementById("btn-player-prev").classList.remove("hidden");
+    document.getElementById("btn-player-next").classList.remove("hidden");
+  } else {
+    drawerBtn.classList.add("hidden");
+    document.getElementById("btn-player-prev").classList.add("hidden");
+    document.getElementById("btn-player-next").classList.add("hidden");
+  }
+
+  updatePlayerFavButton();
+  applyVideoAspectClass();
+  videoEl.volume = Number.isFinite(state.prefs.volume) ? state.prefs.volume : 1.0;
+  document.getElementById("player-volume").value = String(videoEl.volume);
+
+  playerModal.classList.remove("hidden");
+  showPlayerLoader(true, "Resolviendo señal…", artworkUrl);
+  bumpHudVisibility();
 }
 
 function closePlayer() {
-  if (!state.player.isLive && state.player.mediaItem && els.video.currentTime > 5) {
-    saveWatchProgress(els.video.currentTime, els.video.duration || 0);
+  saveVodProgressNow();
+  clearInterval(state.player.historySaveTimer);
+  clearTimeout(state.player.hudTimer);
+  state.player.open = false;
+  state.player.playbackAttemptId++;
+  resetVideoElement();
+  playerModal.classList.add("hidden");
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
   }
-  state.player.active = false;
-  cleanupMedia();
-  els.playerModal.classList.add("hidden");
-  setFullscreen(false);
+  renderCurrentScreen();
 }
 
-function togglePlayPause() {
-  if (els.video.paused) {
-    els.video.play().catch(() => {});
-    els.btnPlayPause.textContent = "⏸";
-  } else {
-    els.video.pause();
-    els.btnPlayPause.textContent = "▶";
+function bumpHudVisibility() {
+  playerHud.classList.remove("hud-hidden");
+  clearTimeout(state.player.hudTimer);
+  if (!state.player.drawerOpen && !state.player.settingsModalOpen && !videoEl.paused) {
+    state.player.hudTimer = setTimeout(() => {
+      if (state.player.open && !state.player.drawerOpen && !state.player.settingsModalOpen && !videoEl.paused) {
+        playerHud.classList.add("hud-hidden");
+      }
+    }, 4200);
   }
 }
 
-function seekRelative(delta) {
-  if (state.player.isLive) return;
-  els.video.currentTime = Math.max(0, (els.video.currentTime || 0) + delta);
-}
+async function playLiveChannel(channel, opts = {}) {
+  if (!channel) return;
+  const attemptId = ++state.player.playbackAttemptId;
+  state.player.mode = "live";
+  state.player.channel = channel;
+  state.player.vodItem = null;
+  state.player.episode = null;
+  state.player.triedVariantIndices = new Set();
+  state.player.backupCursor = 0;
+  state.player.usedIdentityReset = Boolean(opts.autoReset);
+  state.player.pendingSeekSecs = 0;
 
-function toggleMute() {
-  els.video.muted = !els.video.muted;
-  els.btnMute.textContent = els.video.muted ? "🔇" : "🔊";
-}
+  await persistPrefs({ lastChannelId: channel.id });
+  openPlayerShell(channel.name, channel.category || "En Vivo", channel.logoUrl, false);
 
-function applyAspectRatio(mode) {
-  els.video.classList.remove("aspect-cover", "aspect-fill", "aspect-43");
-  if (mode === "COVER") els.video.classList.add("aspect-cover");
-  else if (mode === "FILL_16_9") els.video.classList.add("aspect-fill");
-  else if (mode === "RATIO_4_3") els.video.classList.add("aspect-43");
-}
-
-async function toggleFullscreen() {
   try {
-    if (getCurrentWindow) {
-      const win = getCurrentWindow();
-      const cur = await win.isFullscreen();
-      await win.setFullscreen(!cur);
+    const chPrefH =
+      state.prefs.perChannelResolutions?.[channel.id] ?? state.prefs.preferredVodHeight;
+    const resolved = await invoke("resolve_live_play", {
+      streamUrl: channel.streamUrl || "",
+      channelCode: channel.channelCode || "",
+      isTvPlus: Boolean(channel.isTvPlus),
+      force: Boolean(opts.force),
+      trackIndex: typeof opts.trackIndex === "number" ? opts.trackIndex : null,
+      preferredHeight: chPrefH,
+      autoReset: Boolean(opts.autoReset),
+    });
+    if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+    attachResolvedAndPlay(resolved, attemptId, channel.logoUrl);
+  } catch (err) {
+    if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+    if (!state.player.usedIdentityReset && (channel.isPortal || channel.channelCode)) {
+      playLiveChannel(channel, { force: true, autoReset: true });
       return;
     }
-  } catch {}
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else els.playerStage.requestFullscreen?.().catch(() => {});
+    showPlayerError("Señal temporalmente no disponible", String(err));
+  }
 }
 
-async function setFullscreen(enabled) {
+async function playVod(item, explicitEpisode = null, opts = {}) {
+  if (!item) return;
+  const attemptId = ++state.player.playbackAttemptId;
+  let workingItem = item;
+  let episode = explicitEpisode;
+
+  state.player.mode = "vod";
+  state.player.channel = null;
+  state.player.vodItem = workingItem;
+  state.player.episode = episode;
+  state.player.triedVariantIndices = new Set();
+  state.player.backupCursor = 0;
+  state.player.usedIdentityReset = Boolean(opts.autoReset);
+  state.player.lastSavedHistoryPos = -1;
+
+  const art = workingItem.backdropUrl || workingItem.posterUrl;
+  openPlayerShell(workingItem.title, episode ? `T${episode.seasonNumber} · E${episode.episodeNumber}` : "Cargando video…", art, true);
+
   try {
-    if (getCurrentWindow) {
-      await getCurrentWindow().setFullscreen(enabled);
+    // Fix 1: Never call resolve_vod_play on a series ID without fetching episodes first!
+    if (isSeriesLike(workingItem) && !episode) {
+      showPlayerLoader(true, "Cargando lista de episodios…", art);
+      const detailed = await invoke("fetch_vod_detail", { item: workingItem });
+      if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+      if (detailed) {
+        workingItem = detailed;
+        state.player.vodItem = detailed;
+        registerVodItems([detailed]);
+        if (state.detailItem?.id === detailed.id) state.detailItem = detailed;
+      }
+      const hist = getHistoryMap().get(workingItem.id);
+      const seasons = workingItem.seasons || [];
+      if (hist?.lastEpisodeId) {
+        for (const s of seasons) {
+          const found = (s.episodes || []).find((e) => e.id === hist.lastEpisodeId);
+          if (found) {
+            episode = found;
+            break;
+          }
+        }
+      }
+      if (!episode) {
+        episode = seasons[0]?.episodes?.[0] || null;
+      }
+      state.player.episode = episode;
+      if (episode) {
+        document.getElementById("player-subtitle").textContent =
+          `T${episode.seasonNumber} · E${episode.episodeNumber} · ${episode.title || ""}`;
+        document.getElementById("btn-player-drawer").textContent = "🎞 Episodios";
+        document.getElementById("btn-player-drawer").classList.remove("hidden");
+        document.getElementById("btn-player-prev").classList.remove("hidden");
+        document.getElementById("btn-player-next").classList.remove("hidden");
+      }
     }
-  } catch {}
+
+    // Check watch history resume position
+    const hist = getHistoryMap().get(workingItem.id);
+    if (
+      !opts.fromStart &&
+      hist &&
+      hist.positionSecs >= 4 &&
+      (!episode || !hist.lastEpisodeId || hist.lastEpisodeId === episode.id)
+    ) {
+      state.player.pendingSeekSecs = hist.positionSecs;
+    } else {
+      state.player.pendingSeekSecs = 0;
+    }
+
+    const contentId = episode ? episode.id : workingItem.id;
+    const seriesId = episode ? episode.seriesId || workingItem.id : null;
+    const directUrl =
+      !episode &&
+      workingItem.streamUrl &&
+      workingItem.streamUrl.startsWith("http") &&
+      !workingItem.isPortal &&
+      !workingItem.isMovieZone
+        ? workingItem.streamUrl
+        : null;
+
+    showPlayerLoader(true, "Preparando transmisión HD…", art);
+    const resolved = await invoke("resolve_vod_play", {
+      contentId,
+      seriesId,
+      trackIndex: typeof opts.trackIndex === "number" ? opts.trackIndex : null,
+      preferredHeight: state.prefs.preferredVodHeight,
+      autoReset: Boolean(opts.autoReset),
+      directUrl,
+      title: workingItem.title,
+      seasonNumber: episode ? episode.seasonNumber : null,
+      episodeNumber: episode ? episode.episodeNumber : null,
+    });
+    if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+
+    attachResolvedAndPlay(resolved, attemptId, art);
+  } catch (err) {
+    if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+    if (!state.player.usedIdentityReset && !workingItem.isMovieZone) {
+      playVod(workingItem, episode, { autoReset: true });
+      return;
+    }
+    showPlayerError("No se pudo abrir este título", String(err));
+  }
 }
 
-function bumpHud() {
-  els.hud.classList.remove("idle");
-  clearTimeout(state.player.hudTimer);
-  state.player.hudTimer = setTimeout(() => {
-    if (state.player.active && !els.video.paused) {
-      els.hud.classList.add("idle");
+function attachResolvedAndPlay(resolved, attemptId, artworkUrl) {
+  state.player.resolved = resolved;
+  const variants = resolved.qualityVariants || [];
+  let startIdx = typeof resolved.selectedTrackIndex === "number" ? resolved.selectedTrackIndex : 0;
+  if (variants.length > 0) {
+    const ranked = rankPlayableVariantIndices(variants);
+    const currentV = variants[startIdx];
+    const currentCodec = (currentV?.codec || "").toLowerCase();
+    if (!currentV || currentCodec.includes("265") || currentCodec.includes("hevc")) {
+      startIdx = ranked[0];
     }
-  }, 3200);
+  }
+  state.player.activeVariantIdx = startIdx;
+
+  const badge = document.getElementById("player-source-badge");
+  if (resolved.sourceLabel) {
+    badge.textContent = resolved.sourceLabel;
+    badge.classList.remove("hidden");
+  }
+
+  const serverBtn = document.getElementById("btn-player-server");
+  const totalSources = variants.length + (resolved.backupUrls?.length || 0);
+  serverBtn.classList.toggle("hidden", totalSources <= 1);
+
+  loadVodSubtitles(resolved.subtitles || []);
+
+  const initialUrl = variants[startIdx]?.streamUrl || resolved.proxyUrl;
+  startStreamUrl(initialUrl, resolved.mimeType, attemptId, artworkUrl);
 }
 
-async function saveWatchProgress(pos, dur) {
-  if (!state.player.mediaItem) return;
-  const ep = state.player.episodes[state.player.episodeIndex];
-  const entry = {
-    item: state.player.mediaItem,
-    positionSecs: pos,
-    durationSecs: Number.isFinite(dur) ? dur : 0,
-    updatedAtMs: Date.now(),
-    lastEpisodeId: ep?.id || "",
-    lastEpisodeLabel: ep ? `T${ep.seasonNumber} E${ep.episodeNumber}` : "",
-  };
+function startStreamUrl(streamUrl, mimeHint, attemptId, artworkUrl) {
+  if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+  resetVideoElement();
+  hidePlayerError();
+  showPlayerLoader(true, "Cargando video…", artworkUrl);
+
+  const lower = (streamUrl || "").toLowerCase();
+  const mime = (mimeHint || "").toLowerCase();
+  const isHls =
+    lower.includes(".m3u8") ||
+    mime.includes("mpegurl") ||
+    mime.includes("hls") ||
+    (state.player.mode === "live" && !lower.includes(".mp4"));
+
+  if (isHls && window.Hls && window.Hls.isSupported()) {
+    const hls = new window.Hls({
+      enableWorker: true,
+      lowLatencyMode: state.player.mode === "live",
+      backBufferLength: 30,
+      maxBufferLength: 30,
+    });
+    state.player.hls = hls;
+    hls.loadSource(streamUrl);
+    hls.attachMedia(videoEl);
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+      if (attemptId !== state.player.playbackAttemptId) return;
+      if (state.player.pendingSeekSecs > 3 && Number.isFinite(videoEl.duration)) {
+        videoEl.currentTime = state.player.pendingSeekSecs;
+      }
+      videoEl.play().catch(() => {});
+    });
+    hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+      if (attemptId !== state.player.playbackAttemptId) return;
+      if (data.fatal) {
+        if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+          return;
+        }
+        handleStreamPlaybackFailure(attemptId, `Error HLS (${data.details || data.type})`);
+      }
+    });
+  } else {
+    videoEl.src = streamUrl;
+    videoEl.play().catch(() => {});
+  }
+
+  // Timeout safeguard if stream hangs indefinitely
+  state.player.stallTimer = setTimeout(() => {
+    if (
+      attemptId === state.player.playbackAttemptId &&
+      state.player.open &&
+      videoEl.readyState < 2
+    ) {
+      handleStreamPlaybackFailure(attemptId, "Tiempo de espera agotado al cargar el video.");
+    }
+  }, 15000);
+}
+
+function handleStreamPlaybackFailure(attemptId, reasonMsg) {
+  if (attemptId !== state.player.playbackAttemptId || !state.player.open) return;
+  const p = state.player;
+  const resolved = p.resolved;
+  const artwork = p.channel?.logoUrl || p.vodItem?.backdropUrl || p.vodItem?.posterUrl || "";
+
+  if (resolved) {
+    p.triedVariantIndices.add(p.activeVariantIdx);
+    const ranked = rankPlayableVariantIndices(resolved.qualityVariants || []);
+    const nextVariant = ranked.find((idx) => !p.triedVariantIndices.has(idx));
+    if (typeof nextVariant === "number") {
+      p.activeVariantIdx = nextVariant;
+      showToast(`Probando alternativa: ${resolved.qualityVariants[nextVariant].label || "Servidor"}`);
+      startStreamUrl(resolved.qualityVariants[nextVariant].streamUrl, resolved.mimeType, attemptId, artwork);
+      return;
+    }
+
+    const backups = resolved.backupUrls || [];
+    if (p.backupCursor < backups.length) {
+      const nextBackup = backups[p.backupCursor++];
+      showToast("Probando servidor de respaldo…");
+      startStreamUrl(nextBackup.url, resolved.mimeType, attemptId, artwork);
+      return;
+    }
+  }
+
+  if (!p.usedIdentityReset) {
+    p.usedIdentityReset = true;
+    showToast("Renovando sesión del servidor…");
+    if (p.mode === "live" && p.channel) {
+      playLiveChannel(p.channel, { force: true, autoReset: true });
+      return;
+    }
+    if (p.mode === "vod" && p.vodItem) {
+      playVod(p.vodItem, p.episode, { autoReset: true });
+      return;
+    }
+  }
+
+  showPlayerError("No se pudo reproducir el flujo", reasonMsg);
+}
+
+// ── External VTT / SRT Subtitle Loader & Live Renderer ─────────────────────
+function parseTimeToSec(ts) {
+  const parts = ts.trim().replace(",", ".").split(":");
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1]);
+  }
+  return 0;
+}
+
+function parseVttCues(text) {
+  const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+  const cues = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    if (line.includes("-->")) {
+      const [startRaw, endRaw] = line.split("-->").map((s) => s.trim().split(/\s+/)[0]);
+      const start = parseTimeToSec(startRaw);
+      const end = parseTimeToSec(endRaw);
+      i++;
+      const textBuf = [];
+      while (i < lines.length && lines[i].trim() !== "") {
+        textBuf.push(lines[i].replace(/<[^>]+>/g, ""));
+        i++;
+      }
+      if (textBuf.length && end > start) {
+        cues.push({ start, end, text: textBuf.join("\n") });
+      }
+    }
+    i++;
+  }
+  return cues;
+}
+
+async function loadVodSubtitles(tracks) {
+  state.player.subtitlesCues = [];
+  if (!Array.isArray(tracks) || tracks.length === 0) return;
+  const prefLang = effectiveVodPrefs(state.player.vodItem?.id).subtitleLanguage.toLowerCase();
+  let chosenIdx = tracks.findIndex((t) => (t.language || "").toLowerCase().includes(prefLang));
+  if (chosenIdx < 0) chosenIdx = 0;
+  state.player.activeSubIdx = chosenIdx;
+  const url = tracks[chosenIdx]?.proxyUrl || tracks[chosenIdx]?.url;
+  if (!url) return;
   try {
-    state.bootstrap.history = await invoke("save_history", { entry });
+    const resp = await fetch(url);
+    if (!resp.ok) return;
+    const raw = await resp.text();
+    state.player.subtitlesCues = parseVttCues(raw);
+    renderActiveSubtitleCue();
+  } catch (err) {
+    console.warn("Subtitle load error:", err);
+  }
+}
+
+function renderActiveSubtitleCue() {
+  if (!state.player.open || state.player.mode !== "vod") {
+    playerSubtitles.classList.add("hidden");
+    return;
+  }
+  const cfg = effectiveVodPrefs(state.player.vodItem?.id);
+  if (!cfg.subtitleEnabled || state.player.subtitlesCues.length === 0) {
+    playerSubtitles.classList.add("hidden");
+    return;
+  }
+  const t = videoEl.currentTime || 0;
+  const cue = state.player.subtitlesCues.find((c) => t >= c.start && t <= c.end);
+  if (!cue) {
+    playerSubtitles.classList.add("hidden");
+    return;
+  }
+  const st = getSubtitleStyleProps(cfg);
+  playerSubtitles.style.fontSize = st.fontSize;
+  playerSubtitles.style.color = st.color;
+  playerSubtitles.style.background = st.background;
+  playerSubtitles.style.textShadow = st.textShadow;
+  playerSubtitles.textContent = cue.text;
+  playerSubtitles.classList.remove("hidden");
+}
+
+// ── Watch History Saver ────────────────────────────────────────────────────
+async function saveVodProgressNow() {
+  const p = state.player;
+  if (!p.open || p.mode !== "vod" || !p.vodItem) return;
+  const pos = Number(videoEl.currentTime || 0);
+  const dur = Number(videoEl.duration || 0);
+  if (!Number.isFinite(pos) || pos < 2) return;
+  if (Math.abs(pos - p.lastSavedHistoryPos) < 4) return;
+  p.lastSavedHistoryPos = pos;
+
+  try {
+    state.history = await invoke("save_history", {
+      entry: {
+        item: p.vodItem,
+        positionSecs: pos,
+        durationSecs: Number.isFinite(dur) && dur > 0 ? dur : 0,
+        updatedAtMs: Date.now(),
+        lastEpisodeId: p.episode ? p.episode.id : "",
+        lastEpisodeLabel: p.episode
+          ? `T${p.episode.seasonNumber}·E${p.episode.episodeNumber}`
+          : "",
+      },
+    });
   } catch {}
 }
 
-window.addEventListener("DOMContentLoaded", init);
+// ── Video Element Listeners ────────────────────────────────────────────────
+videoEl.addEventListener("loadedmetadata", () => {
+  clearTimeout(state.player.stallTimer);
+  if (
+    state.player.mode === "vod" &&
+    state.player.pendingSeekSecs > 3 &&
+    Number.isFinite(videoEl.duration) &&
+    state.player.pendingSeekSecs < videoEl.duration - 5
+  ) {
+    videoEl.currentTime = state.player.pendingSeekSecs;
+    state.player.pendingSeekSecs = 0;
+  }
+});
+
+videoEl.addEventListener("playing", () => {
+  clearTimeout(state.player.stallTimer);
+  showPlayerLoader(false);
+  document.getElementById("btn-play-pause").textContent = "⏸ Pausa";
+  bumpHudVisibility();
+  if (state.player.mode === "vod") {
+    clearInterval(state.player.historySaveTimer);
+    state.player.historySaveTimer = setInterval(saveVodProgressNow, 8000);
+  }
+});
+
+videoEl.addEventListener("pause", () => {
+  document.getElementById("btn-play-pause").textContent = "▶ Reproducir";
+  bumpHudVisibility();
+});
+
+videoEl.addEventListener("waiting", () => {
+  if (state.player.open && playerErrorCard.classList.contains("hidden")) {
+    showPlayerLoader(true, "Almacenando búfer…", state.player.channel?.logoUrl || state.player.vodItem?.posterUrl);
+  }
+});
+
+videoEl.addEventListener("timeupdate", () => {
+  if (state.player.mode === "vod") {
+    const curr = videoEl.currentTime || 0;
+    const dur = videoEl.duration || 0;
+    document.getElementById("player-time-curr").textContent = formatTimecode(curr);
+    document.getElementById("player-time-dur").textContent = formatTimecode(dur);
+    if (Number.isFinite(dur) && dur > 0) {
+      document.getElementById("player-seek").value = String(Math.round((curr / dur) * 1000));
+    }
+    renderActiveSubtitleCue();
+  }
+});
+
+videoEl.addEventListener("error", () => {
+  if (state.player.open) {
+    const code = videoEl.error?.code;
+    handleStreamPlaybackFailure(
+      state.player.playbackAttemptId,
+      code ? `Formato o códec incompatible (Error ${code})` : "Error de lectura del flujo"
+    );
+  }
+});
+
+// ── Player Controls & Drawers ──────────────────────────────────────────────
+function togglePlayerDrawer(which) {
+  if (state.player.drawerOpen === which) {
+    state.player.drawerOpen = null;
+    playerDrawerChannel.classList.add("hidden");
+    playerDrawerEpisodes.classList.add("hidden");
+    bumpHudVisibility();
+    return;
+  }
+  state.player.drawerOpen = which;
+  playerDrawerChannel.classList.toggle("hidden", which !== "channel");
+  playerDrawerEpisodes.classList.toggle("hidden", which !== "episodes");
+  if (which === "channel") renderChannelDrawer();
+  if (which === "episodes") renderEpisodesDrawer();
+  bumpHudVisibility();
+}
+
+function renderChannelDrawer() {
+  const channels = getDisplayedLiveChannels();
+  playerDrawerChannel.innerHTML = `
+    <div class="modal-header">
+      <h3 style="font-size:18px;font-weight:700;">Canales en Vivo (${channels.length})</h3>
+      <button id="btn-close-ch-drawer" class="pill-btn compact">✕ Cerrar</button>
+    </div>
+    <div class="player-drawer-grid">
+      ${channels
+        .map(
+          (ch) => `
+          <div class="live-card ${state.player.channel?.id === ch.id ? "selected" : ""}" data-drawer-ch="${esc(ch.id)}">
+            <div class="live-logo-box">
+              ${ch.logoUrl ? `<img src="${esc(ch.logoUrl)}" alt="" loading="lazy" />` : `<span class="live-logo-fallback">TV</span>`}
+            </div>
+            <div class="live-card-meta">
+              <div class="live-card-name">${esc(ch.name)}</div>
+              <div class="live-card-sub"><span class="live-dot"></span><span>${esc(ch.category || "En Vivo")}</span></div>
+            </div>
+          </div>
+        `
+        )
+        .join("")}
+    </div>
+  `;
+  document.getElementById("btn-close-ch-drawer")?.addEventListener("click", () => togglePlayerDrawer("channel"));
+  playerDrawerChannel.querySelectorAll("[data-drawer-ch]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const ch = state.allKnownChannels.get(card.dataset.drawerCh);
+      state.player.drawerOpen = null;
+      playerDrawerChannel.classList.add("hidden");
+      if (ch) playLiveChannel(ch);
+    });
+  });
+}
+
+function renderEpisodesDrawer() {
+  const seasons = state.player.vodItem?.seasons || [];
+  if (seasons.length === 0) return;
+  const sIdx = Math.min(state.player.drawerSeasonIdx, seasons.length - 1);
+  const season = seasons[sIdx];
+  playerDrawerEpisodes.innerHTML = `
+    <div class="modal-header">
+      <div class="genre-pills-row">
+        ${seasons
+          .map(
+            (s, i) => `
+            <button class="pill-btn compact ${i === sIdx ? "selected" : ""}" data-dr-s="${i}">
+              ${esc(s.title)}
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+      <button id="btn-close-ep-drawer" class="pill-btn compact">✕ Cerrar</button>
+    </div>
+    <div class="player-drawer-grid">
+      ${(season.episodes || [])
+        .map(
+          (ep, idx) => `
+          <div class="episode-card ${state.player.episode?.id === ep.id ? "last-watched" : ""}" style="width:100%;" data-dr-ep="${idx}">
+            <div class="episode-badge">
+              <span>T${ep.seasonNumber} · E${ep.episodeNumber}</span>
+              ${ep.durationMinutes > 0 ? `<span style="color:var(--text-muted);">${ep.durationMinutes}m</span>` : ""}
+            </div>
+            <div class="episode-title">${esc(ep.title || `Episodio ${ep.episodeNumber}`)}</div>
+          </div>
+        `
+        )
+        .join("")}
+    </div>
+  `;
+  document.getElementById("btn-close-ep-drawer")?.addEventListener("click", () => togglePlayerDrawer("episodes"));
+  playerDrawerEpisodes.querySelectorAll("[data-dr-s]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.player.drawerSeasonIdx = Number(b.dataset.drS || 0);
+      renderEpisodesDrawer();
+    });
+  });
+  playerDrawerEpisodes.querySelectorAll("[data-dr-ep]").forEach((card) => {
+    card.addEventListener("click", () => {
+      const ep = season.episodes[Number(card.dataset.drEp)];
+      state.player.drawerOpen = null;
+      playerDrawerEpisodes.classList.add("hidden");
+      if (ep) playVod(state.player.vodItem, ep, { fromStart: true });
+    });
+  });
+}
+
+function openInPlayerSettings() {
+  state.player.settingsModalOpen = true;
+  const variants = state.player.resolved?.qualityVariants || [];
+  const subs = state.player.resolved?.subtitles || [];
+  const vodId = state.player.vodItem?.id;
+  const subCfg = effectiveVodPrefs(vodId);
+
+  playerSettingsModal.innerHTML = `
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 style="font-size:20px;font-weight:700;">Ajustes del Reproductor</h2>
+        <button id="btn-ps-close" class="pill-btn compact">✕ Cerrar</button>
+      </div>
+      <div class="modal-body">
+        ${
+          variants.length > 0
+            ? `<div class="settings-group-card">
+                <span class="settings-group-title gold">Calidad de imagen / Servidor</span>
+                <div class="flow-pills">
+                  ${variants
+                    .map(
+                      (v, idx) => `
+                      <button class="pill-btn compact ${idx === state.player.activeVariantIdx ? "selected" : ""}" data-ps-var="${idx}">
+                        ${esc(v.label || `Opción ${idx + 1}`)}
+                      </button>
+                    `
+                    )
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="settings-group-card">
+          <span class="settings-group-title">Relación de pantalla</span>
+          <div class="flow-pills">
+            ${ASPECT_OPTIONS.map(
+              (a) => `
+              <button class="pill-btn compact ${state.prefs.aspectRatio === a.id ? "selected" : ""}" data-ps-aspect="${a.id}">
+                ${esc(a.label)}
+              </button>
+            `
+            ).join("")}
+          </div>
+        </div>
+
+        ${
+          state.player.mode === "vod"
+            ? `<div class="settings-group-card">
+                <div class="settings-group-head">
+                  <span class="settings-group-title">Subtítulos</span>
+                  <button id="btn-ps-sub-toggle" class="pill-btn compact ${subCfg.subtitleEnabled ? "selected" : ""}">
+                    ${subCfg.subtitleEnabled ? "Activados" : "Desactivados"}
+                  </button>
+                </div>
+                ${
+                  subs.length > 0
+                    ? `<div class="flow-pills">
+                        ${subs
+                          .map(
+                            (s, idx) => `
+                            <button class="pill-btn compact ${idx === state.player.activeSubIdx ? "selected" : ""}" data-ps-sub="${idx}">
+                              ${esc(s.language || `Pista ${idx + 1}`)}
+                            </button>
+                          `
+                          )
+                          .join("")}
+                      </div>`
+                    : `<span style="font-size:12.5px;color:var(--text-muted);">No hay pistas externas reportadas para este título.</span>`
+                }
+              </div>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+  playerSettingsModal.classList.remove("hidden");
+
+  document.getElementById("btn-ps-close")?.addEventListener("click", () => {
+    state.player.settingsModalOpen = false;
+    playerSettingsModal.classList.add("hidden");
+    bumpHudVisibility();
+  });
+
+  playerSettingsModal.querySelectorAll("[data-ps-var]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.psVar);
+      const v = state.player.resolved?.qualityVariants?.[idx];
+      if (!v) return;
+      state.player.activeVariantIdx = idx;
+      const art = state.player.channel?.logoUrl || state.player.vodItem?.posterUrl || "";
+      startStreamUrl(v.streamUrl, state.player.resolved.mimeType, state.player.playbackAttemptId, art);
+      openInPlayerSettings();
+    });
+  });
+
+  playerSettingsModal.querySelectorAll("[data-ps-aspect]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await persistPrefs({ aspectRatio: btn.dataset.psAspect });
+      applyVideoAspectClass();
+      openInPlayerSettings();
+    });
+  });
+
+  document.getElementById("btn-ps-sub-toggle")?.addEventListener("click", async () => {
+    if (vodId) {
+      const nextOv = { ...(state.prefs.perVodOverrides?.[vodId] || {}), subtitleEnabled: !subCfg.subtitleEnabled };
+      await persistPrefs({ perVodOverrides: { ...(state.prefs.perVodOverrides || {}), [vodId]: nextOv } });
+    } else {
+      await persistPrefs({ subtitleEnabled: !subCfg.subtitleEnabled });
+    }
+    renderActiveSubtitleCue();
+    openInPlayerSettings();
+  });
+
+  playerSettingsModal.querySelectorAll("[data-ps-sub]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.psSub);
+      state.player.activeSubIdx = idx;
+      const track = subs[idx];
+      if (track) {
+        try {
+          const resp = await fetch(track.proxyUrl || track.url);
+          if (resp.ok) {
+            state.player.subtitlesCues = parseVttCues(await resp.text());
+            renderActiveSubtitleCue();
+          }
+        } catch {}
+      }
+      openInPlayerSettings();
+    });
+  });
+}
+
+function stepChannelOrEpisode(delta) {
+  if (state.player.mode === "live" && state.player.channel) {
+    const list = getDisplayedLiveChannels();
+    const idx = list.findIndex((c) => c.id === state.player.channel.id);
+    if (idx >= 0 && list.length > 1) {
+      const next = list[(idx + delta + list.length) % list.length];
+      playLiveChannel(next);
+    }
+  } else if (state.player.mode === "vod" && state.player.vodItem && state.player.episode) {
+    const allEps = (state.player.vodItem.seasons || []).flatMap((s) => s.episodes || []);
+    const idx = allEps.findIndex((e) => e.id === state.player.episode.id);
+    const next = allEps[idx + delta];
+    if (next) {
+      playVod(state.player.vodItem, next, { fromStart: true });
+    }
+  }
+}
+
+// Wire Player static controls
+document.getElementById("btn-player-close")?.addEventListener("click", closePlayer);
+document.getElementById("btn-player-error-close")?.addEventListener("click", closePlayer);
+document.getElementById("btn-player-error-settings")?.addEventListener("click", () => {
+  closePlayer();
+  openSettings("PLAYBACK");
+});
+document.getElementById("btn-player-retry")?.addEventListener("click", () => {
+  if (state.player.mode === "live" && state.player.channel) {
+    playLiveChannel(state.player.channel, { force: true, autoReset: true });
+  } else if (state.player.mode === "vod" && state.player.vodItem) {
+    playVod(state.player.vodItem, state.player.episode, { autoReset: true });
+  }
+});
+document.getElementById("btn-player-fallback-server")?.addEventListener("click", () => {
+  handleStreamPlaybackFailure(state.player.playbackAttemptId, "Cambiando a servidor alternativo…");
+});
+document.getElementById("btn-player-fav-live")?.addEventListener("click", () => {
+  if (state.player.channel) toggleLiveFavorite(state.player.channel.id);
+});
+document.getElementById("btn-player-drawer")?.addEventListener("click", () => {
+  togglePlayerDrawer(state.player.mode === "live" ? "channel" : "episodes");
+});
+document.getElementById("btn-player-settings")?.addEventListener("click", openInPlayerSettings);
+document.getElementById("btn-player-server")?.addEventListener("click", () => {
+  handleStreamPlaybackFailure(state.player.playbackAttemptId, "Probando siguiente servidor…");
+});
+
+document.getElementById("btn-play-pause")?.addEventListener("click", () => {
+  if (videoEl.paused) videoEl.play().catch(() => {});
+  else videoEl.pause();
+});
+document.getElementById("btn-seek-back")?.addEventListener("click", () => {
+  videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 10);
+});
+document.getElementById("btn-seek-fwd")?.addEventListener("click", () => {
+  const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : Infinity;
+  videoEl.currentTime = Math.min(dur, (videoEl.currentTime || 0) + 10);
+});
+document.getElementById("btn-player-prev")?.addEventListener("click", () => stepChannelOrEpisode(-1));
+document.getElementById("btn-player-next")?.addEventListener("click", () => stepChannelOrEpisode(1));
+document.getElementById("btn-mute")?.addEventListener("click", () => {
+  videoEl.muted = !videoEl.muted;
+  document.getElementById("btn-mute").textContent = videoEl.muted ? "🔇" : "🔊";
+});
+document.getElementById("player-volume")?.addEventListener("input", (e) => {
+  const v = Number(e.target.value);
+  videoEl.volume = v;
+  videoEl.muted = v === 0;
+  document.getElementById("btn-mute").textContent = videoEl.muted ? "🔇" : "🔊";
+  persistPrefs({ volume: v });
+});
+document.getElementById("player-seek")?.addEventListener("input", (e) => {
+  if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+    videoEl.currentTime = (Number(e.target.value) / 1000) * videoEl.duration;
+  }
+});
+document.getElementById("btn-fullscreen")?.addEventListener("click", () => {
+  if (!document.fullscreenElement) playerStage.requestFullscreen?.().catch(() => {});
+  else document.exitFullscreen?.().catch(() => {});
+});
+playerStage.addEventListener("mousemove", bumpHudVisibility);
+playerStage.addEventListener("click", (e) => {
+  if (e.target === videoEl) bumpHudVisibility();
+});
+
+// ── Global Keyboard Shortcuts (PC Mouse + Keyboard Adaptation) ─────────────
+document.addEventListener("keydown", (e) => {
+  if (state.player.open) {
+    if (e.key === "Escape") {
+      if (state.player.settingsModalOpen) {
+        state.player.settingsModalOpen = false;
+        playerSettingsModal.classList.add("hidden");
+      } else if (state.player.drawerOpen) {
+        state.player.drawerOpen = null;
+        playerDrawerChannel.classList.add("hidden");
+        playerDrawerEpisodes.classList.add("hidden");
+      } else {
+        closePlayer();
+      }
+      return;
+    }
+    if (e.key === " " || e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (videoEl.paused) videoEl.play().catch(() => {});
+      else videoEl.pause();
+    } else if (e.key.toLowerCase() === "f") {
+      document.getElementById("btn-fullscreen")?.click();
+    } else if (e.key.toLowerCase() === "m") {
+      document.getElementById("btn-mute")?.click();
+    } else if (e.key === "ArrowLeft" && state.player.mode === "vod") {
+      videoEl.currentTime = Math.max(0, (videoEl.currentTime || 0) - 10);
+    } else if (e.key === "ArrowRight" && state.player.mode === "vod") {
+      videoEl.currentTime = (videoEl.currentTime || 0) + 10;
+    } else if (e.key === "ArrowUp" && state.player.mode === "live") {
+      e.preventDefault();
+      stepChannelOrEpisode(-1);
+    } else if (e.key === "ArrowDown" && state.player.mode === "live") {
+      e.preventDefault();
+      stepChannelOrEpisode(1);
+    }
+    return;
+  }
+
+  if (!modalRoot.classList.contains("hidden") && e.key === "Escape") {
+    closeModal();
+    return;
+  }
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    navigateTo("search");
+  } else if (e.key === "Escape" && state.screen !== "home") {
+    navigateBack();
+  }
+});
+
+// ── Rail Event Wiring & Bootstrap ──────────────────────────────────────────
+document.querySelectorAll(".rail-tab").forEach((btn) => {
+  btn.addEventListener("click", () => selectRailTab(btn.dataset.tab));
+});
+document.getElementById("btn-rail-search")?.addEventListener("click", () => navigateTo("search"));
+document.getElementById("btn-rail-mylist")?.addEventListener("click", () => navigateTo("mylist"));
+document.getElementById("btn-rail-settings")?.addEventListener("click", () => openSettings("PLAYBACK"));
+
+async function bootstrap() {
+  updateCubaClock();
+  setInterval(updateCubaClock, 10000);
+  syncRailActiveState();
+
+  try {
+    const boot = await invoke("get_bootstrap");
+    state.appVersion = boot.appVersion || "1.0.0";
+    state.prefs = normalizePrefs(boot.prefs);
+    state.favoritesVod = new Set(boot.favoritesVod || []);
+    state.favoritesLive = new Set(boot.favoritesLive || []);
+    state.history = Array.isArray(boot.history) ? boot.history : [];
+    state.m3uSources = Array.isArray(boot.m3uSources) ? boot.m3uSources : [];
+    state.liveCategories = Array.isArray(boot.liveCategories) ? boot.liveCategories : [];
+    state.portalStatus = boot.portalStatus || state.portalStatus;
+
+    registerChannels(boot.directvEspnChannels || []);
+    registerChannels(boot.extraFeaturedChannels || []);
+    if (Array.isArray(boot.snapshotVod)) {
+      registerVodItems(boot.snapshotVod);
+    }
+    updatePortalBadge();
+  } catch (err) {
+    console.error("Bootstrap error:", err);
+    showToast("Error inicializando Mi TV + Desktop: " + err, 5000);
+  }
+
+  renderCurrentScreen();
+  await ensureLiveCategoryLoaded(state.activeCategoryId, state.activeCategoryName);
+  // Preload VOD Home Featured subtly in background
+  ensureVodTabLoaded("featured");
+}
+
+window.addEventListener("DOMContentLoaded", bootstrap);

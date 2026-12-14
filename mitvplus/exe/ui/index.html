@@ -1,122 +1,300 @@
 <!DOCTYPE html>
 <html lang="es">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Mi TV +</title>
-  <link rel="stylesheet" href="styles.css" />
-  <script defer src="vendor/hls.min.js"></script>
-  <script defer src="app.js"></script>
-</head>
-<body>
-  <div id="app-shell">
-    <aside id="sidebar">
-      <div class="brand">
-        <div class="brand-badge">TV+</div>
-        <div>
-          <div class="brand-title">Mi TV +</div>
-          <div class="brand-sub">Windows 11</div>
-        </div>
-      </div>
-
-      <nav class="nav-list" id="nav-list">
-        <button class="nav-btn active" data-tab="live"><span>📡</span><span>TV en Vivo</span></button>
-        <button class="nav-btn" data-tab="featured"><span>🏠</span><span>Inicio</span></button>
-        <button class="nav-btn" data-tab="movies"><span>🎬</span><span>Películas</span></button>
-        <button class="nav-btn" data-tab="series"><span>📺</span><span>Series</span></button>
-        <button class="nav-btn" data-tab="kids"><span>🧸</span><span>Kids</span></button>
-        <button class="nav-btn" data-tab="anime"><span>✨</span><span>Anime</span></button>
-        <button class="nav-btn" data-tab="novelas"><span>❤️</span><span>Novelas</span></button>
-        <button class="nav-btn" data-tab="search"><span>🔍</span><span>Buscar</span></button>
-        <button class="nav-btn" data-tab="mylist"><span>⭐</span><span>Mi Lista</span></button>
-        <button class="nav-btn" data-tab="settings"><span>⚙️</span><span>Ajustes</span></button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div id="portal-pill" class="portal-pill offline">
-          <span class="dot"></span>
-          <span id="portal-pill-text">Conectando...</span>
-        </div>
-      </div>
-    </aside>
-
-    <main id="workspace">
-      <header id="topbar">
-        <div class="topbar-left">
-          <h1 id="view-title">TV en Vivo</h1>
-          <span id="view-subtitle" class="muted"></span>
-        </div>
-        <div class="topbar-right">
-          <form id="quick-search-form" class="search-box">
-            <input id="quick-search-input" type="search" placeholder="Buscar películas, series, canales..." autocomplete="off" />
-            <button type="submit" class="btn-icon" title="Buscar">🔍</button>
-          </form>
-          <button id="btn-dns-pill" class="chip-btn" title="Cambiar modo DNS">DNS: Directo</button>
-          <button id="btn-refresh-tab" class="btn-secondary" title="Actualizar sección">↻ Actualizar</button>
-        </div>
-      </header>
-
-      <section id="view-content" class="view-content">
-        <!-- Rendered dynamically by app.js -->
-      </section>
-    </main>
-  </div>
-
-  <!-- Fullscreen / Modal Video Player Overlay -->
-  <div id="player-modal" class="player-modal hidden">
-    <div id="player-stage" class="player-stage">
-      <video id="video-el" playsinline crossorigin="anonymous"></video>
-
-      <div id="player-spinner" class="player-spinner hidden">
-        <div class="spinner-ring"></div>
-        <div id="player-status-msg">Cargando señal...</div>
-      </div>
-
-      <div id="player-hud" class="player-hud">
-        <div class="hud-top">
-          <button id="btn-close-player" class="hud-btn">← Volver</button>
-          <div class="hud-meta">
-            <div id="player-title" class="hud-title">Título</div>
-            <div id="player-subtitle" class="hud-sub"></div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mi TV +</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script defer src="vendor/hls.min.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <div id="app-shell">
+      <!-- Left FireTV Vertical Navigation Rail -->
+      <aside id="nav-rail" aria-label="Navegación principal">
+        <div class="rail-brand-block">
+          <div class="rail-brand-row">
+            <img
+              src="assets/img/ic_launcher.png"
+              alt="Mi TV +"
+              class="rail-brand-logo"
+            />
+            <span class="rail-brand-title">
+              Mi TV <span class="gold-plus">+</span>
+            </span>
           </div>
-          <div class="hud-actions">
-            <select id="sel-quality" class="hud-select hidden" title="Calidad / Audio"></select>
-            <select id="sel-subtitles" class="hud-select hidden" title="Subtítulos"></select>
-            <select id="sel-aspect" class="hud-select" title="Relación de aspecto">
-              <option value="CONTAIN">Normal</option>
-              <option value="FILL_16_9">16:9</option>
-              <option value="COVER">Pantalla completa</option>
-              <option value="RATIO_4_3">4:3</option>
-            </select>
-            <button id="btn-next-backup" class="hud-btn hidden" title="Cambiar servidor CDN">⇄ Servidor</button>
-            <button id="btn-fullscreen" class="hud-btn" title="Pantalla completa (F)">⛶</button>
-          </div>
+          <div id="cuba-clock" class="rail-clock" title="Hora de Cuba">--:--</div>
+          <div class="rail-divider"></div>
         </div>
 
-        <div class="hud-bottom">
-          <div id="seek-row" class="seek-row">
-            <span id="time-current">00:00</span>
-            <input id="seek-bar" type="range" min="0" max="100" value="0" step="0.1" />
-            <span id="time-duration">00:00</span>
+        <div class="rail-utility-row">
+          <button
+            id="btn-rail-search"
+            class="icon-tile-btn"
+            title="Buscar (Ctrl+F)"
+            aria-label="Buscar"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
+              />
+            </svg>
+          </button>
+
+          <button
+            id="btn-rail-mylist"
+            class="icon-tile-btn gold-accent"
+            title="Mi Lista"
+            aria-label="Mi Lista"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M17 3H7c-1.1 0-1.99.9-1.99 2L5 21l7-3 7 3V5c0-1.1-.9-2-2-2z"
+              />
+            </svg>
+          </button>
+
+          <button
+            id="btn-rail-settings"
+            class="icon-tile-btn"
+            title="Ajustes"
+            aria-label="Ajustes"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"
+              />
+            </svg>
+          </button>
+        </div>
+
+        <nav class="rail-tabs" aria-label="Secciones">
+          <button class="rail-tab gold-accent" data-tab="live">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8a2 2 0 0 0-2-2zm0 14H3V8h18v12zM9 10v8l7-4z"
+              />
+            </svg>
+            <span>TV</span>
+          </button>
+
+          <button class="rail-tab" data-tab="featured">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"
+              />
+            </svg>
+            <span>Inicio</span>
+          </button>
+
+          <button class="rail-tab" data-tab="movies">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"
+              />
+            </svg>
+            <span>Películas</span>
+          </button>
+
+          <button class="rail-tab" data-tab="series">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"
+              />
+            </svg>
+            <span>Series</span>
+          </button>
+
+          <button class="rail-tab" data-tab="kids">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 2a9.96 9.96 0 0 0-7.07 2.93A9.96 9.96 0 0 0 2 12a10 10 0 0 0 10 10 10 10 0 0 0 10-10A10 10 0 0 0 12 2zm-3.5 9c-.83 0-1.5-.67-1.5-1.5S7.67 8 8.5 8s1.5.67 1.5 1.5S9.33 11 8.5 11zm7 0c-.83 0-1.5-.67-1.5-1.5S14.67 8 15.5 8s1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM12 17.5c-2.33 0-4.31-1.46-5.11-3.5h10.22c-.8 2.04-2.78 3.5-5.11 3.5z"
+              />
+            </svg>
+            <span>Kids</span>
+          </button>
+
+          <button class="rail-tab" data-tab="anime">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 3l1.88 5.76L20 10.64l-4.56 4.44L16.52 21 12 18.27 7.48 21l1.08-5.92L4 10.64l6.12-1.88L12 3z"
+              />
+            </svg>
+            <span>Anime</span>
+          </button>
+
+          <button class="rail-tab" data-tab="novelas">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
+              />
+            </svg>
+            <span>Novelas</span>
+          </button>
+        </nav>
+
+        <div class="rail-footer-badge">
+          <span id="rail-portal-dot" class="status-dot"></span>
+          <span id="rail-portal-label">Portal</span>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main id="main-stage"></main>
+    </div>
+
+    <!-- General Modal Root (Categories, M3U Addons, Live Search, Audio & Subtitles) -->
+    <div id="modal-root" class="modal-backdrop hidden"></div>
+
+    <!-- Fullscreen Cinema Player Modal -->
+    <div id="player-modal" class="player-modal hidden">
+      <div id="player-stage" class="player-stage">
+        <video
+          id="video-el"
+          playsinline
+          autoplay
+          class="aspect-contain"
+        ></video>
+
+        <!-- Artwork Loader Shield -->
+        <div id="player-loader" class="player-loader hidden">
+          <div class="loader-shield">
+            <img id="player-loader-img" src="assets/img/splash_mitvplus.png" alt="" />
           </div>
-          <div class="controls-row">
-            <div class="controls-left">
-              <button id="btn-play-pause" class="hud-btn primary">▶</button>
-              <button id="btn-rw" class="hud-btn" title="Retroceder 10s">-10s</button>
-              <button id="btn-ff" class="hud-btn" title="Avanzar 10s">+10s</button>
-              <button id="btn-prev-ep" class="hud-btn hidden" title="Anterior">⏮ Anterior</button>
-              <button id="btn-next-ep" class="hud-btn hidden" title="Siguiente">Siguiente ⏭</button>
+          <p id="player-loader-text" class="loader-text">Conectando transmisión…</p>
+        </div>
+
+        <!-- FireTV-style Error Card -->
+        <div id="player-error-card" class="player-error-card hidden">
+          <div class="error-card-inner">
+            <div class="error-icon-wrap">!</div>
+            <h3 id="player-error-title">Señal no disponible</h3>
+            <p id="player-error-msg">
+              No se pudo iniciar la reproducción en este momento.
+            </p>
+            <div class="error-actions">
+              <button id="btn-player-retry" class="pill-btn selected">
+                ↻ Reintentar
+              </button>
+              <button id="btn-player-fallback-server" class="pill-btn gold">
+                ⇄ Probar otro servidor
+              </button>
+              <button id="btn-player-error-settings" class="pill-btn">
+                ⚙ Ajustes
+              </button>
+              <button id="btn-player-error-close" class="pill-btn">
+                Volver
+              </button>
             </div>
-            <div class="controls-right">
-              <button id="btn-mute" class="hud-btn" title="Silenciar (M)">🔊</button>
-              <input id="volume-bar" type="range" min="0" max="1" step="0.05" value="1" />
+          </div>
+        </div>
+
+        <!-- Live Styled Subtitle Overlay -->
+        <div id="player-subtitles" class="player-subtitles hidden"></div>
+
+        <!-- Top & Bottom OSD HUD -->
+        <div id="player-hud" class="player-hud">
+          <div class="player-top-bar">
+            <div class="player-top-left">
+              <button id="btn-player-close" class="pill-btn" title="Volver (Esc)">
+                ← Volver
+              </button>
+              <button
+                id="btn-player-fav-live"
+                class="icon-tile-btn gold-accent hidden"
+                title="Favorito"
+                aria-label="Marcar canal favorito"
+              >
+                ☆
+              </button>
+              <div class="player-title-wrap">
+                <div class="player-title-row">
+                  <span id="player-title" class="player-title">Reproduciendo</span>
+                  <span id="player-source-badge" class="player-source-badge hidden">HD</span>
+                </div>
+                <span id="player-subtitle" class="player-subtitle"></span>
+              </div>
+            </div>
+
+            <div class="player-top-right">
+              <button id="btn-player-drawer" class="pill-btn hidden">
+                Canales
+              </button>
+              <button id="btn-player-settings" class="pill-btn">
+                ⚙ Ajustes
+              </button>
+            </div>
+          </div>
+
+          <div class="player-bottom-bar">
+            <div id="player-seek-row" class="player-seek-row hidden">
+              <span id="player-time-curr" class="timecode">00:00</span>
+              <input
+                id="player-seek"
+                type="range"
+                min="0"
+                max="1000"
+                value="0"
+                class="seek-slider"
+              />
+              <span id="player-time-dur" class="timecode">00:00</span>
+            </div>
+
+            <div class="player-controls-row">
+              <div class="player-ctrl-group">
+                <button id="btn-play-pause" class="pill-btn selected" title="Espacio / K">
+                  ⏸ Pausa
+                </button>
+                <button id="btn-seek-back" class="pill-btn hidden" title="Retroceder 10s (←)">
+                  ↺ -10s
+                </button>
+                <button id="btn-seek-fwd" class="pill-btn hidden" title="Adelantar 10s (→)">
+                  +10s ↻
+                </button>
+                <button id="btn-player-prev" class="pill-btn hidden">
+                  ⏮ Anterior
+                </button>
+                <button id="btn-player-next" class="pill-btn hidden">
+                  Siguiente ⏭
+                </button>
+              </div>
+
+              <div class="player-ctrl-group">
+                <button id="btn-mute" class="icon-tile-btn" title="Silenciar (M)">
+                  🔊
+                </button>
+                <input
+                  id="player-volume"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.05"
+                  value="1"
+                  class="vol-slider"
+                  aria-label="Volumen"
+                />
+                <button id="btn-player-server" class="pill-btn hidden">
+                  ⇄ Servidor
+                </button>
+                <button id="btn-fullscreen" class="icon-tile-btn" title="Pantalla completa (F)">
+                  ⛶
+                </button>
+              </div>
             </div>
           </div>
         </div>
+
+        <!-- In-Player Live Channels 3-Column Drawer -->
+        <div id="player-drawer-channel" class="player-drawer hidden"></div>
+
+        <!-- In-Player VOD Season/Episodes 3-Column Drawer -->
+        <div id="player-drawer-episodes" class="player-drawer hidden"></div>
+
+        <!-- In-Player Settings Modal -->
+        <div id="player-settings-modal" class="player-settings-overlay hidden"></div>
       </div>
     </div>
-  </div>
 
-  <div id="toast" class="toast hidden"></div>
-</body>
+    <div id="toast" class="toast hidden"></div>
+  </body>
 </html>
