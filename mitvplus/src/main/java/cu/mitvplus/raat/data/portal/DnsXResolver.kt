@@ -1,6 +1,7 @@
 package cu.mitvplus.raat.data.portal
 
 import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.model.DnsSystemMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -122,6 +123,20 @@ object DnsXResolver : Dns {
         }
     }
 
+    @Volatile
+    private var currentDnsMode: DnsSystemMode = DnsSystemMode.DIRECT
+
+    fun getDnsMode(): DnsSystemMode = currentDnsMode
+
+    fun setDnsMode(mode: DnsSystemMode) {
+        val changed = currentDnsMode != mode
+        currentDnsMode = mode
+        if (changed) {
+            cache.clear()
+            evictIdleConnections()
+        }
+    }
+
     fun isIpv4(host: String): Boolean = ipv4Regex.matches(host.trim())
 
     fun clearCache(host: String? = null) {
@@ -160,36 +175,67 @@ object DnsXResolver : Dns {
                 return freshCached.addresses
             }
 
-            // Fast path: try System DNS first when network uses healthy DNS (e.g. Starlink/Cloudflare 1.1.1.1),
-            // rejecting poisoned/private responses so blocked networks still fall through to DoH immediately.
-            val systemAddrs = runCatching {
-                Dns.SYSTEM.lookup(hostname)
-                    .filter(::isUsablePublicAddress)
-                    .sortedBy { if (it is Inet4Address) 0 else 1 }
-            }.getOrDefault(emptyList())
-            if (systemAddrs.isNotEmpty()) {
-                cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
-                return systemAddrs
-            }
-
-            // Fall back to DoH to bypass ISP DNS poisoning/blocks
-            val dohAddresses = queryDohSynchronously(clean)
-            if (dohAddresses.isNotEmpty()) {
-                cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
-                return dohAddresses
-            }
-
-            // Fall back to static bootstrap IPs for known portal hosts
-            val bootstrapIps = staticBootstrap[clean]
-            if (!bootstrapIps.isNullOrEmpty()) {
-                val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
-                if (addrs.isNotEmpty()) {
-                    cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
-                    return addrs
+            val mode = currentDnsMode
+            if (mode == DnsSystemMode.API_DOH) {
+                // Original API DoH multi-resolver first to bypass ISP DNS blocking/poisoning
+                val dohAddresses = queryDohSynchronously(clean)
+                if (dohAddresses.isNotEmpty()) {
+                    cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                    return dohAddresses
                 }
-            }
 
-            throw UnknownHostException("System DNS and DoH failed for $hostname")
+                val bootstrapIps = staticBootstrap[clean]
+                if (!bootstrapIps.isNullOrEmpty()) {
+                    val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+                    if (addrs.isNotEmpty()) {
+                        cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
+                        return addrs
+                    }
+                }
+
+                val systemAddrs = runCatching {
+                    Dns.SYSTEM.lookup(hostname)
+                        .filter(::isUsablePublicAddress)
+                        .sortedBy { if (it is Inet4Address) 0 else 1 }
+                }.getOrDefault(emptyList())
+                if (systemAddrs.isNotEmpty()) {
+                    cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                    return systemAddrs
+                }
+
+                throw UnknownHostException("DoH and System DNS failed for $hostname")
+            } else {
+                // Fast path: try System DNS first when network uses healthy DNS (e.g. Starlink/Cloudflare 1.1.1.1),
+                // rejecting poisoned/private responses so blocked networks still fall through to DoH immediately.
+                val systemAddrs = runCatching {
+                    Dns.SYSTEM.lookup(hostname)
+                        .filter(::isUsablePublicAddress)
+                        .sortedBy { if (it is Inet4Address) 0 else 1 }
+                }.getOrDefault(emptyList())
+                if (systemAddrs.isNotEmpty()) {
+                    cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                    return systemAddrs
+                }
+
+                // Fall back to DoH to bypass ISP DNS poisoning/blocks
+                val dohAddresses = queryDohSynchronously(clean)
+                if (dohAddresses.isNotEmpty()) {
+                    cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                    return dohAddresses
+                }
+
+                // Fall back to static bootstrap IPs for known portal hosts
+                val bootstrapIps = staticBootstrap[clean]
+                if (!bootstrapIps.isNullOrEmpty()) {
+                    val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+                    if (addrs.isNotEmpty()) {
+                        cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
+                        return addrs
+                    }
+                }
+
+                throw UnknownHostException("System DNS and DoH failed for $hostname")
+            }
         }
     }
 

@@ -58,6 +58,12 @@ internal data class DetectedTextTrackOption(
     val isSelected: Boolean
 )
 
+internal data class ExternalSubtitleCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
 @OptIn(UnstableApi::class)
 internal object VodSubtitleSupport {
 
@@ -490,13 +496,10 @@ internal object VodSubtitleSupport {
 
         val wantsSubtitles = subtitleEnabled && !subtitleLanguage.equals("Desactivado", ignoreCase = true)
         if (!wantsSubtitles) {
-            val offParams = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .setSelectUndeterminedTextLanguage(false)
-                .build()
-            if (offParams != player.trackSelectionParameters) {
-                player.trackSelectionParameters = offParams
+            // Keep TextRenderer enabled if already active; SubtitleView visibility=GONE hides cues instantly
+            // without forcing ExoPlayer to reset/resync audio and video renderers.
+            if (!player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) {
+                return
             }
             return
         }
@@ -536,6 +539,12 @@ internal object VodSubtitleSupport {
         }
 
         val bestCandidate = candidates.maxByOrNull { it.score }
+        if (bestCandidate != null &&
+            bestCandidate.group.isTrackSelected(bestCandidate.trackIndex) &&
+            !player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        ) {
+            return
+        }
         val builder = player.trackSelectionParameters.buildUpon()
             .setIgnoredTextSelectionFlags(0)
             .setSelectUndeterminedTextLanguage(true)
@@ -895,4 +904,140 @@ internal object VodSubtitleSupport {
     }
 
     private val normalizedSubtitleCache = ConcurrentHashMap<String, ByteArray>()
+
+    private fun parseCueTimestampMs(raw: String): Long? {
+        val clean = raw.trim().replace(',', '.')
+        val parts = clean.split(':')
+        if (parts.size !in 2..3) return null
+        val h: Long
+        val m: Long
+        val secPart: String
+        if (parts.size == 3) {
+            h = parts[0].toLongOrNull() ?: return null
+            m = parts[1].toLongOrNull() ?: return null
+            secPart = parts[2]
+        } else {
+            h = 0L
+            m = parts[0].toLongOrNull() ?: return null
+            secPart = parts[1]
+        }
+        val secSplit = secPart.split('.')
+        val s = secSplit[0].toLongOrNull() ?: return null
+        val msStr = secSplit.getOrNull(1)?.padEnd(3, '0')?.take(3) ?: "0"
+        val ms = msStr.toLongOrNull() ?: 0L
+        return ((h * 3600L) + (m * 60L) + s) * 1000L + ms
+    }
+
+    internal fun parseExternalSubtitleCues(rawBytes: ByteArray): List<ExternalSubtitleCue> {
+        if (rawBytes.isEmpty()) return emptyList()
+        val text = rawBytes.toString(StandardCharsets.UTF_8)
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        val lowStart = text.trimStart().take(64).lowercase()
+        if (lowStart.startsWith("<!doctype") || lowStart.startsWith("<html")) return emptyList()
+
+        val tagStripRegex = Regex("""<[^>]+>""")
+        val assOverrideRegex = Regex("""\{\\[^}]+\}""")
+        val out = ArrayList<ExternalSubtitleCue>(256)
+        val blocks = text.split(Regex("""\n{2,}"""))
+        for (block in blocks) {
+            val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) continue
+            val first = lines.first().trim()
+            if (first.startsWith("WEBVTT", ignoreCase = true) ||
+                first.startsWith("NOTE", ignoreCase = true) ||
+                first.startsWith("STYLE", ignoreCase = true) ||
+                first.startsWith("REGION", ignoreCase = true)
+            ) {
+                continue
+            }
+            val arrowIdx = lines.indexOfFirst { "-->" in it }
+            if (arrowIdx < 0) continue
+            val timingLine = lines[arrowIdx]
+            val startRaw = timingLine.substringBefore("-->").trim()
+            val endRaw = timingLine.substringAfter("-->").trim().substringBefore(' ').trim()
+            val startMs = parseCueTimestampMs(startRaw) ?: continue
+            val endMs = parseCueTimestampMs(endRaw) ?: (startMs + 2_000L)
+            if (endMs <= startMs) continue
+            val body = lines.drop(arrowIdx + 1)
+                .joinToString("\n") { line ->
+                    assOverrideRegex.replace(tagStripRegex.replace(line, ""), "").trim()
+                }
+                .trim()
+            if (body.isNotEmpty()) {
+                out += ExternalSubtitleCue(startMs = startMs, endMs = endMs, text = body)
+            }
+        }
+        return out.sortedBy { it.startMs }
+    }
+
+    internal fun findCueTextAtPosition(cues: List<ExternalSubtitleCue>, positionMs: Long): String {
+        if (cues.isEmpty() || positionMs < 0L) return ""
+        var lo = 0
+        var hi = cues.lastIndex
+        var candidate = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (cues[mid].startMs <= positionMs) {
+                candidate = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (candidate < 0) return ""
+        val matches = mutableListOf<String>()
+        var idx = candidate
+        while (idx >= 0 && positionMs - cues[idx].startMs <= 20_000L) {
+            val cue = cues[idx]
+            if (positionMs in cue.startMs..cue.endMs) {
+                matches.add(0, cue.text)
+            }
+            idx--
+        }
+        return matches.joinToString("\n")
+    }
+
+    internal fun fetchExternalSubtitleCues(
+        httpClient: OkHttpClient,
+        userAgent: String,
+        subTrack: SubtitleTrackInfo,
+        targetStreamUrl: String,
+        streamHeaders: Map<String, String>
+    ): List<ExternalSubtitleCue> {
+        val cleanUrl = subTrack.url.trim()
+        if (cleanUrl.isEmpty()) return emptyList()
+        val mime = resolveSubtitleMimeType(subTrack.format, cleanUrl)
+        val cacheKey = "$cleanUrl|$mime"
+        val cached = normalizedSubtitleCache[cacheKey]
+        if (cached != null) {
+            return parseExternalSubtitleCues(cached)
+        }
+        val reqBuilder = okhttp3.Request.Builder()
+            .url(cleanUrl)
+            .get()
+            .header("User-Agent", userAgent)
+        if (shouldForwardStreamHeaders(Uri.parse(cleanUrl), targetStreamUrl) && streamHeaders.isNotEmpty()) {
+            streamHeaders.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) && v.isNotBlank()) {
+                    reqBuilder.header(k, v)
+                }
+            }
+        }
+        val rawBytes = runCatching {
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) ByteArray(0)
+                else resp.body?.bytes() ?: ByteArray(0)
+            }
+        }.getOrDefault(ByteArray(0))
+        val normalized = normalizeSubtitlePayload(rawBytes, mime)
+        if (normalized.isNotEmpty()) {
+            if (normalizedSubtitleCache.size >= 24) {
+                normalizedSubtitleCache.clear()
+            }
+            normalizedSubtitleCache[cacheKey] = normalized
+        }
+        return parseExternalSubtitleCues(normalized)
+    }
 }

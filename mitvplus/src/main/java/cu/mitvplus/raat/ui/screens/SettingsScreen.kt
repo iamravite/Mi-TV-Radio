@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DisplaySettings
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
@@ -111,6 +112,7 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.AppUpdateUiState
 import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.AspectRatioMode
+import cu.mitvplus.raat.data.model.DnsSystemMode
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
 import cu.mitvplus.raat.data.model.SubtitleBackground
@@ -175,6 +177,7 @@ fun SettingsScreen(
     onClearWatchHistory: () -> Unit,
     onRemoveSavedTitle: (String) -> Unit,
     onResetChannelResolutions: () -> Unit = {},
+    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {},
     onM3uPanelOpened: () -> Unit = {},
     onOpenDetail: (MediaItem) -> Unit,
     onBack: () -> Unit
@@ -360,7 +363,8 @@ fun SettingsScreen(
                         SettingsPanel.PLAYBACK -> PlaybackSettingsPanel(
                             preferences = preferences,
                             onUpdatePlayback = onUpdatePlayback,
-                            onResetChannelResolutions = onResetChannelResolutions
+                            onResetChannelResolutions = onResetChannelResolutions,
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -543,7 +547,8 @@ fun SettingsScreen(
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.PLAYBACK) },
                             onUpdatePlayback = onUpdatePlayback,
-                            onResetChannelResolutions = onResetChannelResolutions
+                            onResetChannelResolutions = onResetChannelResolutions,
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -629,7 +634,8 @@ private fun sidebarMetaFor(
                 0 -> "Auto"
                 else -> "${preferences.preferredResolutionHeight}p"
             }
-            Icons.Filled.DisplaySettings to "$resLabel · ${preferences.aspectRatioMode.label}"
+            val dnsShort = if (preferences.dnsSystemMode == DnsSystemMode.DIRECT) "DNS Directo" else "DNS API"
+            Icons.Filled.DisplaySettings to "$resLabel · ${preferences.aspectRatioMode.label} · $dnsShort"
         }
         SettingsPanel.SUBTITLES -> {
             val subState = if (preferences.subtitleEnabled) "Sub. Activos" else "Sub. Desactivados"
@@ -953,7 +959,8 @@ private fun PlaybackSettingsPanel(
         Int?, AspectRatioMode?, Boolean?, String?, String?,
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
     ) -> Unit,
-    onResetChannelResolutions: () -> Unit
+    onResetChannelResolutions: () -> Unit,
+    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val resolutionOptions = listOf(
@@ -1042,6 +1049,46 @@ private fun PlaybackSettingsPanel(
                             isSelected = preferences.aspectRatioMode == ratio,
                             onClick = { onUpdatePlayback(null, ratio, null, null, null, null, null, null) },
                             testTag = "settings_aspect_${ratio.name.lowercase()}",
+                            modifier = Modifier.tvLeftEdgeBackTo(
+                                enabled = !isMobile,
+                                initialIsLeftEdge = idx == 0,
+                                onLeftEdge = onFocusSidebar
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsGroupCard(
+                title = "Sistema DNS de la Aplicación",
+                icon = Icons.Filled.Dns,
+                activeBadge = preferences.dnsSystemMode.label
+            ) {
+                Text(
+                    text = if (preferences.dnsSystemMode == DnsSystemMode.DIRECT) {
+                        "Directo: usa el DNS de tu red/router (más rápido en Starlink o conexiones sin bloqueo)."
+                    } else {
+                        "Propio de la API: usa el sistema DNS cifrado (DoH) integrado para evitar bloqueos de operadora."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DnsSystemMode.entries.forEachIndexed { idx, mode ->
+                        val label = when (mode) {
+                            DnsSystemMode.DIRECT -> "${mode.label} (Por defecto)"
+                            DnsSystemMode.API_DOH -> mode.label
+                        }
+                        XuperTvPillButton(
+                            text = label,
+                            isSelected = preferences.dnsSystemMode == mode,
+                            onClick = { onUpdateDnsSystemMode(mode) },
+                            testTag = "settings_dns_${mode.name.lowercase()}",
                             modifier = Modifier.tvLeftEdgeBackTo(
                                 enabled = !isMobile,
                                 initialIsLeftEdge = idx == 0,

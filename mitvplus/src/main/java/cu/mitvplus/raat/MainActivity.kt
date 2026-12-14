@@ -864,6 +864,7 @@ fun XuperTVApp(
                         onClearWatchHistory = { viewModel.clearWatchHistory() },
                         onRemoveSavedTitle = { mediaId -> viewModel.removeSavedTitle(mediaId) },
                         onResetChannelResolutions = { viewModel.clearPerChannelResolutions() },
+                        onUpdateDnsSystemMode = { mode -> viewModel.updatePlaybackSettings(dnsSystemMode = mode) },
                         onM3uPanelOpened = { viewModel.ensureM3uSourcesLoaded() },
                         onOpenDetail = { item ->
                             viewModel.cacheVodItem(item)

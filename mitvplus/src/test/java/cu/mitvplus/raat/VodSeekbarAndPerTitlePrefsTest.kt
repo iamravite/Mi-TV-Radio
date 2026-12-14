@@ -253,6 +253,67 @@ class VodSeekbarAndPerTitlePrefsTest {
 
   @OptIn(ExperimentalTestApi::class)
   @Test
+  fun `long press dpad seek waits for key release before committing without premature 160ms jump`() {
+    if (BuildConfig.IS_MOBILE) return
+    val movie = bringHerBackSample()
+    val savedPositions = mutableListOf<Long>()
+
+    composeTestRule.setContent {
+      XuperTVTheme {
+        Media3PlayerHost(
+          externalTarget = PlayerTarget.Vod(item = movie, startPositionMs = 0L),
+          isCompactScale = false,
+          allLiveChannels = emptyList(),
+          isLiveFavoritesMode = false,
+          favoriteSortOrder = FavoriteSortOrder.BY_NAME_ASC,
+          preferences = UserPreferencesState(),
+          onTargetChanged = {},
+          onClosePlayer = {},
+          onSaveVodProgress = { _, _, pos, _ -> savedPositions += pos },
+          onToggleLiveFavoritesMode = {},
+          onCycleFavoriteSortOrder = {},
+          onUpdateAspectRatio = {},
+          onUpdatePreferredResolution = {},
+          onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+          onResolvePlayback = { _, _, _, _ ->
+            delay(15_000L)
+            Result.success(ResolvedStream(url = "https://example.com/bring_her_back_media.ts"))
+          },
+          onToggleChannelFavorite = {},
+          onToggleMyList = {}
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onRoot().performKeyInput { pressKey(Key.Back) }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(hasTestTag("player_vod_info_container")).fetchSemanticsNodes().isEmpty()
+    }
+
+    // Hold DirectionRight across the Android key-repeat gap (350ms > 160ms debounce) without releasing
+    composeTestRule.onRoot().performKeyInput {
+      keyDown(Key.DirectionRight)
+    }
+    composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+      composeTestRule.onAllNodes(hasTestTag("vod_silent_seek_indicator")).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.mainClock.advanceTimeBy(350L)
+    composeTestRule.waitForIdle()
+    assertTrue("Seek must not auto-commit while DirectionRight is still held", savedPositions.isEmpty())
+
+    // Release key: debounce commits cleanly shortly after ACTION_UP
+    composeTestRule.onRoot().performKeyInput {
+      keyUp(Key.DirectionRight)
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.mainClock.advanceTimeBy(300L)
+    composeTestRule.waitForIdle()
+    assertTrue("Seek must commit after releasing DirectionRight", savedPositions.any { it >= 10_000L })
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
   fun `series vod osd shows season and episode label and reveals next episodes settings on dpad right`() {
     val ep3 = cu.mitvplus.raat.data.model.EpisodeItem(
       id = "ser_ep_3",

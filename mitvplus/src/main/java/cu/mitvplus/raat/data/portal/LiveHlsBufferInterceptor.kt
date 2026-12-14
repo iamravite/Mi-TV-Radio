@@ -17,6 +17,9 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.BufferedSource
+import okio.buffer
+import okio.source
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
@@ -36,9 +39,9 @@ import java.util.concurrent.atomic.AtomicLong
 object LiveHlsBufferInterceptor : Interceptor {
 
     private val MAX_CACHE_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 24 * 1024 * 1024 else 8 * 1024 * 1024
+        get() = if (BuildConfig.IS_MOBILE) 36 * 1024 * 1024 else 24 * 1024 * 1024
     private val MAX_SINGLE_SEGMENT_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 10 * 1024 * 1024 else 4 * 1024 * 1024
+        get() = if (BuildConfig.IS_MOBILE) 16 * 1024 * 1024 else 12 * 1024 * 1024
     private const val CACHE_TTL_MS = 120_000L
 
     private data class CachedSegment(
@@ -150,7 +153,8 @@ object LiveHlsBufferInterceptor : Interceptor {
             }
             if (!response.isSuccessful) return response
 
-            val contentLength = response.body?.contentLength() ?: -1L
+            val body = response.body ?: return response
+            val contentLength = body.contentLength()
             val isKnownPlaylistSeg = knownHlsSegmentUrls.contains(cacheKey)
             val maxSeg = MAX_SINGLE_SEGMENT_BYTES
             val isBoundedSize = contentLength in 1L..maxSeg.toLong()
@@ -158,18 +162,47 @@ object LiveHlsBufferInterceptor : Interceptor {
             if (!isBoundedSize && (!isKnownPlaylistSeg || contentLength > maxSeg)) {
                 return response
             }
-            val bodyBytes = readBoundedBytes(response.body, maxSeg, contentLength) ?: return response
-            val mediaType = response.body?.contentType()
-            if (sessionGeneration.get() != gen) {
-                response.close()
-                throw IOException("Playback session cancelled")
+            val mediaType = body.contentType()
+            return when (val readRes = readBoundedBytesPreservingOverflow(body, maxSeg, contentLength)) {
+                is BoundedReadResult.Complete -> {
+                    val bodyBytes = readRes.bytes
+                    if (sessionGeneration.get() != gen) {
+                        response.close()
+                        throw IOException("Playback session cancelled")
+                    }
+                    if (bodyBytes.isNotEmpty() && bodyBytes.size <= maxSeg) {
+                        putCachedSegment(cacheKey, CachedSegment(bodyBytes, mediaType, System.currentTimeMillis()))
+                    }
+                    response.newBuilder()
+                        .body(bodyBytes.toResponseBody(mediaType))
+                        .build()
+                }
+                is BoundedReadResult.Overflow -> {
+                    if (sessionGeneration.get() != gen) {
+                        runCatching { readRes.combinedStream.close() }
+                        response.close()
+                        throw IOException("Playback session cancelled")
+                    }
+                    val passthroughBody = object : okhttp3.ResponseBody() {
+                        private val buffered: BufferedSource = readRes.combinedStream.source().buffer()
+                        override fun contentType(): MediaType? = mediaType
+                        override fun contentLength(): Long = contentLength
+                        override fun source(): BufferedSource = buffered
+                        override fun close() {
+                            runCatching { buffered.close() }
+                            runCatching { readRes.combinedStream.close() }
+                            super.close()
+                        }
+                    }
+                    response.newBuilder()
+                        .body(passthroughBody)
+                        .build()
+                }
+                BoundedReadResult.Failed -> {
+                    response.close()
+                    throw IOException("Interrupted live segment read")
+                }
             }
-            if (bodyBytes.isNotEmpty() && bodyBytes.size <= maxSeg) {
-                putCachedSegment(cacheKey, CachedSegment(bodyBytes, mediaType, System.currentTimeMillis()))
-            }
-            return response.newBuilder()
-                .body(bodyBytes.toResponseBody(mediaType))
-                .build()
         }
 
         if (sessionGeneration.get() != gen) {
@@ -393,8 +426,8 @@ object LiveHlsBufferInterceptor : Interceptor {
     private fun schedulePrefetch(urls: List<String>, headers: Headers) {
         val client = rawClientProvider?.invoke() ?: return
         val gen = sessionGeneration.get()
-        // On FireTV, prefetch at most 1 newest uncached segment to avoid Wi-Fi/CPU contention with ExoPlayer
-        val maxPrefetch = if (BuildConfig.IS_MOBILE) 2 else 1
+        // Prefetch up to 2 newest uncached segments on Fire TV (3 on mobile) so 1080p HLS stays cushioned
+        val maxPrefetch = if (BuildConfig.IS_MOBILE) 3 else 2
         val uncached = urls.filter { url ->
             val cached = getCachedSegment(url)
             cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
@@ -451,6 +484,84 @@ object LiveHlsBufferInterceptor : Interceptor {
         }
     }
 
+    private sealed interface BoundedReadResult {
+        data class Complete(val bytes: ByteArray) : BoundedReadResult
+        data class Overflow(val combinedStream: java.io.InputStream) : BoundedReadResult
+        data object Failed : BoundedReadResult
+    }
+
+    private fun readBoundedBytesPreservingOverflow(
+        body: okhttp3.ResponseBody,
+        maxBytes: Int,
+        expectedLength: Long = -1L
+    ): BoundedReadResult {
+        return runCatching {
+            val input = body.byteStream()
+            if (expectedLength in 1L..maxBytes.toLong()) {
+                val expected = expectedLength.toInt()
+                val exact = ByteArray(expected)
+                var offset = 0
+                while (offset < expected) {
+                    val r = input.read(exact, offset, expected - offset)
+                    if (r <= 0) break
+                    offset += r
+                }
+                if (offset == expected && input.read() == -1) {
+                    input.close()
+                    return@runCatching BoundedReadResult.Complete(exact)
+                }
+                val out = java.io.ByteArrayOutputStream((offset + 32 * 1024).coerceAtMost(maxBytes))
+                out.write(exact, 0, offset)
+                val buf = ByteArray(16 * 1024)
+                var total = offset
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    total += r
+                    if (total > maxBytes) {
+                        val prefix = out.toByteArray()
+                        val tailStream = java.io.SequenceInputStream(
+                            java.io.ByteArrayInputStream(buf, 0, r),
+                            input
+                        )
+                        val combined = java.io.SequenceInputStream(
+                            java.io.ByteArrayInputStream(prefix),
+                            tailStream
+                        )
+                        return@runCatching BoundedReadResult.Overflow(combined)
+                    }
+                    out.write(buf, 0, r)
+                }
+                input.close()
+                return@runCatching BoundedReadResult.Complete(out.toByteArray())
+            }
+            val initialCapacity = if (BuildConfig.IS_MOBILE) 256 * 1024 else 192 * 1024
+            val out = java.io.ByteArrayOutputStream(initialCapacity)
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val r = input.read(buf)
+                if (r <= 0) break
+                total += r
+                if (total > maxBytes) {
+                    val prefix = out.toByteArray()
+                    val tailStream = java.io.SequenceInputStream(
+                        java.io.ByteArrayInputStream(buf, 0, r),
+                        input
+                    )
+                    val combined = java.io.SequenceInputStream(
+                        java.io.ByteArrayInputStream(prefix),
+                        tailStream
+                    )
+                    return@runCatching BoundedReadResult.Overflow(combined)
+                }
+                out.write(buf, 0, r)
+            }
+            input.close()
+            BoundedReadResult.Complete(out.toByteArray())
+        }.getOrElse { BoundedReadResult.Failed }
+    }
+
     private fun readBoundedBytes(
         body: okhttp3.ResponseBody?,
         maxBytes: Int,
@@ -484,7 +595,7 @@ object LiveHlsBufferInterceptor : Interceptor {
                     }
                     return@runCatching out.toByteArray()
                 }
-                val initialCapacity = if (BuildConfig.IS_MOBILE) 256 * 1024 else 128 * 1024
+                val initialCapacity = if (BuildConfig.IS_MOBILE) 256 * 1024 else 192 * 1024
                 val out = java.io.ByteArrayOutputStream(initialCapacity)
                 val buf = ByteArray(16 * 1024)
                 var total = 0

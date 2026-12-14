@@ -24,6 +24,7 @@ import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.CatalogRail
+import cu.mitvplus.raat.data.model.DnsSystemMode
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
@@ -303,6 +304,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         scheduleLiveProjectionRecompute()
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
+                DnsXResolver.setDnsMode(prefs.dnsSystemMode)
                 scheduleLiveProjectionRecompute(prefs)
             }
         }
@@ -400,6 +402,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadInitialData() {
         viewModelScope.launch {
             val prefs = prefsRepo.preferencesFlow.first()
+            DnsXResolver.setDnsMode(prefs.dnsSystemMode)
             if (prefs.favoriteChannelIds.isNotEmpty()) {
                 _uiState.update { it.copy(liveFavoritesOnly = true) }
             }
@@ -1679,8 +1682,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         audioLanguage: String? = null,
         subtitleSize: SubtitleSize? = null,
         subtitleColor: SubtitleColor? = null,
-        subtitleBackground: SubtitleBackground? = null
+        subtitleBackground: SubtitleBackground? = null,
+        dnsSystemMode: DnsSystemMode? = null
     ) {
+        dnsSystemMode?.let { DnsXResolver.setDnsMode(it) }
         viewModelScope.launch {
             prefsRepo.updatePlaybackSettings(
                 preferredResolutionHeight = preferredResolutionHeight,
@@ -1690,7 +1695,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 audioLanguage = audioLanguage,
                 subtitleSize = subtitleSize,
                 subtitleColor = subtitleColor,
-                subtitleBackground = subtitleBackground
+                subtitleBackground = subtitleBackground,
+                dnsSystemMode = dnsSystemMode
             )
         }
     }
