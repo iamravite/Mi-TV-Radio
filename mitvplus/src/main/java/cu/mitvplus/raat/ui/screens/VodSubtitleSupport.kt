@@ -749,8 +749,9 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
-                .setTsExtractorTimestampSearchBytes(400 * 1024)
+                .setTsExtractorTimestampSearchBytes(2 * 1024 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)

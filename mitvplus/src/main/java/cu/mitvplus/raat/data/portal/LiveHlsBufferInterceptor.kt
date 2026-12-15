@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -39,10 +41,10 @@ import java.util.concurrent.atomic.AtomicLong
 object LiveHlsBufferInterceptor : Interceptor {
 
     private val MAX_CACHE_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 48 * 1024 * 1024 else 32 * 1024 * 1024
+        get() = if (BuildConfig.IS_MOBILE) 36 * 1024 * 1024 else 24 * 1024 * 1024
     private val MAX_SINGLE_SEGMENT_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 16 * 1024 * 1024 else 12 * 1024 * 1024
-    private const val CACHE_TTL_MS = 120_000L
+        get() = 8 * 1024 * 1024
+    private const val CACHE_TTL_MS = 90_000L
 
     private data class CachedSegment(
         val bytes: ByteArray,
@@ -59,7 +61,7 @@ object LiveHlsBufferInterceptor : Interceptor {
     }
 
     private val cacheLock = Any()
-    private val segmentCacheMap = LinkedHashMap<String, CachedSegment>(32, 0.75f, true)
+    private val segmentCacheMap = LinkedHashMap<String, CachedSegment>(24, 0.75f, true)
     private var currentCacheBytes: Int = 0
 
     private fun getCachedSegment(key: String): CachedSegment? = synchronized(cacheLock) {
@@ -84,6 +86,7 @@ object LiveHlsBufferInterceptor : Interceptor {
     private val seqStates = ConcurrentHashMap<String, PlaylistSeqState>()
     private val knownHlsSegmentUrls = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val inFlightPrefetches = ConcurrentHashMap<String, CompletableFuture<CachedSegment?>>()
+    private val prefetchSemaphore = Semaphore(1)
     private val scopeLock = Any()
     @Volatile
     private var prefetchParentJob: CompletableJob = SupervisorJob()
@@ -138,9 +141,11 @@ object LiveHlsBufferInterceptor : Interceptor {
                 return buildCachedResponse(request, cached)
             }
 
+            // Only consume an in-flight prefetch if it already finished; never block ExoPlayer
+            // waiting seconds on a background prefetch or buffer entire 1080p segments into RAM.
             val existingFuture = inFlightPrefetches[cacheKey]
-            if (existingFuture != null) {
-                val prefetched = runCatching { existingFuture.get(5, TimeUnit.SECONDS) }.getOrNull()
+            if (existingFuture != null && existingFuture.isDone) {
+                val prefetched = runCatching { existingFuture.getNow(null) }.getOrNull()
                 if (prefetched != null) {
                     return buildCachedResponse(request, prefetched)
                 }
@@ -151,58 +156,7 @@ object LiveHlsBufferInterceptor : Interceptor {
                 response.close()
                 throw IOException("Playback session cancelled")
             }
-            if (!response.isSuccessful) return response
-
-            val body = response.body ?: return response
-            val contentLength = body.contentLength()
-            val isKnownPlaylistSeg = knownHlsSegmentUrls.contains(cacheKey)
-            val maxSeg = MAX_SINGLE_SEGMENT_BYTES
-            val isBoundedSize = contentLength in 1L..maxSeg.toLong()
-            // Never read an unbounded continuous live MPEG-TS stream (no manifest + unknown length) into RAM
-            if (!isBoundedSize && (!isKnownPlaylistSeg || contentLength > maxSeg)) {
-                return response
-            }
-            val mediaType = body.contentType()
-            return when (val readRes = readBoundedBytesPreservingOverflow(body, maxSeg, contentLength)) {
-                is BoundedReadResult.Complete -> {
-                    val bodyBytes = readRes.bytes
-                    if (sessionGeneration.get() != gen) {
-                        response.close()
-                        throw IOException("Playback session cancelled")
-                    }
-                    if (bodyBytes.isNotEmpty() && bodyBytes.size <= maxSeg) {
-                        putCachedSegment(cacheKey, CachedSegment(bodyBytes, mediaType, System.currentTimeMillis()))
-                    }
-                    response.newBuilder()
-                        .body(bodyBytes.toResponseBody(mediaType))
-                        .build()
-                }
-                is BoundedReadResult.Overflow -> {
-                    if (sessionGeneration.get() != gen) {
-                        runCatching { readRes.combinedStream.close() }
-                        response.close()
-                        throw IOException("Playback session cancelled")
-                    }
-                    val passthroughBody = object : okhttp3.ResponseBody() {
-                        private val buffered: BufferedSource = readRes.combinedStream.source().buffer()
-                        override fun contentType(): MediaType? = mediaType
-                        override fun contentLength(): Long = contentLength
-                        override fun source(): BufferedSource = buffered
-                        override fun close() {
-                            runCatching { buffered.close() }
-                            runCatching { readRes.combinedStream.close() }
-                            super.close()
-                        }
-                    }
-                    response.newBuilder()
-                        .body(passthroughBody)
-                        .build()
-                }
-                BoundedReadResult.Failed -> {
-                    response.close()
-                    throw IOException("Interrupted live segment read")
-                }
-            }
+            return response
         }
 
         if (sessionGeneration.get() != gen) {
@@ -461,12 +415,14 @@ object LiveHlsBufferInterceptor : Interceptor {
     private fun schedulePrefetch(urls: List<String>, headers: Headers) {
         val client = rawClientProvider?.invoke() ?: return
         val gen = sessionGeneration.get()
-        // Prefetch priority-ordered uncached targets (keys + #EXT-X-START cushion + live tail)
-        val maxPrefetch = if (BuildConfig.IS_MOBILE) 4 else 3
-        val uncached = urls.filter { url ->
+        // Prefetch gently: keys + at most 1 upcoming segment, serialized via semaphore(1)
+        // so background prefetching never competes with ExoPlayer's active 1080p stream.
+        val keys = urls.filter { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }
+        val nonKeys = urls.filterNot { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }.take(1)
+        val uncached = (keys + nonKeys).filter { url ->
             val cached = getCachedSegment(url)
             cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
-        }.take(maxPrefetch)
+        }.take(2)
         if (uncached.isEmpty()) return
 
         val activeScope = synchronized(scopeLock) { prefetchScope }
@@ -477,37 +433,39 @@ object LiveHlsBufferInterceptor : Interceptor {
 
             activeScope.launch {
                 try {
-                    if (sessionGeneration.get() != gen) {
-                        future.complete(null)
-                        return@launch
-                    }
-                    val reqBuilder = Request.Builder().url(targetUrl).get()
-                    for (i in 0 until headers.size) {
-                        val name = headers.name(i)
-                        if (!name.equals("Range", ignoreCase = true) &&
-                            !name.equals("Accept-Encoding", ignoreCase = true)
-                        ) {
-                            reqBuilder.header(name, headers.value(i))
-                        }
-                    }
-                    client.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful || sessionGeneration.get() != gen) {
+                    prefetchSemaphore.withPermit {
+                        if (sessionGeneration.get() != gen) {
                             future.complete(null)
-                            return@launch
+                            return@withPermit
                         }
-                        val maxSeg = MAX_SINGLE_SEGMENT_BYTES
-                        val len = resp.body?.contentLength() ?: -1L
-                        if (len > maxSeg) {
-                            future.complete(null)
-                            return@launch
+                        val reqBuilder = Request.Builder().url(targetUrl).get()
+                        for (i in 0 until headers.size) {
+                            val name = headers.name(i)
+                            if (!name.equals("Range", ignoreCase = true) &&
+                                !name.equals("Accept-Encoding", ignoreCase = true)
+                            ) {
+                                reqBuilder.header(name, headers.value(i))
+                            }
                         }
-                        val bytes = readBoundedBytes(resp.body, maxSeg, len)
-                        if (bytes != null && bytes.isNotEmpty() && bytes.size <= maxSeg && sessionGeneration.get() == gen) {
-                            val cached = CachedSegment(bytes, resp.body?.contentType(), System.currentTimeMillis())
-                            putCachedSegment(targetUrl, cached)
-                            future.complete(cached)
-                        } else {
-                            future.complete(null)
+                        client.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (!resp.isSuccessful || sessionGeneration.get() != gen) {
+                                future.complete(null)
+                                return@use
+                            }
+                            val maxSeg = MAX_SINGLE_SEGMENT_BYTES
+                            val len = resp.body?.contentLength() ?: -1L
+                            if (len > maxSeg) {
+                                future.complete(null)
+                                return@use
+                            }
+                            val bytes = readBoundedBytes(resp.body, maxSeg, len)
+                            if (bytes != null && bytes.isNotEmpty() && bytes.size <= maxSeg && sessionGeneration.get() == gen) {
+                                val cached = CachedSegment(bytes, resp.body?.contentType(), System.currentTimeMillis())
+                                putCachedSegment(targetUrl, cached)
+                                future.complete(cached)
+                            } else {
+                                future.complete(null)
+                            }
                         }
                     }
                 } catch (_: Exception) {

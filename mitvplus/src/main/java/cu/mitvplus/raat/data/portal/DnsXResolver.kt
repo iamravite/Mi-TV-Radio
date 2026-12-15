@@ -594,7 +594,7 @@ object DnsXResolver : Dns {
             )
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(14, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)

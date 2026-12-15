@@ -803,6 +803,9 @@ fun XuperTVApp(
                                 focusRestoreNonce = uiState.focusRestoreNonce,
                                 activeDownloadKeys = activeDownloadKeys,
                                 completedDownloadKeys = completedDownloadKeys,
+                                onEnsureLocalized = { media, seasonNumber ->
+                                    viewModel.ensureVodItemLocalized(media, seasonNumber)
+                                },
                                 onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
                                 onBack = { viewModel.navigateBack() },
                                 onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },

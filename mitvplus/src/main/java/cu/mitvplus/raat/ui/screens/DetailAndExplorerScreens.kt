@@ -152,6 +152,7 @@ fun VodDetailScreen(
     focusRestoreNonce: Int = 0,
     activeDownloadKeys: Set<String> = emptySet(),
     completedDownloadKeys: Set<String> = emptySet(),
+    onEnsureLocalized: (MediaItem, Int?) -> Unit = { _, _ -> },
     onRememberFocus: (String) -> Unit = {},
     onBack: () -> Unit,
     onPlay: (MediaItem, EpisodeItem?) -> Unit,
@@ -359,6 +360,10 @@ fun VodDetailScreen(
         }
     }
 
+    LaunchedEffect(item.id, item.title, item.synopsis, currentSeason?.seasonNumber) {
+        onEnsureLocalized(item, currentSeason?.seasonNumber)
+    }
+
     BackHandler {
         if (showAudioSubsModal) {
             showAudioSubsModal = false
@@ -534,6 +539,8 @@ fun VodDetailScreen(
                             text = displaySynopsis,
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextPrimary,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("detail_synopsis_text")
                         )
 
@@ -658,12 +665,14 @@ fun VodDetailScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
                             Text(
                                 text = displaySynopsis,
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("detail_synopsis_text")
                             )
 
@@ -1108,7 +1117,9 @@ private fun EpisodeCard(
                 Text(
                     text = cleanSynopsis,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    color = TextSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

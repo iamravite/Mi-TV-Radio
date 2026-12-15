@@ -76,7 +76,6 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
-import cu.mitvplus.raat.ui.components.SeasonalHeaderBadge
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
@@ -161,16 +160,9 @@ fun WelcomeScreen(
 
             if (seasonalPalette.isSeasonal) {
                 Spacer(modifier = Modifier.height(14.dp))
-                SeasonalHeaderBadge(
+                SeasonalAccentHairline(
                     palette = seasonalPalette,
-                    compact = false
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = seasonalPalette.splashGreeting,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = seasonalPalette.accentPrimary.copy(alpha = 0.92f),
-                    textAlign = TextAlign.Center
+                    modifier = Modifier.width(140.dp)
                 )
             }
         }
@@ -385,11 +377,6 @@ fun XuperSideNavigationRail(
             )
 
             if (seasonalPalette.isSeasonal) {
-                SeasonalHeaderBadge(
-                    palette = seasonalPalette,
-                    compact = true,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
                 SeasonalAccentHairline(palette = seasonalPalette)
             } else {
                 HorizontalDivider(color = CinemaBorder.copy(alpha = 0.5f))
@@ -597,18 +584,7 @@ fun XuperMobileTopBar(
                         )
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CubaClockBadge(isMobile = true)
-                    if (seasonalPalette.isSeasonal) {
-                        SeasonalHeaderBadge(
-                            palette = seasonalPalette,
-                            compact = true
-                        )
-                    }
-                }
+                CubaClockBadge(isMobile = true)
             }
 
             Row(

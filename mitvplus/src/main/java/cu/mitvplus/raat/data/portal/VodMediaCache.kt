@@ -268,12 +268,15 @@ object VodMediaCache {
     fun buildVodDataSourceFactory(
         context: Context,
         httpDataSourceFactory: DataSource.Factory,
-        targetUrl: String
+        targetUrl: String,
+        isHls: Boolean = false
     ): DataSource.Factory {
         val defaultUpstream = DefaultDataSource.Factory(context, httpDataSourceFactory)
-        val isLocalOrHls = targetUrl.startsWith("file://", ignoreCase = true) ||
+        val isLocalOrHls = isHls ||
+            targetUrl.startsWith("file://", ignoreCase = true) ||
             targetUrl.startsWith("content://", ignoreCase = true) ||
-            targetUrl.contains(".m3u8", ignoreCase = true)
+            targetUrl.contains(".m3u8", ignoreCase = true) ||
+            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
         if (isLocalOrHls) return defaultUpstream
 
         val cache = getOrCreateCache(context) ?: return defaultUpstream

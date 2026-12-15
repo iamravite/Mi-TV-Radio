@@ -17,6 +17,13 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.ai.GeminiVodLocalizationRepository
+import cu.mitvplus.raat.data.ai.VodAiLocalizationRepository
+import cu.mitvplus.raat.data.ai.VodLocalizationRequestItem
+import cu.mitvplus.raat.data.ai.VodLocalizedEntry
+import cu.mitvplus.raat.data.ai.VodSpanishHeuristic
+import cu.mitvplus.raat.data.ai.episodeCacheKey
+import cu.mitvplus.raat.data.ai.seasonCacheKey
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
@@ -160,6 +167,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
     private val downloadQueue = VodDownloadQueueManager.getInstance(appContext)
+    private val aiLocalizationRepo: VodAiLocalizationRepository = GeminiVodLocalizationRepository(appContext.filesDir)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -206,6 +214,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var liveCategoriesSessionSyncedAtMs: Long = 0L
     private val vodTabLoadJobs = java.util.concurrent.ConcurrentHashMap<HomeTab, Job>()
+    private val backgroundAiLocalizedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var backgroundAiLocalizationJob: Job? = null
+    private val detailAiLocalizationJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var hasBootstrappedLivePortal = false
     private var hasRefreshedInitialM3u = false
     private val liveDiskCachePreloadMutex = Mutex()
@@ -213,6 +224,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var hasPreloadedLiveDiskCache = false
     companion object {
         private const val SESSION_REFRESH_COOLDOWN_MS = 3L * 60_000L
+        private const val MAX_BG_AI_LOCALIZATIONS_PER_SESSION = 24
+        private const val BG_AI_BATCH_SIZE = 8
     }
 
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
@@ -278,6 +291,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         focusedVodPrewarmJob = null
         focusedLivePrewarmJob?.cancel()
         focusedLivePrewarmJob = null
+        backgroundAiLocalizationJob?.cancel()
+        backgroundAiLocalizationJob = null
+        detailAiLocalizationJobs.values.forEach { it.cancel() }
+        detailAiLocalizationJobs.clear()
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
@@ -678,6 +695,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             ensureLiveMenuOpened()
         } else {
             ensureVodTabLoaded(tab)
+            scheduleBackgroundVodLocalization(tab)
         }
     }
 
@@ -1109,10 +1127,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         vodTabProjections.clear()
         vodTabProjections[activeTab] = initialProjection
 
-        val hydratedBase = if (detailCache.isEmpty()) {
-            initialBase
-        } else {
-            initialBase.map { item -> detailCache[item.id] ?: item }
+        val hydratedBase = initialBase.map { item ->
+            val cachedItem = detailCache[item.id] ?: item
+            aiLocalizationRepo.applyCachedToMediaItem(cachedItem)
         }
         if (hydratedBase !== initialBase) {
             projectedVodSource = hydratedBase
@@ -1122,10 +1139,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 vodItems = hydratedBase,
-                popularVodItems = initialPopular,
+                popularVodItems = initialPopular.map { aiLocalizationRepo.applyCachedToMediaItem(it) },
                 catalogState = CatalogLoadState.Ready("Mi TV + · ${hydratedBase.size} títulos")
             )
         }
+        scheduleBackgroundVodLocalization(activeTab)
 
         val activeSyncedThisSession = (vodTabSessionSyncedAtMs[activeTab] ?: 0L).let {
             it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
@@ -1194,11 +1212,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         forceUpdateProjection: Boolean = false
     ) {
         awaitPlaybackYield()
-        val fetched = networkRepo.fetchPortalCatalogForTab(tab).getOrElse { err ->
+        val rawFetched = networkRepo.fetchPortalCatalogForTab(tab).getOrElse { err ->
             if (err is CancellationException) throw err
             emptyList()
         }
-        if (fetched.isEmpty()) return
+        if (rawFetched.isEmpty()) return
+        val fetched = rawFetched.map { aiLocalizationRepo.applyCachedToMediaItem(it) }
 
         val nowMs = System.currentTimeMillis()
         loadedRemoteVodTabs += tab
@@ -1254,6 +1273,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     catalogState = CatalogLoadState.Ready("Catálogo actualizado (${combined.size} títulos)")
                 )
             }
+            if (forceUpdateProjection) {
+                scheduleBackgroundVodLocalization(tab)
+            }
         }
     }
 
@@ -1302,9 +1324,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isLoadingDetail = true) }
             }
             try {
-                val enriched = networkRepo.fetchMediaDetail(candidate)
+                val rawEnriched = networkRepo.fetchMediaDetail(candidate)
+                val enriched = aiLocalizationRepo.applyCachedToMediaItem(rawEnriched)
                 detailCache[mediaId] = enriched
                 replaceItemInState(enriched)
+                ensureVodItemLocalized(enriched)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1312,6 +1336,234 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (needsCoreMeta) {
                     _uiState.update { it.copy(isLoadingDetail = false) }
+                }
+            }
+        }
+    }
+
+    fun ensureVodItemLocalized(item: MediaItem, selectedSeasonNumber: Int? = null) {
+        val preHydrated = aiLocalizationRepo.applyCachedToMediaItem(detailCache[item.id] ?: item)
+        if (preHydrated != item) {
+            detailCache[preHydrated.id] = preHydrated
+            replaceItemInState(preHydrated)
+        }
+
+        val currentSeason = selectedSeasonNumber?.let { sNum ->
+            preHydrated.seasons.firstOrNull { it.seasonNumber == sNum }
+        } ?: preHydrated.seasons.firstOrNull()
+
+        val requests = mutableListOf<VodLocalizationRequestItem>()
+        if (VodSpanishHeuristic.needsLocalization(preHydrated.title, preHydrated.synopsis)) {
+            requests += VodLocalizationRequestItem(
+                cacheKey = preHydrated.id,
+                rawTitle = preHydrated.title,
+                rawSynopsis = preHydrated.synopsis
+            )
+        }
+        if (currentSeason != null &&
+            (currentSeason.displayTitle.isNotBlank() || currentSeason.synopsis.isNotBlank())
+        ) {
+            val sTitle = currentSeason.displayTitle.ifBlank { preHydrated.title }
+            val sSyn = currentSeason.synopsis
+            if (VodSpanishHeuristic.needsLocalization(sTitle, sSyn)) {
+                requests += VodLocalizationRequestItem(
+                    cacheKey = seasonCacheKey(preHydrated.id, currentSeason.seasonNumber),
+                    rawTitle = sTitle,
+                    rawSynopsis = sSyn
+                )
+            }
+        }
+        currentSeason?.episodes?.take(8)?.forEach { ep ->
+            if (VodSpanishHeuristic.needsLocalization(ep.title, ep.synopsis)) {
+                requests += VodLocalizationRequestItem(
+                    cacheKey = episodeCacheKey(preHydrated.id, ep.id),
+                    rawTitle = ep.title,
+                    rawSynopsis = ep.synopsis
+                )
+            }
+        }
+
+        if (requests.isEmpty()) {
+            return
+        }
+
+        if (!aiLocalizationRepo.hasConfiguredApiKey()) {
+            val compacted = compactLongSynopsesLocally(preHydrated)
+            if (compacted != preHydrated) {
+                detailCache[compacted.id] = compacted
+                replaceItemInState(compacted)
+            }
+            return
+        }
+
+        val jobKey = "${preHydrated.id}_${currentSeason?.seasonNumber ?: -1}"
+        if (detailAiLocalizationJobs[jobKey]?.isActive == true) return
+
+        detailAiLocalizationJobs[jobKey] = viewModelScope.launch {
+            try {
+                val resolvedEntries: Map<String, VodLocalizedEntry> = if (requests.size == 1) {
+                    val req = requests.first()
+                    val singleRes = aiLocalizationRepo.localizeSingle(
+                        cacheKey = req.cacheKey,
+                        rawTitle = req.rawTitle,
+                        rawSynopsis = req.rawSynopsis
+                    )
+                    if (singleRes.isSuccess) {
+                        mapOf(req.cacheKey to singleRes.getOrThrow())
+                    } else {
+                        emptyMap()
+                    }
+                } else {
+                    aiLocalizationRepo.localizeBatch(requests)
+                }
+
+                val latestBase = detailCache[preHydrated.id] ?: preHydrated
+                val updatedItem = if (resolvedEntries.isNotEmpty()) {
+                    applyLocalizedEntriesToMediaItem(latestBase, resolvedEntries)
+                } else {
+                    compactLongSynopsesLocally(latestBase)
+                }
+                if (updatedItem != latestBase) {
+                    detailCache[updatedItem.id] = updatedItem
+                    replaceItemInState(updatedItem)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                val latestBase = detailCache[preHydrated.id] ?: preHydrated
+                val compacted = compactLongSynopsesLocally(latestBase)
+                if (compacted != latestBase) {
+                    detailCache[compacted.id] = compacted
+                    replaceItemInState(compacted)
+                }
+            } finally {
+                detailAiLocalizationJobs.remove(jobKey)
+            }
+        }
+    }
+
+    private fun compactLongSynopsesLocally(item: MediaItem): MediaItem {
+        val nextSyn = if (VodSpanishHeuristic.isSynopsisTooLong(item.synopsis)) {
+            VodSpanishHeuristic.compactLocally(item.synopsis)
+        } else {
+            item.synopsis
+        }
+        val nextSeasons = if (item.seasons.isEmpty()) {
+            item.seasons
+        } else {
+            item.seasons.map { s ->
+                val sSyn = if (VodSpanishHeuristic.isSynopsisTooLong(s.synopsis)) {
+                    VodSpanishHeuristic.compactLocally(s.synopsis)
+                } else {
+                    s.synopsis
+                }
+                val nextEps = s.episodes.map { ep ->
+                    if (VodSpanishHeuristic.isSynopsisTooLong(ep.synopsis)) {
+                        ep.copy(synopsis = VodSpanishHeuristic.compactLocally(ep.synopsis))
+                    } else {
+                        ep
+                    }
+                }
+                if (sSyn != s.synopsis || nextEps != s.episodes) {
+                    s.copy(synopsis = sSyn, episodes = nextEps)
+                } else {
+                    s
+                }
+            }
+        }
+        return if (nextSyn != item.synopsis || nextSeasons != item.seasons) {
+            item.copy(synopsis = nextSyn, seasons = nextSeasons)
+        } else {
+            item
+        }
+    }
+
+    private fun applyLocalizedEntriesToMediaItem(
+        item: MediaItem,
+        entries: Map<String, VodLocalizedEntry>
+    ): MediaItem {
+        val mainEntry = entries[item.id]
+        val nextTitle = mainEntry?.title?.takeIf { it.isNotBlank() } ?: item.title
+        val nextSynopsis = mainEntry?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
+        val nextAlias = if (!nextTitle.equals(item.title, ignoreCase = true) && item.alias.isBlank()) {
+            item.title
+        } else {
+            item.alias
+        }
+        val nextSeasons = if (item.seasons.isEmpty()) {
+            item.seasons
+        } else {
+            item.seasons.map { season ->
+                val sEntry = entries[seasonCacheKey(item.id, season.seasonNumber)]
+                val nextEps = season.episodes.map { ep ->
+                    val epEntry = entries[episodeCacheKey(item.id, ep.id)]
+                    if (epEntry != null) {
+                        ep.copy(
+                            title = epEntry.title.ifBlank { ep.title },
+                            synopsis = epEntry.synopsis.ifBlank { ep.synopsis }
+                        )
+                    } else {
+                        ep
+                    }
+                }
+                if (sEntry != null || nextEps != season.episodes) {
+                    season.copy(
+                        displayTitle = sEntry?.title?.takeIf { it.isNotBlank() } ?: season.displayTitle,
+                        synopsis = sEntry?.synopsis?.takeIf { it.isNotBlank() } ?: season.synopsis,
+                        episodes = nextEps
+                    )
+                } else {
+                    season
+                }
+            }
+        }
+        return item.copy(
+            title = nextTitle,
+            synopsis = nextSynopsis,
+            alias = nextAlias,
+            seasons = nextSeasons
+        )
+    }
+
+    private fun scheduleBackgroundVodLocalization(tab: HomeTab) {
+        if (tab == HomeTab.LIVE || !aiLocalizationRepo.hasConfiguredApiKey()) return
+        if (backgroundAiLocalizedIds.size >= MAX_BG_AI_LOCALIZATIONS_PER_SESSION) return
+        backgroundAiLocalizationJob?.cancel()
+        backgroundAiLocalizationJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1_200L)
+            awaitPlaybackYield()
+            val pool = buildList {
+                addAll(heroItemsForTab(tab))
+                addAll(popularVodItems().take(12))
+                railsForTab(tab).take(4).forEach { rail ->
+                    addAll(rail.items.take(6))
+                }
+            }.distinctBy { it.id }
+
+            val candidates = pool.filter { item ->
+                item.id !in backgroundAiLocalizedIds &&
+                    aiLocalizationRepo.peekCached(item.id, item.title, item.synopsis) == null &&
+                    VodSpanishHeuristic.needsLocalization(item.title, item.synopsis)
+            }.take(BG_AI_BATCH_SIZE)
+
+            if (candidates.isEmpty()) return@launch
+            candidates.forEach { backgroundAiLocalizedIds.add(it.id) }
+
+            val requests = candidates.map { item ->
+                VodLocalizationRequestItem(
+                    cacheKey = item.id,
+                    rawTitle = item.title,
+                    rawSynopsis = item.synopsis
+                )
+            }
+            val localized = aiLocalizationRepo.localizeBatch(requests)
+            if (localized.isNotEmpty()) {
+                for (candidate in candidates) {
+                    val entry = localized[candidate.id] ?: continue
+                    val latest = detailCache[candidate.id] ?: candidate
+                    val updated = applyLocalizedEntriesToMediaItem(latest, mapOf(candidate.id to entry))
+                    detailCache[updated.id] = updated
+                    replaceItemInState(updated)
                 }
             }
         }
@@ -1336,12 +1588,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         _uiState.update { state ->
             val inVod = state.vodItems.any { it.id == updated.id }
+            val inPopular = state.popularVodItems.any { it.id == updated.id }
             val inRemote = state.remoteSearchResults.any { it.id == updated.id }
             val pre = state.precomputedSearchResults
             val inPre = pre.exactVod.any { it.item.id == updated.id } ||
                 pre.partialMovies.any { it.item.id == updated.id } ||
                 pre.partialSeries.any { it.item.id == updated.id }
-            if (!inVod && !inRemote && !inPre) return@update state
+            if (!inVod && !inPopular && !inRemote && !inPre) return@update state
             state.copy(
                 vodItems = if (inVod) {
                     state.vodItems.map {
@@ -1358,6 +1611,22 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     state.vodItems
+                },
+                popularVodItems = if (inPopular) {
+                    state.popularVodItems.map {
+                        if (it.id == updated.id) {
+                            updated.copy(
+                                railName = it.railName,
+                                railNames = it.effectiveRailNames,
+                                sections = it.sections,
+                                country = updated.country.ifBlank { it.country }
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                } else {
+                    state.popularVodItems
                 },
                 remoteSearchResults = if (inRemote) state.remoteSearchResults.map { if (it.id == updated.id) updated else it } else state.remoteSearchResults,
                 precomputedSearchResults = if (inPre) {
@@ -2317,7 +2586,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         searchJob = viewModelScope.launch {
             var remote = emptyList<MediaItem>()
             try {
-                remote = networkRepo.searchRemote(clean)
+                remote = networkRepo.searchRemote(clean).map {
+                    aiLocalizationRepo.applyCachedToMediaItem(it)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {

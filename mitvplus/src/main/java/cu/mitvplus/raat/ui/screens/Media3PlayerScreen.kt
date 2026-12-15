@@ -314,6 +314,8 @@ fun Media3PlayerHost(
     var renderedFirstFrameSeq by remember(activeTarget) { mutableIntStateOf(0) }
     var seekBaselineFirstFrameSeq by remember(activeTarget) { mutableIntStateOf(0) }
     var pendingVodSeekTargetMs by remember(activeTarget) { mutableLongStateOf(-1L) }
+    var lastCommittedVodSeekTargetMs by remember(activeTarget) { mutableLongStateOf(-1L) }
+    var vodSeekSnapRetryDone by remember(activeTarget) { mutableStateOf(false) }
     var isInPlaceAudioSwitch by remember(activeTarget) { mutableStateOf(false) }
     var audioSwitchNonce by remember(activeTarget) { mutableIntStateOf(0) }
     var isInPlaceVodSwitch by remember(activeTarget) { mutableStateOf(false) }
@@ -480,8 +482,8 @@ fun Media3PlayerHost(
         val loadControl = if (!isMobile) {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(16_000, 42_000, 450, 1_500)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setBufferDurationsMs(20_000, 48_000, 1_200, 3_000)
+                    .setTargetBufferBytes(48 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
@@ -496,8 +498,8 @@ fun Media3PlayerHost(
         } else {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(16_000, 45_000, 450, 1_500)
-                    .setTargetBufferBytes(40 * 1024 * 1024)
+                    .setBufferDurationsMs(20_000, 52_000, 1_200, 3_000)
+                    .setTargetBufferBytes(64 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
@@ -535,10 +537,10 @@ fun Media3PlayerHost(
             setAllowedVideoJoiningTimeMs(2_500L)
         }
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            4_000, // minDurationForQualityIncreaseMs
-            8_000, // maxDurationForQualityDecreaseMs
+            6_000, // minDurationForQualityIncreaseMs
+            3_500, // maxDurationForQualityDecreaseMs
             14_000, // minDurationToRetainAfterDiscardMs
-            0.72f // bandwidthFraction
+            0.70f // bandwidthFraction
         )
         val trackSelector = DefaultTrackSelector(context, adaptiveFactory).apply {
             setParameters(
@@ -673,7 +675,7 @@ fun Media3PlayerHost(
         expectResumeSeekDiscontinuity = false
         isWaitingResumeSync = false
         isWaitingSeekSync = false
-        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         exoPlayer.volume = 1f
         exoPlayer.playWhenReady = playAfterSync
         isBuffering = true
@@ -710,6 +712,8 @@ fun Media3PlayerHost(
             isWaitingLiveFrameSync = false
             expectResumeSeekDiscontinuity = false
             pendingVodSeekTargetMs = -1L
+            lastCommittedVodSeekTargetMs = -1L
+            vodSeekSnapRetryDone = false
             isWaitingResumeSync = (externalTarget as? PlayerTarget.Vod)?.let { it.startPositionMs > 1000L } == true
             isInPlaceAudioSwitch = false
             isInPlaceVodSwitch = false
@@ -1027,21 +1031,21 @@ fun Media3PlayerHost(
                 setDefaultRequestProperties(targetHeaders)
             }
         }
+        val looksLikeHls = stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+            targetUrl.contains(".m3u8", ignoreCase = true) ||
+            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
         val dataSourceFactory = if (activeTarget is PlayerTarget.Vod) {
             VodMediaCache.buildVodDataSourceFactory(
                 context = context,
                 httpDataSourceFactory = httpDataSourceFactory,
-                targetUrl = targetUrl
+                targetUrl = targetUrl,
+                isHls = looksLikeHls
             )
         } else {
             DefaultDataSource.Factory(context, httpDataSourceFactory)
         }
         val mediaItemBuilder = Media3Item.Builder().setUri(targetUrl)
-        val inferredMime = when {
-            targetUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-            stream.mimeType?.contains("mpegurl", ignoreCase = true) == true -> MimeTypes.APPLICATION_M3U8
-            else -> null
-        }
+        val inferredMime = if (looksLikeHls) MimeTypes.APPLICATION_M3U8 else null
         if (inferredMime != null) {
             mediaItemBuilder.setMimeType(inferredMime)
         }
@@ -1087,7 +1091,7 @@ fun Media3PlayerHost(
         }
         val tsFlags = if (isLiveTarget) DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES else 0
         val builtMediaItem = mediaItemBuilder.build()
-        val isHlsStream = inferredMime == MimeTypes.APPLICATION_M3U8 || targetUrl.contains(".m3u8", ignoreCase = true)
+        val isHlsStream = looksLikeHls
         val mediaSource = if (activeTarget is PlayerTarget.Vod) {
             VodSubtitleSupport.buildVodMediaSource(
                 baseMediaItem = builtMediaItem,
@@ -1130,7 +1134,7 @@ fun Media3PlayerHost(
             } else {
                 hasRenderedCurrentStreamFrame = true
                 isWaitingResumeSync = false
-                exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 exoPlayer.volume = 1f
                 exoPlayer.setMediaSource(mediaSource)
                 exoPlayer.prepare()
@@ -1147,7 +1151,7 @@ fun Media3PlayerHost(
                     exoPlayer.setMediaSource(mediaSource, initialSeekMs)
                 } else {
                     isWaitingResumeSync = false
-                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                     exoPlayer.volume = 1f
                     exoPlayer.setMediaSource(mediaSource)
                     exoPlayer.playWhenReady = true
@@ -1244,7 +1248,7 @@ fun Media3PlayerHost(
                         if (!missedInitialSeek || resumeSeekAttempts >= 1) {
                             currentPosMs = curVodPos
                             resumeSeekTargetMs = 0L
-                            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                         } else {
                             expectedSeekDiscontinuitySeq = seekDiscontinuitySeq
                             expectResumeSeekDiscontinuity = false
@@ -1252,22 +1256,36 @@ fun Media3PlayerHost(
                             resumeSeekAttempts += 1
                             shouldResumePlayAfterSync = true
                             isWaitingResumeSync = false
-                            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                             exoPlayer.volume = 1f
                             exoPlayer.seekTo(clamped)
                             exoPlayer.playWhenReady = true
                             currentPosMs = clamped
                         }
+                    } else if (latestTargetState is PlayerTarget.Vod &&
+                        lastCommittedVodSeekTargetMs > 15_000L &&
+                        !vodSeekSnapRetryDone &&
+                        System.currentTimeMillis() - lastUserVodSeekAtMs < 8_000L &&
+                        exoPlayer.isCurrentMediaItemSeekable &&
+                        exoPlayer.currentPosition.coerceAtLeast(0L) < 2_500L
+                    ) {
+                        vodSeekSnapRetryDone = true
+                        val reseekTarget = if (readyDur > 2_000L) {
+                            lastCommittedVodSeekTargetMs.coerceAtMost(readyDur - 2_000L)
+                        } else {
+                            lastCommittedVodSeekTargetMs
+                        }
+                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                        exoPlayer.seekTo(reseekTarget)
+                        currentPosMs = reseekTarget
                     }
                     if (isInPlaceAudioSwitch) {
                         isInPlaceAudioSwitch = false
-                        exoPlayer.setSeekParameters(
-                            if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-                        )
+                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                     }
                     if (isInPlaceVodSwitch && exoPlayer.isPlaying) {
                         isInPlaceVodSwitch = false
-                        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     isWaitingResumeSync = false
@@ -1310,7 +1328,7 @@ fun Media3PlayerHost(
                 ) {
                     isInPlaceAudioSwitch = false
                     isInPlaceVodSwitch = false
-                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                     isBuffering = false
                 } else if (playing &&
                     latestTargetState is PlayerTarget.Live &&
@@ -1434,8 +1452,12 @@ fun Media3PlayerHost(
                 if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                     if (latestTargetState is PlayerTarget.Vod) {
                         val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        if (curPos > 1000L) {
-                            resumeSeekTargetMs = curPos
+                        val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
+                            ?: currentPosMs.takeIf { it > 1000L }
+                            ?: resumeSeekTargetMs
+                        val recoveryPos = if (curPos > 1000L) curPos else preserved
+                        if (recoveryPos > 1000L) {
+                            resumeSeekTargetMs = recoveryPos
                         }
                     }
                     DnsXResolver.clearCache(activeHost)
@@ -1459,7 +1481,10 @@ fun Media3PlayerHost(
                     }
                     liveAutoRecoveryCount += 1
                     val errPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    resumeSeekTargetMs = if (errPos > 1000L) errPos else resumeSeekTargetMs
+                    val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
+                        ?: currentPosMs.takeIf { it > 1000L }
+                        ?: resumeSeekTargetMs
+                    resumeSeekTargetMs = if (errPos > 1000L) errPos else preserved
                     activeStreamOverrideUrl = null
                     activeVariantHeaders = null
                     retryCounter += 1
@@ -1470,6 +1495,7 @@ fun Media3PlayerHost(
                 isWaitingSeekSync = false
                 isWaitingLiveFrameSync = false
                 pendingVodSeekTargetMs = -1L
+                lastCommittedVodSeekTargetMs = -1L
                 exoPlayer.volume = 1f
                 errorMessage = "No se pudo reproducir el video. Puedes reintentar o ajustar la calidad."
                 showOsd = true
@@ -1510,6 +1536,7 @@ fun Media3PlayerHost(
             if (showOsd || isScrubbing || durationMs == 0L) {
                 if (durationMs != dur && dur > 0L) durationMs = dur
             }
+            val seekGraceElapsed = System.currentTimeMillis() - lastUserVodSeekAtMs
             if (resumeSeekTargetMs > 1000L) {
                 if (!isResolvingStream &&
                     !isBuffering &&
@@ -1522,6 +1549,18 @@ fun Media3PlayerHost(
                 } else if (showOsd || isScrubbing) {
                     currentPosMs = if (dur > 2000L) resumeSeekTargetMs.coerceAtMost(dur - 2000L) else resumeSeekTargetMs
                 }
+            } else if (lastCommittedVodSeekTargetMs > 1000L) {
+                val settled = !isResolvingStream &&
+                    !isBuffering &&
+                    isPlaying &&
+                    exoPlayer.playbackState == Player.STATE_READY &&
+                    (pos > 2_500L || lastCommittedVodSeekTargetMs <= 2_500L)
+                if (settled || seekGraceElapsed > 8_000L) {
+                    lastCommittedVodSeekTargetMs = -1L
+                    if (showOsd || isScrubbing) currentPosMs = pos
+                } else if (showOsd || isScrubbing) {
+                    currentPosMs = if (dur > 2000L) lastCommittedVodSeekTargetMs.coerceAtMost(dur - 2000L) else lastCommittedVodSeekTargetMs
+                }
             } else if (showOsd || isScrubbing) {
                 currentPosMs = pos
             }
@@ -1529,6 +1568,7 @@ fun Media3PlayerHost(
             val nowMs = System.currentTimeMillis()
             if (currentVod != null &&
                 resumeSeekTargetMs <= 1000L &&
+                lastCommittedVodSeekTargetMs <= 1000L &&
                 !isResolvingStream &&
                 !isBuffering &&
                 isPlaying &&
@@ -1631,8 +1671,12 @@ fun Media3PlayerHost(
                 !exoPlayer.isPlaying
             if (stalledOrErrored) {
                 val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                if (curPos > 1_000L) {
-                    resumeSeekTargetMs = curPos
+                val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
+                    ?: currentPosMs.takeIf { it > 1000L }
+                    ?: resumeSeekTargetMs
+                val recoveryPos = if (curPos > 1_000L) curPos else preserved
+                if (recoveryPos > 1_000L) {
+                    resumeSeekTargetMs = recoveryPos
                 }
                 val hadError = errorMessage != null
                 errorMessage = null
@@ -1727,9 +1771,7 @@ fun Media3PlayerHost(
         delay(1_200L)
         isInPlaceAudioSwitch = false
         if (!isWaitingResumeSync && !isWaitingSeekSync) {
-            exoPlayer.setSeekParameters(
-                if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-            )
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         }
         if (exoPlayer.playbackState == Player.STATE_READY) {
             isBuffering = false
@@ -1741,9 +1783,7 @@ fun Media3PlayerHost(
         delay(1_800L)
         isInPlaceVodSwitch = false
         if (!isWaitingResumeSync && !isWaitingSeekSync) {
-            exoPlayer.setSeekParameters(
-                if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-            )
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
         }
         if (exoPlayer.playbackState == Player.STATE_READY) {
             isBuffering = false
@@ -1776,7 +1816,7 @@ fun Media3PlayerHost(
                 isWaitingSeekSync ||
                 isInPlaceAudioSwitch ||
                 isInPlaceVodSwitch ||
-                (activeTarget is PlayerTarget.Vod && System.currentTimeMillis() - lastUserVodSeekAtMs < 4_500L)
+                (activeTarget is PlayerTarget.Vod && System.currentTimeMillis() - lastUserVodSeekAtMs < 8_500L)
             ) {
                 stalledSeconds = 0
                 videoFreezeSeconds = 0
@@ -1805,7 +1845,7 @@ fun Media3PlayerHost(
                 videoFreezeSeconds = 0
             }
 
-            if (videoFreezeSeconds >= 3) {
+            if (videoFreezeSeconds >= 5) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 LiveHlsBufferInterceptor.resetSession()
@@ -1842,12 +1882,12 @@ fun Media3PlayerHost(
             } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
                 stalledSeconds += 1
                 steadyAdvanceMs = 0L
-                val snapThreshold = if (activeTarget is PlayerTarget.Live) 3 else 6
-                val switchThreshold = if (activeTarget is PlayerTarget.Live) 6 else 11
+                val snapThreshold = if (activeTarget is PlayerTarget.Live) 9 else 8
+                val switchThreshold = if (activeTarget is PlayerTarget.Live) 16 else 14
 
                 if (stalledSeconds == snapThreshold && liveEdgeSnapCount == 0 && activeTarget is PlayerTarget.Live) {
                     liveEdgeSnapCount = 1
-                    LiveHlsBufferInterceptor.resetSession()
+                    LiveHlsBufferInterceptor.resetSession(cancelConnections = false)
                     exoPlayer.seekToDefaultPosition()
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
@@ -1886,8 +1926,14 @@ fun Media3PlayerHost(
                         activeStreamOverrideUrl = lowerVariantEntry.value.streamUrl
                         variantSelectionNonce += 1
                     } else if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
-                        if (activeTarget is PlayerTarget.Vod && nowPos > 1000L) {
-                            resumeSeekTargetMs = nowPos
+                        if (activeTarget is PlayerTarget.Vod) {
+                            val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
+                                ?: currentPosMs.takeIf { it > 1000L }
+                                ?: resumeSeekTargetMs
+                            val recoveryPos = if (nowPos > 1000L) nowPos else preserved
+                            if (recoveryPos > 1000L) {
+                                resumeSeekTargetMs = recoveryPos
+                            }
                         }
                         backupIndex += 1
                     } else if (liveAutoRecoveryCount < 4) {
@@ -1898,7 +1944,10 @@ fun Media3PlayerHost(
                         }
                         liveAutoRecoveryCount += 1
                         if (activeTarget is PlayerTarget.Vod) {
-                            resumeSeekTargetMs = if (nowPos > 1000L) nowPos else resumeSeekTargetMs
+                            val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
+                                ?: currentPosMs.takeIf { it > 1000L }
+                                ?: resumeSeekTargetMs
+                            resumeSeekTargetMs = if (nowPos > 1000L) nowPos else preserved
                         }
                         activeStreamOverrideUrl = null
                         activeVariantHeaders = null
@@ -1955,6 +2004,10 @@ fun Media3PlayerHost(
         if (durationMs > 0L) {
             val targetMs = (scrubFraction * durationMs).toLong().coerceIn(0L, durationMs)
             lastUserVodSeekAtMs = System.currentTimeMillis()
+            if (didSeekVod) {
+                lastCommittedVodSeekTargetMs = targetMs
+                vodSeekSnapRetryDone = false
+            }
             if (didSeekVod && resolvedStream == null) {
                 shouldResumePlayAfterSync = playAfter
                 resumeSeekTargetMs = targetMs
@@ -1969,9 +2022,7 @@ fun Media3PlayerHost(
                     targetMs in backBufStart..exoPlayer.bufferedPosition
                 resumeSeekTargetMs = 0L
                 pendingVodSeekTargetMs = -1L
-                exoPlayer.setSeekParameters(
-                    if (didSeekVod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-                )
+                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 exoPlayer.volume = 1f
                 isWaitingResumeSync = false
                 isWaitingSeekSync = false
@@ -2003,6 +2054,8 @@ fun Media3PlayerHost(
         isScrubbing && durationMs > 0L -> (scrubFraction * durationMs).toLong()
         isWaitingSeekSync && pendingVodSeekTargetMs >= 0L -> pendingVodSeekTargetMs
         resumeSeekTargetMs > 1000L -> resumeSeekTargetMs
+        lastCommittedVodSeekTargetMs > 1000L && System.currentTimeMillis() - lastUserVodSeekAtMs < 6_000L ->
+            lastCommittedVodSeekTargetMs
         currentPosMs > 1000L && exoPlayer.currentPosition <= 1000L -> currentPosMs
         else -> exoPlayer.currentPosition.coerceAtLeast(0L)
     }
@@ -2014,6 +2067,8 @@ fun Media3PlayerHost(
         val targetMs = if (durationMs > 0L) rawTargetMs.coerceAtMost(durationMs) else rawTargetMs
         val playAfter = pausedForScrub || exoPlayer.isPlaying || exoPlayer.playWhenReady || isWaitingSeekSync
         lastUserVodSeekAtMs = System.currentTimeMillis()
+        lastCommittedVodSeekTargetMs = targetMs
+        vodSeekSnapRetryDone = false
         isScrubbing = false
         isTouchDraggingSeekbar = false
         isKeyHoldingSeek = false
@@ -2031,7 +2086,7 @@ fun Media3PlayerHost(
                 targetMs in backBufStart..exoPlayer.bufferedPosition
             resumeSeekTargetMs = 0L
             pendingVodSeekTargetMs = -1L
-            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
             exoPlayer.volume = 1f
             isWaitingResumeSync = false
             isWaitingSeekSync = false
@@ -2358,7 +2413,7 @@ fun Media3PlayerHost(
                 hasRenderedCurrentStreamFrame = true
                 isBuffering = false
                 if (canQuickResyncProgressive) {
-                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 }
             }
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
@@ -2500,6 +2555,8 @@ fun Media3PlayerHost(
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .build()
         resumeSeekTargetMs = 0L
+        lastCommittedVodSeekTargetMs = -1L
+        vodSeekSnapRetryDone = false
         isInPlaceVodSwitch = false
         isInPlaceAudioSwitch = false
         isWaitingResumeSync = false
@@ -2667,7 +2724,7 @@ fun Media3PlayerHost(
                                 if (activeTarget !is PlayerTarget.Live) {
                                     if (isWaitingSeekSync) {
                                         isWaitingSeekSync = false
-                                        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                                         exoPlayer.volume = 1f
                                     }
                                     if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
