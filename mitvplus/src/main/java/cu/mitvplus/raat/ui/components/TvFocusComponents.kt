@@ -77,6 +77,7 @@ import coil.size.Scale
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
@@ -477,18 +478,18 @@ fun ResilientMediaImage(
         return clean.isNotEmpty() && normalizedExcluded.any { it.equals(clean, ignoreCase = true) }
     }
 
-    val primaryUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop) {
-        if (preferBackdrop) {
-            item.backdropUrl.ifBlank { item.posterUrl }
-        } else {
-            item.posterUrl.ifBlank { item.backdropUrl }
+    val primaryUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop, useSecondaryBackdropResolver) {
+        when {
+            useSecondaryBackdropResolver -> item.backdropUrl
+            preferBackdrop -> item.backdropUrl.ifBlank { item.posterUrl }
+            else -> item.posterUrl.ifBlank { item.backdropUrl }
         }
     }
     val alternateUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop) {
         if (preferBackdrop) item.posterUrl else item.backdropUrl
     }
 
-    val initialCandidate = remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) {
+    val initialCandidate = remember(item.id, primaryUrl, alternateUrl, normalizedExcluded, useSecondaryBackdropResolver) {
         val rewrittenPrimary = PosterRescueResolver.rewriteToActiveMagisOrigin(primaryUrl)
         val rewrittenAlternate = PosterRescueResolver.rewriteToActiveMagisOrigin(alternateUrl)
         when {
@@ -498,13 +499,17 @@ fun ResilientMediaImage(
             rewrittenPrimary != null &&
                 !PosterRescueResolver.isKnownDeadUrl(rewrittenPrimary) &&
                 !isExcluded(rewrittenPrimary) -> rewrittenPrimary
-            alternateUrl.isNotBlank() &&
+            !useSecondaryBackdropResolver &&
+                alternateUrl.isNotBlank() &&
                 !PosterRescueResolver.isKnownDeadUrl(alternateUrl) &&
                 !isExcluded(alternateUrl) -> alternateUrl
-            rewrittenAlternate != null &&
+            !useSecondaryBackdropResolver &&
+                rewrittenAlternate != null &&
                 !PosterRescueResolver.isKnownDeadUrl(rewrittenAlternate) &&
                 !isExcluded(rewrittenAlternate) -> rewrittenAlternate
-            else -> PosterRescueResolver.peekCachedUrl(item)?.takeUnless { isExcluded(it) }
+            !useSecondaryBackdropResolver ->
+                PosterRescueResolver.peekCachedUrl(item)?.takeUnless { isExcluded(it) }
+            else -> null
         }
     }
 
@@ -532,7 +537,11 @@ fun ResilientMediaImage(
             PosterRescueResolver.resolveSecondaryBackdropUrl(
                 item = item,
                 excludeUrls = normalizedExcluded
-            )
+            ) ?: alternateUrl.takeIf {
+                it.isNotBlank() &&
+                    !PosterRescueResolver.isKnownDeadUrl(it) &&
+                    !isExcluded(it)
+            }
         } else {
             PosterRescueResolver.resolvePosterUrl(
                 item = item,
@@ -611,7 +620,8 @@ fun ResilientMediaImage(
                     imageStage = 2
                     onLoadSuccessStateChanged(false)
                     PosterRescueResolver.markUrlFailed(currentUrl, errResult.result.throwable)
-                    if (!triedAlternate &&
+                    if (!useSecondaryBackdropResolver &&
+                        !triedAlternate &&
                         alternateUrl.isNotBlank() &&
                         alternateUrl != currentUrl &&
                         !PosterRescueResolver.isKnownDeadUrl(alternateUrl) &&
@@ -655,6 +665,16 @@ fun XuperPosterCard(
     val isTv = !BuildConfig.IS_MOBILE
     val shouldLoadArtwork = isVisibleInViewport || hasLoadedPoster
     val focusStrokeColor = if (useGoldBorderOnFocus) XuperGold else FocusRingWhite
+
+    LaunchedEffect(isFocused, item.id) {
+        if (isFocused) {
+            delay(220L)
+            PosterRescueResolver.prefetchImdbSpanishMetadata(
+                client = DnsXResolver.portalOkHttpClient(),
+                item = item
+            )
+        }
+    }
 
     Surface(
         modifier = modifier

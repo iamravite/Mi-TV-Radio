@@ -251,6 +251,168 @@ class ImdbRatingAndSpanishLocalizationTest {
     }
 
     @Test
+    fun vodMetadataLocalizer_handlesAccentedProperNounsAndLowStopwordEnglishCorrectly() {
+        // Spanish sentence should be detected as Spanish
+        assertTrue(
+            VodMetadataLocalizer.isClearlySpanish(
+                "Miniserie sobre el desastre nuclear de 1986 en Ucrania."
+            )
+        )
+        assertFalse(
+            VodMetadataLocalizer.looksEnglish(
+                "Miniserie sobre el desastre nuclear de 1986 en Ucrania."
+            )
+        )
+
+        // English IMDb synopsis mentioning accented place/name or "Los Angeles" must NOT be treated as Spanish
+        assertFalse(VodMetadataLocalizer.isClearlySpanish("A pilot crashes in México."))
+        assertTrue(VodMetadataLocalizer.looksEnglish("A pilot crashes in México."))
+
+        assertFalse(VodMetadataLocalizer.isClearlySpanish("A detective investigates crimes in Los Angeles."))
+        assertTrue(VodMetadataLocalizer.looksEnglish("A detective investigates crimes in Los Angeles."))
+
+        // Low-stopword English IMDb synopsis must still not qualify as Spanish
+        assertFalse(
+            VodMetadataLocalizer.isClearlySpanish("Teenagers uncover weird happenings near Hawkins.")
+        )
+    }
+
+    @Test
+    fun resolveImdbSpanishMetadata_neverExposesUntranslatedEnglishDescriptionWhenAiUnavailable() = runBlocking {
+        val item = sampleItem(
+            id = "mv_martian",
+            title = "Misión rescate",
+            alias = "The Martian",
+            year = 2015,
+            rating = 7.0,
+            kind = MediaKind.MOVIE,
+            synopsis = "" // simulates detail opened before portal synopsis loads
+        )
+
+        val suggestionJson = """
+            {
+              "d": [
+                {"id":"tt3659388","l":"The Martian","qid":"movie","y":2015,"rank":100}
+              ]
+            }
+        """.trimIndent()
+        val cinemetaMovieJson = """
+            {
+              "meta": {
+                "id": "tt3659388",
+                "name": "The Martian",
+                "description": "Teenagers uncover weird happenings near Hawkins.",
+                "imdbRating": "8.0",
+                "releaseInfo": "2015",
+                "genres": ["Adventure", "Drama", "Sci-Fi"]
+              }
+            }
+        """.trimIndent()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            when {
+                url.contains("v3.sg.media-imdb.com/suggestion/") -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(suggestionJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+                url == "https://v3-cinemeta.strem.io/meta/movie/tt3659388.json" -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(cinemetaMovieJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+                else -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(404).message("Not Found")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        val resolved = PosterRescueResolver.resolveImdbSpanishMetadata(client, item)
+        assertNotNull(resolved)
+        // Must have attempted Gemini translation (and hit Error cleanly in Robolectric without FirebaseApp),
+        // and MUST NOT leak IMDb's untranslated English description or overwrite Spanish title
+        assertNotNull(resolved!!.translationError)
+        assertNull(resolved.description)
+        assertEquals("Misión rescate", resolved.title)
+        assertEquals(8.0, resolved.rating!!, 0.001)
+        assertEquals(listOf("Aventura", "Drama", "Ciencia ficción"), resolved.genres)
+    }
+
+    @Test
+    fun prefetchImdbSpanishMetadata_coalescesInFlightRequests_andPopulatesPeekCache() = runBlocking {
+        val item = sampleItem(
+            id = "ser_chernobyl_prefetch",
+            title = "Chernobyl",
+            alias = "Chernobyl",
+            year = 2019,
+            rating = 7.2,
+            kind = MediaKind.SERIES,
+            synopsis = "Sinopsis corta."
+        )
+        assertNull(PosterRescueResolver.peekCachedImdbSpanishMetadata(item))
+
+        val suggestionJson = """
+            {
+              "d": [
+                {"id":"tt7366338","l":"Chernobyl","qid":"tvSeries","y":2019,"rank":120}
+              ]
+            }
+        """.trimIndent()
+        val cinemetaSeriesJson = """
+            {
+              "meta": {
+                "id": "tt7366338",
+                "name": "Chernobyl",
+                "description": "Miniserie sobre el desastre nuclear de 1986 en Ucrania.",
+                "imdbRating": "9.3",
+                "releaseInfo": "2019",
+                "genres": ["Drama", "History"]
+              }
+            }
+        """.trimIndent()
+
+        val suggestionHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            when {
+                url.contains("v3.sg.media-imdb.com/suggestion/") -> {
+                    suggestionHits.incrementAndGet()
+                    Thread.sleep(80L) // keep request briefly in-flight while detail resolves concurrently
+                    Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(suggestionJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                url == "https://v3-cinemeta.strem.io/meta/series/tt7366338.json" -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(cinemetaSeriesJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+                else -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(404).message("Not Found")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        // Focus prefetch starts asynchronously, then detail screen calls resolveImdbSpanishMetadata
+        PosterRescueResolver.prefetchImdbSpanishMetadata(client, item)
+        val resolved = PosterRescueResolver.resolveImdbSpanishMetadata(client, item)
+
+        assertNotNull(resolved)
+        assertEquals(9.3, resolved!!.rating!!, 0.001)
+        assertEquals(1, suggestionHits.get())
+
+        val peeked = PosterRescueResolver.peekCachedImdbSpanishMetadata(item)
+        assertNotNull(peeked)
+        assertEquals(9.3, peeked!!.rating!!, 0.001)
+        assertEquals("Miniserie sobre el desastre nuclear de 1986 en Ucrania.", peeked.description)
+    }
+
+    @Test
     fun vodDetailScreen_formatsImdbRatingWithDotUnderSpanishLocale() {
         val prevLocale = java.util.Locale.getDefault()
         try {

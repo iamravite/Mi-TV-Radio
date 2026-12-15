@@ -306,15 +306,19 @@ fun VodDetailScreen(
         }
     }
 
-        var imdbSpanishMeta by remember(item.id) { mutableStateOf<PosterRescueResolver.ImdbSpanishMeta?>(null) }
+    var imdbSpanishMeta by remember(item.id) {
+        mutableStateOf(PosterRescueResolver.peekCachedImdbSpanishMetadata(item))
+    }
     LaunchedEffect(item.id) {
-        val meta = withContext(Dispatchers.IO) {
-            runCatching {
-                PosterRescueResolver.resolveImdbSpanishMetadata(DnsXResolver.portalOkHttpClient(), item)
-            }.getOrNull()
-        }
-        if (meta != null) {
-            imdbSpanishMeta = meta
+        if (imdbSpanishMeta == null) {
+            val meta = withContext(Dispatchers.IO) {
+                runCatching {
+                    PosterRescueResolver.resolveImdbSpanishMetadata(DnsXResolver.portalOkHttpClient(), item)
+                }.getOrNull()
+            }
+            if (meta != null) {
+                imdbSpanishMeta = meta
+            }
         }
     }
 
@@ -329,8 +333,8 @@ fun VodDetailScreen(
                 genres = im.genres ?: item.genres,
                 director = im.director ?: item.director,
                 cast = im.cast ?: item.cast,
-                posterUrl = im.posterUrl ?: item.posterUrl,
-                backdropUrl = im.backdropUrl ?: item.backdropUrl
+                posterUrl = item.posterUrl.ifBlank { im.posterUrl.orEmpty() },
+                backdropUrl = item.backdropUrl
             )
         } else {
             item
@@ -403,7 +407,7 @@ fun VodDetailScreen(
         )
     }
 
-    val previewArtworkKey = "${displayMediaItem.id}|${displayMediaItem.title}|${displayMediaItem.backdropUrl}|${displayMediaItem.landscapeUrl}"
+    val previewArtworkKey = "${displayMediaItem.id}|${displayMediaItem.backdropUrl}|${displayMediaItem.landscapeUrl}"
     var previewArtwork by remember(previewArtworkKey) {
         mutableStateOf(PosterRescueResolver.peekCachedHorizontalPreview(displayMediaItem))
     }

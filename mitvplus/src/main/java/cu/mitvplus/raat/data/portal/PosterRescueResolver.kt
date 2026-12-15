@@ -5,7 +5,11 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -84,6 +88,11 @@ object PosterRescueResolver {
     private val secondaryBackdropCache = ConcurrentHashMap<String, String>()
     private val secondaryBackdropNegativeCache = ConcurrentHashMap<String, Long>()
     private val imdbMetaCache = ConcurrentHashMap<String, ImdbSpanishMeta>()
+    private val inFlightImdbMetaRequests = ConcurrentHashMap<String, Deferred<ImdbSpanishMeta?>>()
+
+    private val imdbPrefetchJob = SupervisorJob()
+    private val imdbPrefetchScope = CoroutineScope(imdbPrefetchJob + Dispatchers.IO)
+    private val imdbPrefetchSemaphore = Semaphore(2)
 
     private val lookupSemaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
     private val diskWriteLock = Any()
@@ -240,6 +249,8 @@ object PosterRescueResolver {
         secondaryBackdropCache.clear()
         secondaryBackdropNegativeCache.clear()
         imdbMetaCache.clear()
+        inFlightImdbMetaRequests.values.forEach { it.cancel() }
+        inFlightImdbMetaRequests.clear()
         diskCacheDir = null
         deadHosts.clear()
         deadHosts.add("dio3ka.lpsyujwj.xyz")
@@ -1305,9 +1316,74 @@ object PosterRescueResolver {
         }
     }
 
-    suspend fun resolveImdbSpanishMetadata(client: OkHttpClient, item: MediaItem): ImdbSpanishMeta? = coroutineScope {
+    fun peekCachedImdbSpanishMetadata(item: MediaItem): ImdbSpanishMeta? =
+        imdbMetaCache[cacheKey(item)]
+
+    fun prefetchImdbSpanishMetadata(client: OkHttpClient, item: MediaItem) {
+        val key = cacheKey(item)
+        if (imdbMetaCache.containsKey(key)) return
+        getOrCreateImdbMetaDeferred(
+            key = key,
+            client = client,
+            item = item,
+            isPrefetch = true
+        )
+    }
+
+    private fun getOrCreateImdbMetaDeferred(
+        key: String,
+        client: OkHttpClient,
+        item: MediaItem,
+        isPrefetch: Boolean
+    ): Deferred<ImdbSpanishMeta?> {
+        inFlightImdbMetaRequests[key]?.let { existing ->
+            if (!existing.isCancelled) return existing
+        }
+        lateinit var created: Deferred<ImdbSpanishMeta?>
+        created = imdbPrefetchScope.async(start = CoroutineStart.LAZY) {
+            try {
+                if (isPrefetch) {
+                    imdbPrefetchSemaphore.withPermit {
+                        resolveImdbSpanishMetadataUncached(client = client, item = item, key = key)
+                    }
+                } else {
+                    resolveImdbSpanishMetadataUncached(client = client, item = item, key = key)
+                }
+            } finally {
+                inFlightImdbMetaRequests.remove(key, created)
+            }
+        }
+        val winner = inFlightImdbMetaRequests.putIfAbsent(key, created)
+        return if (winner != null && !winner.isCancelled) {
+            created.cancel()
+            winner
+        } else {
+            if (winner != null) {
+                inFlightImdbMetaRequests.replace(key, winner, created)
+            }
+            created.start()
+            created
+        }
+    }
+
+    suspend fun resolveImdbSpanishMetadata(client: OkHttpClient, item: MediaItem): ImdbSpanishMeta? {
         currentCoroutineContext().ensureActive()
         val key = cacheKey(item)
+        imdbMetaCache[key]?.let { return it }
+        return getOrCreateImdbMetaDeferred(
+            key = key,
+            client = client,
+            item = item,
+            isPrefetch = false
+        ).await()
+    }
+
+    private suspend fun resolveImdbSpanishMetadataUncached(
+        client: OkHttpClient,
+        item: MediaItem,
+        key: String
+    ): ImdbSpanishMeta? = coroutineScope {
+        currentCoroutineContext().ensureActive()
         imdbMetaCache[key]?.let { return@coroutineScope it }
 
         val queries = buildSearchQueries(item)
@@ -1413,15 +1489,20 @@ object PosterRescueResolver {
             .filter { it.isNotEmpty() }
             .distinct()
 
-        val catalogSpanishHint = item.title.takeIf { !VodMetadataLocalizer.looksEnglish(it) }
-        val shouldTranslate = VodMetadataLocalizer.needsSpanishTranslation(rawTitle, rawDesc, rawGenres) ||
-            (rawTitle.isNotBlank() &&
-                catalogSpanishHint == null &&
-                !rawTitle.equals(item.title, ignoreCase = true) &&
-                VodMetadataLocalizer.looksEnglish(rawTitle))
+        val catalogSpanishHint = item.title.takeIf { it.isNotBlank() && !VodMetadataLocalizer.looksEnglish(it) }
+        val descNeedsTranslation = rawDesc.isNotBlank() && !VodMetadataLocalizer.isClearlySpanish(rawDesc)
+        val titleNeedsTranslation = rawTitle.isNotBlank() &&
+            !VodMetadataLocalizer.isClearlySpanish(rawTitle) &&
+            (VodMetadataLocalizer.looksEnglish(rawTitle) ||
+                (catalogSpanishHint == null && !rawTitle.equals(item.title, ignoreCase = true)) ||
+                descNeedsTranslation)
+        val shouldTranslate = descNeedsTranslation ||
+            titleNeedsTranslation ||
+            VodMetadataLocalizer.needsSpanishTranslation(rawTitle, rawDesc, rawGenres) ||
+            (rawDesc.isBlank() && VodMetadataLocalizer.looksEnglish(item.synopsis))
 
-        var finalTitle: String? = rawTitle.takeIf { it.isNotBlank() }
-        var finalDesc: String? = rawDesc.takeIf { it.isNotBlank() }
+        var finalTitle: String? = rawTitle.takeIf { it.isNotBlank() && !titleNeedsTranslation }
+        var finalDesc: String? = rawDesc.takeIf { it.isNotBlank() && !descNeedsTranslation }
         var finalGenres: List<String>? = mappedGenres.takeIf { it.isNotEmpty() }
         var translationError: String? = null
 
@@ -1437,18 +1518,40 @@ object PosterRescueResolver {
                 )
             ) {
                 is VodMetadataLocalizer.LocalizationResult.Success -> {
-                    finalTitle = res.data.titleEs.takeIf { it.isNotBlank() } ?: finalTitle
-                    finalDesc = res.data.synopsisEs.takeIf { it.isNotBlank() } ?: finalDesc
+                    val translatedTitle = res.data.titleEs.trim()
+                    if (translatedTitle.isNotEmpty() &&
+                        (!titleNeedsTranslation ||
+                            !VodMetadataLocalizer.looksEnglish(translatedTitle) ||
+                            VodMetadataLocalizer.isClearlySpanish(translatedTitle))
+                    ) {
+                        finalTitle = translatedTitle
+                    } else if (catalogSpanishHint != null) {
+                        finalTitle = catalogSpanishHint
+                    }
+                    val translatedDesc = res.data.synopsisEs.trim()
+                    if (translatedDesc.isNotEmpty() &&
+                        (!descNeedsTranslation ||
+                            VodMetadataLocalizer.isClearlySpanish(translatedDesc) ||
+                            !VodMetadataLocalizer.looksEnglish(translatedDesc))
+                    ) {
+                        finalDesc = translatedDesc
+                    }
                     finalGenres = res.data.genresEs.takeIf { it.isNotEmpty() } ?: finalGenres
                 }
                 is VodMetadataLocalizer.LocalizationResult.Error -> {
                     translationError = res.message
-                    // Preserve any existing Spanish catalog title/synopsis instead of overwriting with untranslated English
+                    // Never overwrite existing Spanish catalog title/synopsis with untranslated English IMDb text
                     if (catalogSpanishHint != null) {
                         finalTitle = catalogSpanishHint
+                    } else if (finalTitle == null &&
+                        rawTitle.isNotBlank() &&
+                        !VodMetadataLocalizer.looksEnglish(rawTitle) &&
+                        rawTitle.equals(item.title, ignoreCase = true)
+                    ) {
+                        finalTitle = rawTitle
                     }
-                    if (!VodMetadataLocalizer.looksEnglish(item.synopsis) && item.synopsis.isNotBlank()) {
-                        finalDesc = item.synopsis
+                    if (descNeedsTranslation) {
+                        finalDesc = null
                     }
                 }
             }

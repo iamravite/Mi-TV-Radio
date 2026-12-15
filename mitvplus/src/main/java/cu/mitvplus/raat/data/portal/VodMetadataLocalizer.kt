@@ -44,10 +44,11 @@ object VodMetadataLocalizer {
         """\b(the|and|of|in|to|for|is|are|was|were|by|at|an|it|she|with|from|into|out|up|when|where|which|while|after|before|their|they|them|this|that|these|those|have|has|had|been|being|will|would|could|should|about|between|through|under|over|against|during|without|within|because|who|whom|whose|his|her|its|our|your|man|men|woman|women|boy|girl|child|children|young|world|life|story|secret|secrets|family|friend|friends|dark|dead|death|war|love|loves|new|old|one|two|three|first|last|must|find|finds|discovers|becomes|forced|returns|tries|takes|makes|gets|goes|comes|sees|knows|lives|steals|follows|tells|fight|battle|journey|mystery|murder|crime|police|school|town|city|earth|human|time|year|years|day|days|night|home|set|based|true)\b""",
         RegexOption.IGNORE_CASE
     )
-    private val SPANISH_HINT_REGEX = Regex(
-        """([áéíóúüñ¿¡]|\b(el|la|los|las|un|una|unos|unas|del|al|con|para|por|entre|sobre|tras|desde|hasta|cuando|donde|quien|mientras|después|antes|durante|contra|hacia|según|pero|porque|aunque|como|sin|sus|este|esta|estos|estas|su|vida|historia|familia|mundo|ciudad|noche|día|días|años|año|nuevo|nueva|joven|hombre|mujer|muerte|guerra|amor|misterio|secreto|encuentra|descubre|intenta|debe|regresa|lucha|viaje|crimen|policía|disponible|temporada|episodio|sinopsis|película|serie)\b)""",
+    private val SPANISH_WORD_REGEX = Regex(
+        """\b(el|la|los|las|un|una|unos|unas|del|al|con|para|por|entre|sobre|tras|desde|hasta|cuando|donde|quien|quienes|mientras|después|antes|durante|contra|hacia|según|pero|porque|aunque|como|sin|sus|este|esta|estos|estas|su|en|es|son|fue|era|tiene|tienen|está|están|todo|todos|toda|todas|junto|mediante|vida|historia|familia|mundo|ciudad|noche|día|días|años|año|nuevo|nueva|nuevos|nuevas|joven|hombre|mujer|muerte|guerra|amor|misterio|secreto|encuentra|descubre|intenta|debe|regresa|lucha|viaje|crimen|policía|disponible|temporada|episodio|sinopsis|película|serie|amigos)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val SPANISH_DIACRITIC_REGEX = Regex("""[ñÑ¿¡]""")
 
     private val ENGLISH_GENRE_MAP = mapOf(
         "action" to "Acción",
@@ -166,17 +167,32 @@ object VodMetadataLocalizer {
         return ENGLISH_GENRE_MAP[clean.lowercase()] ?: clean
     }
 
+    fun isClearlySpanish(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val spanishWordHits = SPANISH_WORD_REGEX.findAll(clean).count()
+        val englishHits = ENGLISH_STOPWORD_REGEX.findAll(clean).count()
+        val hasDistinctSpanishChar = SPANISH_DIACRITIC_REGEX.containsMatchIn(clean)
+        val hasAccent = clean.any { it in "áéíóúüÁÉÍÓÚÜ" }
+        return when {
+            spanishWordHits >= 2 && spanishWordHits > englishHits -> true
+            spanishWordHits >= 1 && (hasDistinctSpanishChar || hasAccent) && englishHits == 0 -> true
+            hasDistinctSpanishChar && englishHits == 0 -> true
+            else -> false
+        }
+    }
+
     fun looksEnglish(text: String): Boolean {
         val clean = text.trim()
         if (clean.length < 3) return false
-        val spanishHits = SPANISH_HINT_REGEX.findAll(clean).count()
+        val spanishWordHits = SPANISH_WORD_REGEX.findAll(clean).count()
         val englishHits = ENGLISH_STOPWORD_REGEX.findAll(clean).count()
-        if (clean.any { it in "áéíóúüñ¿¡ÁÉÍÓÚÜÑ" } && spanishHits >= englishHits) {
+        if (isClearlySpanish(clean)) {
             return false
         }
         return when {
-            englishHits >= 2 && englishHits > spanishHits -> true
-            englishHits >= 1 && spanishHits == 0 -> true
+            englishHits >= 2 && englishHits >= spanishWordHits -> true
+            englishHits >= 1 && englishHits >= spanishWordHits && !SPANISH_DIACRITIC_REGEX.containsMatchIn(clean) -> true
             else -> false
         }
     }
@@ -301,7 +317,9 @@ object VodMetadataLocalizer {
             val titleEs = json.optString("titleEs", "").trim().ifEmpty {
                 catalogSpanishTitleHint?.takeIf { it.isNotBlank() && !looksEnglish(it) } ?: cleanTitle
             }
-            val synopsisEs = json.optString("synopsisEs", "").trim().ifEmpty { cleanSynopsis }
+            val synopsisEs = json.optString("synopsisEs", "").trim().ifEmpty {
+                if (isClearlySpanish(cleanSynopsis)) cleanSynopsis else ""
+            }
             val genresArr = json.optJSONArray("genresEs")
             val genresEs = buildList {
                 if (genresArr != null) {
