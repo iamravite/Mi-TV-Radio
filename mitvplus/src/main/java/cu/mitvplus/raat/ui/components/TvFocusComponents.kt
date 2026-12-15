@@ -461,6 +461,7 @@ fun ResilientMediaImage(
     contentScale: ContentScale = ContentScale.Crop,
     shouldLoadImage: Boolean = true,
     isScrollSettled: Boolean = true,
+    highResBackdrop: Boolean = false,
     onLoadSuccessStateChanged: (Boolean) -> Unit = {},
     loading: @Composable () -> Unit = {},
     fallback: @Composable () -> Unit = {}
@@ -531,14 +532,16 @@ fun ResilientMediaImage(
     } else {
         val context = LocalContext.current
         val isTv = !BuildConfig.IS_MOBILE
-        val request = remember(currentUrl, preferBackdrop, isTv) {
+        val request = remember(currentUrl, preferBackdrop, isTv, highResBackdrop) {
             val reqWidth = when {
+                preferBackdrop && highResBackdrop -> 960
                 isTv && preferBackdrop -> 480
                 preferBackdrop -> 640
                 isTv -> 210
                 else -> 280
             }
             val reqHeight = when {
+                preferBackdrop && highResBackdrop -> 540
                 isTv && preferBackdrop -> 270
                 preferBackdrop -> 360
                 isTv -> 310

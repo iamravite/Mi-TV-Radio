@@ -80,40 +80,70 @@ fun VodPreviewPlayerBox(
         )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (item.backdropUrl.isNotBlank()) {
+            val hasDistinctBackdrop = item.backdropUrl.isNotBlank() &&
+                !item.backdropUrl.equals(item.posterUrl, ignoreCase = true)
+
+            if (hasDistinctBackdrop) {
                 ResilientMediaImage(
                     item = item,
                     preferBackdrop = true,
-                    contentDescription = null,
+                    highResBackdrop = true,
+                    contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.26f)
+                        .testTag("detail_preview_poster_image")
                 )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                CinemaScrimDark.copy(alpha = 0.38f),
-                                Color.Transparent,
-                                CinemaScrimDeep.copy(alpha = 0.72f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    CinemaScrimDark.copy(alpha = 0.24f),
+                                    Color.Transparent,
+                                    CinemaScrimDeep.copy(alpha = 0.56f)
+                                )
                             )
                         )
+                )
+            } else {
+                if (item.posterUrl.isNotBlank() || item.backdropUrl.isNotBlank()) {
+                    ResilientMediaImage(
+                        item = item,
+                        preferBackdrop = true,
+                        highResBackdrop = true,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(0.24f)
                     )
-            )
-            ResilientMediaImage(
-                item = item,
-                preferBackdrop = false,
-                contentDescription = item.title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 4.dp)
-                    .testTag("detail_preview_poster_image")
-            )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    CinemaScrimDark.copy(alpha = 0.38f),
+                                    Color.Transparent,
+                                    CinemaScrimDeep.copy(alpha = 0.72f)
+                                )
+                            )
+                        )
+                )
+                ResilientMediaImage(
+                    item = item,
+                    preferBackdrop = false,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 4.dp)
+                        .testTag("detail_preview_poster_image")
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)

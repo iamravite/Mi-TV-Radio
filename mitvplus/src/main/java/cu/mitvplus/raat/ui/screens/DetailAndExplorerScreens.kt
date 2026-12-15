@@ -399,6 +399,7 @@ fun VodDetailScreen(
         ResilientMediaImage(
             item = displayMediaItem,
             preferBackdrop = true,
+            highResBackdrop = true,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

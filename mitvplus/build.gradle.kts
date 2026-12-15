@@ -60,6 +60,9 @@ fun resolveSecretValue(key: String): String {
 }
 
 val geminiApiKeyProp: String = resolveSecretValue("GEMINI_API_KEY")
+val tmdbApiKeyProp: String = resolveSecretValue("TMDB_API_KEY")
+  .takeUnless { it == "TMDB_API_KEY_DEFAULT_VALUE" }
+  .orEmpty()
 
 android {
   namespace = "cu.mitvplus.raat"
@@ -76,6 +79,7 @@ android {
     buildConfigField("Boolean", "IS_MOBILE", (requestedAppVariant == "movil").toString())
     buildConfigField("String", "RELEASES_READ_TOKEN", "\"$releasesReadTokenProp\"")
     buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKeyProp\"")
+    buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKeyProp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -175,6 +179,7 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("GEMINI_API_KEY")
+  ignoreList.add("TMDB_API_KEY")
 }
 
 dependencies {
