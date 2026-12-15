@@ -134,6 +134,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.media3.common.AudioAttributes
@@ -159,6 +160,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -266,7 +268,9 @@ fun Media3PlayerHost(
     onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
     onRecoverBlockedPlayback: (suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?) -> Result<ResolvedStream>)? = null,
     onToggleChannelFavorite: (String) -> Unit,
-    onToggleMyList: (String) -> Unit = {}
+    onToggleMyList: (String) -> Unit = {},
+    onPrewarmNextVodEpisode: (MediaItem, EpisodeItem) -> Unit = { _, _ -> },
+    onPrewarmAdjacentLiveChannels: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isMobile = BuildConfig.IS_MOBILE
@@ -444,6 +448,8 @@ fun Media3PlayerHost(
     var activePopupScrolling by remember { mutableStateOf(false) }
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var liveAutoRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
+    val networkChangeVersion by DnsXResolver.networkChangeVersion.collectAsStateWithLifecycle()
+    var handledNetworkChangeVersion by remember { mutableLongStateOf(networkChangeVersion) }
     var showPlayerSettingsModal by remember { mutableStateOf(false) }
     var stageIsFocused by remember { mutableStateOf(false) }
     var suppressNextCenterActionUp by remember { mutableStateOf(false) }
@@ -474,32 +480,32 @@ fun Media3PlayerHost(
         val loadControl = if (!isMobile) {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(10_000, 26_000, 1_200, 1_800)
-                    .setTargetBufferBytes(28 * 1024 * 1024)
-                    .setBackBuffer(3_000, false)
-                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .setBufferDurationsMs(16_000, 42_000, 450, 1_500)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setBackBuffer(4_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             } else {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 45_000, 250, 400)
-                    .setTargetBufferBytes(48 * 1024 * 1024)
-                    .setBackBuffer(30_000, true)
+                    .setBufferDurationsMs(20_000, 75_000, 150, 250)
+                    .setTargetBufferBytes(64 * 1024 * 1024)
+                    .setBackBuffer(60_000, true)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             }
         } else {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(10_000, 28_000, 1_200, 1_800)
-                    .setTargetBufferBytes(32 * 1024 * 1024)
-                    .setBackBuffer(3_000, false)
-                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .setBufferDurationsMs(16_000, 45_000, 450, 1_500)
+                    .setTargetBufferBytes(40 * 1024 * 1024)
+                    .setBackBuffer(4_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             } else {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(15_000, 60_000, 250, 400)
-                    .setTargetBufferBytes(64 * 1024 * 1024)
-                    .setBackBuffer(30_000, true)
+                    .setBufferDurationsMs(25_000, 90_000, 150, 250)
+                    .setTargetBufferBytes(96 * 1024 * 1024)
+                    .setBackBuffer(60_000, true)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
             }
@@ -528,7 +534,13 @@ fun Media3PlayerHost(
             setEnableDecoderFallback(true)
             setAllowedVideoJoiningTimeMs(2_500L)
         }
-        val trackSelector = DefaultTrackSelector(context).apply {
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            4_000, // minDurationForQualityIncreaseMs
+            8_000, // maxDurationForQualityDecreaseMs
+            14_000, // minDurationToRetainAfterDiscardMs
+            0.72f // bandwidthFraction
+        )
+        val trackSelector = DefaultTrackSelector(context, adaptiveFactory).apply {
             setParameters(
                 buildUponParameters()
                     .setAllowAudioMixedMimeTypeAdaptiveness(true)
@@ -661,9 +673,7 @@ fun Media3PlayerHost(
         expectResumeSeekDiscontinuity = false
         isWaitingResumeSync = false
         isWaitingSeekSync = false
-        exoPlayer.setSeekParameters(
-            if (isResume) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-        )
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         exoPlayer.volume = 1f
         exoPlayer.playWhenReady = playAfterSync
         isBuffering = true
@@ -1039,9 +1049,9 @@ fun Media3PlayerHost(
             // Fixed 1.0x speed prevents hardware decoder A/V clock drift / video frame jumps
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(if (isMobile) 9_000L else 10_000L)
-                    .setMinOffsetMs(if (isMobile) 5_000L else 6_000L)
-                    .setMaxOffsetMs(30_000L)
+                    .setTargetOffsetMs(if (isMobile) 7_500L else 8_500L)
+                    .setMinOffsetMs(if (isMobile) 4_500L else 5_000L)
+                    .setMaxOffsetMs(35_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
@@ -1097,7 +1107,7 @@ fun Media3PlayerHost(
                 .setExtractorFactory(DefaultHlsExtractorFactory(tsFlags, false))
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
                 .experimentalParseSubtitlesDuringExtraction(true)
-                .setAllowChunklessPreparation(false)
+                .setAllowChunklessPreparation(true)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
         } else {
@@ -1120,7 +1130,7 @@ fun Media3PlayerHost(
             } else {
                 hasRenderedCurrentStreamFrame = true
                 isWaitingResumeSync = false
-                exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 exoPlayer.volume = 1f
                 exoPlayer.setMediaSource(mediaSource)
                 exoPlayer.prepare()
@@ -1137,7 +1147,7 @@ fun Media3PlayerHost(
                     exoPlayer.setMediaSource(mediaSource, initialSeekMs)
                 } else {
                     isWaitingResumeSync = false
-                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     exoPlayer.volume = 1f
                     exoPlayer.setMediaSource(mediaSource)
                     exoPlayer.playWhenReady = true
@@ -1152,7 +1162,7 @@ fun Media3PlayerHost(
                 liveFrameSyncNonce += 1
                 isBuffering = true
                 exoPlayer.setMediaSource(mediaSource)
-                exoPlayer.playWhenReady = false
+                exoPlayer.playWhenReady = true
                 exoPlayer.prepare()
             }
         }
@@ -1234,7 +1244,7 @@ fun Media3PlayerHost(
                         if (!missedInitialSeek || resumeSeekAttempts >= 1) {
                             currentPosMs = curVodPos
                             resumeSeekTargetMs = 0L
-                            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                         } else {
                             expectedSeekDiscontinuitySeq = seekDiscontinuitySeq
                             expectResumeSeekDiscontinuity = false
@@ -1251,11 +1261,13 @@ fun Media3PlayerHost(
                     }
                     if (isInPlaceAudioSwitch) {
                         isInPlaceAudioSwitch = false
-                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                        exoPlayer.setSeekParameters(
+                            if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
+                        )
                     }
                     if (isInPlaceVodSwitch && exoPlayer.isPlaying) {
                         isInPlaceVodSwitch = false
-                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
                     isWaitingResumeSync = false
@@ -1298,7 +1310,7 @@ fun Media3PlayerHost(
                 ) {
                     isInPlaceAudioSwitch = false
                     isInPlaceVodSwitch = false
-                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     isBuffering = false
                 } else if (playing &&
                     latestTargetState is PlayerTarget.Live &&
@@ -1545,7 +1557,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize 1080p Live TV first video frame before unmuting audio (prevents 1s audio-ahead freeze)
+    // Synchronize 1080p Live TV first video frame before unmuting audio (prevents audio-ahead freeze)
     LaunchedEffect(isWaitingLiveFrameSync, liveFrameSyncNonce, activeTarget, exoPlayer) {
         if (!isWaitingLiveFrameSync || activeTarget !is PlayerTarget.Live) return@LaunchedEffect
 
@@ -1557,7 +1569,7 @@ fun Media3PlayerHost(
                 isBuffering = false
                 return@LaunchedEffect
             }
-            if (System.currentTimeMillis() - readyWaitStart >= 3_500L) break
+            if (System.currentTimeMillis() - readyWaitStart >= 2_200L) break
             delay(20L)
         }
 
@@ -1571,7 +1583,7 @@ fun Media3PlayerHost(
             if ((exoPlayer.playbackState == Player.STATE_READY && frameReady) ||
                 exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsed >= 900L
+                elapsed >= 350L
             ) {
                 break
             }
@@ -1583,6 +1595,73 @@ fun Media3PlayerHost(
         isWaitingLiveFrameSync = false
         if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream) {
             isBuffering = false
+        }
+    }
+
+    // Transparently recover active Live TV (or stalled/errored VOD) on OS network switches (Wi-Fi <-> 4G/5G)
+    LaunchedEffect(networkChangeVersion, activeTarget) {
+        if (networkChangeVersion <= handledNetworkChangeVersion) return@LaunchedEffect
+        handledNetworkChangeVersion = networkChangeVersion
+        liveAutoRecoveryCount = 0
+        if (activeTarget is PlayerTarget.Live) {
+            val hadError = errorMessage != null
+            errorMessage = null
+            LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+            delay(180L)
+            if (isResolvingStream || hadError || resolvedStream == null || exoPlayer.playbackState == Player.STATE_IDLE) {
+                activeStreamOverrideUrl = null
+                activeVariantHeaders = null
+                retryCounter += 1
+            } else {
+                isBuffering = true
+                exoPlayer.seekToDefaultPosition()
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+                delay(1_800L)
+                if (!exoPlayer.isPlaying && !isResolvingStream && errorMessage == null) {
+                    activeStreamOverrideUrl = null
+                    activeVariantHeaders = null
+                    retryCounter += 1
+                }
+            }
+        } else if (activeTarget is PlayerTarget.Vod) {
+            val stalledOrErrored = errorMessage != null ||
+                exoPlayer.playbackState == Player.STATE_IDLE ||
+                isBuffering ||
+                !exoPlayer.isPlaying
+            if (stalledOrErrored) {
+                val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                if (curPos > 1_000L) {
+                    resumeSeekTargetMs = curPos
+                }
+                val hadError = errorMessage != null
+                errorMessage = null
+                delay(180L)
+                if (hadError || resolvedStream == null || exoPlayer.playbackState == Player.STATE_IDLE) {
+                    retryCounter += 1
+                } else {
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                }
+            }
+        }
+    }
+
+    // Background prewarm adjacent Live TV channels and next VOD episode once active playback renders cleanly
+    LaunchedEffect(hasRenderedCurrentStreamFrame, activeTarget, resolvedStream, effectiveVodItem) {
+        if (!hasRenderedCurrentStreamFrame || resolvedStream == null) return@LaunchedEffect
+        when (val current = activeTarget) {
+            is PlayerTarget.Live -> {
+                onPrewarmAdjacentLiveChannels(current.channel.id)
+            }
+            is PlayerTarget.Vod -> {
+                val baseItem = effectiveVodItem ?: current.item
+                val nextEp = VodSubtitleSupport.findNextDistinctEpisode(baseItem, current.episode)
+                if (nextEp != null) {
+                    delay(1_500L)
+                    onPrewarmNextVodEpisode(baseItem, nextEp)
+                }
+            }
         }
     }
 
@@ -1648,7 +1727,9 @@ fun Media3PlayerHost(
         delay(1_200L)
         isInPlaceAudioSwitch = false
         if (!isWaitingResumeSync && !isWaitingSeekSync) {
-            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            exoPlayer.setSeekParameters(
+                if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
+            )
         }
         if (exoPlayer.playbackState == Player.STATE_READY) {
             isBuffering = false
@@ -1660,7 +1741,9 @@ fun Media3PlayerHost(
         delay(1_800L)
         isInPlaceVodSwitch = false
         if (!isWaitingResumeSync && !isWaitingSeekSync) {
-            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+            exoPlayer.setSeekParameters(
+                if (latestTargetState is PlayerTarget.Vod) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
+            )
         }
         if (exoPlayer.playbackState == Player.STATE_READY) {
             isBuffering = false
@@ -1722,7 +1805,7 @@ fun Media3PlayerHost(
                 videoFreezeSeconds = 0
             }
 
-            if (videoFreezeSeconds >= 6) {
+            if (videoFreezeSeconds >= 3) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 LiveHlsBufferInterceptor.resetSession()
@@ -1759,8 +1842,8 @@ fun Media3PlayerHost(
             } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
                 stalledSeconds += 1
                 steadyAdvanceMs = 0L
-                val snapThreshold = if (activeTarget is PlayerTarget.Live) 7 else 14
-                val switchThreshold = if (activeTarget is PlayerTarget.Live) 13 else 26
+                val snapThreshold = if (activeTarget is PlayerTarget.Live) 3 else 6
+                val switchThreshold = if (activeTarget is PlayerTarget.Live) 6 else 11
 
                 if (stalledSeconds == snapThreshold && liveEdgeSnapCount == 0 && activeTarget is PlayerTarget.Live) {
                     liveEdgeSnapCount = 1
@@ -1774,8 +1857,35 @@ fun Media3PlayerHost(
                     if (activeTarget is PlayerTarget.Live) {
                         DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
                     }
+                    val canStepDownLiveQuality = activeTarget is PlayerTarget.Live &&
+                        !userExplicitVideoOverride &&
+                        selectedLiveVariantTrackIndex == null &&
+                        !manualAutoSelected &&
+                        qualityVariants.size > 1 &&
+                        liveAutoRecoveryCount >= 1
+                    val lowerVariantEntry = if (canStepDownLiveQuality) {
+                        val curIdx = selectedVariantIndex?.takeIf { it in qualityVariants.indices }
+                            ?: resolvedStream?.selectedTrackIndex?.takeIf { it in qualityVariants.indices }
+                            ?: -1
+                        val currentH = qualityVariants.getOrNull(curIdx)?.heightPx
+                            ?: effectivePrefNow.takeIf { it > 0 }
+                            ?: 1080
+                        qualityVariants.withIndex()
+                            .filter { (_, v) -> v.heightPx in 1 until currentH && v.streamUrl.isNotBlank() }
+                            .maxByOrNull { (_, v) -> v.heightPx }
+                    } else {
+                        null
+                    }
                     val backups = resolvedStream?.backupUrls.orEmpty()
-                    if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                    if (lowerVariantEntry != null) {
+                        liveAutoRecoveryCount += 1
+                        pendingExplicitPrefHeight = lowerVariantEntry.value.heightPx
+                        activeVariantLabel = lowerVariantEntry.value.label
+                        selectedVariantIndex = lowerVariantEntry.index
+                        activeVariantHeaders = lowerVariantEntry.value.headers.takeIf { it.isNotEmpty() }
+                        activeStreamOverrideUrl = lowerVariantEntry.value.streamUrl
+                        variantSelectionNonce += 1
+                    } else if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                         if (activeTarget is PlayerTarget.Vod && nowPos > 1000L) {
                             resumeSeekTargetMs = nowPos
                         }
@@ -1852,6 +1962,11 @@ fun Media3PlayerHost(
                 isWaitingResumeSync = false
                 isWaitingSeekSync = false
             } else {
+                val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val backBufStart = (curPos - 55_000L).coerceAtLeast(0L)
+                val inRamBuffer = didSeekVod &&
+                    exoPlayer.playbackState == Player.STATE_READY &&
+                    targetMs in backBufStart..exoPlayer.bufferedPosition
                 resumeSeekTargetMs = 0L
                 pendingVodSeekTargetMs = -1L
                 exoPlayer.setSeekParameters(
@@ -1860,6 +1975,9 @@ fun Media3PlayerHost(
                 exoPlayer.volume = 1f
                 isWaitingResumeSync = false
                 isWaitingSeekSync = false
+                if (didSeekVod && !inRamBuffer && exoPlayer.playbackState != Player.STATE_ENDED) {
+                    isBuffering = true
+                }
                 exoPlayer.seekTo(targetMs)
                 if (playAfter) {
                     exoPlayer.play()
@@ -1907,12 +2025,19 @@ fun Media3PlayerHost(
             isWaitingResumeSync = false
             isWaitingSeekSync = false
         } else {
+            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val backBufStart = (curPos - 55_000L).coerceAtLeast(0L)
+            val inRamBuffer = exoPlayer.playbackState == Player.STATE_READY &&
+                targetMs in backBufStart..exoPlayer.bufferedPosition
             resumeSeekTargetMs = 0L
             pendingVodSeekTargetMs = -1L
             exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             exoPlayer.volume = 1f
             isWaitingResumeSync = false
             isWaitingSeekSync = false
+            if (!inRamBuffer && exoPlayer.playbackState != Player.STATE_ENDED) {
+                isBuffering = true
+            }
             exoPlayer.seekTo(targetMs)
             if (playAfter) {
                 exoPlayer.playWhenReady = true
@@ -2233,7 +2358,7 @@ fun Media3PlayerHost(
                 hasRenderedCurrentStreamFrame = true
                 isBuffering = false
                 if (canQuickResyncProgressive) {
-                    exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                    exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 }
             }
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
@@ -2562,7 +2687,7 @@ fun Media3PlayerHost(
                                 if (activeTarget !is PlayerTarget.Live) {
                                     if (isWaitingSeekSync) {
                                         isWaitingSeekSync = false
-                                        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
+                                        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                                         exoPlayer.volume = 1f
                                     }
                                     if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
@@ -2928,9 +3053,8 @@ fun Media3PlayerHost(
         }
 
         // Buffering / Resolving / Initial-Load Loader:
-        // Initial open/resume before first rendered frame shows VodArtworkLoader + shield;
-        // mid-playback VOD seeks & micro-rebuffers keep the frozen video frame visible and show only
-        // a hysteresis-debounced compact spinner pill so seeking never flashes black or flickers.
+        // Initial open/resume and mid-playback VOD seek/rebuffer all share the uniform VodArtworkLoader
+        // aesthetic (opaque black shield before first frame; subtle scrim during seek/rebuffer).
         val rawShouldShowLoader = (isBuffering || isResolvingStream || isWaitingResumeSync || isWaitingSeekSync || isWaitingLiveFrameSync) && !isInPlaceAudioSwitch
         val immediateLoaderRequired = isResolvingStream ||
             isWaitingResumeSync ||
@@ -2938,17 +3062,19 @@ fun Media3PlayerHost(
             isWaitingLiveFrameSync ||
             !hasRenderedCurrentStreamFrame
         var showSteadyRebufferLoader by remember(activeTarget) { mutableStateOf(false) }
-        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired) {
+        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired, lastUserVodSeekAtMs) {
             if (immediateLoaderRequired && rawShouldShowLoader) {
                 showSteadyRebufferLoader = true
             } else if (rawShouldShowLoader) {
-                delay(280L)
+                val recentVodSeek = activeTarget is PlayerTarget.Vod &&
+                    (System.currentTimeMillis() - lastUserVodSeekAtMs) < 1_500L
+                delay(if (recentVodSeek) 90L else 240L)
                 if (rawShouldShowLoader) {
                     showSteadyRebufferLoader = true
                 }
             } else {
                 if (showSteadyRebufferLoader) {
-                    delay(180L)
+                    delay(140L)
                 }
                 showSteadyRebufferLoader = false
             }
@@ -2960,46 +3086,39 @@ fun Media3PlayerHost(
             val isVodInitialOrResumeLoad = activeTarget is PlayerTarget.Vod &&
                 !isInPlaceVodSwitch &&
                 (isWaitingResumeSync || isResolvingStream || !hasRenderedCurrentStreamFrame)
-            if (isVodInitialOrResumeLoad) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(PureBlack)
-                        .testTag("vod_antifreeze_shield")
-                )
-            }
-            when (val target = activeTarget) {
-                is PlayerTarget.Live -> {
-                    LiveChannelLogoLoader(
-                        channel = target.channel,
-                        modifier = Modifier.align(Alignment.Center)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(2f)
+            ) {
+                if (isVodInitialOrResumeLoad) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(PureBlack)
+                            .testTag("vod_antifreeze_shield")
+                    )
+                } else if (activeTarget is PlayerTarget.Vod && !isInPlaceVodSwitch) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(PureBlack.copy(alpha = 0.45f))
                     )
                 }
-                is PlayerTarget.Vod -> {
-                    if (!isInPlaceVodSwitch) {
-                        if (isVodInitialOrResumeLoad) {
+                when (val target = activeTarget) {
+                    is PlayerTarget.Live -> {
+                        LiveChannelLogoLoader(
+                            channel = target.channel,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                    is PlayerTarget.Vod -> {
+                        if (!isInPlaceVodSwitch) {
                             VodArtworkLoader(
                                 item = effectiveVodItem ?: target.item,
                                 episode = target.episode,
                                 modifier = Modifier.align(Alignment.Center)
                             )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(CinemaScrimDeep.copy(alpha = 0.78f))
-                                    .border(1.dp, CinemaBorder, RoundedCornerShape(24.dp))
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                    .testTag("vod_rebuffer_spinner"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    color = XuperGold,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -3010,6 +3129,7 @@ fun Media3PlayerHost(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
+                    .zIndex(10f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(CinemaScrimDeep)
                     .border(1.dp, XuperCrimsonBright, RoundedCornerShape(14.dp))
@@ -3046,7 +3166,8 @@ fun Media3PlayerHost(
         AnimatedVisibility(
             visible = showOsd && !anyModalOpenNow,
             enter = fadeIn(),
-            exit = fadeOut()
+            exit = fadeOut(),
+            modifier = Modifier.zIndex(7f)
         ) {
             Box(
                 modifier = Modifier
@@ -3651,6 +3772,7 @@ fun Media3PlayerHost(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .zIndex(6f)
                 .fillMaxWidth()
                 .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
                 .padding(horizontal = if (isMobile) 16.dp else 32.dp, vertical = if (isMobile) 14.dp else 20.dp)

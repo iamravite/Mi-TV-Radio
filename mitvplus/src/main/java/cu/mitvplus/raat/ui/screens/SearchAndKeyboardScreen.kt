@@ -1,5 +1,6 @@
 package cu.mitvplus.raat.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -73,6 +75,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.Coil
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
@@ -129,6 +135,8 @@ fun SearchScreen(
     pendingAutoFocus: Boolean = false,
     onConsumeAutoFocus: () -> Unit = {},
     onRememberFocus: (String) -> Unit = {},
+    onFocusVodItem: (MediaItem) -> Unit = {},
+    onFocusLiveChannel: (LiveChannel) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSearchSubmit: (String) -> Unit,
@@ -370,6 +378,43 @@ fun SearchScreen(
         val isGridSettled by remember(gridState) {
             derivedStateOf { !gridState.isScrollInProgress }
         }
+        val searchPrefetchItems = remember(submittedQuery, popularItems, exactVod, moviesList, seriesList) {
+            if (submittedQuery.isBlank()) {
+                popularItems
+            } else {
+                buildList {
+                    exactVod.forEach { add(it.item) }
+                    moviesList.forEach { add(it.item) }
+                    seriesList.forEach { add(it.item) }
+                }
+            }
+        }
+        val searchPrefetchCtx = LocalContext.current
+        LaunchedEffect(searchPrefetchItems, gridState.firstVisibleItemIndex, isGridSettled) {
+            if (!isGridSettled || searchPrefetchItems.isEmpty()) return@LaunchedEffect
+            delay(110L)
+            val loader = Coil.imageLoader(searchPrefetchCtx)
+            val isTv = !BuildConfig.IS_MOBILE
+            val reqW = if (isTv) 210 else 280
+            val reqH = if (isTv) 310 else 412
+            val startIdx = (gridState.firstVisibleItemIndex + 4).coerceAtMost(searchPrefetchItems.lastIndex)
+            val endIdx = (startIdx + 12).coerceAtMost(searchPrefetchItems.lastIndex)
+            for (i in startIdx..endIdx) {
+                val u = searchPrefetchItems[i].posterUrl.ifBlank { searchPrefetchItems[i].backdropUrl }
+                if (u.startsWith("http", ignoreCase = true)) {
+                    loader.enqueue(
+                        ImageRequest.Builder(searchPrefetchCtx)
+                            .data(u)
+                            .size(reqW, reqH)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
+                            .bitmapConfig(Bitmap.Config.RGB_565)
+                            .allowHardware(true)
+                            .build()
+                    )
+                }
+            }
+        }
         Column(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -444,7 +489,12 @@ fun SearchScreen(
                                 .tvLeftEdgeBackTo(enabled = !isMobile) {
                                     runCatching { kbFirstAlphaRequester.requestFocus() }
                                 }
-                                .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        onRememberFocus(focusKey)
+                                        onFocusVodItem(item)
+                                    }
+                                }
                         )
                     }
                 }
@@ -563,7 +613,12 @@ fun SearchScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(requesterFor(focusKey))
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusLiveChannel(ch)
+                                            }
+                                        }
                                 )
                             }
                         }
@@ -593,7 +648,12 @@ fun SearchScreen(
                                     testTag = "search_result_${item.id}",
                                     modifier = Modifier
                                         .focusRequester(requesterFor(focusKey))
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusVodItem(item)
+                                            }
+                                        }
                                 )
                             }
                         }
@@ -623,7 +683,12 @@ fun SearchScreen(
                                     testTag = "search_result_${item.id}",
                                     modifier = Modifier
                                         .focusRequester(requesterFor(focusKey))
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusVodItem(item)
+                                            }
+                                        }
                                 )
                             }
                         }
@@ -664,7 +729,12 @@ fun SearchScreen(
                                             enabled = !isMobile,
                                             onLeft = { focusKeyboardFallback() }
                                         )
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusLiveChannel(ch)
+                                            }
+                                        }
                                 )
                             }
                             gridItems(exactVod, key = { "exact_vod_${it.item.id}" }) { match ->
@@ -687,7 +757,12 @@ fun SearchScreen(
                                         .tvLeftEdgeBackTo(enabled = !isMobile) {
                                             runCatching { kbFirstAlphaRequester.requestFocus() }
                                         }
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusVodItem(item)
+                                            }
+                                        }
                                 )
                             }
                         }
@@ -733,7 +808,12 @@ fun SearchScreen(
                                             enabled = !isMobile,
                                             onLeft = { focusKeyboardFallback() }
                                         )
-                                        .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                onRememberFocus(focusKey)
+                                                onFocusLiveChannel(ch)
+                                            }
+                                        }
                                 )
                             }
                         }
@@ -767,7 +847,12 @@ fun SearchScreen(
                                             .tvLeftEdgeBackTo(enabled = !isMobile) {
                                                 runCatching { kbFirstAlphaRequester.requestFocus() }
                                             }
-                                            .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                            .onFocusChanged {
+                                                if (it.isFocused) {
+                                                    onRememberFocus(focusKey)
+                                                    onFocusVodItem(item)
+                                                }
+                                            }
                                     )
                                 }
                             }
@@ -800,7 +885,12 @@ fun SearchScreen(
                                             .tvLeftEdgeBackTo(enabled = !isMobile) {
                                                 runCatching { kbFirstAlphaRequester.requestFocus() }
                                             }
-                                            .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                            .onFocusChanged {
+                                                if (it.isFocused) {
+                                                    onRememberFocus(focusKey)
+                                                    onFocusVodItem(item)
+                                                }
+                                            }
                                     )
                                 }
                             }

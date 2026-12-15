@@ -11,6 +11,9 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -91,6 +94,7 @@ import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.MagisPortalClient
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.SettingsPanel
@@ -129,6 +133,11 @@ class MainActivity : ComponentActivity() {
     private var windowFocusSignal by mutableIntStateOf(0)
     private var attachedViewModel: XuperViewModel? = null
     private var screenOffReceiver: BroadcastReceiver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastDefaultNetworkHandle: Long = -1L
+    @Volatile
+    private var hadDefaultNetworkLoss: Boolean = false
 
     fun exitTvAppCompletely() {
         attachedViewModel?.prepareForFullExit()
@@ -180,22 +189,22 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
         val usableCacheBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
         val maxDiskCacheBytes = when {
-            isMobile -> if (usableCacheBytes < 600L * 1024L * 1024L) 24L * 1024L * 1024L else 72L * 1024L * 1024L
-            usableCacheBytes < 350L * 1024L * 1024L -> 8L * 1024L * 1024L
-            usableCacheBytes < 700L * 1024L * 1024L -> 16L * 1024L * 1024L
-            else -> 28L * 1024L * 1024L
+            isMobile -> if (usableCacheBytes < 600L * 1024L * 1024L) 36L * 1024L * 1024L else 110L * 1024L * 1024L
+            usableCacheBytes < 350L * 1024L * 1024L -> 12L * 1024L * 1024L
+            usableCacheBytes < 700L * 1024L * 1024L -> 24L * 1024L * 1024L
+            else -> 48L * 1024L * 1024L
         }
         val maxMemPercent = when {
-            isMobile -> 0.16
+            isMobile -> 0.20
             isLowRamDevice -> 0.06
-            else -> 0.08
+            else -> 0.12
         }
         Coil.setImageLoader(
             ImageLoader.Builder(applicationContext)
                 .okHttpClient(DnsXResolver.imageOkHttpClient())
                 .bitmapConfig(Bitmap.Config.RGB_565)
                 .allowRgb565(true)
-                .bitmapFactoryMaxParallelism(if (isMobile) 4 else if (isLowRamDevice) 1 else 2)
+                .bitmapFactoryMaxParallelism(if (isMobile) 6 else if (isLowRamDevice) 2 else 4)
                 .crossfade(false)
                 .respectCacheHeaders(false)
                 .memoryCache {
@@ -211,6 +220,45 @@ class MainActivity : ComponentActivity() {
                 }
                 .build()
         )
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            if (cm != null && networkCallback == null) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val handle = network.networkHandle
+                        if (lastDefaultNetworkHandle != -1L &&
+                            (lastDefaultNetworkHandle != handle || hadDefaultNetworkLoss)
+                        ) {
+                            hadDefaultNetworkLoss = false
+                            DnsXResolver.onNetworkChanged(MagisPortalClient.INITIAL_HOSTS)
+                        }
+                        lastDefaultNetworkHandle = handle
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (network.networkHandle == lastDefaultNetworkHandle) {
+                            hadDefaultNetworkLoss = true
+                        }
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        val handle = network.networkHandle
+                        if (lastDefaultNetworkHandle != -1L &&
+                            lastDefaultNetworkHandle != handle &&
+                            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        ) {
+                            lastDefaultNetworkHandle = handle
+                            hadDefaultNetworkLoss = false
+                            DnsXResolver.onNetworkChanged(MagisPortalClient.INITIAL_HOSTS)
+                        } else if (lastDefaultNetworkHandle == -1L) {
+                            lastDefaultNetworkHandle = handle
+                        }
+                    }
+                }
+                networkCallback = cb
+                cm.registerDefaultNetworkCallback(cb)
+            }
+        }
         setContent {
             XuperTVTheme {
                 val vm: XuperViewModel = viewModel()
@@ -238,6 +286,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         screenOffReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -579,6 +631,9 @@ fun XuperTVApp(
                                             viewModel.rememberHomeFocus(HomeTab.LIVE, it)
                                         }
                                     },
+                                    onFocusLiveChannel = { channel ->
+                                        viewModel.prewarmFocusedLiveChannel(channel)
+                                    },
                                     onModalOpenChanged = { isHomeModalOpen = it },
                                     onOpenLiveSearch = { viewModel.navigateTo(AppScreen.Search) },
                                     onPlayFullscreen = { viewModel.openLivePlayback(it) },
@@ -622,7 +677,8 @@ fun XuperTVApp(
                                     onPlayImmediate = { item -> viewModel.openVodPlayback(item) },
                                     onExploreSection = { targetTab, rail ->
                                         viewModel.navigateTo(AppScreen.SectionExplorer(targetTab, rail))
-                                    }
+                                    },
+                                    onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) }
                                 )
                             }
                         }
@@ -788,6 +844,7 @@ fun XuperTVApp(
                         lastFocusedKey = viewModel.currentExplorerFocusKey(),
                         focusRestoreNonce = uiState.focusRestoreNonce,
                         onRememberFocus = { viewModel.rememberExplorerFocus(it) },
+                        onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
                         onBack = { viewModel.navigateBack() },
                         onOpenDetail = { item ->
                             viewModel.cacheVodItem(item)
@@ -819,6 +876,8 @@ fun XuperTVApp(
                         pendingAutoFocus = uiState.pendingSearchAutoFocus,
                         onConsumeAutoFocus = { viewModel.consumeSearchAutoFocus() },
                         onRememberFocus = { viewModel.rememberSearchFocus(it) },
+                        onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
+                        onFocusLiveChannel = { ch -> viewModel.prewarmFocusedLiveChannel(ch) },
                         onQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearchQuery() },
                         onSearchSubmit = { viewModel.submitSearchQuery(it) },
@@ -991,7 +1050,13 @@ fun XuperTVApp(
                     )
                 },
                 onToggleChannelFavorite = { chId -> viewModel.toggleChannelFavorite(chId) },
-                onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) }
+                onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) },
+                onPrewarmNextVodEpisode = { mediaItem, nextEp ->
+                    viewModel.prewarmNextVodEpisode(mediaItem, nextEp)
+                },
+                onPrewarmAdjacentLiveChannels = { channelId ->
+                    viewModel.prewarmAdjacentLiveChannels(channelId)
+                }
             )
         }
 

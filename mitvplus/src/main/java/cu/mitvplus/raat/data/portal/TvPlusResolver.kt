@@ -3,12 +3,16 @@ package cu.mitvplus.raat.data.portal
 import cu.mitvplus.raat.data.model.ResolvedStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Dynamic sports stream resolver ported from tvplus.js (TvPlus / DSports / ESPN / TyC / TUDN).
@@ -131,81 +135,113 @@ class TvPlusResolver(
                 val pageUrl = PAGE_URLS[normCode]
                     ?: "https://www.tvplusgratis.org/$normCode-en-vivo.php"
                 val prefixes = listOf("live", "live2", "live3", "live4")
-                var lastReason = ""
-
-                for (prefix in prefixes) {
-                    currentCoroutineContext().ensureActive()
-                    val bridgeUrl = "https://www.tvplusgratis.org/$prefix/core.php?canal=$normCode"
-                    val (bridgeCode, bridgeBody) = httpGet(
-                        bridgeUrl,
-                        mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
-                    )
-                    if (bridgeCode != 200 || bridgeBody.isBlank()) {
-                        lastReason = if (bridgeCode < 0) "timeout en puente" else "bridge HTTP $bridgeCode"
-                        if (bridgeCode == -2) {
-                            hostDeadUntilMs = System.currentTimeMillis() + DEAD_COOLDOWN_MS
-                            break
+                val lastReasonRef = AtomicReference("")
+                val winner = coroutineScope {
+                    val resultChan = Channel<ResolvedStream>(Channel.BUFFERED)
+                    val workers = prefixes.map { prefix ->
+                        launch {
+                            val resolved = resolveSingleBridge(
+                                prefix = prefix,
+                                normCode = normCode,
+                                pageUrl = pageUrl,
+                                onError = { reason -> lastReasonRef.compareAndSet("", reason) }
+                            )
+                            if (resolved != null) {
+                                resultChan.trySend(resolved)
+                            }
                         }
-                        continue
                     }
-
-                    val decodedBridge = decodeHtmlEntities(bridgeBody)
-                    val directPlaylist = findPlaylistUrl(decodedBridge)
-                    if (directPlaylist.isNotEmpty()) {
-                        val stored = store(normCode, directPlaylist, bridgeUrl)
-                        return@runCatching ResolvedStream(
-                            url = stored.url,
-                            headers = stored.headers,
-                            mimeType = "application/x-mpegurl",
-                            sourceLabel = "HD"
-                        )
+                    launch {
+                        workers.forEach { it.join() }
+                        resultChan.close()
                     }
-
-                    val streamUrl = findStreamBridgeUrl(decodedBridge)
-                    if (streamUrl.isEmpty()) {
-                        lastReason = "sin stream.php"
-                        continue
-                    }
-
-                    val (streamCode, streamBody) = httpGet(
-                        streamUrl,
-                        mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
-                    )
-                    if (streamCode != 200 || streamBody.isBlank()) {
-                        lastReason = "stream.php HTTP $streamCode"
-                        continue
-                    }
-
-                    val manifestUrl = findPlaylistUrl(decodeHtmlEntities(streamBody))
-                    if (manifestUrl.isEmpty()) {
-                        lastReason = "sin playlist"
-                        continue
-                    }
-
-                    val (manifestCode, manifestBody) = httpGet(
-                        manifestUrl,
-                        mapOf("User-Agent" to "Mozilla/5.0", "Referer" to streamUrl)
-                    )
-                    if (manifestCode == 200 && manifestBody.contains("#EXTM3U", ignoreCase = true)) {
-                        val stored = store(normCode, manifestUrl, streamUrl)
-                        return@runCatching ResolvedStream(
-                            url = stored.url,
-                            headers = stored.headers,
-                            mimeType = "application/x-mpegurl",
-                            sourceLabel = "HD"
-                        )
-                    }
-                    lastReason = "manifiesto HTTP $manifestCode"
+                    val firstValid = resultChan.receiveCatching().getOrNull()
+                    workers.forEach { it.cancel() }
+                    resultChan.close()
+                    firstValid
+                }
+                if (winner != null) {
+                    return@runCatching winner
                 }
 
                 deadUntil[normCode] = System.currentTimeMillis() + DEAD_COOLDOWN_MS
-                error("Señal no disponible ($normCode): $lastReason")
+                error("Señal no disponible ($normCode): ${lastReasonRef.get().ifBlank { "sin respuesta" }}")
             }.also { result ->
                 if (result.exceptionOrNull() is CancellationException) {
                     throw result.exceptionOrNull()!!
                 }
             }
         }
+
+    private suspend fun resolveSingleBridge(
+        prefix: String,
+        normCode: String,
+        pageUrl: String,
+        onError: (String) -> Unit
+    ): ResolvedStream? {
+        currentCoroutineContext().ensureActive()
+        val bridgeUrl = "https://www.tvplusgratis.org/$prefix/core.php?canal=$normCode"
+        val (bridgeCode, bridgeBody) = httpGet(
+            bridgeUrl,
+            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
+        )
+        if (bridgeCode != 200 || bridgeBody.isBlank()) {
+            onError(if (bridgeCode < 0) "timeout en puente" else "bridge HTTP $bridgeCode")
+            if (bridgeCode == -2) {
+                hostDeadUntilMs = System.currentTimeMillis() + DEAD_COOLDOWN_MS
+            }
+            return null
+        }
+
+        val decodedBridge = decodeHtmlEntities(bridgeBody)
+        val directPlaylist = findPlaylistUrl(decodedBridge)
+        if (directPlaylist.isNotEmpty()) {
+            val stored = store(normCode, directPlaylist, bridgeUrl)
+            return ResolvedStream(
+                url = stored.url,
+                headers = stored.headers,
+                mimeType = "application/x-mpegurl",
+                sourceLabel = "HD"
+            )
+        }
+
+        val streamUrl = findStreamBridgeUrl(decodedBridge)
+        if (streamUrl.isEmpty()) {
+            onError("sin stream.php")
+            return null
+        }
+
+        val (streamCode, streamBody) = httpGet(
+            streamUrl,
+            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
+        )
+        if (streamCode != 200 || streamBody.isBlank()) {
+            onError("stream.php HTTP $streamCode")
+            return null
+        }
+
+        val manifestUrl = findPlaylistUrl(decodeHtmlEntities(streamBody))
+        if (manifestUrl.isEmpty()) {
+            onError("sin playlist")
+            return null
+        }
+
+        val (manifestCode, manifestBody) = httpGet(
+            manifestUrl,
+            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to streamUrl)
+        )
+        if (manifestCode == 200 && manifestBody.contains("#EXTM3U", ignoreCase = true)) {
+            val stored = store(normCode, manifestUrl, streamUrl)
+            return ResolvedStream(
+                url = stored.url,
+                headers = stored.headers,
+                mimeType = "application/x-mpegurl",
+                sourceLabel = "HD"
+            )
+        }
+        onError("manifiesto HTTP $manifestCode")
+        return null
+    }
 
     private fun store(code: String, manifestUrl: String, referer: String): CachedChannel {
         val now = System.currentTimeMillis()

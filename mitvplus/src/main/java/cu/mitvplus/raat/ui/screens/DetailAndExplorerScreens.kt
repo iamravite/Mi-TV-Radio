@@ -1,5 +1,6 @@
 package cu.mitvplus.raat.ui.screens
 
+import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -89,8 +90,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
@@ -1492,6 +1496,7 @@ fun SectionExplorerScreen(
     lastFocusedKey: String? = null,
     focusRestoreNonce: Int = 0,
     onRememberFocus: (String) -> Unit = {},
+    onFocusVodItem: (MediaItem) -> Unit = {},
     onBack: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit
 ) {
@@ -1653,6 +1658,32 @@ fun SectionExplorerScreen(
         val isGridSettled by remember(gridState) {
             derivedStateOf { !gridState.isScrollInProgress }
         }
+        val explorerPrefetchCtx = LocalContext.current
+        LaunchedEffect(filtered, gridState.firstVisibleItemIndex, isGridSettled) {
+            if (!isGridSettled || filtered.isEmpty()) return@LaunchedEffect
+            delay(110L)
+            val loader = Coil.imageLoader(explorerPrefetchCtx)
+            val isTv = !BuildConfig.IS_MOBILE
+            val reqW = if (isTv) 210 else 280
+            val reqH = if (isTv) 310 else 412
+            val startIdx = (gridState.firstVisibleItemIndex + 6).coerceAtMost(filtered.lastIndex)
+            val endIdx = (startIdx + 14).coerceAtMost(filtered.lastIndex)
+            for (i in startIdx..endIdx) {
+                val u = filtered[i].posterUrl.ifBlank { filtered[i].backdropUrl }
+                if (u.startsWith("http", ignoreCase = true)) {
+                    loader.enqueue(
+                        ImageRequest.Builder(explorerPrefetchCtx)
+                            .data(u)
+                            .size(reqW, reqH)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
+                            .bitmapConfig(Bitmap.Config.RGB_565)
+                            .allowHardware(true)
+                            .build()
+                    )
+                }
+            }
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -1684,7 +1715,12 @@ fun SectionExplorerScreen(
                         testTag = "explorer_card_${item.id}",
                         modifier = Modifier
                             .focusRequester(requesterFor(itemKey))
-                            .onFocusChanged { if (it.isFocused) onRememberFocus(itemKey) }
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    onRememberFocus(itemKey)
+                                    onFocusVodItem(item)
+                                }
+                            }
                             .onPreviewKeyEvent { keyEvent ->
                                 if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                     when (keyEvent.nativeKeyEvent.keyCode) {
