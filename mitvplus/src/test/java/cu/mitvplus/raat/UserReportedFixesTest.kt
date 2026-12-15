@@ -25,6 +25,7 @@ import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.ResolvedStream
@@ -537,6 +538,92 @@ class UserReportedFixesTest {
         composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
         composeTestRule.onNodeWithTag("vod_loading_backdrop_image", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `resumed vod keeps featured backdrop and loader coordinated during seek sync`() {
+        val vod = makeMedia("mv_resume_backdrop", "Película Reanudada").copy(
+            backdropUrl = "https://cdn.example.com/featured_resume.jpg",
+            posterUrl = "https://cdn.example.com/poster_resume.jpg"
+        )
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Media3PlayerHost(
+                    externalTarget = PlayerTarget.Vod(item = vod, startPositionMs = 420_000L),
+                    isCompactScale = BuildConfig.IS_MOBILE,
+                    allLiveChannels = emptyList(),
+                    isLiveFavoritesMode = false,
+                    favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
+                    preferences = UserPreferencesState(),
+                    onTargetChanged = {},
+                    onClosePlayer = {},
+                    onSaveVodProgress = { _, _, _, _ -> },
+                    onToggleLiveFavoritesMode = {},
+                    onCycleFavoriteSortOrder = {},
+                    onUpdateAspectRatio = {},
+                    onUpdatePreferredResolution = {},
+                    onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+                    onResolvePlayback = { _, _, _, _ ->
+                        delay(2_000L)
+                        Result.success(ResolvedStream(url = "https://example.com/resume_movie.mp4"))
+                    },
+                    onToggleChannelFavorite = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+            composeTestRule.onAllNodes(hasTestTag("vod_antifreeze_shield")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
+        composeTestRule.onNodeWithTag("vod_loading_backdrop_image", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `live channel player displays splash backdrop coordinated with channel logo loader`() {
+        val channel = LiveChannel(
+            id = "ch_splash_test",
+            number = 7,
+            name = "Canal Cine HD",
+            category = "Cine",
+            logoUrl = "https://cdn.example.com/channel_logo.png",
+            streamUrl = "https://example.com/live.m3u8"
+        )
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Media3PlayerHost(
+                    externalTarget = PlayerTarget.Live(channel),
+                    isCompactScale = BuildConfig.IS_MOBILE,
+                    allLiveChannels = listOf(channel),
+                    isLiveFavoritesMode = false,
+                    favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
+                    preferences = UserPreferencesState(),
+                    onTargetChanged = {},
+                    onClosePlayer = {},
+                    onSaveVodProgress = { _, _, _, _ -> },
+                    onToggleLiveFavoritesMode = {},
+                    onCycleFavoriteSortOrder = {},
+                    onUpdateAspectRatio = {},
+                    onUpdatePreferredResolution = {},
+                    onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+                    onResolvePlayback = { _, _, _, _ ->
+                        delay(2_000L)
+                        Result.success(ResolvedStream(url = channel.streamUrl))
+                    },
+                    onToggleChannelFavorite = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+            composeTestRule.onAllNodes(hasTestTag("live_antifreeze_shield")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("live_antifreeze_shield").assertExists()
+        composeTestRule.onNodeWithTag("live_loading_backdrop_image", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithTag("live_channel_logo_loader").assertExists()
     }
 }
 
