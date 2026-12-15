@@ -96,6 +96,7 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.MagisPortalClient
+import cu.mitvplus.raat.firebase.configureAppCheck
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.SettingsPanel
@@ -160,6 +161,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         requestedOrientation = if (BuildConfig.IS_MOBILE) {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         } else {

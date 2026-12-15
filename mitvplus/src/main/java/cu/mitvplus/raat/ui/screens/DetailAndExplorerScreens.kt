@@ -149,10 +149,12 @@ import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 
 import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.VodMetadataLocalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -341,16 +343,32 @@ fun VodDetailScreen(
         -1
     }
     val currentSeason = if (safeSeasonIndex >= 0) baseItem.seasons[safeSeasonIndex] else null
-    val displayTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() } ?: baseItem.title
+    val seasonTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() }
+    val displayTitle = imdbSpanishMeta?.title?.takeIf { it.isNotBlank() }
+        ?: seasonTitle
+        ?: baseItem.title
     val displayYear = currentSeason?.year?.takeIf { it > 1900 } ?: baseItem.year
-    val displayRating = currentSeason?.rating?.takeIf { it > 0.0 } ?: baseItem.rating
+    val displayRating = imdbSpanishMeta?.rating?.takeIf { it > 0.0 }
+        ?: currentSeason?.rating?.takeIf { it > 0.0 }
+        ?: baseItem.rating
     val displayDuration = currentSeason?.durationMinutes?.takeIf { it > 0 }
         ?: currentSeason?.episodes?.firstOrNull { it.durationMinutes > 0 }?.durationMinutes
         ?: baseItem.durationMinutes
     val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: baseItem.director
-    val displayGenres = currentSeason?.genres?.takeIf { it.isNotEmpty() } ?: baseItem.genres
+    val displayGenres = imdbSpanishMeta?.genres?.takeIf { it.isNotEmpty() }
+        ?: currentSeason?.genres?.takeIf { it.isNotEmpty() }
+        ?: baseItem.genres
     val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: baseItem.cast
-    val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: baseItem.synopsis
+    val seasonSynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() }
+    val hasDistinctSpanishSeasonSynopsis = seasonSynopsis != null &&
+        !seasonSynopsis.equals(item.synopsis, ignoreCase = true) &&
+        !VodMetadataLocalizer.looksEnglish(seasonSynopsis)
+    val displaySynopsis = when {
+        hasDistinctSpanishSeasonSynopsis -> seasonSynopsis
+        !imdbSpanishMeta?.description.isNullOrBlank() -> imdbSpanishMeta!!.description!!
+        else -> seasonSynopsis ?: baseItem.synopsis
+    }
+    val translationError = imdbSpanishMeta?.translationError?.takeIf { it.isNotBlank() }
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: baseItem.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: baseItem.backdropUrl
     val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: baseItem.landscapeUrl
@@ -645,6 +663,15 @@ fun VodDetailScreen(
                             )
                         }
 
+                        if (translationError != null) {
+                            Text(
+                                text = "Traducción automática no disponible: $translationError",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = XuperGold.copy(alpha = 0.85f),
+                                modifier = Modifier.testTag("detail_translation_error")
+                            )
+                        }
+
                         if (displayCast.isNotEmpty()) {
                             Text(
                                 text = "Reparto: ${displayCast.joinToString(", ")}",
@@ -798,6 +825,16 @@ fun VodDetailScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextPrimary,
                                     modifier = Modifier.testTag("detail_synopsis_text")
+                                )
+                            }
+
+                            if (translationError != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Traducción automática no disponible: $translationError",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = XuperGold.copy(alpha = 0.85f),
+                                    modifier = Modifier.testTag("detail_translation_error")
                                 )
                             }
 
@@ -1179,7 +1216,7 @@ private fun VodDetailMetaSummaryRow(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = String.format("%.1f", rating),
+                    text = String.format(Locale.US, "%.1f", rating),
                     style = MaterialTheme.typography.titleMedium,
                     color = XuperGold
                 )

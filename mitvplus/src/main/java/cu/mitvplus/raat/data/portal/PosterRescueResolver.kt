@@ -18,6 +18,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -49,7 +50,8 @@ object PosterRescueResolver {
         val imdbId: String,
         val imageUrl: String,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val qid: String = ""
     ) {
         val isLandscape: Boolean
             get() = width > 0 && height > 0 && width.toDouble() / height.toDouble() >= 1.25
@@ -81,6 +83,7 @@ object PosterRescueResolver {
 
     private val secondaryBackdropCache = ConcurrentHashMap<String, String>()
     private val secondaryBackdropNegativeCache = ConcurrentHashMap<String, Long>()
+    private val imdbMetaCache = ConcurrentHashMap<String, ImdbSpanishMeta>()
 
     private val lookupSemaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
     private val diskWriteLock = Any()
@@ -236,6 +239,7 @@ object PosterRescueResolver {
         horizontalNegativeCache.clear()
         secondaryBackdropCache.clear()
         secondaryBackdropNegativeCache.clear()
+        imdbMetaCache.clear()
         diskCacheDir = null
         deadHosts.clear()
         deadHosts.add("dio3ka.lpsyujwj.xyz")
@@ -659,7 +663,8 @@ object PosterRescueResolver {
     internal fun selectBestImdbMatch(
         jsonBody: String,
         item: MediaItem,
-        preferredWidthPx: Int = 500
+        preferredWidthPx: Int = 500,
+        includeWithoutImage: Boolean = false
     ): ImdbSuggestionMatch? {
         val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
         val arr = root.optJSONArray("d") ?: return null
@@ -672,6 +677,9 @@ object PosterRescueResolver {
 
         var bestMatch: ImdbSuggestionMatch? = null
         var bestScore = Double.NEGATIVE_INFINITY
+        val suspiciousFallbackYear = item.year == 2025 &&
+            !item.is2026Release &&
+            !item.railName.contains("2025")
 
         for (i in 0 until arr.length()) {
             val entry = arr.optJSONObject(i) ?: continue
@@ -683,7 +691,8 @@ object PosterRescueResolver {
 
             val imgObj = entry.optJSONObject("i")
             val rawImg = imgObj?.optString("imageUrl", "")?.trim().orEmpty()
-            if (!rawImg.startsWith("http://", true) && !rawImg.startsWith("https://", true)) continue
+            val hasValidImage = rawImg.startsWith("http://", true) || rawImg.startsWith("https://", true)
+            if (!includeWithoutImage && !hasValidImage) continue
 
             val labelNorm = normalizeForMatch(cleanSearchTitle(entry.optString("l", "")))
             if (labelNorm.isEmpty()) continue
@@ -701,8 +710,11 @@ object PosterRescueResolver {
             val hitYear = entry.optInt("y", 0)
             if (hitYear > 0 && item.year in 1900..2027) {
                 val diff = kotlin.math.abs(hitYear - item.year)
-                if (diff <= 1) score += 14.0
-                else if (diff >= 15 && sim < 0.95) score -= 18.0
+                if (diff <= 1) {
+                    score += if (suspiciousFallbackYear && hitYear == 2025) 6.0 else 14.0
+                } else if (diff >= 15 && sim < 0.92 && !suspiciousFallbackYear) {
+                    score -= 18.0
+                }
             }
 
             val rank = entry.optInt("rank", Int.MAX_VALUE)
@@ -712,9 +724,10 @@ object PosterRescueResolver {
                 bestScore = score
                 bestMatch = ImdbSuggestionMatch(
                     imdbId = imdbId,
-                    imageUrl = resizeImdbImageUrl(rawImg, preferredWidthPx),
+                    imageUrl = if (hasValidImage) resizeImdbImageUrl(rawImg, preferredWidthPx) else "",
                     width = imgObj?.optInt("width", 0) ?: 0,
-                    height = imgObj?.optInt("height", 0) ?: 0
+                    height = imgObj?.optInt("height", 0) ?: 0,
+                    qid = qid
                 )
             }
         }
@@ -878,8 +891,23 @@ object PosterRescueResolver {
         client: OkHttpClient,
         query: String,
         item: MediaItem,
-        preferredWidthPx: Int
-    ): ImdbSuggestionMatch? {
+        preferredWidthPx: Int,
+        includeWithoutImage: Boolean = false
+    ): ImdbSuggestionMatch? = queryImdbMatchWithReachability(
+        client = client,
+        query = query,
+        item = item,
+        preferredWidthPx = preferredWidthPx,
+        includeWithoutImage = includeWithoutImage
+    ).first
+
+    private suspend fun queryImdbMatchWithReachability(
+        client: OkHttpClient,
+        query: String,
+        item: MediaItem,
+        preferredWidthPx: Int,
+        includeWithoutImage: Boolean = false
+    ): Pair<ImdbSuggestionMatch?, Boolean> {
         currentCoroutineContext().ensureActive()
         val encoded = URLEncoder.encode(query.lowercase(), "UTF-8").replace("+", "%20")
         val firstChar = query.lowercase().firstOrNull { it in 'a'..'z' || it in '0'..'9' } ?: 'x'
@@ -891,14 +919,14 @@ object PosterRescueResolver {
                 .header("User-Agent", "Mozilla/5.0")
                 .build()
             DnsXResolver.executeCancellable(client, req).use { resp ->
-                if (!resp.isSuccessful) return@use null
+                if (!resp.isSuccessful) return@use null to false
                 val body = resp.body?.string().orEmpty()
-                selectBestImdbMatch(body, item, preferredWidthPx)
+                selectBestImdbMatch(body, item, preferredWidthPx, includeWithoutImage) to true
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            null
+            null to false
         }
     }
 
@@ -1094,24 +1122,96 @@ object PosterRescueResolver {
         val director: String?,
         val cast: List<String>?,
         val posterUrl: String?,
+        val backdropUrl: String?,
+        val imdbId: String? = null,
+        val translationError: String? = null
+    )
+
+    internal data class ImdbLivePageMeta(
+        val rating: Double?,
+        val title: String? = null,
+        val description: String? = null,
+        val genres: List<String> = emptyList()
+    )
+
+    private data class CinemetaRawMeta(
+        val title: String?,
+        val description: String?,
+        val rating: Double?,
+        val year: Int?,
+        val genres: List<String>,
+        val director: String?,
+        val cast: List<String>?,
+        val posterUrl: String?,
         val backdropUrl: String?
     )
 
-    suspend fun resolveImdbSpanishMetadata(client: OkHttpClient, item: MediaItem): ImdbSpanishMeta? = coroutineScope {
-        currentCoroutineContext().ensureActive()
-        val queries = buildSearchQueries(item)
-        var match: ImdbSuggestionMatch? = null
-        for (q in queries) {
-            val m = queryImdbMatch(client, q, item, 500)
-            if (m != null) {
-                match = m
-                break
+    private val JSON_LD_SCRIPT_REGEX = Regex(
+        """<script\b[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    internal fun parseImdbRatingValue(raw: Any?): Double? {
+        val parsed = when (raw) {
+            null, JSONObject.NULL -> null
+            is Number -> raw.toDouble()
+            is String -> raw.trim().replace(',', '.').toDoubleOrNull()
+            else -> raw.toString().trim().replace(',', '.').toDoubleOrNull()
+        } ?: return null
+        return parsed.takeIf { !it.isNaN() && !it.isInfinite() && it > 0.0 && it <= 10.0 }
+    }
+
+    internal fun parseImdbJsonLdRatingAndMeta(html: String): ImdbLivePageMeta? {
+        if (html.isBlank()) return null
+        for (match in JSON_LD_SCRIPT_REGEX.findAll(html)) {
+            val rawJson = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (rawJson.isEmpty()) continue
+            val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: continue
+            val aggRating = obj.optJSONObject("aggregateRating")
+            val rating = parseImdbRatingValue(aggRating?.opt("ratingValue"))
+            val name = obj.optString("name", "").trim().takeIf { it.isNotEmpty() }
+            val alternateName = obj.optString("alternateName", "").trim().takeIf { it.isNotEmpty() }
+            val description = obj.optString("description", "").trim().takeIf { it.isNotEmpty() }
+            val genres = buildList {
+                when (val rawGenre = obj.opt("genre")) {
+                    is JSONArray -> {
+                        for (i in 0 until rawGenre.length()) {
+                            rawGenre.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
+                    }
+                    is String -> rawGenre.split(',').forEach { part ->
+                        part.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
+                }
+            }
+            if (rating != null || name != null || description != null || genres.isNotEmpty()) {
+                return ImdbLivePageMeta(
+                    rating = rating,
+                    title = alternateName ?: name,
+                    description = description,
+                    genres = genres
+                )
             }
         }
-        val imdbId = match?.imdbId ?: return@coroutineScope null
-        val typePath = if (item.isSeriesLike) "series" else "movie"
+        return null
+    }
+
+    internal fun preferredCinemetaTypePath(qid: String, isSeriesLike: Boolean): String {
+        return when (qid) {
+            "tvSeries", "tvMiniSeries", "tvSpecial" -> "series"
+            "movie", "tvMovie", "short", "tvShort" -> "movie"
+            else -> if (isSeriesLike) "series" else "movie"
+        }
+    }
+
+    private suspend fun fetchCinemetaMeta(
+        client: OkHttpClient,
+        imdbId: String,
+        typePath: String
+    ): CinemetaRawMeta? {
+        currentCoroutineContext().ensureActive()
         val url = "https://v3-cinemeta.strem.io/meta/$typePath/$imdbId.json"
-        try {
+        return try {
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
@@ -1120,56 +1220,261 @@ object PosterRescueResolver {
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                val root = JSONObject(body)
-                val meta = root.optJSONObject("meta") ?: return@use null
-                val name = meta.optString("name", "").trim()
-                val description = meta.optString("description", "").trim()
-                val rating = meta.optDouble("imdbRating", -1.0).takeIf { it >= 0.0 }
+                val meta = JSONObject(body).optJSONObject("meta") ?: return@use null
+                val name = meta.optString("name", "").trim().takeIf { it.isNotEmpty() }
+                val description = meta.optString("description", "").trim().takeIf { it.isNotEmpty() }
+                val rating = parseImdbRatingValue(meta.opt("imdbRating"))
                 val releaseInfo = meta.optString("releaseInfo", "").trim()
-                val year = releaseInfo.take(4).toIntOrNull() ?: meta.optInt("year", 0)
+                val year = (releaseInfo.take(4).toIntOrNull() ?: meta.optInt("year", 0)).takeIf { it > 1900 }
 
                 val genresArr = meta.optJSONArray("genres")
-                val genres = mutableListOf<String>()
-                if (genresArr != null) {
-                    for (i in 0 until genresArr.length()) {
-                        genresArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { genres.add(it) }
+                val genres = buildList {
+                    if (genresArr != null) {
+                        for (i in 0 until genresArr.length()) {
+                            genresArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
                     }
                 }
 
                 val directorArr = meta.optJSONArray("director")
-                val directors = mutableListOf<String>()
-                if (directorArr != null) {
-                    for (i in 0 until directorArr.length()) {
-                        directorArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { directors.add(it) }
+                val directors = buildList {
+                    if (directorArr != null) {
+                        for (i in 0 until directorArr.length()) {
+                            directorArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
                     }
                 }
                 val director = directors.joinToString(", ").takeIf { it.isNotEmpty() }
 
                 val castArr = meta.optJSONArray("cast")
-                val cast = mutableListOf<String>()
-                if (castArr != null) {
-                    for (i in 0 until castArr.length()) {
-                        castArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { cast.add(it) }
+                val cast = buildList {
+                    if (castArr != null) {
+                        for (i in 0 until castArr.length()) {
+                            castArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
                     }
                 }
 
-                val poster = meta.optString("poster", "").trim()
-                val background = meta.optString("background", "").trim()
+                val poster = meta.optString("poster", "").trim().takeIf { it.startsWith("http", true) }
+                val background = meta.optString("background", "").trim().takeIf { it.startsWith("http", true) }
 
-                ImdbSpanishMeta(
-                    title = name.takeIf { it.isNotEmpty() },
-                    description = description.takeIf { it.isNotEmpty() },
+                CinemetaRawMeta(
+                    title = name,
+                    description = description,
                     rating = rating,
-                    year = year.takeIf { it > 1900 },
-                    genres = genres.takeIf { it.isNotEmpty() },
+                    year = year,
+                    genres = genres,
                     director = director,
                     cast = cast.takeIf { it.isNotEmpty() },
-                    posterUrl = poster.takeIf { it.startsWith("http", true) },
-                    backdropUrl = background.takeIf { it.startsWith("http", true) }
+                    posterUrl = poster,
+                    backdropUrl = background
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
+    }
+
+    private suspend fun fetchLiveImdbPageMeta(
+        client: OkHttpClient,
+        imdbId: String
+    ): ImdbLivePageMeta? = withTimeoutOrNull(2_500L) {
+        currentCoroutineContext().ensureActive()
+        val url = "https://www.imdb.com/title/$imdbId/"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                )
+                .build()
+            DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                parseImdbJsonLdRatingAndMeta(body)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun resolveImdbSpanishMetadata(client: OkHttpClient, item: MediaItem): ImdbSpanishMeta? = coroutineScope {
+        currentCoroutineContext().ensureActive()
+        val key = cacheKey(item)
+        imdbMetaCache[key]?.let { return@coroutineScope it }
+
+        val queries = buildSearchQueries(item)
+        var match: ImdbSuggestionMatch? = null
+        var imdbReachable = false
+        for (q in queries) {
+            val (m, reachable) = queryImdbMatchWithReachability(
+                client = client,
+                query = q,
+                item = item,
+                preferredWidthPx = 500,
+                includeWithoutImage = true
+            )
+            if (reachable) imdbReachable = true
+            if (m != null) {
+                match = m
+                break
+            }
+        }
+
+        // If the portal only gave a Spanish title without an English alias, ask Gemini for the IMDb English title
+        if (match == null && imdbReachable && item.alias.isBlank() && !VodMetadataLocalizer.looksEnglish(item.title)) {
+            val inferredTitle = VodMetadataLocalizer.resolveOriginalEnglishTitleForImdb(
+                spanishTitle = cleanSearchTitle(item.title),
+                year = item.year,
+                isSeries = item.isSeriesLike
+            )
+            if (!inferredTitle.isNullOrBlank()) {
+                val hintItem = item.copy(alias = inferredTitle)
+                match = queryImdbMatch(
+                    client = client,
+                    query = cleanSearchTitle(inferredTitle),
+                    item = hintItem,
+                    preferredWidthPx = 500,
+                    includeWithoutImage = true
+                )
+            }
+        }
+
+        val imdbId = match?.imdbId
+        if (imdbId == null) {
+            // If IMDb wasn't matched and catalog itself is in English (when network/AI is reachable), localize catalog fields
+            if (imdbReachable && VodMetadataLocalizer.needsSpanishTranslation(item.title, item.synopsis, item.genres)) {
+                return@coroutineScope when (
+                    val localized = VodMetadataLocalizer.translateToSpanish(
+                        sourceTitle = item.title,
+                        sourceSynopsis = item.synopsis,
+                        sourceGenres = item.genres,
+                        catalogSpanishTitleHint = null,
+                        year = item.year,
+                        isSeries = item.isSeriesLike
+                    )
+                ) {
+                    is VodMetadataLocalizer.LocalizationResult.Success -> {
+                        val out = ImdbSpanishMeta(
+                            title = localized.data.titleEs.takeIf { it.isNotBlank() },
+                            description = localized.data.synopsisEs.takeIf { it.isNotBlank() },
+                            rating = null,
+                            year = null,
+                            genres = localized.data.genresEs.takeIf { it.isNotEmpty() },
+                            director = null,
+                            cast = null,
+                            posterUrl = null,
+                            backdropUrl = null
+                        )
+                        imdbMetaCache[key] = out
+                        out
+                    }
+                    is VodMetadataLocalizer.LocalizationResult.Error -> ImdbSpanishMeta(
+                        title = null,
+                        description = null,
+                        rating = null,
+                        year = null,
+                        genres = null,
+                        director = null,
+                        cast = null,
+                        posterUrl = null,
+                        backdropUrl = null,
+                        translationError = localized.message
+                    )
+                }
+            }
+            return@coroutineScope null
+        }
+
+        val primaryType = preferredCinemetaTypePath(match.qid, item.isSeriesLike)
+        val alternateType = if (primaryType == "series") "movie" else "series"
+
+        val cinemetaDeferred = async {
+            fetchCinemetaMeta(client, imdbId, primaryType)
+                ?: fetchCinemetaMeta(client, imdbId, alternateType)
+        }
+        val liveImdbDeferred = async { fetchLiveImdbPageMeta(client, imdbId) }
+
+        val cinemeta = cinemetaDeferred.await()
+        val liveImdb = liveImdbDeferred.await()
+
+        val resolvedRating = liveImdb?.rating ?: cinemeta?.rating
+        val rawTitle = cinemeta?.title ?: liveImdb?.title.orEmpty()
+        val rawDesc = cinemeta?.description ?: liveImdb?.description.orEmpty()
+        val rawGenres = cinemeta?.genres?.takeIf { it.isNotEmpty() } ?: liveImdb?.genres.orEmpty()
+        val mappedGenres = rawGenres.map { VodMetadataLocalizer.translateKnownGenre(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        val catalogSpanishHint = item.title.takeIf { !VodMetadataLocalizer.looksEnglish(it) }
+        val shouldTranslate = VodMetadataLocalizer.needsSpanishTranslation(rawTitle, rawDesc, rawGenres) ||
+            (rawTitle.isNotBlank() &&
+                catalogSpanishHint == null &&
+                !rawTitle.equals(item.title, ignoreCase = true) &&
+                VodMetadataLocalizer.looksEnglish(rawTitle))
+
+        var finalTitle: String? = rawTitle.takeIf { it.isNotBlank() }
+        var finalDesc: String? = rawDesc.takeIf { it.isNotBlank() }
+        var finalGenres: List<String>? = mappedGenres.takeIf { it.isNotEmpty() }
+        var translationError: String? = null
+
+        if (shouldTranslate) {
+            when (
+                val res = VodMetadataLocalizer.translateToSpanish(
+                    sourceTitle = rawTitle.ifBlank { item.title },
+                    sourceSynopsis = rawDesc.ifBlank { item.synopsis },
+                    sourceGenres = rawGenres.ifEmpty { item.genres },
+                    catalogSpanishTitleHint = catalogSpanishHint,
+                    year = cinemeta?.year ?: item.year,
+                    isSeries = primaryType == "series"
+                )
+            ) {
+                is VodMetadataLocalizer.LocalizationResult.Success -> {
+                    finalTitle = res.data.titleEs.takeIf { it.isNotBlank() } ?: finalTitle
+                    finalDesc = res.data.synopsisEs.takeIf { it.isNotBlank() } ?: finalDesc
+                    finalGenres = res.data.genresEs.takeIf { it.isNotEmpty() } ?: finalGenres
+                }
+                is VodMetadataLocalizer.LocalizationResult.Error -> {
+                    translationError = res.message
+                    // Preserve any existing Spanish catalog title/synopsis instead of overwriting with untranslated English
+                    if (catalogSpanishHint != null) {
+                        finalTitle = catalogSpanishHint
+                    }
+                    if (!VodMetadataLocalizer.looksEnglish(item.synopsis) && item.synopsis.isNotBlank()) {
+                        finalDesc = item.synopsis
+                    }
+                }
+            }
+        } else if (rawDesc.isBlank() && catalogSpanishHint != null &&
+            rawTitle.equals(item.alias, ignoreCase = true)
+        ) {
+            // When IMDb only echoes the English alias without synopsis, keep the Spanish catalog title
+            finalTitle = catalogSpanishHint
+        }
+
+        val result = ImdbSpanishMeta(
+            title = finalTitle,
+            description = finalDesc,
+            rating = resolvedRating,
+            year = cinemeta?.year,
+            genres = finalGenres,
+            director = cinemeta?.director,
+            cast = cinemeta?.cast,
+            posterUrl = cinemeta?.posterUrl ?: match.imageUrl.takeIf { it.startsWith("http", true) },
+            backdropUrl = cinemeta?.backdropUrl,
+            imdbId = imdbId,
+            translationError = translationError
+        )
+        if (translationError == null && (result.rating != null || result.title != null || result.description != null)) {
+            imdbMetaCache[key] = result
+        }
+        result
     }
 }
