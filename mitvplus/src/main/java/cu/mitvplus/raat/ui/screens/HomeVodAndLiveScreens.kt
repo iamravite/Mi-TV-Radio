@@ -121,6 +121,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
@@ -433,11 +434,12 @@ fun VodCategoryHomeContent(
         }
     }
 
+    val isSeasonal = LocalSeasonalPalette.current.isSeasonal
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(CinemaBackground)
+            .background(if (isSeasonal) Color.Transparent else CinemaBackground)
             .focusGroup()
             .testTag("vod_home_list"),
         contentPadding = PaddingValues(top = 18.dp, bottom = 36.dp),
@@ -1050,10 +1052,11 @@ fun LiveTvHomeContent(
         }
     }
 
+    val isSeasonalLive = LocalSeasonalPalette.current.isSeasonal
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CinemaBackground)
+            .background(if (isSeasonalLive) Color.Transparent else CinemaBackground)
             .focusGroup()
             .padding(horizontal = sidePad, vertical = 14.dp)
     ) {

@@ -57,6 +57,16 @@ enum class FavoriteSortOrder(val label: String) {
     BY_NUMBER("Orden original")
 }
 
+enum class SeasonalThemeMode(val label: String) {
+    AUTO("Automático (según fecha)"),
+    CHRISTMAS("Navidad"),
+    NEW_YEAR("Fin de Año"),
+    PRIDE("Pride"),
+    HALLOWEEN("Halloween"),
+    THANKSGIVING("Acción de Gracias"),
+    OFF("Clásico (desactivado)")
+}
+
 data class StreamQualityVariant(
     val label: String,
     val heightPx: Int,
@@ -290,6 +300,7 @@ data class UserPreferencesState(
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val dnsSystemMode: DnsSystemMode = DnsSystemMode.DIRECT,
+    val seasonalThemeMode: SeasonalThemeMode = SeasonalThemeMode.AUTO,
     val installedM3uSources: List<M3uAddonSource> = emptyList()
 ) {
     fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {

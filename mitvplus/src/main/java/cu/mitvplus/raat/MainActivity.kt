@@ -56,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -116,11 +117,15 @@ import cu.mitvplus.raat.ui.screens.WelcomeScreen
 import cu.mitvplus.raat.ui.screens.XuperMobileBottomNavBar
 import cu.mitvplus.raat.ui.screens.XuperMobileTopBar
 import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import androidx.compose.ui.graphics.Color
+import cu.mitvplus.raat.ui.components.SeasonalAtmosphereLayer
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
+import cu.mitvplus.raat.ui.theme.SeasonalThemeResolver
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.XuperCrimson
@@ -485,11 +490,22 @@ fun XuperTVApp(
         }
     }
 
+    val seasonalPalette = remember(preferences.seasonalThemeMode, resumeSignal) {
+        val season = SeasonalThemeResolver.resolveActiveSeason(preferences.seasonalThemeMode)
+        SeasonalThemeResolver.paletteFor(season)
+    }
+
+    CompositionLocalProvider(LocalSeasonalPalette provides seasonalPalette) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isMobile && isFullscreenPlayer) PureBlack else CinemaBackground)
     ) {
+        SeasonalAtmosphereLayer(
+            palette = seasonalPalette,
+            active = !isFullscreenPlayer,
+            isSplash = uiState.currentScreen == AppScreen.Welcome
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -686,7 +702,7 @@ fun XuperTVApp(
 
                     if (isMobile) {
                         Scaffold(
-                            containerColor = CinemaBackground,
+                            containerColor = if (seasonalPalette.isSeasonal) Color.Transparent else CinemaBackground,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             topBar = {
                                 XuperMobileTopBar(
@@ -924,6 +940,7 @@ fun XuperTVApp(
                         onRemoveSavedTitle = { mediaId -> viewModel.removeSavedTitle(mediaId) },
                         onResetChannelResolutions = { viewModel.clearPerChannelResolutions() },
                         onUpdateDnsSystemMode = { mode -> viewModel.updatePlaybackSettings(dnsSystemMode = mode) },
+                        onUpdateSeasonalThemeMode = { mode -> viewModel.updatePlaybackSettings(seasonalThemeMode = mode) },
                         onM3uPanelOpened = { viewModel.ensureM3uSourcesLoaded() },
                         onOpenDetail = { item ->
                             viewModel.cacheVodItem(item)
@@ -1120,6 +1137,7 @@ fun XuperTVApp(
                 onDismiss = { viewModel.dismissUpdateDialog() }
             )
         }
+    }
     }
 }
 

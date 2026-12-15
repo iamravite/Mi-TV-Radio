@@ -13,6 +13,7 @@ import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.LiveChannelSubtitleOverride
 import cu.mitvplus.raat.data.model.M3uAddonSource
+import cu.mitvplus.raat.data.model.SeasonalThemeMode
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -65,6 +66,7 @@ class PreferencesRepository(private val context: Context) {
         val PENDING_INSTALLED_RELEASE_FINGERPRINT = stringPreferencesKey("pending_installed_release_fingerprint")
         val PER_CHANNEL_RESOLUTION_JSON = stringPreferencesKey("per_channel_resolution_json")
         val DNS_SYSTEM_MODE = stringPreferencesKey("dns_system_mode")
+        val SEASONAL_THEME_MODE = stringPreferencesKey("seasonal_theme_mode")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
@@ -90,6 +92,7 @@ class PreferencesRepository(private val context: Context) {
             subtitleColor = enumOrDefault(prefs[Keys.SUBTITLE_COLOR], SubtitleColor.WHITE),
             subtitleBackground = enumOrDefault(prefs[Keys.SUBTITLE_BG], SubtitleBackground.OUTLINE),
             dnsSystemMode = enumOrDefault(prefs[Keys.DNS_SYSTEM_MODE], DnsSystemMode.DIRECT),
+            seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
             installedM3uSources = m3uSources
         )
     }
@@ -359,7 +362,8 @@ class PreferencesRepository(private val context: Context) {
         subtitleSize: SubtitleSize? = null,
         subtitleColor: SubtitleColor? = null,
         subtitleBackground: SubtitleBackground? = null,
-        dnsSystemMode: DnsSystemMode? = null
+        dnsSystemMode: DnsSystemMode? = null,
+        seasonalThemeMode: SeasonalThemeMode? = null
     ) {
         context.xuperDataStore.edit { prefs ->
             preferredResolutionHeight?.let { prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] = it }
@@ -371,6 +375,7 @@ class PreferencesRepository(private val context: Context) {
             subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
             subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
             dnsSystemMode?.let { prefs[Keys.DNS_SYSTEM_MODE] = it.name }
+            seasonalThemeMode?.let { prefs[Keys.SEASONAL_THEME_MODE] = it.name }
         }
     }
 

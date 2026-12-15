@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -76,6 +77,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
@@ -137,13 +139,20 @@ fun DownloadManagerScreen(
         }
     }
 
+    val isSeasonalDownloads = LocalSeasonalPalette.current.isSeasonal
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(CinemaBackground, CinemaVoid)
-                )
+            .then(
+                if (isSeasonalDownloads) {
+                    Modifier.background(Color.Transparent)
+                } else {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            colors = listOf(CinemaBackground, CinemaVoid)
+                        )
+                    )
+                }
             )
             .tvHandleBackPress(enabled = !BuildConfig.IS_MOBILE) { onBack() }
             .padding(horizontal = 16.dp, vertical = 12.dp),

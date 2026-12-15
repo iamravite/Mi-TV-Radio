@@ -126,6 +126,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
@@ -366,10 +367,11 @@ fun VodDetailScreen(
         }
     }
 
+    val seasonalPalette = LocalSeasonalPalette.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CinemaBackground)
+            .background(if (seasonalPalette.isSeasonal) Color.Transparent else CinemaBackground)
             .focusGroup()
             .tvHandleBackPress(enabled = !isMobile) {
                 if (showAudioSubsModal) {
@@ -395,7 +397,10 @@ fun VodDetailScreen(
                 .height(420.dp)
                 .background(
                     Brush.verticalGradient(
-                        listOf(CinemaScrimDark.copy(alpha = 0.72f), CinemaBackground)
+                        listOf(
+                            CinemaScrimDark.copy(alpha = 0.72f),
+                            if (seasonalPalette.isSeasonal) CinemaBackground.copy(alpha = 0.72f) else CinemaBackground
+                        )
                     )
                 )
         )
@@ -455,13 +460,11 @@ fun VodDetailScreen(
                         Text(
                             text = displayTitle,
                             style = MaterialTheme.typography.headlineMedium,
-                            color = TextPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = TextPrimary
                         )
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -483,8 +486,7 @@ fun VodDetailScreen(
                                     text = metaLine,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -511,7 +513,7 @@ fun VodDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            displayGenres.take(4).forEach { genre ->
+                            displayGenres.forEach { genre ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
@@ -539,9 +541,7 @@ fun VodDetailScreen(
                             Text(
                                 text = "Reparto: ${displayCast.joinToString(", ")}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                color = TextSecondary
                             )
                         }
                     }
@@ -583,15 +583,13 @@ fun VodDetailScreen(
                             Text(
                                 text = displayTitle,
                                 style = MaterialTheme.typography.displaySmall,
-                                color = TextPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                color = TextPrimary
                             )
 
                             Spacer(modifier = Modifier.height(8.dp))
 
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -612,7 +610,8 @@ fun VodDetailScreen(
                                     Text(
                                         text = metaLine,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = TextSecondary
+                                        color = TextSecondary,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
@@ -638,8 +637,11 @@ fun VodDetailScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                displayGenres.take(4).forEach { genre ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                displayGenres.forEach { genre ->
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(20.dp))
@@ -662,8 +664,6 @@ fun VodDetailScreen(
                                 text = displaySynopsis,
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = TextPrimary,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("detail_synopsis_text")
                             )
 
@@ -672,9 +672,7 @@ fun VodDetailScreen(
                                 Text(
                                     text = "Reparto: ${displayCast.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = TextSecondary
                                 )
                             }
                         }
@@ -787,6 +785,7 @@ fun VodDetailScreen(
                         onClick = { onPlay(item, targetEpisodeForPlay) },
                         testTag = "detail_play_button",
                         fontSize = 13.sp,
+                        maxLines = 2,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_play_button"))
@@ -1102,18 +1101,14 @@ private fun EpisodeCard(
             Text(
                 text = displayTitle,
                 style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = TextPrimary
             )
             if (cleanSynopsis.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = cleanSynopsis,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = TextSecondary
                 )
             }
         }
@@ -1235,8 +1230,6 @@ fun AudioAndSubtitlesOverlay(
                     text = "Ajustes · ${item.title}",
                     style = if (isLandscapeCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp)
@@ -1582,10 +1575,11 @@ fun SectionExplorerScreen(
         return true
     }
 
+    val isSeasonalExplorer = LocalSeasonalPalette.current.isSeasonal
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(CinemaBackground)
+            .background(if (isSeasonalExplorer) Color.Transparent else CinemaBackground)
             .tvHandleBackPress(enabled = !isMobile) { onBack() }
             .padding(horizontal = sidePad, vertical = if (isMobile) 14.dp else 20.dp)
     ) {
@@ -1615,8 +1609,6 @@ fun SectionExplorerScreen(
                 text = initialRailTitle ?: tab.label,
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
             Text(

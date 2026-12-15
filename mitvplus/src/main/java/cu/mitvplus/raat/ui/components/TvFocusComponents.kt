@@ -347,7 +347,7 @@ fun XuperTvPillButton(
                 style = textStyle,
                 color = if (isFocused || isSelected) TextPrimary else TextSecondary,
                 maxLines = maxLines,
-                softWrap = false,
+                softWrap = maxLines > 1,
                 overflow = overflow
             )
         }

@@ -48,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -115,6 +116,7 @@ import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.DnsSystemMode
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
+import cu.mitvplus.raat.data.model.SeasonalThemeMode
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -133,6 +135,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
@@ -178,6 +181,7 @@ fun SettingsScreen(
     onRemoveSavedTitle: (String) -> Unit,
     onResetChannelResolutions: () -> Unit = {},
     onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {},
+    onUpdateSeasonalThemeMode: (SeasonalThemeMode) -> Unit = {},
     onM3uPanelOpened: () -> Unit = {},
     onOpenDetail: (MediaItem) -> Unit,
     onBack: () -> Unit
@@ -270,8 +274,10 @@ fun SettingsScreen(
         preferences.installedM3uSources.count { it.isEnabled }
     }
 
-    val rootBgModifier = if (isMobile) {
-        Modifier.background(
+    val seasonalPalette = LocalSeasonalPalette.current
+    val rootBgModifier = when {
+        seasonalPalette.isSeasonal -> Modifier.background(Color.Transparent)
+        isMobile -> Modifier.background(
             Brush.radialGradient(
                 colors = listOf(
                     XuperCrimsonDark.copy(alpha = 0.22f),
@@ -280,8 +286,7 @@ fun SettingsScreen(
                 )
             )
         )
-    } else {
-        Modifier.background(CinemaBackground)
+        else -> Modifier.background(CinemaBackground)
     }
 
     Box(
@@ -350,13 +355,17 @@ fun SettingsScreen(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    CinemaSurfaceElevated.copy(alpha = 0.55f),
-                                    CinemaSurface,
-                                    CinemaVoid.copy(alpha = 0.94f)
+                                    CinemaSurfaceElevated.copy(alpha = if (seasonalPalette.isSeasonal) 0.50f else 0.55f),
+                                    CinemaSurface.copy(alpha = if (seasonalPalette.isSeasonal) 0.80f else 1f),
+                                    CinemaVoid.copy(alpha = if (seasonalPalette.isSeasonal) 0.86f else 0.94f)
                                 )
                             )
                         )
-                        .border(1.dp, CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                        .border(
+                            1.dp,
+                            if (seasonalPalette.isSeasonal) seasonalPalette.borderHighlight.copy(alpha = 0.55f) else CinemaBorder.copy(alpha = 0.85f),
+                            RoundedCornerShape(18.dp)
+                        )
                         .padding(horizontal = 14.dp, vertical = 14.dp)
                 ) {
                     when (activePanel) {
@@ -364,7 +373,8 @@ fun SettingsScreen(
                             preferences = preferences,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions,
-                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode,
+                            onUpdateSeasonalThemeMode = onUpdateSeasonalThemeMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -420,8 +430,8 @@ fun SettingsScreen(
                         .weight(0.33f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(CinemaSurface)
-                        .border(1.dp, CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                        .background(if (seasonalPalette.isSeasonal) CinemaSurface.copy(alpha = 0.84f) else CinemaSurface)
+                        .border(1.dp, if (seasonalPalette.isSeasonal) seasonalPalette.borderHighlight.copy(alpha = 0.55f) else CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
                         .focusGroup()
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -534,8 +544,8 @@ fun SettingsScreen(
                         .weight(0.67f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(20.dp))
-                        .background(CinemaSurface)
-                        .border(1.dp, CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                        .background(if (seasonalPalette.isSeasonal) CinemaSurface.copy(alpha = 0.84f) else CinemaSurface)
+                        .border(1.dp, if (seasonalPalette.isSeasonal) seasonalPalette.borderHighlight.copy(alpha = 0.55f) else CinemaBorder.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
                         .focusGroup()
                         .padding(horizontal = 24.dp, vertical = 20.dp)
                 ) {
@@ -548,7 +558,8 @@ fun SettingsScreen(
                             onFocusSidebar = { focusSidebar(SettingsPanel.PLAYBACK) },
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions,
-                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode,
+                            onUpdateSeasonalThemeMode = onUpdateSeasonalThemeMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -960,7 +971,8 @@ private fun PlaybackSettingsPanel(
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
     ) -> Unit,
     onResetChannelResolutions: () -> Unit,
-    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {}
+    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {},
+    onUpdateSeasonalThemeMode: (SeasonalThemeMode) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val resolutionOptions = listOf(
@@ -1089,6 +1101,47 @@ private fun PlaybackSettingsPanel(
                             isSelected = preferences.dnsSystemMode == mode,
                             onClick = { onUpdateDnsSystemMode(mode) },
                             testTag = "settings_dns_${mode.name.lowercase()}",
+                            modifier = Modifier.tvLeftEdgeBackTo(
+                                enabled = !isMobile,
+                                initialIsLeftEdge = idx == 0,
+                                onLeftEdge = onFocusSidebar
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            val seasonalPalette = LocalSeasonalPalette.current
+            val activeSeasonBadge = if (preferences.seasonalThemeMode == SeasonalThemeMode.AUTO) {
+                val activeName = seasonalPalette.shortBadgeLabel.ifBlank { "Clásico" }
+                "Auto · $activeName"
+            } else {
+                preferences.seasonalThemeMode.label
+            }
+            SettingsGroupCard(
+                title = "Apariencia y Tema de Temporada",
+                icon = Icons.Filled.AutoAwesome,
+                activeBadge = activeSeasonBadge,
+                accentGold = seasonalPalette.isSeasonal
+            ) {
+                Text(
+                    text = "Decora automáticamente la interfaz según la fecha: Navidad (1–25 dic), Fin de Año (26 dic–3 ene), Pride (julio), Halloween (octubre) y Acción de Gracias (noviembre).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SeasonalThemeMode.entries.forEachIndexed { idx, mode ->
+                        XuperTvPillButton(
+                            text = mode.label,
+                            isSelected = preferences.seasonalThemeMode == mode,
+                            isGoldAccent = mode != SeasonalThemeMode.OFF,
+                            onClick = { onUpdateSeasonalThemeMode(mode) },
+                            testTag = "settings_season_${mode.name.lowercase()}",
                             modifier = Modifier.tvLeftEdgeBackTo(
                                 enabled = !isMobile,
                                 initialIsLeftEdge = idx == 0,

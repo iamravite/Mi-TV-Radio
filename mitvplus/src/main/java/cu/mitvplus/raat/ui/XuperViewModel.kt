@@ -2199,7 +2199,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         subtitleSize: SubtitleSize? = null,
         subtitleColor: SubtitleColor? = null,
         subtitleBackground: SubtitleBackground? = null,
-        dnsSystemMode: DnsSystemMode? = null
+        dnsSystemMode: DnsSystemMode? = null,
+        seasonalThemeMode: cu.mitvplus.raat.data.model.SeasonalThemeMode? = null
     ) {
         dnsSystemMode?.let { DnsXResolver.setDnsMode(it) }
         viewModelScope.launch {
@@ -2212,7 +2213,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 subtitleSize = subtitleSize,
                 subtitleColor = subtitleColor,
                 subtitleBackground = subtitleBackground,
-                dnsSystemMode = dnsSystemMode
+                dnsSystemMode = dnsSystemMode,
+                seasonalThemeMode = seasonalThemeMode
             )
         }
     }

@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -100,6 +101,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
@@ -901,12 +903,13 @@ fun SearchScreen(
         }
     }
 
+    val isSeasonalSearch = LocalSeasonalPalette.current.isSeasonal
     if (isMobile) {
         val keyboardController = LocalSoftwareKeyboardController.current
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(CinemaBackground)
+                .background(if (isSeasonalSearch) Color.Transparent else CinemaBackground)
                 .padding(horizontal = sidePad, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -982,7 +985,7 @@ fun SearchScreen(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .background(CinemaBackground)
+                .background(if (isSeasonalSearch) Color.Transparent else CinemaBackground)
                 .tvHandleBackPress(enabled = true) { onBack() }
                 .padding(horizontal = sidePad, vertical = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(18.dp)

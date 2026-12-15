@@ -60,6 +60,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -74,6 +75,8 @@ import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
+import cu.mitvplus.raat.ui.components.SeasonalHeaderBadge
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
@@ -82,6 +85,7 @@ import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDark
 import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaVoid
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.XuperCrimson
@@ -97,6 +101,7 @@ fun WelcomeScreen(
     onContinue: () -> Unit
 ) {
     val isMobile = BuildConfig.IS_MOBILE
+    val seasonalPalette = LocalSeasonalPalette.current
 
     LaunchedEffect(catalogState) {
         if (catalogState !is CatalogLoadState.Loading) {
@@ -105,14 +110,14 @@ fun WelcomeScreen(
         }
     }
 
-    val containerBgModifier = if (isMobile) {
-        Modifier.background(
+    val containerBgModifier = when {
+        seasonalPalette.isSeasonal -> Modifier.background(Color.Transparent)
+        isMobile -> Modifier.background(
             Brush.radialGradient(
                 colors = listOf(XuperCrimsonDark.copy(alpha = 0.45f), CinemaBackground, CinemaVoid)
             )
         )
-    } else {
-        Modifier.background(CinemaBackground)
+        else -> Modifier.background(CinemaBackground)
     }
 
     Box(
@@ -153,6 +158,21 @@ fun WelcomeScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = TextSecondary
             )
+
+            if (seasonalPalette.isSeasonal) {
+                Spacer(modifier = Modifier.height(14.dp))
+                SeasonalHeaderBadge(
+                    palette = seasonalPalette,
+                    compact = false
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = seasonalPalette.splashGreeting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = seasonalPalette.accentPrimary.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -295,13 +315,32 @@ fun XuperSideNavigationRail(
 
     val railWidth = if (isCompactScale) 172.dp else 158.dp
     val firstTabRequester = remember(focusBridge) { focusBridge.requesterForTab(HomeTab.entries.first()) }
+    val seasonalPalette = LocalSeasonalPalette.current
+    val railBgModifier = if (seasonalPalette.isSeasonal) {
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(
+                    CinemaVoid.copy(alpha = 0.88f),
+                    CinemaVoid.copy(alpha = 0.82f),
+                    CinemaVoid.copy(alpha = 0.90f)
+                )
+            )
+        )
+    } else {
+        Modifier.background(CinemaVoid)
+    }
+    val railBorderColor = if (seasonalPalette.isSeasonal) {
+        seasonalPalette.borderHighlight.copy(alpha = 0.48f)
+    } else {
+        CinemaBorder.copy(alpha = 0.45f)
+    }
 
     Column(
         modifier = Modifier
             .width(railWidth)
             .fillMaxHeight()
-            .background(CinemaVoid)
-            .border(1.dp, CinemaBorder.copy(alpha = 0.45f))
+            .then(railBgModifier)
+            .border(1.dp, railBorderColor)
             .onFocusChanged { focusBridge.isRailFocused = it.hasFocus }
             .focusGroup()
             .padding(horizontal = 11.dp, vertical = 10.dp),
@@ -334,7 +373,7 @@ fun XuperSideNavigationRail(
                     Text(
                         text = " +",
                         style = MaterialTheme.typography.titleSmall,
-                        color = XuperGold,
+                        color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else XuperGold,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -345,7 +384,16 @@ fun XuperSideNavigationRail(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            HorizontalDivider(color = CinemaBorder.copy(alpha = 0.5f))
+            if (seasonalPalette.isSeasonal) {
+                SeasonalHeaderBadge(
+                    palette = seasonalPalette,
+                    compact = true,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+                SeasonalAccentHairline(palette = seasonalPalette)
+            } else {
+                HorizontalDivider(color = CinemaBorder.copy(alpha = 0.5f))
+            }
         }
 
         // Icon-Only Utility Actions (Search, My List, Settings)
@@ -502,10 +550,17 @@ fun XuperMobileTopBar(
     onOpenDownloads: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
+    val seasonalPalette = LocalSeasonalPalette.current
+    val topBarBg = if (seasonalPalette.isSeasonal) {
+        Brush.verticalGradient(listOf(CinemaVoid.copy(alpha = 0.86f), CinemaBackground.copy(alpha = 0.56f)))
+    } else {
+        Brush.verticalGradient(listOf(CinemaVoid, CinemaBackground))
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(CinemaVoid, CinemaBackground)))
+            .background(topBarBg)
             .padding(top = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -537,15 +592,23 @@ fun XuperMobileTopBar(
                         Text(
                             text = " +",
                             style = MaterialTheme.typography.titleMedium,
-                            color = XuperGold,
+                            color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else XuperGold,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }
-                CubaClockBadge(
-                    isMobile = true,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CubaClockBadge(isMobile = true)
+                    if (seasonalPalette.isSeasonal) {
+                        SeasonalHeaderBadge(
+                            palette = seasonalPalette,
+                            compact = true
+                        )
+                    }
+                }
             }
 
             Row(
@@ -637,7 +700,11 @@ fun XuperMobileTopBar(
                 )
             }
         }
-        HorizontalDivider(color = CinemaBorder.copy(alpha = 0.45f))
+        if (seasonalPalette.isSeasonal) {
+            SeasonalAccentHairline(palette = seasonalPalette)
+        } else {
+            HorizontalDivider(color = CinemaBorder.copy(alpha = 0.45f))
+        }
     }
 }
 
@@ -648,8 +715,13 @@ fun XuperMobileBottomNavBar(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val seasonalPalette = LocalSeasonalPalette.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (seasonalPalette.isSeasonal) {
+            SeasonalAccentHairline(palette = seasonalPalette)
+        }
     NavigationBar(
-        containerColor = CinemaVoid,
+        containerColor = if (seasonalPalette.isSeasonal) CinemaVoid.copy(alpha = 0.90f) else CinemaVoid,
         contentColor = TextPrimary,
         tonalElevation = 0.dp
     ) {
@@ -703,6 +775,7 @@ fun XuperMobileBottomNavBar(
                 unselectedTextColor = TextSecondary
             )
         )
+    }
     }
 }
 
