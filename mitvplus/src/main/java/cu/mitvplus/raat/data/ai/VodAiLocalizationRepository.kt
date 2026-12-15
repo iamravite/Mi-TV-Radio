@@ -48,6 +48,7 @@ data class VodLocalizationStatus(
 
 interface VodAiLocalizationRepository {
     fun hasConfiguredApiKey(): Boolean
+    fun isRateLimitedNow(): Boolean
     fun peekCached(cacheKey: String, rawTitle: String, rawSynopsis: String): VodLocalizedEntry?
     fun isAlreadyResolvedOutput(cacheKey: String, title: String, synopsis: String): Boolean
     fun applyCachedToMediaItem(item: MediaItem): MediaItem
@@ -65,31 +66,25 @@ interface VodAiLocalizationRepository {
 
 object VodSpanishHeuristic {
 
-    const val MAX_COMPACT_SYNOPSIS_CHARS = 155
-
-    private val SPANISH_STOPWORDS = setOf(
-        "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al",
-        "y", "o", "en", "con", "por", "para", "sin", "sobre", "entre", "hacia",
-        "hasta", "desde", "que", "quien", "donde", "cuando", "como", "su", "sus",
-        "se", "es", "son", "fue", "era", "eran", "está", "están", "tiene", "tienen",
-        "puede", "pueden", "tras", "mientras", "después", "antes", "durante",
-        "película", "pelicula", "serie", "temporada", "episodio", "capítulo", "capitulo",
-        "historia", "vida", "mundo", "familia", "joven", "hombre", "mujer", "niño", "niña",
-        "años", "todo", "todos", "toda", "todas", "pero", "porque", "aunque", "también",
-        "muy", "mi", "tu", "nuestro", "nuestra", "nuevo", "nueva", "último", "última",
-        "gran", "grande", "pequeño", "pequeña", "secreto", "secretos", "regreso",
-        "venganza", "sombra", "sombras", "fuego", "sangre", "cielo", "infierno",
-        "corazón", "tiempo", "camino", "casa", "ciudad", "noche", "días", "dias",
-        "muerte", "amor", "guerra", "rey", "reina", "hijos", "hermanos", "amigos",
-        "chico", "chica", "destino", "verdad", "misterio", "crimen", "peligro",
-        "lucha", "fuerza", "tierra", "mar", "estrella", "estrellas", "luna", "sol",
-        "sueño", "sueños", "infancia", "pasado", "futuro", "juntos", "solos", "siempre",
-        "nunca", "nadie", "nada", "algo", "alguien", "donde", "contra", "bajo", "tras"
+    private val UNIQUELY_SPANISH_MARKERS = setOf(
+        "el", "los", "las", "del", "pero", "porque", "aunque", "mientras",
+        "después", "despues", "también", "tambien", "años", "hacia", "hasta",
+        "desde", "está", "están", "estan", "tiene", "tienen", "puede", "pueden",
+        "nuestro", "nuestra", "nuestros", "nuestras", "película", "pelicula",
+        "temporada", "episodio", "capítulo", "capitulo", "hombre", "mujer",
+        "niño", "niña", "niños", "niñas", "joven", "jóvenes", "regreso",
+        "venganza", "muerte", "guerra", "noche", "días", "dias", "ciudad",
+        "hijos", "hermanos", "amigos", "chico", "chica", "último", "última",
+        "nuevo", "nueva", "nuevos", "nuevas", "pequeño", "pequeña", "corazón",
+        "sueño", "sueños", "todo", "todos", "toda", "todas", "muy", "y", "con",
+        "por", "para", "sin", "sobre", "entre", "quien", "donde", "cuando",
+        "sus", "eran", "fue", "historia", "mundo", "vida", "familia", "secreto",
+        "secretos", "verdad", "destino", "peligro", "casa", "amor", "tiempo"
     )
 
     private val FOREIGN_KEYWORDS = setOf(
-        // English articles, pronouns, prepositions, auxiliaries, common nouns/verbs
-        "a", "an", "the", "and", "of", "in", "to", "is", "are", "was", "were", "be",
+        // English words (strictly non-Spanish)
+        "the", "and", "of", "in", "to", "an", "is", "are", "was", "were", "be",
         "been", "being", "with", "for", "from", "into", "by", "on", "at", "that",
         "this", "these", "those", "who", "whom", "whose", "which", "when", "where",
         "while", "after", "before", "about", "against", "between", "through", "during",
@@ -121,12 +116,28 @@ object VodSpanishHeuristic {
         "lies", "power", "powers", "magic", "curse", "cursed", "ghost", "ghosts",
         "haunted", "monster", "monsters", "sinners", "companion", "presence", "heretic",
         "wicked", "weapons", "smile", "trap", "watchers", "cleaner", "twisters",
-        "uprising", "unholy", "trinity", "running", "trick", "treat",
+        "uprising", "unholy", "trinity", "running", "trick", "treat", "gorge",
+        "get", "gets", "got", "try", "tries", "trying", "go", "goes", "going", "gone",
+        "come", "comes", "coming", "came", "live", "living", "lived", "work", "works",
+        "working", "worked", "help", "helps", "helping", "helped", "save", "saves",
+        "saving", "saved", "kill", "kills", "killing", "killed", "set", "sets",
+        "high", "low", "big", "small", "great", "little", "real", "true", "false",
+        "same", "different", "own", "self", "within", "upon",
+        "warfare", "novocaine", "badlands", "accountant", "amateur", "working",
+        "thunderbolts", "bloodlines", "conjuring", "rebirth", "housemaid", "predator",
+        "nowhere", "deliver", "regretting", "caught", "stealing", "freakier", "friday",
+        "naked", "gun", "steps", "summer", "snow", "white", "knights", "unicorn",
+        "dawn", "eyes", "brave", "thieves", "risk", "flight", "wolf", "rites", "wild",
+        "inside", "quiet", "place", "kingdom", "apes", "boys", "ride", "die", "crow",
+        "blink", "twice", "speak", "strangers", "longlegs", "monkey", "substance",
+        "electric", "state", "minecraft", "impossible", "reckoning", "legends", "train",
+        "dragon", "materialists", "later", "smurfs", "know", "what", "fantastic",
+        "four", "nobody", "slayer", "bold", "beautiful", "roofman", "phone",
+        "springsteen", "zootopia", "anaconda", "sponge", "supreme",
         // Portuguese / French / Italian / German signals (distinct from Spanish)
         "não", "nao", "você", "voce", "uma", "um", "são", "sao", "pelo", "pela",
         "pelos", "pelas", "dos", "das", "mais", "muito", "também", "tambem", "seu",
-        "sua", "seus", "suas", "com", "sobre", "após", "apos", "entre", "ainda",
-        "quando", "onde", "ponta", "crime",
+        "sua", "seus", "suas", "após", "apos", "ainda", "onde", "ponta", "crime",
         "les", "des", "une", "dans", "pour", "avec", "est", "sont", "qui", "sur",
         "pas", "nous", "vous", "leur", "leurs", "comme", "mais", "chez", "sous",
         "che", "di", "il", "gli", "della", "dello", "sono", "nel", "nella",
@@ -134,12 +145,35 @@ object VodSpanishHeuristic {
         "ist", "sind", "auf", "nicht", "nach", "über", "uber"
     )
 
-    private fun hasSpanishAccentOrPunct(text: String): Boolean {
+    private fun hasSpanishStrongMarker(text: String): Boolean {
         for (i in 0 until text.length) {
             when (text[i]) {
-                'á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ',
-                'Á', 'É', 'Í', 'Ó', 'Ú', 'Ü', 'Ñ',
+                'á', 'í', 'ó', 'ú', 'ü', 'ñ',
+                'Á', 'Í', 'Ó', 'Ú', 'Ü', 'Ñ',
                 '¿', '¡' -> return true
+            }
+        }
+        return false
+    }
+
+    private fun hasSpanishAccentAny(text: String): Boolean {
+        if (hasSpanishStrongMarker(text)) return true
+        for (i in 0 until text.length) {
+            if (text[i] == 'é' || text[i] == 'É') return true
+        }
+        return false
+    }
+
+    private fun hasNonSpanishLatinDiacritic(text: String): Boolean {
+        for (i in 0 until text.length) {
+            when (text[i]) {
+                'ç', 'Ç', 'ã', 'Ã', 'õ', 'Õ',
+                'â', 'Â', 'ê', 'Ê', 'ô', 'Ô',
+                'à', 'À', 'è', 'È', 'ì', 'Ì', 'ò', 'Ò', 'ù', 'Ù',
+                'î', 'Î', 'û', 'Û', 'ë', 'Ë', 'ï', 'Ï', 'ä', 'Ä', 'ö', 'Ö',
+                'ß', 'š', 'Š', 'ž', 'Ž', 'č', 'Č', 'ř', 'Ř', 'ł', 'Ł',
+                'ą', 'Ą', 'ę', 'Ę', 'ś', 'Ś', 'ź', 'Ź', 'ż', 'Ż',
+                'ğ', 'Ğ', 'ş', 'Ş', 'ı', 'İ', 'ă', 'Ă', 'ț', 'Ț', 'ș', 'Ș' -> return true
             }
         }
         return false
@@ -202,74 +236,65 @@ object VodSpanishHeuristic {
         return false
     }
 
-    fun isSynopsisTooLong(synopsis: String): Boolean {
-        val trimmed = synopsis.trim()
-        if (isPlaceholderSynopsis(trimmed)) return false
-        return trimmed.length > MAX_COMPACT_SYNOPSIS_CHARS || trimmed.count { it == '\n' } >= 3
+    fun hasClearForeignSignal(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return false
+        if (containsNonLatinScript(trimmed)) return true
+        if (hasNonSpanishLatinDiacritic(trimmed)) return true
+        val tokens = tokenizeLowerWords(trimmed)
+        return tokens.any { it in FOREIGN_KEYWORDS }
+    }
+
+    fun countSpanishMarkers(text: String): Int {
+        val tokens = tokenizeLowerWords(text)
+        return tokens.count { it in UNIQUELY_SPANISH_MARKERS }
     }
 
     fun isLikelySpanishText(text: String, isTitle: Boolean = false): Boolean {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return true
         if (containsNonLatinScript(trimmed)) return false
+        if (hasNonSpanishLatinDiacritic(trimmed)) return false
 
-        val hasSpanishAccents = hasSpanishAccentOrPunct(trimmed)
         val tokens = tokenizeLowerWords(trimmed)
         if (tokens.isEmpty()) return true
         if (tokens.all { tok -> tok.all { it.isDigit() } }) return true
 
-        val spanishHits = tokens.count { it in SPANISH_STOPWORDS }
         val foreignHits = tokens.count { it in FOREIGN_KEYWORDS }
+        if (foreignHits > 0) return false
+
+        val spanishHits = tokens.count { it in UNIQUELY_SPANISH_MARKERS }
+        val hasStrongAccent = hasSpanishStrongMarker(trimmed)
+        val hasAnyAccent = hasSpanishAccentAny(trimmed)
 
         if (isTitle) {
-            if (foreignHits > spanishHits) return false
-            if (hasSpanishAccents || spanishHits > 0) return true
             if (tokens.size == 1) {
                 val single = tokens[0]
                 if (single.length <= 2) return true
-                // Short alphanumeric season/episode codes like S1, T2, E01
                 if (single.length <= 4 && single.any { it.isDigit() }) return true
-                return false
+                return hasStrongAccent || single in UNIQUELY_SPANISH_MARKERS
             }
-            return false
+            if (hasStrongAccent && spanishHits >= 1) return true
+            if (spanishHits >= 2) return true
+            return hasStrongAccent && tokens.size <= 3
         }
 
-        // Description / synopsis
-        if (foreignHits > spanishHits + if (hasSpanishAccents) 1 else 0) return false
-        if (hasSpanishAccents && foreignHits == 0) return true
-        if (spanishHits >= 2 && foreignHits == 0) return true
-        if (tokens.size >= 4 && spanishHits == 0 && !hasSpanishAccents) return false
-        return spanishHits >= foreignHits
+        // Description / synopsis: only skip Gemini if undeniably Spanish
+        if (tokens.size < 3) {
+            return hasStrongAccent || spanishHits >= 1
+        }
+        if (hasStrongAccent && spanishHits >= 2) return true
+        val spanishRatio = spanishHits.toFloat() / tokens.size.toFloat()
+        return spanishHits >= 3 && (hasAnyAccent || spanishRatio >= 0.20f)
     }
 
     fun needsLocalization(rawTitle: String, rawSynopsis: String): Boolean {
         val cleanTitle = rawTitle.trim()
         val cleanSynopsis = rawSynopsis.trim()
         val hasRealSynopsis = !isPlaceholderSynopsis(cleanSynopsis)
-        val synopsisSpanish = if (hasRealSynopsis) isLikelySpanishText(cleanSynopsis, isTitle = false) else true
-        val synopsisLong = isSynopsisTooLong(cleanSynopsis)
         val titleSpanish = isLikelySpanishText(cleanTitle, isTitle = true)
-
-        if (hasRealSynopsis && !synopsisSpanish) return true
-        if (synopsisLong) return true
-        if (!titleSpanish) return true
-        return false
-    }
-
-    fun compactLocally(text: String, maxChars: Int = MAX_COMPACT_SYNOPSIS_CHARS): String {
-        val normalized = text.trim()
-            .split(' ', '\n', '\r', '\t')
-            .filter { it.isNotEmpty() }
-            .joinToString(" ")
-        if (normalized.length <= maxChars) return normalized
-        val slice = normalized.take(maxChars)
-        val lastPeriod = slice.lastIndexOf('.')
-        if (lastPeriod >= (maxChars * 0.55).toInt()) {
-            return slice.substring(0, lastPeriod + 1).trim()
-        }
-        val lastSpace = slice.lastIndexOf(' ')
-        val cut = if (lastSpace >= (maxChars * 0.5).toInt()) slice.substring(0, lastSpace) else slice.dropLast(1)
-        return cut.trimEnd(',', ';', ':', ' ') + "…"
+        val synopsisSpanish = if (hasRealSynopsis) isLikelySpanishText(cleanSynopsis, isTitle = false) else true
+        return !titleSpanish || (hasRealSynopsis && !synopsisSpanish)
     }
 
     fun sourceFingerprint(rawTitle: String, rawSynopsis: String): String {
@@ -287,8 +312,8 @@ class GeminiVodLocalizationRepository(
 
     companion object {
         private const val TAG = "VodAiLocalization"
-        private const val CACHE_FILE_NAME = "vod_ai_cache_v2.json"
-        private const val MAX_DISK_CACHE_ENTRIES = 1600
+        private const val CACHE_FILE_NAME = "vod_ai_cache_v3.json"
+        private const val MAX_DISK_CACHE_ENTRIES = 2500
         private const val PLACEHOLDER_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -302,16 +327,16 @@ class GeminiVodLocalizationRepository(
 
     private val client: OkHttpClient = httpClient ?: OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(24, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val memoryCache = ConcurrentHashMap<String, VodLocalizedEntry>()
     private val outputFingerprints = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Result<VodLocalizedEntry>>>()
     private val diskMutex = Mutex()
-    private val apiSemaphore = Semaphore(2)
+    private val apiSemaphore = Semaphore(3)
 
     @Volatile
     private var diskLoaded = false
@@ -323,6 +348,8 @@ class GeminiVodLocalizationRepository(
         val key = apiKeyProvider().trim()
         return key.isNotEmpty() && !key.equals(PLACEHOLDER_KEY, ignoreCase = true)
     }
+
+    override fun isRateLimitedNow(): Boolean = System.currentTimeMillis() < rateLimitedUntilMs
 
     private fun ensureDiskCacheLoadedSync() {
         if (diskLoaded) return
@@ -350,10 +377,12 @@ class GeminiVodLocalizationRepository(
                         isAiGenerated = obj.optBoolean("isAi", true),
                         sourceFingerprint = fp
                     )
-                    memoryCache[cacheKey] = entry
-                    outputFingerprints[cacheKey] = obj.optString("outFp", "")
-                        .takeIf { it.isNotBlank() }
-                        ?: VodSpanishHeuristic.sourceFingerprint(entry.title, entry.synopsis)
+                    if (isEntryCompleteSpanish(entry)) {
+                        memoryCache[cacheKey] = entry
+                        obj.optString("outFp", "").takeIf { it.isNotBlank() }?.let { outFp ->
+                            outputFingerprints[cacheKey] = outFp
+                        }
+                    }
                 }
             }.onFailure { err ->
                 Log.w(TAG, "No se pudo leer caché de traducciones VOD: ${err.message}")
@@ -361,7 +390,25 @@ class GeminiVodLocalizationRepository(
         }
     }
 
+    private fun isEntryCompleteSpanish(entry: VodLocalizedEntry): Boolean {
+        val hasRealSynopsis = !VodSpanishHeuristic.isPlaceholderSynopsis(entry.synopsis)
+        val titleOk = !VodSpanishHeuristic.hasClearForeignSignal(entry.title) && (
+            VodSpanishHeuristic.isLikelySpanishText(entry.title, isTitle = true) ||
+                entry.titleWasTranslated ||
+                entry.isAiGenerated
+            )
+        val synopsisOk = !hasRealSynopsis || (
+            !VodSpanishHeuristic.hasClearForeignSignal(entry.synopsis) && (
+                VodSpanishHeuristic.isLikelySpanishText(entry.synopsis, isTitle = false) ||
+                    entry.synopsisWasProcessed ||
+                    VodSpanishHeuristic.countSpanishMarkers(entry.synopsis) >= 1
+                )
+            )
+        return titleOk && synopsisOk
+    }
+
     private fun recordResolvedEntry(entry: VodLocalizedEntry) {
+        if (!isEntryCompleteSpanish(entry)) return
         memoryCache[entry.cacheKey] = entry
         outputFingerprints[entry.cacheKey] = VodSpanishHeuristic.sourceFingerprint(entry.title, entry.synopsis)
     }
@@ -383,11 +430,7 @@ class GeminiVodLocalizationRepository(
                                 put("synopsisProcessed", entry.synopsisWasProcessed)
                                 put("isAi", entry.isAiGenerated)
                                 put("fp", entry.sourceFingerprint)
-                                put(
-                                    "outFp",
-                                    outputFingerprints[entry.cacheKey]
-                                        ?: VodSpanishHeuristic.sourceFingerprint(entry.title, entry.synopsis)
-                                )
+                                outputFingerprints[entry.cacheKey]?.let { put("outFp", it) }
                             }
                         )
                     }
@@ -403,14 +446,16 @@ class GeminiVodLocalizationRepository(
         ensureDiskCacheLoadedSync()
         val existing = memoryCache[cacheKey] ?: return null
         val fp = VodSpanishHeuristic.sourceFingerprint(rawTitle, rawSynopsis)
-        return if (existing.sourceFingerprint == fp) existing else null
+        return if (existing.sourceFingerprint == fp && isEntryCompleteSpanish(existing)) existing else null
     }
 
     override fun isAlreadyResolvedOutput(cacheKey: String, title: String, synopsis: String): Boolean {
         ensureDiskCacheLoadedSync()
         val fp = VodSpanishHeuristic.sourceFingerprint(title, synopsis)
         val cached = memoryCache[cacheKey]
-        if (cached != null && cached.sourceFingerprint == fp) return true
+        if (cached != null && cached.sourceFingerprint == fp && isEntryCompleteSpanish(cached)) {
+            return true
+        }
         return outputFingerprints[cacheKey] == fp
     }
 
@@ -481,7 +526,9 @@ class GeminiVodLocalizationRepository(
         ensureDiskCacheLoadedSync()
         val fp = VodSpanishHeuristic.sourceFingerprint(rawTitle, rawSynopsis)
         if (!forceRefresh) {
-            peekCached(cacheKey, rawTitle, rawSynopsis)?.let { return Result.success(it) }
+            peekCached(cacheKey, rawTitle, rawSynopsis)?.let {
+                if (isEntryCompleteSpanish(it)) return Result.success(it)
+            }
             if (isAlreadyResolvedOutput(cacheKey, rawTitle, rawSynopsis)) {
                 return Result.success(
                     VodLocalizedEntry(
@@ -526,7 +573,8 @@ class GeminiVodLocalizationRepository(
 
         return try {
             val result = executeBatchCall(
-                listOf(VodLocalizationRequestItem(cacheKey, rawTitle, rawSynopsis))
+                requests = listOf(VodLocalizationRequestItem(cacheKey, rawTitle, rawSynopsis)),
+                isPrioritySingle = true
             )
             val entry = result.getOrNull()?.get(cacheKey)
             val finalResult = if (entry != null) {
@@ -563,7 +611,7 @@ class GeminiVodLocalizationRepository(
         val pending = mutableListOf<VodLocalizationRequestItem>()
         for (req in requests) {
             val cached = peekCached(req.cacheKey, req.rawTitle, req.rawSynopsis)
-            if (cached != null) {
+            if (cached != null && isEntryCompleteSpanish(cached)) {
                 out[req.cacheKey] = cached
             } else if (!isAlreadyResolvedOutput(req.cacheKey, req.rawTitle, req.rawSynopsis) &&
                 VodSpanishHeuristic.needsLocalization(req.rawTitle, req.rawSynopsis)
@@ -575,7 +623,7 @@ class GeminiVodLocalizationRepository(
         }
         if (pending.isEmpty()) return out
 
-        val batchResult = executeBatchCall(pending)
+        val batchResult = executeBatchCall(pending, isPrioritySingle = false)
         val map = batchResult.getOrNull().orEmpty()
         if (map.isNotEmpty()) {
             map.values.forEach { recordResolvedEntry(it) }
@@ -586,19 +634,26 @@ class GeminiVodLocalizationRepository(
     }
 
     private suspend fun executeBatchCall(
-        requests: List<VodLocalizationRequestItem>
+        requests: List<VodLocalizationRequestItem>,
+        isPrioritySingle: Boolean
     ): Result<Map<String, VodLocalizedEntry>> {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty() || apiKey.equals(PLACEHOLDER_KEY, ignoreCase = true)) {
             return Result.failure(MissingGeminiApiKeyException())
         }
-        if (System.currentTimeMillis() < rateLimitedUntilMs) {
-            return Result.failure(IllegalStateException("Límite temporal de Gemini API alcanzado. Intenta en unos segundos."))
+        val waitRemainingMs = rateLimitedUntilMs - System.currentTimeMillis()
+        if (waitRemainingMs > 0L) {
+            if (!isPrioritySingle) {
+                return Result.failure(IllegalStateException("Límite temporal de Gemini API alcanzado. Intenta en unos segundos."))
+            }
+            delay(waitRemainingMs.coerceAtMost(1_200L))
         }
 
         return apiSemaphore.withPermit {
             withContext(Dispatchers.IO) {
                 var lastError: Throwable? = null
+                var sawRateLimit = false
+                var bestPartial: Map<String, VodLocalizedEntry>? = null
 
                 for ((idx, modelId) in FREE_TIER_MODELS.withIndex()) {
                     try {
@@ -615,10 +670,17 @@ class GeminiVodLocalizationRepository(
                             if (resp.isSuccessful) {
                                 val parsed = parseGeminiResponse(rawBody, requests)
                                 if (parsed.isNotEmpty()) {
-                                    return@withContext Result.success(parsed)
+                                    val incomplete = parsed.values.any { !isEntryCompleteSpanish(it) } ||
+                                        parsed.size < requests.size
+                                    if (!incomplete || idx == FREE_TIER_MODELS.lastIndex) {
+                                        return@withContext Result.success(parsed)
+                                    }
+                                    bestPartial = parsed
+                                    lastError = IllegalStateException("Traducción parcial en $modelId, reintentando modelo")
+                                } else {
+                                    Log.w(TAG, "Gemini $modelId devolvió respuesta no parseable: ${rawBody.take(260)}")
+                                    lastError = IllegalStateException("Respuesta vacía o inválida de $modelId")
                                 }
-                                Log.w(TAG, "Gemini $modelId devolvió respuesta no parseable: ${rawBody.take(260)}")
-                                lastError = IllegalStateException("Respuesta vacía o inválida de $modelId")
                             } else {
                                 Log.w(TAG, "Gemini $modelId HTTP ${resp.code}: ${rawBody.take(260)}")
                                 when (resp.code) {
@@ -634,10 +696,10 @@ class GeminiVodLocalizationRepository(
                                         lastError = IllegalStateException("Error Gemini HTTP ${resp.code}")
                                     }
                                     429 -> {
-                                        rateLimitedUntilMs = System.currentTimeMillis() + 15_000L
+                                        sawRateLimit = true
                                         lastError = IllegalStateException("Límite gratuito de Gemini alcanzado temporalmente.")
                                         if (idx < FREE_TIER_MODELS.lastIndex) {
-                                            delay(300L)
+                                            delay(250L)
                                         }
                                     }
                                     404, 500, 503 -> {
@@ -660,6 +722,12 @@ class GeminiVodLocalizationRepository(
                     }
                 }
 
+                bestPartial?.let {
+                    return@withContext Result.success(it)
+                }
+                if (sawRateLimit) {
+                    rateLimitedUntilMs = System.currentTimeMillis() + 5_000L
+                }
                 Result.failure(lastError ?: IllegalStateException("No se pudo conectar con Gemini API."))
             }
         }
@@ -676,18 +744,19 @@ class GeminiVodLocalizationRepository(
                 JSONObject().apply {
                     put("id", item.cacheKey)
                     put("title", item.rawTitle.trim())
-                    put("synopsis", if (hasRealSynopsis) item.rawSynopsis.trim().take(2000) else "")
+                    put("synopsis", if (hasRealSynopsis) item.rawSynopsis.trim().take(3500) else "")
                 }
             )
         }
 
         val systemText = """
-            Eres editor de un catálogo de cine y series en español latinoamericano.
-            Para cada elemento VOD recibido en el arreglo JSON "items":
-            1. "titleEs": Traduce el título al español natural (o usa su título oficial en español latino si existe) SIEMPRE que no esté en español. Si el título es exclusivamente un nombre propio universal intraducible (ej. "Avatar", "Naruto", "Spider-Man") o ya está en español, consérvalo tal cual.
-            2. "synopsisEs": Si "synopsis" viene vacío, devuélvelo vacío "". Si "synopsis" tiene texto:
-               - Tradúcelo al español natural si NO está en español.
-               - RESÚMELO de forma concisa y atractiva en 1 o 2 frases breves (máximo entre 75 y 150 caracteres) para que no ocupe demasiado espacio visual en pantalla, manteniendo la premisa principal sin spoilers.
+            Eres traductor obligatorio y exacto de un catálogo de cine y series al idioma ESPAÑOL (español latinoamericano natural).
+            Para CADA elemento en el arreglo JSON "items", DEBES traducir TANTO "title" como "synopsis" al ESPAÑOL:
+            1. "titleEs": Traduce SIEMPRE el título ("title") al ESPAÑOL natural (o usa su título oficial conocido en español). NUNCA dejes artículos, adjetivos, verbos o sustantivos en inglés u otro idioma extranjero (por ejemplo: "Bring Her Back" -> "Haz que regrese", "The Gorge" -> "El desfiladero", "Sinners" -> "Pecadores", "Companion" -> "Compañera", "Presence" -> "Presencia", "The Unholy Trinity" -> "La trinidad impía"). Solo mantén palabras que ya estén en español o nombres propios de personas reales/personajes sin traducción en español.
+            2. "synopsisEs": Si "synopsis" viene vacío "", devuélvelo vacío "". Si "synopsis" tiene texto:
+               - Traduce TODA la descripción completa al ESPAÑOL natural, oración por oración, de principio a fin.
+               - PROHIBIDO resumir, acortar, recortar o omitir detalles o frases de la trama. Devuelve la traducción completa y fiel de toda la sinopsis original.
+               - NUNCA dejes texto en inglés, portugués, francés ni otro idioma.
             Devuelve EXCLUSIVAMENTE JSON válido que siga el esquema exacto conservando el mismo "id" de entrada.
         """.trimIndent()
 
@@ -731,8 +800,8 @@ class GeminiVodLocalizationRepository(
         }.toString()
 
         val genConfig = JSONObject().apply {
-            put("temperature", 0.2)
-            put("maxOutputTokens", 4096)
+            put("temperature", 0.15)
+            put("maxOutputTokens", 8192)
             put("responseMimeType", "application/json")
             put("responseSchema", schema)
             if (modelId.startsWith("gemini-2.5", ignoreCase = true)) {
@@ -825,11 +894,8 @@ class GeminiVodLocalizationRepository(
             val rawSynopsisEs = obj.optString("synopsisEs", "").trim()
             val synopsisEs = when {
                 !hasRealSynopsis -> rawSynopsis
-                rawSynopsisEs.isNotBlank() -> VodSpanishHeuristic.compactLocally(
-                    rawSynopsisEs,
-                    maxChars = VodSpanishHeuristic.MAX_COMPACT_SYNOPSIS_CHARS + 15
-                )
-                else -> VodSpanishHeuristic.compactLocally(rawSynopsis)
+                rawSynopsisEs.isNotBlank() -> rawSynopsisEs
+                else -> rawSynopsis
             }
             val fp = VodSpanishHeuristic.sourceFingerprint(req.rawTitle, req.rawSynopsis)
             result[stableKey] = VodLocalizedEntry(
@@ -847,7 +913,7 @@ class GeminiVodLocalizationRepository(
 }
 
 class MissingGeminiApiKeyException : IllegalStateException(
-    "Falta configurar GEMINI_API_KEY en el panel Secrets para traducir y resumir con Gemini."
+    "Falta configurar GEMINI_API_KEY en el panel Secrets para traducir con Gemini."
 )
 
 fun seasonCacheKey(mediaId: String, seasonNumber: Int): String = "${mediaId}::season_$seasonNumber"

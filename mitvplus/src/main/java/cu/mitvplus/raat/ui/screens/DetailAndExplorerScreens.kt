@@ -546,8 +546,6 @@ fun VodDetailScreen(
                             text = displaySynopsis,
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextPrimary,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("detail_synopsis_text")
                         )
 
@@ -678,8 +676,6 @@ fun VodDetailScreen(
                                 text = displaySynopsis,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("detail_synopsis_text")
                             )
 

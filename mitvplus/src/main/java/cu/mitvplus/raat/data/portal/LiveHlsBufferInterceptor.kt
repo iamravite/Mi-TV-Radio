@@ -41,9 +41,9 @@ import java.util.concurrent.atomic.AtomicLong
 object LiveHlsBufferInterceptor : Interceptor {
 
     private val MAX_CACHE_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 36 * 1024 * 1024 else 24 * 1024 * 1024
+        get() = if (BuildConfig.IS_MOBILE) 44 * 1024 * 1024 else 28 * 1024 * 1024
     private val MAX_SINGLE_SEGMENT_BYTES: Int
-        get() = 8 * 1024 * 1024
+        get() = 12 * 1024 * 1024
     private const val CACHE_TTL_MS = 90_000L
 
     private data class CachedSegment(
@@ -331,8 +331,8 @@ object LiveHlsBufferInterceptor : Interceptor {
         var effectiveStartOffsetSec: Double? = existingStartOffsetSec
         if (!hasStartTag && rawSegIndices.size >= 4) {
             val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-            val safeOffset = (totalWindowSec * 0.45).coerceIn(6.0, (totalWindowSec - targetDuration).coerceAtLeast(6.0))
-                .coerceAtMost(12.0)
+            val safeOffset = (totalWindowSec * 0.50).coerceIn(7.0, (totalWindowSec - targetDuration).coerceAtLeast(7.0))
+                .coerceAtMost(16.0)
             effectiveStartOffsetSec = -safeOffset
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
@@ -415,14 +415,15 @@ object LiveHlsBufferInterceptor : Interceptor {
     private fun schedulePrefetch(urls: List<String>, headers: Headers) {
         val client = rawClientProvider?.invoke() ?: return
         val gen = sessionGeneration.get()
-        // Prefetch gently: keys + at most 1 upcoming segment, serialized via semaphore(1)
-        // so background prefetching never competes with ExoPlayer's active 1080p stream.
+        // Prefetch gently: keys + up to 2 upcoming segments ahead of the immediate entry segment,
+        // serialized via semaphore(1) so background prefetching never races ExoPlayer's active 1080p fetch.
         val keys = urls.filter { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }
-        val nonKeys = urls.filterNot { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }.take(1)
+        val nonKeysAll = urls.filterNot { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }
+        val nonKeys = (if (nonKeysAll.size > 1) nonKeysAll.drop(1) else nonKeysAll).take(2)
         val uncached = (keys + nonKeys).filter { url ->
             val cached = getCachedSegment(url)
             cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
-        }.take(2)
+        }.take(3)
         if (uncached.isEmpty()) return
 
         val activeScope = synchronized(scopeLock) { prefetchScope }

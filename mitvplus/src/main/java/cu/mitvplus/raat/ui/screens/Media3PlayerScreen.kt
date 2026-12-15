@@ -483,8 +483,8 @@ fun Media3PlayerHost(
         val loadControl = if (!isMobile) {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(20_000, 48_000, 1_200, 3_000)
-                    .setTargetBufferBytes(48 * 1024 * 1024)
+                    .setBufferDurationsMs(25_000, 60_000, 2_000, 4_500)
+                    .setTargetBufferBytes(56 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
@@ -499,8 +499,8 @@ fun Media3PlayerHost(
         } else {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(20_000, 52_000, 1_200, 3_000)
-                    .setTargetBufferBytes(64 * 1024 * 1024)
+                    .setBufferDurationsMs(25_000, 64_000, 2_000, 4_500)
+                    .setTargetBufferBytes(72 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build()
@@ -1056,9 +1056,9 @@ fun Media3PlayerHost(
             // Fixed 1.0x speed prevents hardware decoder A/V clock drift / video frame jumps
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(if (isMobile) 7_500L else 8_500L)
-                    .setMinOffsetMs(if (isMobile) 4_500L else 5_000L)
-                    .setMaxOffsetMs(35_000L)
+                    .setTargetOffsetMs(if (isMobile) 9_500L else 10_500L)
+                    .setMinOffsetMs(if (isMobile) 5_500L else 6_000L)
+                    .setMaxOffsetMs(45_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
