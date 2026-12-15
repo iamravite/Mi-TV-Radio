@@ -366,7 +366,8 @@ fun VodDetailScreen(
         item.synopsis,
         item.seasons.size,
         currentSeason?.seasonNumber,
-        currentSeason?.episodes?.size ?: 0
+        currentSeason?.displayTitle,
+        currentSeason?.synopsis
     ) {
         onEnsureLocalized(item, currentSeason?.seasonNumber)
     }
@@ -431,11 +432,13 @@ fun VodDetailScreen(
                 val formattedDuration = remember(displayDuration) {
                     M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
                 }
-                val metaLine = remember(displayYear, formattedDuration, displayCountry, displayDirector) {
+                val countryFlags = remember(displayCountry) {
+                    M3uAndCatalogParser.countryFlagsFromText(displayCountry)
+                }
+                val metaLine = remember(displayYear, formattedDuration, displayDirector) {
                     listOfNotNull(
                         displayYear.takeIf { it > 0 }?.toString(),
                         formattedDuration.takeIf { it.isNotEmpty() },
-                        displayCountry.takeIf { it.isNotBlank() },
                         displayDirector.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
                     ).joinToString(" · ")
                 }
@@ -480,6 +483,14 @@ fun VodDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (countryFlags.isNotEmpty()) {
+                                    Text(
+                                        text = countryFlags,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("detail_country_flags")
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
                                 Icon(
                                     imageVector = Icons.Filled.Star,
                                     contentDescription = null,
@@ -605,6 +616,14 @@ fun VodDetailScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (countryFlags.isNotEmpty()) {
+                                        Text(
+                                            text = countryFlags,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("detail_country_flags")
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
                                     Icon(
                                         imageVector = Icons.Filled.Star,
                                         contentDescription = null,

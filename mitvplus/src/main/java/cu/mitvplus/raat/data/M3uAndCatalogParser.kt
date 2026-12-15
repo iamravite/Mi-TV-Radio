@@ -9,6 +9,7 @@ import cu.mitvplus.raat.data.model.StreamQualityVariant
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.abs
 
 object M3uAndCatalogParser {
@@ -1427,6 +1428,345 @@ object M3uAndCatalogParser {
             val key = normalizeForSearch(token)
             COUNTRY_ALIASES[key] ?: token
         }.distinct().take(2).joinToString(", ")
+    }
+
+    private val COUNTRY_NAME_TO_ISO: Map<String, String> by lazy {
+        buildMap {
+            put("us", "US")
+            put("usa", "US")
+            put("u s", "US")
+            put("u s a", "US")
+            put("united states", "US")
+            put("united states of america", "US")
+            put("estados unidos", "US")
+            put("ee uu", "US")
+            put("eeuu", "US")
+
+            put("uk", "GB")
+            put("gb", "GB")
+            put("gbr", "GB")
+            put("great britain", "GB")
+            put("gran bretana", "GB")
+            put("united kingdom", "GB")
+            put("reino unido", "GB")
+            put("england", "GB")
+            put("inglaterra", "GB")
+            put("escocia", "GB")
+            put("scotland", "GB")
+            put("gales", "GB")
+            put("wales", "GB")
+
+            put("mx", "MX")
+            put("mex", "MX")
+            put("mexico", "MX")
+
+            put("es", "ES")
+            put("esp", "ES")
+            put("spain", "ES")
+            put("espana", "ES")
+
+            put("kr", "KR")
+            put("kor", "KR")
+            put("korea", "KR")
+            put("south korea", "KR")
+            put("republic of korea", "KR")
+            put("corea", "KR")
+            put("corea del sur", "KR")
+
+            put("tr", "TR")
+            put("tur", "TR")
+            put("turkey", "TR")
+            put("turkiye", "TR")
+            put("turquia", "TR")
+
+            put("jp", "JP")
+            put("jpn", "JP")
+            put("japan", "JP")
+            put("japon", "JP")
+
+            put("fr", "FR")
+            put("fra", "FR")
+            put("france", "FR")
+            put("francia", "FR")
+
+            put("de", "DE")
+            put("ger", "DE")
+            put("deu", "DE")
+            put("germany", "DE")
+            put("alemania", "DE")
+
+            put("it", "IT")
+            put("ita", "IT")
+            put("italy", "IT")
+            put("italia", "IT")
+
+            put("ca", "CA")
+            put("can", "CA")
+            put("canada", "CA")
+
+            put("br", "BR")
+            put("bra", "BR")
+            put("brazil", "BR")
+            put("brasil", "BR")
+
+            put("ar", "AR")
+            put("arg", "AR")
+            put("argentina", "AR")
+
+            put("co", "CO")
+            put("col", "CO")
+            put("colombia", "CO")
+
+            put("cl", "CL")
+            put("chl", "CL")
+            put("chile", "CL")
+
+            put("pe", "PE")
+            put("per", "PE")
+            put("peru", "PE")
+
+            put("ve", "VE")
+            put("ven", "VE")
+            put("venezuela", "VE")
+
+            put("cu", "CU")
+            put("cub", "CU")
+            put("cuba", "CU")
+
+            put("do", "DO")
+            put("dom", "DO")
+            put("dominican republic", "DO")
+            put("republica dominicana", "DO")
+
+            put("pr", "PR")
+            put("pri", "PR")
+            put("puerto rico", "PR")
+
+            put("cn", "CN")
+            put("chn", "CN")
+            put("china", "CN")
+
+            put("tw", "TW")
+            put("twn", "TW")
+            put("taiwan", "TW")
+
+            put("hk", "HK")
+            put("hkg", "HK")
+            put("hong kong", "HK")
+
+            put("in", "IN")
+            put("ind", "IN")
+            put("india", "IN")
+
+            put("au", "AU")
+            put("aus", "AU")
+            put("australia", "AU")
+
+            put("nz", "NZ")
+            put("nzl", "NZ")
+            put("new zealand", "NZ")
+            put("nueva zelanda", "NZ")
+
+            put("ru", "RU")
+            put("rus", "RU")
+            put("russia", "RU")
+            put("rusia", "RU")
+            put("union sovietica", "RU")
+            put("soviet union", "RU")
+            put("ussr", "RU")
+
+            put("se", "SE")
+            put("swe", "SE")
+            put("sweden", "SE")
+            put("suecia", "SE")
+
+            put("no", "NO")
+            put("nor", "NO")
+            put("norway", "NO")
+            put("noruega", "NO")
+
+            put("dk", "DK")
+            put("dnk", "DK")
+            put("denmark", "DK")
+            put("dinamarca", "DK")
+
+            put("nl", "NL")
+            put("nld", "NL")
+            put("netherlands", "NL")
+            put("paises bajos", "NL")
+            put("holanda", "NL")
+
+            put("be", "BE")
+            put("bel", "BE")
+            put("belgium", "BE")
+            put("belgica", "BE")
+
+            put("ie", "IE")
+            put("irl", "IE")
+            put("ireland", "IE")
+            put("irlanda", "IE")
+
+            put("pl", "PL")
+            put("pol", "PL")
+            put("poland", "PL")
+            put("polonia", "PL")
+
+            put("pt", "PT")
+            put("prt", "PT")
+            put("portugal", "PT")
+
+            put("th", "TH")
+            put("tha", "TH")
+            put("thailand", "TH")
+            put("tailandia", "TH")
+
+            put("il", "IL")
+            put("isr", "IL")
+            put("israel", "IL")
+
+            put("cz", "CZ")
+            put("chequia", "CZ")
+            put("republica checa", "CZ")
+            put("czech republic", "CZ")
+            put("czechia", "CZ")
+            put("at", "AT")
+            put("austria", "AT")
+            put("ch", "CH")
+            put("suiza", "CH")
+            put("switzerland", "CH")
+            put("fi", "FI")
+            put("finlandia", "FI")
+            put("finland", "FI")
+            put("hu", "HU")
+            put("hungria", "HU")
+            put("hungary", "HU")
+            put("ro", "RO")
+            put("rumania", "RO")
+            put("romania", "RO")
+            put("gr", "GR")
+            put("grecia", "GR")
+            put("greece", "GR")
+            put("ua", "UA")
+            put("ucrania", "UA")
+            put("ukraine", "UA")
+            put("za", "ZA")
+            put("sudafrica", "ZA")
+            put("south africa", "ZA")
+            put("eg", "EG")
+            put("egipto", "EG")
+            put("egypt", "EG")
+            put("ma", "MA")
+            put("marruecos", "MA")
+            put("morocco", "MA")
+            put("ng", "NG")
+            put("nigeria", "NG")
+            put("ph", "PH")
+            put("filipinas", "PH")
+            put("philippines", "PH")
+            put("id", "ID")
+            put("indonesia", "ID")
+            put("my", "MY")
+            put("malasia", "MY")
+            put("malaysia", "MY")
+            put("sg", "SG")
+            put("singapur", "SG")
+            put("singapore", "SG")
+            put("vn", "VN")
+            put("vietnam", "VN")
+            put("pk", "PK")
+            put("pakistan", "PK")
+            put("ir", "IR")
+            put("iran", "IR")
+            put("sa", "SA")
+            put("arabia saudita", "SA")
+            put("saudi arabia", "SA")
+            put("ae", "AE")
+            put("emiratos arabes unidos", "AE")
+            put("united arab emirates", "AE")
+            put("uy", "UY")
+            put("uruguay", "UY")
+            put("py", "PY")
+            put("paraguay", "PY")
+            put("bo", "BO")
+            put("bolivia", "BO")
+            put("ec", "EC")
+            put("ecuador", "EC")
+            put("pa", "PA")
+            put("panama", "PA")
+            put("cr", "CR")
+            put("costa rica", "CR")
+            put("hn", "HN")
+            put("honduras", "HN")
+            put("sv", "SV")
+            put("el salvador", "SV")
+            put("gt", "GT")
+            put("guatemala", "GT")
+            put("ni", "NI")
+            put("nicaragua", "NI")
+            put("is", "IS")
+            put("islandia", "IS")
+            put("iceland", "IS")
+            put("lu", "LU")
+            put("luxemburgo", "LU")
+            put("luxembourg", "LU")
+            put("hr", "HR")
+            put("croacia", "HR")
+            put("croatia", "HR")
+            put("rs", "RS")
+            put("serbia", "RS")
+            put("bg", "BG")
+            put("bulgaria", "BG")
+            put("sk", "SK")
+            put("eslovaquia", "SK")
+            put("slovakia", "SK")
+            put("si", "SI")
+            put("eslovenia", "SI")
+            put("slovenia", "SI")
+            put("lb", "LB")
+            put("libano", "LB")
+            put("lebanon", "LB")
+            put("jo", "JO")
+            put("jordania", "JO")
+            put("jordan", "JO")
+
+            val esLocale = Locale("es")
+            for (iso in Locale.getISOCountries()) {
+                val upperIso = iso.uppercase(Locale.ROOT)
+                putIfAbsent(upperIso.lowercase(Locale.ROOT), upperIso)
+                val loc = Locale("", upperIso)
+                val esName = normalizeForSearch(loc.getDisplayCountry(esLocale))
+                if (esName.isNotEmpty()) putIfAbsent(esName, upperIso)
+                val enName = normalizeForSearch(loc.getDisplayCountry(Locale.ENGLISH))
+                if (enName.isNotEmpty()) putIfAbsent(enName, upperIso)
+            }
+        }
+    }
+
+    private fun isoToFlagEmoji(iso2: String): String {
+        val upper = iso2.trim().uppercase(Locale.ROOT)
+        if (upper.length != 2 || upper[0] !in 'A'..'Z' || upper[1] !in 'A'..'Z') return ""
+        val first = 0x1F1E6 + (upper[0].code - 'A'.code)
+        val second = 0x1F1E6 + (upper[1].code - 'A'.code)
+        return String(Character.toChars(first)) + String(Character.toChars(second))
+    }
+
+    fun countryFlagsFromText(rawCountry: String): String {
+        val clean = sanitizeProviderText(rawCountry, "")
+            .takeUnless { it.equals("null", true) || it.equals("undefined", true) || it == "—" || it == "-" }
+            .orEmpty()
+        if (clean.isEmpty()) return ""
+        return clean.split(',', '/', '|')
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("null", true) }
+            .mapNotNull { token ->
+                val key = normalizeForSearch(token)
+                val iso = COUNTRY_NAME_TO_ISO[key]
+                iso?.let(::isoToFlagEmoji)?.takeIf { it.isNotEmpty() }
+            }
+            .distinct()
+            .take(2)
+            .joinToString(" ")
     }
 
     fun inferCountryFromHint(railName: String, genres: List<String> = emptyList()): String {
