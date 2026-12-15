@@ -200,6 +200,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var initialCatalogSyncJob: Job? = null
     private var backgroundVodSyncJob: Job? = null
     private val loadedRemoteVodTabs = java.util.concurrent.ConcurrentHashMap.newKeySet<HomeTab>()
+    private val attemptedDetailCountryIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val vodTabSessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<HomeTab, Long>()
     private val liveCategorySessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile
@@ -1284,16 +1285,22 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!candidate.isPortal && !candidate.isMovieZone) return
 
-        val needsFetch = (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
+        val needsCoreMeta = (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
             candidate.posterUrl.isBlank() ||
             candidate.synopsis.isBlank() ||
             candidate.synopsis.startsWith("Disponible en Mi TV +") ||
             candidate.synopsis.startsWith("Disponible en MultiVision") ||
             candidate.synopsis.startsWith("Continuar reproducción")
-        if (!needsFetch) return
+        val needsCountryOnly = !needsCoreMeta &&
+            candidate.isPortal &&
+            candidate.country.isBlank() &&
+            attemptedDetailCountryIds.add(mediaId)
+        if (!needsCoreMeta && !needsCountryOnly) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingDetail = true) }
+            if (needsCoreMeta) {
+                _uiState.update { it.copy(isLoadingDetail = true) }
+            }
             try {
                 val enriched = networkRepo.fetchMediaDetail(candidate)
                 detailCache[mediaId] = enriched
@@ -1303,7 +1310,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Throwable) {
                 // Keep cached/partial candidate on network error without crashing or hanging loader
             } finally {
-                _uiState.update { it.copy(isLoadingDetail = false) }
+                if (needsCoreMeta) {
+                    _uiState.update { it.copy(isLoadingDetail = false) }
+                }
             }
         }
     }
@@ -1311,7 +1320,18 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun replaceItemInState(updated: MediaItem) {
         vodByTab.forEach { (tab, list) ->
             if (list.any { it.id == updated.id }) {
-                vodByTab[tab] = list.map { if (it.id == updated.id) updated.copy(railName = it.railName, sections = it.sections) else it }
+                vodByTab[tab] = list.map {
+                    if (it.id == updated.id) {
+                        updated.copy(
+                            railName = it.railName,
+                            railNames = it.effectiveRailNames,
+                            sections = it.sections,
+                            country = updated.country.ifBlank { it.country }
+                        )
+                    } else {
+                        it
+                    }
+                }
             }
         }
         _uiState.update { state ->
@@ -1323,7 +1343,22 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 pre.partialSeries.any { it.item.id == updated.id }
             if (!inVod && !inRemote && !inPre) return@update state
             state.copy(
-                vodItems = if (inVod) state.vodItems.map { if (it.id == updated.id) updated else it } else state.vodItems,
+                vodItems = if (inVod) {
+                    state.vodItems.map {
+                        if (it.id == updated.id) {
+                            updated.copy(
+                                railName = it.railName,
+                                railNames = it.effectiveRailNames,
+                                sections = it.sections,
+                                country = updated.country.ifBlank { it.country }
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                } else {
+                    state.vodItems
+                },
                 remoteSearchResults = if (inRemote) state.remoteSearchResults.map { if (it.id == updated.id) updated else it } else state.remoteSearchResults,
                 precomputedSearchResults = if (inPre) {
                     pre.copy(
@@ -1344,22 +1379,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val heroItems = M3uAndCatalogParser.selectHeroItems(pool, tab, count = 6)
         val ranked = M3uAndCatalogParser.rankNewestAndPopular(pool, tab)
         val unseenPool = M3uAndCatalogParser.unseenHeroRotation(ranked, heroItems)
-
-        val rails = if (pool.isEmpty()) {
-            emptyList()
-        } else {
-            val grouped = linkedMapOf<String, MutableList<MediaItem>>()
-            for (item in pool) {
-                val key = item.railName.ifBlank { tab.label }
-                grouped.getOrPut(key) { mutableListOf() }.add(item)
-            }
-            val orderedRails = grouped.map { (title, list) -> CatalogRail(title, list) }
-            if (orderedRails.size == 1 && pool.size >= 4) {
-                orderedRails + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
-            } else {
-                orderedRails
-            }
-        }
+        val rails = M3uAndCatalogParser.buildCuratedTabRails(pool, tab)
         return TabVodProjection(
             filtered = pool,
             heroItems = heroItems,

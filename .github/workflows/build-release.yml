@@ -554,6 +554,10 @@ jobs:
             gh release upload "$TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
               --clobber
+            gh release edit "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --notes "$BASE_NOTES" || true
           else
             gh release create "$TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
@@ -561,15 +565,3 @@ jobs:
               --notes "$BASE_NOTES" \
               --target "${{ github.sha }}"
           fi
-
-          # Publish exact SHA-256 checksums for every APK asset in the release body as a resilient fallback
-          RELEASE_SHA_NOTES=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '
-            "'"$BASE_NOTES"'\n\n### SHA-256 APKs\n" + (
-              [.assets[] | select(.name | endswith(".apk")) | "- `" + .name + "`: `" + ((.digest // "") | sub("^sha256:"; "")) + "`"] | join("\n")
-            )
-          ' 2>/dev/null || true)
-          if [ -z "$RELEASE_SHA_NOTES" ] || echo "$RELEASE_SHA_NOTES" | grep -q '``'; then
-            LOCAL_SUMS=$(for f in "${FILES[@]}"; do printf -- "- \`%s\`: \`%s\`\n" "$(basename "$f")" "$(sha256sum "$f" | awk '{print $1}')"; done)
-            RELEASE_SHA_NOTES="${BASE_NOTES}"$'\n\n### SHA-256 APKs\n'"${LOCAL_SUMS}"
-          fi
-          gh release edit "$TAG" --repo "${{ github.repository }}" --notes "$RELEASE_SHA_NOTES" || true

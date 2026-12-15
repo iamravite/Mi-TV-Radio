@@ -1,5 +1,6 @@
 package cu.mitvplus.raat.data
 
+import cu.mitvplus.raat.data.model.CatalogRail
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
@@ -465,6 +466,10 @@ object M3uAndCatalogParser {
                 continue
             }
 
+            val rawCountry = firstNonEmpty(obj, "country", "area", "areaName", "countryName", "origin", "pais", "region")
+            val resolvedCountry = normalizeCountryName(rawCountry)
+                .ifEmpty { inferCountryFromHint(railName, genres) }
+
             parsed += ensureConsistentMediaClassification(
                 MediaItem(
                     id = id,
@@ -483,7 +488,9 @@ object M3uAndCatalogParser {
                     backdropUrl = backdropUrl,
                     streamUrl = streamUrl,
                     is2026Release = year >= 2026 || RELEASE_RAIL_REGEX.containsMatchIn(railName),
-                    portalType = if (isSeries) "teleplay" else "movie"
+                    portalType = if (isSeries) "teleplay" else "movie",
+                    country = resolvedCountry,
+                    railNames = listOf(railName)
                 )
             )
         }
@@ -502,6 +509,7 @@ object M3uAndCatalogParser {
             obj.put("kind", item.kind.name)
             obj.put("sections", JSONArray(item.sections.map { it.name }))
             obj.put("railName", item.railName)
+            obj.put("railNames", JSONArray(item.effectiveRailNames))
             obj.put("genres", JSONArray(item.genres))
             obj.put("director", item.director)
             obj.put("cast", JSONArray(item.cast))
@@ -514,6 +522,7 @@ object M3uAndCatalogParser {
             obj.put("isPortal", item.isPortal)
             obj.put("isMovieZone", item.isMovieZone)
             obj.put("alias", item.alias)
+            obj.put("country", item.country)
             arr.put(obj)
         }
         return arr.toString()
@@ -541,9 +550,17 @@ object M3uAndCatalogParser {
             val genres = parseStringList(obj, "genres").ifEmpty { listOf("Cine") }
             val cast = parseStringList(obj, "cast")
             val railName = sanitizeProviderText(obj.optString("railName", "Destacados"), "Destacados")
+            val parsedRailNames = parseStringList(obj, "railNames")
+                .map { sanitizeProviderText(it, "") }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(railName) }
+                .distinct()
             if (isProhibitedAdultEntry(title, obj.optString("alias", ""), railName, genres.joinToString(" "))) {
                 continue
             }
+            val rawCountry = obj.optString("country", "").trim()
+            val country = normalizeCountryName(rawCountry)
+                .ifEmpty { inferCountryFromHint(railName, genres) }
             out += MediaItem(
                 id = id,
                 title = title,
@@ -564,7 +581,9 @@ object M3uAndCatalogParser {
                 portalType = obj.optString("portalType", "movie"),
                 isPortal = obj.optBoolean("isPortal", false),
                 isMovieZone = obj.optBoolean("isMovieZone", false),
-                alias = obj.optString("alias", "")
+                alias = obj.optString("alias", ""),
+                country = country,
+                railNames = parsedRailNames
             )
         }
         return normalizeCatalogItems(out)
@@ -712,6 +731,10 @@ object M3uAndCatalogParser {
                         }
                         specific.ifEmpty { combined }
                     }
+                val mergedRailNames = (existing.effectiveRailNames + item.effectiveRailNames)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
                 seen[item.id] = ensureConsistentMediaClassification(
                     existing.copy(
                         sections = mergedSections,
@@ -721,7 +744,9 @@ object M3uAndCatalogParser {
                         posterUrl = existing.posterUrl.ifEmpty { item.posterUrl },
                         backdropUrl = existing.backdropUrl.ifEmpty { item.backdropUrl },
                         synopsis = existing.synopsis.ifEmpty { item.synopsis },
-                        alias = existing.alias.ifEmpty { item.alias }
+                        alias = existing.alias.ifEmpty { item.alias },
+                        country = existing.country.ifBlank { item.country },
+                        railNames = mergedRailNames
                     )
                 )
             }
@@ -1106,8 +1131,9 @@ object M3uAndCatalogParser {
                     append(item.title).append(' ')
                     append(item.alias).append(' ')
                     append(item.director).append(' ')
+                    append(item.country).append(' ')
                     append(item.year).append(' ')
-                    append(item.railName).append(' ')
+                    append(item.effectiveRailNames.joinToString(" ")).append(' ')
                     append(item.genres.joinToString(" ")).append(' ')
                     append(item.cast.joinToString(" "))
                 }
@@ -1256,6 +1282,354 @@ object M3uAndCatalogParser {
             }
         }
         return emptyList()
+    }
+
+    private val COUNTRY_ALIASES: Map<String, String> = mapOf(
+        "us" to "Estados Unidos",
+        "usa" to "Estados Unidos",
+        "u s" to "Estados Unidos",
+        "u s a" to "Estados Unidos",
+        "united states" to "Estados Unidos",
+        "united states of america" to "Estados Unidos",
+        "estados unidos" to "Estados Unidos",
+        "ee uu" to "Estados Unidos",
+        "eeuu" to "Estados Unidos",
+        "uk" to "Reino Unido",
+        "gb" to "Reino Unido",
+        "great britain" to "Reino Unido",
+        "united kingdom" to "Reino Unido",
+        "england" to "Reino Unido",
+        "reino unido" to "Reino Unido",
+        "inglaterra" to "Reino Unido",
+        "mx" to "México",
+        "mex" to "México",
+        "mexico" to "México",
+        "es" to "España",
+        "esp" to "España",
+        "spain" to "España",
+        "espana" to "España",
+        "kr" to "Corea del Sur",
+        "kor" to "Corea del Sur",
+        "korea" to "Corea del Sur",
+        "south korea" to "Corea del Sur",
+        "republic of korea" to "Corea del Sur",
+        "corea" to "Corea del Sur",
+        "corea del sur" to "Corea del Sur",
+        "tr" to "Turquía",
+        "tur" to "Turquía",
+        "turkey" to "Turquía",
+        "turkiye" to "Turquía",
+        "turquia" to "Turquía",
+        "jp" to "Japón",
+        "jpn" to "Japón",
+        "japan" to "Japón",
+        "japon" to "Japón",
+        "fr" to "Francia",
+        "fra" to "Francia",
+        "france" to "Francia",
+        "francia" to "Francia",
+        "de" to "Alemania",
+        "ger" to "Alemania",
+        "germany" to "Alemania",
+        "alemania" to "Alemania",
+        "it" to "Italia",
+        "ita" to "Italia",
+        "italy" to "Italia",
+        "italia" to "Italia",
+        "ca" to "Canadá",
+        "can" to "Canadá",
+        "canada" to "Canadá",
+        "br" to "Brasil",
+        "bra" to "Brasil",
+        "brazil" to "Brasil",
+        "brasil" to "Brasil",
+        "ar" to "Argentina",
+        "arg" to "Argentina",
+        "argentina" to "Argentina",
+        "co" to "Colombia",
+        "col" to "Colombia",
+        "colombia" to "Colombia",
+        "cl" to "Chile",
+        "chl" to "Chile",
+        "chile" to "Chile",
+        "pe" to "Perú",
+        "per" to "Perú",
+        "peru" to "Perú",
+        "ve" to "Venezuela",
+        "ven" to "Venezuela",
+        "venezuela" to "Venezuela",
+        "cu" to "Cuba",
+        "cub" to "Cuba",
+        "cuba" to "Cuba",
+        "do" to "República Dominicana",
+        "dominican republic" to "República Dominicana",
+        "republica dominicana" to "República Dominicana",
+        "pr" to "Puerto Rico",
+        "puerto rico" to "Puerto Rico",
+        "cn" to "China",
+        "chn" to "China",
+        "china" to "China",
+        "tw" to "Taiwán",
+        "taiwan" to "Taiwán",
+        "hk" to "Hong Kong",
+        "hong kong" to "Hong Kong",
+        "in" to "India",
+        "ind" to "India",
+        "india" to "India",
+        "au" to "Australia",
+        "aus" to "Australia",
+        "australia" to "Australia",
+        "nz" to "Nueva Zelanda",
+        "new zealand" to "Nueva Zelanda",
+        "nueva zelanda" to "Nueva Zelanda",
+        "ru" to "Rusia",
+        "rus" to "Rusia",
+        "russia" to "Rusia",
+        "rusia" to "Rusia",
+        "se" to "Suecia",
+        "sweden" to "Suecia",
+        "suecia" to "Suecia",
+        "no" to "Noruega",
+        "norway" to "Noruega",
+        "noruega" to "Noruega",
+        "dk" to "Dinamarca",
+        "denmark" to "Dinamarca",
+        "dinamarca" to "Dinamarca",
+        "nl" to "Países Bajos",
+        "netherlands" to "Países Bajos",
+        "be" to "Bélgica",
+        "belgium" to "Bélgica",
+        "ie" to "Irlanda",
+        "ireland" to "Irlanda",
+        "irlanda" to "Irlanda",
+        "pl" to "Polonia",
+        "poland" to "Polonia",
+        "polonia" to "Polonia",
+        "pt" to "Portugal",
+        "portugal" to "Portugal",
+        "th" to "Tailandia",
+        "thailand" to "Tailandia",
+        "tailandia" to "Tailandia",
+        "il" to "Israel",
+        "israel" to "Israel"
+    )
+
+    fun normalizeCountryName(raw: String): String {
+        val clean = sanitizeProviderText(raw, "")
+            .takeUnless { it.equals("null", true) || it.equals("undefined", true) || it == "—" || it == "-" }
+            .orEmpty()
+        if (clean.isEmpty()) return ""
+        val parts = clean.split(',', '/', '|')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("null", true) }
+        if (parts.isEmpty()) return ""
+        return parts.map { token ->
+            val key = normalizeForSearch(token)
+            COUNTRY_ALIASES[key] ?: token
+        }.distinct().take(2).joinToString(", ")
+    }
+
+    fun inferCountryFromHint(railName: String, genres: List<String> = emptyList()): String {
+        val combined = normalizeForSearch("$railName ${genres.joinToString(" ")}")
+        if (combined.isEmpty()) return ""
+        return when {
+            containsWholeTerm(combined, "turquia") || containsWholeTerm(combined, "turca") || containsWholeTerm(combined, "turco") -> "Turquía"
+            containsWholeTerm(combined, "coreano") || containsWholeTerm(combined, "coreana") || containsWholeTerm(combined, "corea") || containsWholeTerm(combined, "kdrama") -> "Corea del Sur"
+            containsWholeTerm(combined, "mexico") || containsWholeTerm(combined, "mexicana") || containsWholeTerm(combined, "mexicano") -> "México"
+            containsWholeTerm(combined, "espana") || containsWholeTerm(combined, "espanola") || containsWholeTerm(combined, "espanol") && containsWholeTerm(combined, "cine") -> "España"
+            containsWholeTerm(combined, "colombia") || containsWholeTerm(combined, "colombiana") -> "Colombia"
+            containsWholeTerm(combined, "argentina") || containsWholeTerm(combined, "argentino") -> "Argentina"
+            containsWholeTerm(combined, "brasil") || containsWholeTerm(combined, "brasilena") -> "Brasil"
+            containsWholeTerm(combined, "cuba") || containsWholeTerm(combined, "cubana") || containsWholeTerm(combined, "cubano") -> "Cuba"
+            containsWholeTerm(combined, "bollywood") -> "India"
+            else -> ""
+        }
+    }
+
+    private val NON_DRAMA_GENRE_TOKENS = setOf(
+        "cartoon", "caricatura", "caricaturas", "anime", "infantil", "kids", "ninos",
+        "animacion", "animation"
+    )
+
+    private val KIDS_SONG_TITLE_REGEX = Regex(
+        """(bebefinn|d\s*billions|dbillions|cocomelon|baby\s*shark|canciones\s*infantiles|kids\s*songs|superkitties|supergatitos|pingu|hey\s*duggee|barbapapa)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isAuthenticDramaItem(item: MediaItem): Boolean {
+        if (item.kind == MediaKind.KIDS || item.kind == MediaKind.ANIME) return false
+        if (HomeTab.KIDS in item.sections || HomeTab.ANIME in item.sections) return false
+        if (isNonAnimeFamilyCartoon(item.title) || KIDS_SONG_TITLE_REGEX.containsMatchIn(item.title) || KIDS_SONG_TITLE_REGEX.containsMatchIn(item.alias)) {
+            return false
+        }
+        val normGenres = item.genres.map { normalizeForSearch(it) }.filter { it.isNotEmpty() }
+        if (normGenres.any { g -> NON_DRAMA_GENRE_TOKENS.any { tok -> containsWholeTerm(g, tok) } }) {
+            return false
+        }
+        return normGenres.any { g ->
+            containsWholeTerm(g, "drama") ||
+                containsWholeTerm(g, "novela") ||
+                containsWholeTerm(g, "telenovela")
+        } || item.kind == MediaKind.NOVELA
+    }
+
+    fun normalizePortalRailTitle(rawTitle: String, tab: HomeTab): String {
+        val clean = rawTitle.trim()
+        if (clean.isEmpty()) return tab.label
+        return when (clean.lowercase()) {
+            "all", "todos", "todo" -> when (tab) {
+                HomeTab.SERIES -> "Todas las series"
+                HomeTab.MOVIES -> "Todas las películas"
+                HomeTab.NOVELAS -> "Todas las novelas"
+                HomeTab.KIDS -> "Todo Infantil"
+                HomeTab.ANIME -> "Todo Anime"
+                HomeTab.FEATURED -> "Todo el catálogo"
+                HomeTab.LIVE -> "Todos"
+            }
+            "free.movies" -> "Películas gratis"
+            "free.tv series", "free.series" -> "Series gratis"
+            "free.kids" -> "Infantil gratis"
+            "tv series" -> "Series de TV"
+            "2026 peliculas teatrales", "2026 películas teatrales" -> "Estrenos 2026"
+            else -> clean
+        }
+    }
+
+    private val RAIL_GENRE_MATCHERS: Map<String, Set<String>> = mapOf(
+        "accion" to setOf("accion", "action"),
+        "aventuras" to setOf("aventura", "aventuras", "adventure"),
+        "aventura" to setOf("aventura", "aventuras", "adventure"),
+        "biografia" to setOf("biografia", "biography"),
+        "ciencia ficcion" to setOf("ciencia ficcion", "sci fi", "scifi", "science fiction"),
+        "comedia" to setOf("comedia", "comedy"),
+        "comedia de situacion" to setOf("comedia", "comedy", "sitcom"),
+        "crimen" to setOf("crimen", "crime"),
+        "documental" to setOf("documental", "documentary", "docuseries"),
+        "familia" to setOf("familia", "family"),
+        "fantastico" to setOf("fantasia", "fantastico", "fantasy"),
+        "fantasia" to setOf("fantasia", "fantastico", "fantasy"),
+        "guerra" to setOf("guerra", "war"),
+        "historia" to setOf("historia", "history"),
+        "horror" to setOf("horror", "terror"),
+        "terror" to setOf("horror", "terror"),
+        "misterio" to setOf("misterio", "mystery"),
+        "romantico" to setOf("romance", "romantico", "romantica", "romantic"),
+        "romance" to setOf("romance", "romantico", "romantica", "romantic"),
+        "suspenso" to setOf("suspenso", "suspense", "thriller"),
+        "telenovelas" to setOf("novela", "telenovela", "drama", "romance")
+    )
+
+    fun buildCuratedTabRails(pool: List<MediaItem>, tab: HomeTab): List<CatalogRail> {
+        if (pool.isEmpty()) return emptyList()
+
+        val grouped = linkedMapOf<String, MutableList<MediaItem>>()
+        val seenPerRail = hashMapOf<String, HashSet<String>>()
+        for (item in pool) {
+            val railsForItem = item.effectiveRailNames.ifEmpty { listOf(tab.label) }
+            for (rawRail in railsForItem) {
+                val railTitle = normalizePortalRailTitle(rawRail, tab).ifBlank { tab.label }
+                val seen = seenPerRail.getOrPut(railTitle) { HashSet() }
+                if (seen.add(item.id)) {
+                    grouped.getOrPut(railTitle) { mutableListOf() }.add(item)
+                }
+            }
+        }
+
+        val allRailTitle = normalizePortalRailTitle("All", tab)
+        val rankedTabPool = rankNewestAndPopular(pool, tab)
+
+        val curated = mutableListOf<CatalogRail>()
+        for ((title, rawList) in grouped) {
+            val normTitle = normalizeForSearch(title)
+            val finalList: List<MediaItem> = when {
+                title == allRailTitle -> {
+                    val seen = HashSet<String>(pool.size)
+                    val combined = ArrayList<MediaItem>(pool.size)
+                    for (item in rawList) {
+                        if (seen.add(item.id)) combined += item
+                    }
+                    for (item in rankedTabPool) {
+                        if (seen.add(item.id)) combined += item
+                    }
+                    combined
+                }
+                normTitle == "dramas clasificados top15" || normTitle == "drama" -> {
+                    val targetCount = if (normTitle.contains("top15")) 15 else 12
+                    val authenticInRail = rawList.filter { isAuthenticDramaItem(it) }
+                    val seen = authenticInRail.mapTo(HashSet()) { it.id }
+                    val topUp = pool
+                        .asSequence()
+                        .filter { it.id !in seen && isAuthenticDramaItem(it) }
+                        .sortedWith(
+                            compareByDescending<MediaItem> { it.rating }
+                                .thenByDescending { it.year }
+                        )
+                        .take((targetCount - authenticInRail.size).coerceAtLeast(0))
+                        .toList()
+                    val combined = authenticInRail + topUp
+                    combined.ifEmpty {
+                        rawList.filterNot {
+                            it.kind == MediaKind.KIDS ||
+                                it.kind == MediaKind.ANIME ||
+                                KIDS_SONG_TITLE_REGEX.containsMatchIn(it.title)
+                        }
+                    }
+                }
+                normTitle == "2026" || normTitle == "estrenos 2026" -> {
+                    if (rawList.size >= 8) {
+                        rawList
+                    } else {
+                        val seen = rawList.mapTo(HashSet()) { it.id }
+                        val topUp = rankedTabPool
+                            .filter { it.id !in seen && (it.year >= 2026 || it.is2026Release) }
+                            .take((12 - rawList.size).coerceAtLeast(0))
+                        rawList + topUp
+                    }
+                }
+                RAIL_GENRE_MATCHERS.containsKey(normTitle) && rawList.size < 6 -> {
+                    val matchTerms = RAIL_GENRE_MATCHERS.getValue(normTitle)
+                    val seen = rawList.mapTo(HashSet()) { it.id }
+                    val topUp = pool
+                        .asSequence()
+                        .filter { item ->
+                            item.id !in seen && (
+                                item.genres.any { g ->
+                                    val ng = normalizeForSearch(g)
+                                    matchTerms.any { term -> ng == term || containsWholeTerm(ng, term) }
+                                } || (normTitle == "telenovelas" && isNovelaCandidate(item))
+                                )
+                        }
+                        .sortedWith(
+                            compareByDescending<MediaItem> { it.rating }
+                                .thenByDescending { it.year }
+                        )
+                        .take((10 - rawList.size).coerceAtLeast(0))
+                        .toList()
+                    rawList + topUp
+                }
+                else -> rawList
+            }
+            if (finalList.isNotEmpty()) {
+                curated += CatalogRail(title = title, items = finalList)
+            }
+        }
+
+        val richCount = curated.count { it.items.size >= 2 }
+        val pruned = if (pool.size >= 8 && richCount >= 2) {
+            curated.filter { rail ->
+                rail.items.size >= 2 ||
+                    rail.title == allRailTitle ||
+                    rail.title.equals("Destacados", ignoreCase = true)
+            }
+        } else {
+            curated
+        }
+
+        return if (pruned.size == 1 && pool.size >= 4) {
+            pruned + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
+        } else {
+            pruned
+        }
     }
 }
 

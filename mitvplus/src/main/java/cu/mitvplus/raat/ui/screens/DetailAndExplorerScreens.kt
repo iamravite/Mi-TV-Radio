@@ -305,6 +305,7 @@ fun VodDetailScreen(
     val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
+    val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
     val displayMediaItem = remember(
         item,
         displayTitle,
@@ -316,7 +317,8 @@ fun VodDetailScreen(
         displayCast,
         displaySynopsis,
         displayPosterUrl,
-        displayBackdropUrl
+        displayBackdropUrl,
+        displayCountry
     ) {
         item.copy(
             title = displayTitle,
@@ -328,7 +330,8 @@ fun VodDetailScreen(
             cast = displayCast,
             synopsis = displaySynopsis,
             posterUrl = displayPosterUrl,
-            backdropUrl = displayBackdropUrl
+            backdropUrl = displayBackdropUrl,
+            country = displayCountry
         )
     }
     val seasonSummaryLabel = currentSeason?.let { season ->
@@ -411,10 +414,11 @@ fun VodDetailScreen(
                 val formattedDuration = remember(displayDuration) {
                     M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
                 }
-                val metaLine = remember(displayYear, formattedDuration, displayDirector) {
+                val metaLine = remember(displayYear, formattedDuration, displayCountry, displayDirector) {
                     listOfNotNull(
                         displayYear.takeIf { it > 0 }?.toString(),
                         formattedDuration.takeIf { it.isNotEmpty() },
+                        displayCountry.takeIf { it.isNotBlank() },
                         displayDirector.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
                     ).joinToString(" · ")
                 }
@@ -1518,13 +1522,18 @@ fun SectionExplorerScreen(
     }
     var selectedGenre by remember { mutableStateOf("Todos") }
 
-    val filtered = remember(items, pinnedRailItems, selectedGenre, initialRailTitle) {
+    val filtered = remember(items, pinnedRailItems, selectedGenre, initialRailTitle, tab) {
         val base = if (initialRailTitle != null && selectedGenre == "Todos") {
-            val matching = items.filter { it.railName == initialRailTitle }
-            when {
-                matching.isNotEmpty() -> matching
-                pinnedRailItems.isNotEmpty() -> pinnedRailItems
-                else -> items
+            if (pinnedRailItems.isNotEmpty()) {
+                pinnedRailItems
+            } else {
+                val matching = items.filter { item ->
+                    item.effectiveRailNames.any { rn ->
+                        rn == initialRailTitle ||
+                            M3uAndCatalogParser.normalizePortalRailTitle(rn, tab) == initialRailTitle
+                    }
+                }
+                matching.ifEmpty { items }
             }
         } else {
             items

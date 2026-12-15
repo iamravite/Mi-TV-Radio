@@ -2576,26 +2576,6 @@ fun Media3PlayerHost(
             -1
         }
 
-    val activeResolutionBadge = remember(
-        detectedVideoTracks,
-        detectedVideoHeight,
-        qualityVariants,
-        activeVariantIdx,
-        activeVariantLabel,
-        effectivePrefNow,
-        manualAutoSelected
-    ) {
-        VideoResolutionSupport.formatActiveResolutionBadge(
-            detectedVideoTracks = detectedVideoTracks,
-            detectedVideoHeight = detectedVideoHeight,
-            qualityVariants = qualityVariants,
-            activeVariantIdx = activeVariantIdx,
-            activeVariantLabel = activeVariantLabel,
-            currentEffectivePref = effectivePrefNow,
-            manualAutoSelected = manualAutoSelected
-        )
-    }
-
     fun handlePlayerBackPress() {
         when {
             showPlayerSettingsModal -> {
@@ -3383,27 +3363,6 @@ fun Media3PlayerHost(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (activeResolutionBadge.isNotBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(5.dp))
-                                                    .background(CinemaSurfaceElevated)
-                                                    .border(
-                                                        1.dp,
-                                                        XuperGold.copy(alpha = 0.65f),
-                                                        RoundedCornerShape(5.dp)
-                                                    )
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = activeResolutionBadge,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = XuperGold,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
                                     }
 
                                     // Playback progress bar below title with elapsed and total duration (non-selectable)
@@ -3624,32 +3583,9 @@ fun Media3PlayerHost(
                                         .testTag("player_live_tech_container"),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
-                                    val techH = when {
-                                        manualAutoSelected -> (selectedTrack?.heightPx ?: 0).takeIf { it > 0 } ?: detectedVideoHeight
-                                        detectedVideoTracks.size > 1 -> selectedTrack?.heightPx ?: detectedVideoHeight
-                                        qualityVariants.size > 1 && activeVariantIdx in qualityVariants.indices ->
-                                            qualityVariants[activeVariantIdx].heightPx.takeIf { it > 0 } ?: detectedVideoHeight
-                                        selectedTrack != null && selectedTrack.heightPx > 0 -> selectedTrack.heightPx
-                                        else -> detectedVideoHeight
-                                    }
-                                    val qualityTier = when {
-                                        techH >= 2160 -> "4K UHD"
-                                        techH >= 1080 -> "FHD"
-                                        techH >= 720 -> "HD"
-                                        techH > 0 -> "SD"
-                                        else -> ""
-                                    }
                                     val countryOrCategory = remember(liveChannel.name, liveChannel.category) {
                                         M3uAndCatalogParser.inferChannelCategory(liveChannel.name, liveChannel.category)
                                             .ifBlank { liveChannel.category }
-                                    }
-                                    val techBadgeText = when {
-                                        techH > 0 && qualityTier.isNotEmpty() ->
-                                            if (manualAutoSelected) "Auto · ${techH}p · $qualityTier" else "${techH}p · $qualityTier"
-                                        activeResolutionBadge.isNotBlank() &&
-                                            !activeResolutionBadge.equals("Automático", ignoreCase = true) -> activeResolutionBadge
-                                        else -> "En vivo"
                                     }
 
                                     Text(
@@ -3660,38 +3596,14 @@ fun Media3PlayerHost(
                                         overflow = TextOverflow.Ellipsis
                                     )
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        if (countryOrCategory.isNotBlank()) {
-                                            Text(
-                                                text = countryOrCategory,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(CinemaSurfaceElevated)
-                                                .border(
-                                                    1.dp,
-                                                    if (techH > 0) XuperGold.copy(alpha = 0.65f) else CinemaBorder,
-                                                    RoundedCornerShape(5.dp)
-                                                )
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = techBadgeText,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (techH > 0) XuperGold else TextSecondary,
-                                                maxLines = 1
-                                            )
-                                        }
+                                    if (countryOrCategory.isNotBlank()) {
+                                        Text(
+                                            text = countryOrCategory,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
@@ -3849,32 +3761,9 @@ fun Media3PlayerHost(
                 .fillMaxWidth()
         ) {
             val zapChannel = (activeTarget as PlayerTarget.Live).channel
-            val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
-            val techH = when {
-                manualAutoSelected -> (selectedTrack?.heightPx ?: 0).takeIf { it > 0 } ?: detectedVideoHeight
-                detectedVideoTracks.size > 1 -> selectedTrack?.heightPx ?: detectedVideoHeight
-                qualityVariants.size > 1 && activeVariantIdx in qualityVariants.indices ->
-                    qualityVariants[activeVariantIdx].heightPx.takeIf { it > 0 } ?: detectedVideoHeight
-                selectedTrack != null && selectedTrack.heightPx > 0 -> selectedTrack.heightPx
-                else -> detectedVideoHeight
-            }
-            val qualityTier = when {
-                techH >= 2160 -> "4K UHD"
-                techH >= 1080 -> "FHD"
-                techH >= 720 -> "HD"
-                techH > 0 -> "SD"
-                else -> ""
-            }
             val zapCountryOrCategory = remember(zapChannel.name, zapChannel.category) {
                 M3uAndCatalogParser.inferChannelCategory(zapChannel.name, zapChannel.category)
                     .ifBlank { zapChannel.category }
-            }
-            val zapTechBadgeText = when {
-                techH > 0 && qualityTier.isNotEmpty() ->
-                    if (manualAutoSelected) "Auto · ${techH}p · $qualityTier" else "${techH}p · $qualityTier"
-                activeResolutionBadge.isNotBlank() &&
-                    !activeResolutionBadge.equals("Automático", ignoreCase = true) -> activeResolutionBadge
-                else -> "En vivo"
             }
             Box(
                 modifier = Modifier
@@ -3933,38 +3822,14 @@ fun Media3PlayerHost(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (zapCountryOrCategory.isNotBlank()) {
-                                Text(
-                                    text = zapCountryOrCategory,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(CinemaSurfaceElevated)
-                                    .border(
-                                        1.dp,
-                                        if (techH > 0) XuperGold.copy(alpha = 0.65f) else CinemaBorder,
-                                        RoundedCornerShape(5.dp)
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = zapTechBadgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (techH > 0) XuperGold else TextSecondary,
-                                    maxLines = 1
-                                )
-                            }
+                        if (zapCountryOrCategory.isNotBlank()) {
+                            Text(
+                                text = zapCountryOrCategory,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     PlayerTopClockBadge()

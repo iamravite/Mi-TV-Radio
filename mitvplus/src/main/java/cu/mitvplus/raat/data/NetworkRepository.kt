@@ -207,7 +207,9 @@ class NetworkRepository(
                 backdropUrl = detailed.backdropUrl.ifBlank { item.backdropUrl },
                 seasons = detailed.seasons.ifEmpty { item.seasons },
                 portalType = detailed.portalType.ifBlank { item.portalType },
-                alias = detailed.alias.ifBlank { item.alias }
+                alias = detailed.alias.ifBlank { item.alias },
+                country = detailed.country.ifBlank { item.country },
+                railNames = item.effectiveRailNames
             )
         )
     }

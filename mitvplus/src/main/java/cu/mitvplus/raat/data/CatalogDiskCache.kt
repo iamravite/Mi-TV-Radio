@@ -19,8 +19,8 @@ object CatalogDiskCache {
     const val CACHE_TTL_24H_MS: Long = 24L * 60L * 60L * 1000L
     private const val MIN_TV_FREE_BYTES: Long = 160L * 1024L * 1024L
 
-    private const val VOD_META_FILE = "vod_tab_cache_meta.json"
-    private const val VOD_BY_TAB_FILE = "remote_catalog_by_tab_v2.json"
+    private const val VOD_META_FILE = "vod_tab_cache_meta_v3.json"
+    private const val VOD_BY_TAB_FILE = "remote_catalog_by_tab_v3.json"
     private const val LIVE_PORTAL_FILE = "live_portal_cache.json"
     private const val M3U_CACHE_FILE = "m3u_channels_cache.json"
 

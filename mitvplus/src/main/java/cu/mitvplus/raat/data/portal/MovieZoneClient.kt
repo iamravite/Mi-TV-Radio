@@ -609,6 +609,29 @@ class MovieZoneClient(
             else -> MediaKind.MOVIE
         }
 
+        val country = buildList {
+            for (cKey in listOf("production_countries", "countries", "origin_country")) {
+                val arr = post.optJSONArray(cKey)
+                if (arr != null) {
+                    for (idx in 0 until arr.length()) {
+                        val elem = arr.opt(idx)
+                        val name = when (elem) {
+                            is JSONObject -> elem.optString("name").ifBlank { elem.optString("iso_3166_1") }
+                            else -> elem?.toString().orEmpty()
+                        }.trim()
+                        if (name.isNotEmpty()) add(name)
+                    }
+                }
+            }
+            for (sKey in listOf("country", "area", "areaName")) {
+                val raw = post.optString(sKey, "").trim()
+                if (raw.isNotEmpty() && !raw.equals("null", true)) add(raw)
+            }
+        }.let { parts ->
+            M3uAndCatalogParser.normalizeCountryName(parts.joinToString(", "))
+                .ifEmpty { M3uAndCatalogParser.inferCountryFromHint(fallbackRow, parsedGenres) }
+        }
+
         return M3uAndCatalogParser.ensureConsistentMediaClassification(
             MediaItem(
                 id = id,
@@ -629,7 +652,9 @@ class MovieZoneClient(
                 is2026Release = year >= 2026,
                 portalType = if (isSeries) "teleplay" else "movie",
                 isPortal = false,
-                isMovieZone = true
+                isMovieZone = true,
+                country = country,
+                railNames = listOf(fallbackRow)
             )
         )
     }

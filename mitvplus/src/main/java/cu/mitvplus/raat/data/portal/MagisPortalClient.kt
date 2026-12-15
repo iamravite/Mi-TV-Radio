@@ -1084,7 +1084,7 @@ class MagisPortalClient(
                 treeCache[allKey]?.takeIf { now - it.atMs < TREE_TTL_MS }?.let { return@runCatching it.value }
 
                 val collected = mutableListOf<MediaItem>()
-                val seenIds = HashSet<String>()
+                val seenRailPairs = HashSet<Pair<String, String>>()
                 var pageNum = 1
                 while (pageNum <= maxPages) {
                     val page = if (pageNum == 1) {
@@ -1099,7 +1099,7 @@ class MagisPortalClient(
 
                     var added = 0
                     for (item in page.items) {
-                        if (seenIds.add(item.id)) {
+                        if (seenRailPairs.add(item.id to item.railName)) {
                             collected += item
                             added++
                         }
@@ -1287,6 +1287,10 @@ class MagisPortalClient(
                         .takeIf { it.isNotEmpty() }
                         ?: "Temporada $seasonNum"
 
+                    val explicitCountry = seasonAsset?.let { s ->
+                        parseCountryFromAsset(s, fallbackRowName, explicitGenres)
+                    }.orEmpty()
+
                     return SeasonInfo(
                         seasonNumber = seasonNum,
                         title = seasonLabel,
@@ -1300,7 +1304,8 @@ class MagisPortalClient(
                         cast = explicitCast,
                         posterUrl = parsedSeasonItem?.posterUrl.orEmpty(),
                         backdropUrl = parsedSeasonItem?.backdropUrl.orEmpty(),
-                        displayTitle = parsedSeasonItem?.title.orEmpty()
+                        displayTitle = parsedSeasonItem?.title.orEmpty(),
+                        country = explicitCountry
                     )
                 }
 
@@ -2440,6 +2445,7 @@ class MagisPortalClient(
 
         val alias = asset.optString("alias").ifBlank { asset.optString("originalName") }.trim()
         val cleanRailName = cu.mitvplus.raat.data.M3uAndCatalogParser.sanitizeProviderText(rowName, "Catálogo")
+        val country = parseCountryFromAsset(asset, cleanRailName, genres)
 
         return cu.mitvplus.raat.data.M3uAndCatalogParser.ensureConsistentMediaClassification(
             MediaItem(
@@ -2462,9 +2468,51 @@ class MagisPortalClient(
                 portalType = if (isSeries) "teleplay" else "movie",
                 isPortal = true,
                 isMovieZone = false,
-                alias = alias
+                alias = alias,
+                country = country,
+                railNames = listOf(cleanRailName)
             )
         )
+    }
+
+    private fun parseCountryFromAsset(asset: JSONObject, rowName: String, genres: List<String>): String {
+        val candidateKeys = listOf(
+            "area", "areaName", "country", "countryName", "originCountry",
+            "originalCountry", "produceArea", "region", "countries", "areaList", "countryList"
+        )
+        for (key in candidateKeys) {
+            val arr = asset.optJSONArray(key)
+            if (arr != null) {
+                val collected = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val elem = arr.opt(i)
+                    val text = when (elem) {
+                        is JSONObject -> listOf(
+                            elem.optString("name"),
+                            elem.optString("title"),
+                            elem.optString("areaName"),
+                            elem.optString("countryName")
+                        ).firstOrNull { it.isNotBlank() }.orEmpty()
+                        else -> elem?.toString().orEmpty()
+                    }.trim()
+                    if (text.isNotEmpty() && !text.equals("null", true)) {
+                        collected += text
+                    }
+                }
+                if (collected.isNotEmpty()) {
+                    val normalized = cu.mitvplus.raat.data.M3uAndCatalogParser.normalizeCountryName(
+                        collected.joinToString(", ")
+                    )
+                    if (normalized.isNotEmpty()) return normalized
+                }
+            }
+            val rawStr = asset.optString(key, "").trim()
+            if (rawStr.isNotEmpty() && !rawStr.equals("null", true)) {
+                val normalized = cu.mitvplus.raat.data.M3uAndCatalogParser.normalizeCountryName(rawStr)
+                if (normalized.isNotEmpty()) return normalized
+            }
+        }
+        return cu.mitvplus.raat.data.M3uAndCatalogParser.inferCountryFromHint(rowName, genres)
     }
 
     private fun imageFromAsset(asset: JSONObject, targetType: String): String {

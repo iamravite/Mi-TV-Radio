@@ -550,6 +550,12 @@ object SampleCatalogProvider {
                 continue
             }
 
+            val rawCountry = obj.optString("country", "")
+                .ifBlank { obj.optString("area", "") }
+                .trim()
+            val country = M3uAndCatalogParser.normalizeCountryName(rawCountry)
+                .ifEmpty { M3uAndCatalogParser.inferCountryFromHint(rowName, genres) }
+
             out += MediaItem(
                 id = id,
                 title = title,
@@ -572,7 +578,9 @@ object SampleCatalogProvider {
                     rowName.contains("teatral", ignoreCase = true),
                 portalType = portalType,
                 isPortal = !streamUrl.startsWith("http", ignoreCase = true),
-                alias = alias
+                alias = alias,
+                country = country,
+                railNames = listOf(rowName)
             )
         }
         return M3uAndCatalogParser.normalizeCatalogItems(out)

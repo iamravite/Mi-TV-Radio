@@ -143,7 +143,8 @@ data class SeasonInfo(
     val cast: List<String> = emptyList(),
     val posterUrl: String = "",
     val backdropUrl: String = "",
-    val displayTitle: String = ""
+    val displayTitle: String = "",
+    val country: String = ""
 )
 
 data class MediaItem(
@@ -171,8 +172,13 @@ data class MediaItem(
     val portalType: String = "movie",
     val isPortal: Boolean = false,
     val isMovieZone: Boolean = false,
-    val alias: String = ""
+    val alias: String = "",
+    val country: String = "",
+    val railNames: List<String> = emptyList()
 ) {
+    val effectiveRailNames: List<String>
+        get() = railNames.ifEmpty { listOfNotNull(railName.takeIf { it.isNotBlank() }) }
+
     val isSeriesLike: Boolean
         get() = seasons.isNotEmpty() ||
             portalType.trim().lowercase() in SERIES_PORTAL_TYPES ||
