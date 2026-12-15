@@ -149,10 +149,10 @@ class TmdbMetadataRepository(
         private const val TAG = "TmdbMetadataRepo"
         private const val BASE_API = "https://api.themoviedb.org/3"
         private const val IMG_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
-        private const val IMG_POSTER_AMBIENT_BASE = "https://image.tmdb.org/t/p/w780"
+        private const val IMG_POSTER_AMBIENT_BASE = "https://image.tmdb.org/t/p/w500"
         private const val IMG_BACKDROP_PREVIEW_BASE = "https://image.tmdb.org/t/p/w780"
-        private const val IMG_BACKDROP_AMBIENT_BASE = "https://image.tmdb.org/t/p/w1280"
-        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v3.json"
+        private const val IMG_BACKDROP_AMBIENT_BASE = "https://image.tmdb.org/t/p/w780"
+        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v4.json"
         private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         private const val NEGATIVE_TTL_MS = 30L * 60L * 1000L
         private const val MAX_CACHE_ENTRIES = 1500
@@ -160,7 +160,7 @@ class TmdbMetadataRepository(
         private const val MIN_MATCH_SCORE = 66.0
 
         private val TRAILING_TAGS_REGEX = Regex(
-            """(\[[^\]]*]|\((?:19|20)\d{2}\)|\((?:lat|esp|sub|cast|dual|vose|multi|eng|en)\)|\b(?:4k|uhd|fhd|hd|1080p|720p|latino|lat|sub|subtitulada|castellano|dual|espa[ñn]ol|esp|vose|es)\b|\b(?:temporada|season)\s*\d+\b|\bs\d{1,2}(?:e\d{1,2})?\b)""",
+            """(\[[^\]]*]|\(\s*(?:19|20)\d{2}\s*\)|\(\s*(?:lat|latino|esp|espa[ñn]ol|sub|subtitulada|cast|castellano|dual|vose|multi|eng|en|es)\s*\)|\b(?:4k|uhd|fhd|hd|1080p|720p|latino|lat|subtitulada|castellano|dual|espa[ñn]ol|vose)\b|\b(?:temporada|season)\s*\d+\b|\bs\d{1,2}(?:e\d{1,2})?\b)""",
             RegexOption.IGNORE_CASE
         )
         private val EXTRACT_YEAR_REGEX = Regex("""\b((?:19|20)\d{2})\b""")
@@ -175,13 +175,19 @@ class TmdbMetadataRepository(
             "está", "están", "tiene", "tienen", "puede", "pueden", "todo", "toda", "todos",
             "todas", "muy", "más", "también", "después", "antes", "y", "o", "mi", "tu",
             "nuestro", "nuestra", "nuestros", "nuestras", "vida", "historia", "familia",
-            "navidad", "nochebuena", "amor", "casa", "hogar", "ciudad", "pueblo", "mujer",
-            "hombre", "joven", "niño", "niña", "hija", "hijo", "madre", "padre", "amigos",
-            "película", "serie", "temporada", "mundo", "secreto", "regreso", "regresa",
-            "descubre", "encuentra", "decide", "intenta", "regalo", "milagro", "estrella",
-            "sueño", "sueños", "destino", "víspera", "invierno", "nieve", "deseo", "deseos",
-            "bella", "príncipe", "princesa", "rey", "reina", "ángel", "boda", "fiesta",
-            "feliz", "dulce", "último", "última", "nuevo", "nueva", "tiempo", "verdad"
+            "navidad", "nochebuena", "navideño", "navideña", "navideños", "navideñas",
+            "noel", "duende", "cabaña", "posada", "carta", "cartas", "espíritu",
+            "amor", "casa", "hogar", "ciudad", "pueblo", "mujer", "hombre", "joven",
+            "niño", "niña", "hija", "hijo", "madre", "padre", "amigos", "hermana", "hermano",
+            "hermanos", "hermanas", "perro", "perrita", "cachorro", "noche", "día", "días",
+            "año", "años", "película", "serie", "temporada", "mundo", "secreto", "regreso",
+            "regresa", "descubre", "encuentra", "decide", "intenta", "regalo", "milagro",
+            "estrella", "sueño", "sueños", "destino", "víspera", "invierno", "nieve",
+            "deseo", "deseos", "bella", "príncipe", "princesa", "rey", "reina", "ángel",
+            "boda", "fiesta", "feliz", "dulce", "último", "última", "nuevo", "nueva",
+            "tiempo", "verdad", "mágico", "mágica", "corazón", "juntos", "siempre",
+            "nunca", "gran", "mejor", "primer", "primera", "viaje", "misterio", "aventuras",
+            "leyenda"
         )
         private val ENGLISH_STOPWORDS = setOf(
             "the", "and", "of", "in", "to", "an", "is", "are", "was", "were", "be",
@@ -791,13 +797,25 @@ class TmdbMetadataRepository(
         var bestMatch: Pair<Int, String>? = null
         var bestScore = Double.NEGATIVE_INFINITY
 
-        suspend fun evaluateEndpoint(endpoint: String, fixedType: String?) {
+        suspend fun evaluateEndpoint(
+            endpoint: String,
+            fixedType: String?,
+            language: String,
+            filterYear: Int? = null
+        ) {
             for (query in rawQueries) {
                 val encoded = URLEncoder.encode(query, "UTF-8")
-                val json = executeTmdbGet("$endpoint?query=$encoded&include_adult=false&language=es-MX")
-                    ?: continue
+                val yearParam = when {
+                    filterYear == null -> ""
+                    fixedType == "tv" -> "&first_air_date_year=$filterYear"
+                    fixedType == "movie" -> "&year=$filterYear"
+                    else -> ""
+                }
+                val json = executeTmdbGet(
+                    "$endpoint?query=$encoded&include_adult=false&language=$language$yearParam"
+                ) ?: continue
                 val results = json.optJSONArray("results") ?: continue
-                for (i in 0 until minOf(results.length(), 12)) {
+                for (i in 0 until minOf(results.length(), 20)) {
                     val obj = results.optJSONObject(i) ?: continue
                     val id = obj.optInt("id", 0)
                     if (id <= 0) continue
@@ -855,9 +873,20 @@ class TmdbMetadataRepository(
             }
         }
 
-        evaluateEndpoint("/search/$preferredType", preferredType)
+        if (refYear in 1920..2030 && !yearMayBeDefaultPortal) {
+            evaluateEndpoint("/search/$preferredType", preferredType, "es-MX", filterYear = refYear)
+        }
+        if (bestScore < 120.0) {
+            evaluateEndpoint("/search/$preferredType", preferredType, "es-MX")
+        }
         if (bestScore < MIN_MATCH_SCORE) {
-            evaluateEndpoint("/search/multi", null)
+            evaluateEndpoint("/search/$preferredType", preferredType, "en-US")
+        }
+        if (bestScore < MIN_MATCH_SCORE) {
+            evaluateEndpoint("/search/multi", null, "es-MX")
+        }
+        if (bestScore < MIN_MATCH_SCORE) {
+            evaluateEndpoint("/search/multi", null, "en-US")
         }
 
         return if (bestScore >= MIN_MATCH_SCORE) bestMatch else null
@@ -1028,7 +1057,7 @@ class TmdbMetadataRepository(
         val maxLen = maxOf(cNoArt.length, rNoArt.length)
         if (maxLen >= 8 && intersection >= 1 && abs(cTokens.size - rTokens.size) <= 1) {
             val charSim = 1.0 - (levenshteinDistance(cNoArt, rNoArt).toDouble() / maxLen.toDouble())
-            if (charSim >= 0.78) return 0.50 + (charSim - 0.78) * 1.4
+            if (charSim >= 0.78) return (0.66 + (charSim - 0.78) * 1.25).coerceAtMost(0.92)
         }
         return 0.0
     }

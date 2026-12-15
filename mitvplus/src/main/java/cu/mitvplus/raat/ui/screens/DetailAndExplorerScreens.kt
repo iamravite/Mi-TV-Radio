@@ -3,6 +3,19 @@ package cu.mitvplus.raat.ui.screens
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -147,6 +160,7 @@ fun VodDetailScreen(
     relatedItems: List<MediaItem>,
     preferences: UserPreferencesState,
     isLoadingDetail: Boolean = false,
+    isLocalizingDetail: Boolean = false,
     pausePreview: Boolean = false,
     isCompactScale: Boolean,
     listState: LazyListState = rememberLazyListState(),
@@ -454,7 +468,11 @@ fun VodDetailScreen(
 
                 if (isMobile) {
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f)
+                            ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         XuperTvPillButton(
@@ -481,11 +499,27 @@ fun VodDetailScreen(
                             onPlayFullscreen = { onPlay(item, previewEpisode) }
                         )
 
-                        Text(
-                            text = displayTitle,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = TextPrimary
-                        )
+                        DetailLocalizationStatusBadge(visible = isLocalizingDetail)
+
+                        AnimatedContent(
+                            targetState = displayTitle,
+                            transitionSpec = {
+                                (fadeIn(tween(380)) +
+                                    slideInVertically(tween(380)) { it / 5 } +
+                                    scaleIn(initialScale = 0.97f, animationSpec = tween(380)))
+                                    .togetherWith(
+                                        fadeOut(tween(180)) +
+                                            slideOutVertically(tween(180)) { -it / 6 }
+                                    )
+                            },
+                            label = "mobile_detail_title_restructure"
+                        ) { animatedTitle ->
+                            Text(
+                                text = animatedTitle,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = TextPrimary
+                            )
+                        }
 
                         VodDetailMetaSummaryRow(
                             year = displayYear,
@@ -512,33 +546,55 @@ fun VodDetailScreen(
                             }
                         }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            displayGenres.forEach { genre ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(CinemaSurfaceElevated)
-                                        .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = genre,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextPrimary
-                                    )
+                        AnimatedContent(
+                            targetState = displayGenres,
+                            transitionSpec = {
+                                fadeIn(tween(320)).togetherWith(fadeOut(tween(160)))
+                            },
+                            label = "mobile_detail_genres_restructure"
+                        ) { animatedGenres ->
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                animatedGenres.forEach { genre ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(CinemaSurfaceElevated)
+                                            .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = genre,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Text(
-                            text = displaySynopsis,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
-                            modifier = Modifier.testTag("detail_synopsis_text")
-                        )
+                        AnimatedContent(
+                            targetState = displaySynopsis,
+                            transitionSpec = {
+                                (fadeIn(tween(400)) +
+                                    slideInVertically(tween(400)) { it / 8 } +
+                                    scaleIn(initialScale = 0.985f, animationSpec = tween(400)))
+                                    .togetherWith(
+                                        fadeOut(tween(180)) +
+                                            slideOutVertically(tween(180)) { -it / 10 }
+                                    )
+                            },
+                            label = "mobile_detail_synopsis_restructure"
+                        ) { animatedSynopsis ->
+                            Text(
+                                text = animatedSynopsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                modifier = Modifier.testTag("detail_synopsis_text")
+                            )
+                        }
 
                         if (displayCast.isNotEmpty()) {
                             Text(
@@ -554,40 +610,66 @@ fun VodDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.weight(1.25f)) {
-                            XuperTvPillButton(
-                                text = stringResource(R.string.action_back),
-                                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                onClick = onBack,
-                                testTag = "detail_back_button",
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .focusRequester(requesterFor("detail_back_button"))
-                                    .tvSafeDirectionalFocus(
-                                        enabled = !isMobile,
-                                        onUp = { true },
-                                        onRight = {
-                                            runCatching {
-                                                requesterFor("detail_preview_box").requestFocus()
-                                                true
-                                            }.getOrDefault(false)
-                                        },
-                                        onDown = {
-                                            runCatching {
-                                                requesterFor("detail_play_button").requestFocus()
-                                                true
-                                            }.getOrDefault(false)
-                                        }
-                                    )
-                            )
+                        Column(
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .animateContentSize(
+                                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f)
+                                )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                XuperTvPillButton(
+                                    text = stringResource(R.string.action_back),
+                                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                    onClick = onBack,
+                                    testTag = "detail_back_button",
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor("detail_back_button"))
+                                        .tvSafeDirectionalFocus(
+                                            enabled = !isMobile,
+                                            onUp = { true },
+                                            onRight = {
+                                                runCatching {
+                                                    requesterFor("detail_preview_box").requestFocus()
+                                                    true
+                                                }.getOrDefault(false)
+                                            },
+                                            onDown = {
+                                                runCatching {
+                                                    requesterFor("detail_play_button").requestFocus()
+                                                    true
+                                                }.getOrDefault(false)
+                                            }
+                                        )
+                                )
+                                DetailLocalizationStatusBadge(visible = isLocalizingDetail)
+                            }
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.displaySmall,
-                                color = TextPrimary
-                            )
+                            AnimatedContent(
+                                targetState = displayTitle,
+                                transitionSpec = {
+                                    (fadeIn(tween(380)) +
+                                        slideInVertically(tween(380)) { it / 5 } +
+                                        scaleIn(initialScale = 0.97f, animationSpec = tween(380)))
+                                        .togetherWith(
+                                            fadeOut(tween(180)) +
+                                                slideOutVertically(tween(180)) { -it / 6 }
+                                        )
+                                },
+                                label = "tv_detail_title_restructure"
+                            ) { animatedTitle ->
+                                Text(
+                                    text = animatedTitle,
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = TextPrimary
+                                )
+                            }
 
                             Spacer(modifier = Modifier.height(8.dp))
 
@@ -619,35 +701,57 @@ fun VodDetailScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                displayGenres.forEach { genre ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .background(CinemaSurfaceElevated)
-                                            .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
-                                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(
-                                            text = genre,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = TextPrimary
-                                        )
+                            AnimatedContent(
+                                targetState = displayGenres,
+                                transitionSpec = {
+                                    fadeIn(tween(320)).togetherWith(fadeOut(tween(160)))
+                                },
+                                label = "tv_detail_genres_restructure"
+                            ) { animatedGenres ->
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    animatedGenres.forEach { genre ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(CinemaSurfaceElevated)
+                                                .border(1.dp, CinemaBorder, RoundedCornerShape(20.dp))
+                                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = genre,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = TextPrimary
+                                            )
+                                        }
                                     }
                                 }
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            Text(
-                                text = displaySynopsis,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
-                                modifier = Modifier.testTag("detail_synopsis_text")
-                            )
+                            AnimatedContent(
+                                targetState = displaySynopsis,
+                                transitionSpec = {
+                                    (fadeIn(tween(400)) +
+                                        slideInVertically(tween(400)) { it / 8 } +
+                                        scaleIn(initialScale = 0.985f, animationSpec = tween(400)))
+                                        .togetherWith(
+                                            fadeOut(tween(180)) +
+                                                slideOutVertically(tween(180)) { -it / 10 }
+                                        )
+                                },
+                                label = "tv_detail_synopsis_restructure"
+                            ) { animatedSynopsis ->
+                                Text(
+                                    text = animatedSynopsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.testTag("detail_synopsis_text")
+                                )
+                            }
 
                             if (displayCast.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -965,6 +1069,38 @@ fun VodDetailScreen(
                 isLoadingTracks = isResolvingModalTracks,
                 onUpdate = onUpdateAudioAndSubtitles,
                 onClose = { showAudioSubsModal = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailLocalizationStatusBadge(visible: Boolean) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+        exit = fadeOut(tween(240)) + shrinkVertically(tween(240))
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(CinemaSurfaceElevated.copy(alpha = 0.9f))
+                .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .testTag("detail_localizing_badge"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.8.dp,
+                color = XuperGold
+            )
+            Text(
+                text = "Buscando ficha en español…",
+                style = MaterialTheme.typography.labelSmall,
+                color = XuperGold,
+                fontWeight = FontWeight.Medium
             )
         }
     }

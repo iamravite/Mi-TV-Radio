@@ -798,6 +798,7 @@ fun XuperTVApp(
                                 relatedItems = related,
                                 preferences = preferences,
                                 isLoadingDetail = uiState.isLoadingDetail,
+                                isLocalizingDetail = uiState.localizingDetailId == item.id,
                                 pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
                                 isCompactScale = isCompactScale,
                                 listState = detailListState,

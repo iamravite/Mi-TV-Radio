@@ -138,6 +138,7 @@ data class XuperUiState(
     val isSyncingMoreLiveChannels: Boolean = false,
     val livePortalStatusMessage: String? = null,
     val isLoadingDetail: Boolean = false,
+    val localizingDetailId: String? = null,
     val searchQuery: String = "",
     val submittedSearchQuery: String = "",
     val searchSubmissionNonce: Int = 0,
@@ -1318,11 +1319,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 val rawEnriched = networkRepo.fetchMediaDetail(candidate)
-                val enriched = mergeLocalizedTitleWithFetchedDetail(candidate, rawEnriched)
+                val latestKnown = detailCache[mediaId] ?: candidate
+                val enriched = mergeLocalizedTitleWithFetchedDetail(latestKnown, rawEnriched)
                 detailCache[mediaId] = enriched
                 replaceItemInState(enriched)
                 if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId == mediaId) {
-                    ensureVodItemLocalized(enriched, forceRestartIfSignatureChanged = true)
+                    val cachedTmdb = tmdbMetadataRepo.peekCached(mediaId)
+                    val stillNeedsSyn = cachedTmdb?.hasSpanishSynopsis != true &&
+                        !VodSpanishHeuristic.isPlaceholderSynopsis(enriched.synopsis) &&
+                        VodSpanishHeuristic.needsLocalization("", enriched.synopsis)
+                    val seasonNeedsLoc = enriched.seasons.size != latestKnown.seasons.size &&
+                        enriched.seasons.isNotEmpty()
+                    if (stillNeedsSyn || seasonNeedsLoc || cachedTmdb == null) {
+                        ensureVodItemLocalized(enriched, forceRestartIfSignatureChanged = true)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1381,15 +1391,24 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         rawEnriched: MediaItem
     ): MediaItem {
         val enriched = applyCachedMetadata(rawEnriched)
+        val tmdbMeta = tmdbMetadataRepo.peekCached(rawEnriched.id)
         val titleStillRaw = enriched.title.equals(rawEnriched.title, ignoreCase = true)
         val prevHadTranslatedTitle = !previous.title.equals(rawEnriched.title, ignoreCase = true) &&
-            previous.alias.equals(rawEnriched.title, ignoreCase = true) &&
-            !VodSpanishHeuristic.hasClearForeignSignal(previous.title)
-        return if (titleStillRaw && prevHadTranslatedTitle) {
-            enriched.copy(title = previous.title, alias = previous.alias)
-        } else {
-            enriched
-        }
+            (previous.alias.equals(rawEnriched.title, ignoreCase = true) ||
+                !VodSpanishHeuristic.hasClearForeignSignal(previous.title))
+        val keepPrevTitle = titleStillRaw && prevHadTranslatedTitle
+
+        val prevHasRealSyn = !VodSpanishHeuristic.isPlaceholderSynopsis(previous.synopsis) &&
+            !VodSpanishHeuristic.hasClearForeignSignal(previous.synopsis)
+        val enrichedNeedsSyn = VodSpanishHeuristic.isPlaceholderSynopsis(enriched.synopsis) ||
+            VodSpanishHeuristic.needsLocalization("", enriched.synopsis)
+        val keepPrevSyn = prevHasRealSyn && enrichedNeedsSyn && tmdbMeta?.hasSpanishSynopsis != true
+
+        return enriched.copy(
+            title = if (keepPrevTitle) previous.title else enriched.title,
+            alias = if (keepPrevTitle) previous.alias.ifBlank { rawEnriched.title } else enriched.alias,
+            synopsis = if (keepPrevSyn) previous.synopsis else enriched.synopsis
+        )
     }
 
     fun ensureVodItemLocalized(
@@ -1444,37 +1463,28 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         lateinit var launchedJob: Job
         launchedJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                var waitedCycles = 0
-                while (_uiState.value.isLoadingDetail &&
-                    VodSpanishHeuristic.isPlaceholderSynopsis((detailCache[item.id] ?: item).synopsis) &&
-                    waitedCycles < 25
-                ) {
-                    if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                        return@launch
-                    }
-                    delay(100L)
-                    waitedCycles++
+                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
+                    return@launch
                 }
+                _uiState.update { it.copy(localizingDetailId = item.id) }
 
+                // 1) Immediately query TMDb using the opened card's title & year (no blocking wait)
+                val latestStart = detailCache[item.id] ?: item
+                val seasonNumForTmdb = selectedSeasonNumber ?: latestStart.seasons.firstOrNull()?.seasonNumber
+                val tmdbMeta = if (tmdbMetadataRepo.hasConfiguredApiKey()) {
+                    tmdbMetadataRepo.resolveForDetail(latestStart, seasonNumForTmdb)
+                } else {
+                    tmdbMetadataRepo.peekCached(latestStart.id)
+                }
                 if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
                     return@launch
                 }
 
-                val latestAfterDetail = detailCache[item.id] ?: item
-                val seasonNumForTmdb = selectedSeasonNumber ?: latestAfterDetail.seasons.firstOrNull()?.seasonNumber
-                val tmdbMeta = if (tmdbMetadataRepo.hasConfiguredApiKey()) {
-                    tmdbMetadataRepo.resolveForDetail(latestAfterDetail, seasonNumForTmdb)
-                } else {
-                    tmdbMetadataRepo.peekCached(latestAfterDetail.id)
-                }
-                val tmdbHydrated = tmdbMeta?.applyToMediaItem(latestAfterDetail) ?: latestAfterDetail
-                if (tmdbHydrated != latestAfterDetail) {
+                val currentBase = detailCache[item.id] ?: latestStart
+                val tmdbHydrated = tmdbMeta?.applyToMediaItem(currentBase) ?: currentBase
+                if (tmdbHydrated != currentBase) {
                     detailCache[tmdbHydrated.id] = tmdbHydrated
                     replaceItemInState(tmdbHydrated)
-                }
-
-                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                    return@launch
                 }
 
                 val preHydrated = applyCachedMetadata(detailCache[item.id] ?: tmdbHydrated)
@@ -1487,33 +1497,57 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                // 2) Only if TMDb lacked Spanish synopsis and portal detail is still loading a placeholder synopsis,
+                // wait briefly so Gemini can translate the portal synopsis when it arrives.
+                var waitedCycles = 0
+                while (tmdbMeta?.hasSpanishSynopsis != true &&
+                    _uiState.value.isLoadingDetail &&
+                    VodSpanishHeuristic.isPlaceholderSynopsis((detailCache[item.id] ?: preHydrated).synopsis) &&
+                    waitedCycles < 15
+                ) {
+                    if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
+                        return@launch
+                    }
+                    delay(100L)
+                    waitedCycles++
+                }
+                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
+                    return@launch
+                }
+
+                val latestForAi = applyCachedMetadata(detailCache[item.id] ?: preHydrated)
+                if (latestForAi != (detailCache[item.id] ?: preHydrated)) {
+                    detailCache[latestForAi.id] = latestForAi
+                    replaceItemInState(latestForAi)
+                }
+
                 val currentSeason = selectedSeasonNumber?.let { sNum ->
-                    preHydrated.seasons.firstOrNull { it.seasonNumber == sNum }
-                } ?: preHydrated.seasons.firstOrNull()
+                    latestForAi.seasons.firstOrNull { it.seasonNumber == sNum }
+                } ?: latestForAi.seasons.firstOrNull()
 
                 val resolvedEntries = linkedMapOf<String, VodLocalizedEntry>()
 
                 val tmdbHasTitle = tmdbMeta?.hasSpanishTitle == true
                 val tmdbHasSynopsis = tmdbMeta?.hasSpanishSynopsis == true
                 val needMainTitleAi = !tmdbHasTitle &&
-                    VodSpanishHeuristic.needsLocalization(preHydrated.title, "")
+                    VodSpanishHeuristic.needsLocalization(latestForAi.title, "")
                 val needMainSynopsisAi = !tmdbHasSynopsis &&
-                    !VodSpanishHeuristic.isPlaceholderSynopsis(preHydrated.synopsis) &&
-                    VodSpanishHeuristic.needsLocalization("", preHydrated.synopsis)
+                    !VodSpanishHeuristic.isPlaceholderSynopsis(latestForAi.synopsis) &&
+                    VodSpanishHeuristic.needsLocalization("", latestForAi.synopsis)
 
                 if ((needMainTitleAi || needMainSynopsisAi) &&
-                    !aiLocalizationRepo.isAlreadyResolvedOutput(preHydrated.id, preHydrated.title, preHydrated.synopsis)
+                    !aiLocalizationRepo.isAlreadyResolvedOutput(latestForAi.id, latestForAi.title, latestForAi.synopsis)
                 ) {
                     val mainRes = aiLocalizationRepo.localizeSingle(
-                        cacheKey = preHydrated.id,
-                        rawTitle = preHydrated.title,
-                        rawSynopsis = if (needMainSynopsisAi) preHydrated.synopsis else ""
+                        cacheKey = latestForAi.id,
+                        rawTitle = latestForAi.title,
+                        rawSynopsis = if (needMainSynopsisAi) latestForAi.synopsis else ""
                     )
                     if (mainRes.isSuccess) {
                         val aiEntry = mainRes.getOrThrow()
-                        resolvedEntries[preHydrated.id] = aiEntry.copy(
-                            title = if (needMainTitleAi) aiEntry.title else preHydrated.title,
-                            synopsis = if (needMainSynopsisAi) aiEntry.synopsis else preHydrated.synopsis
+                        resolvedEntries[latestForAi.id] = aiEntry.copy(
+                            title = if (needMainTitleAi) aiEntry.title else latestForAi.title,
+                            synopsis = if (needMainSynopsisAi) aiEntry.synopsis else latestForAi.synopsis
                         )
                     }
                 }
@@ -1522,12 +1556,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     (currentSeason.displayTitle.isNotBlank() || currentSeason.synopsis.isNotBlank()) &&
                     (_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId == item.id
                 ) {
-                    val resolvedMain = resolvedEntries[preHydrated.id]
-                    val sKey = seasonCacheKey(preHydrated.id, currentSeason.seasonNumber)
-                    val sTitle = currentSeason.displayTitle.ifBlank { resolvedMain?.title ?: preHydrated.title }
-                    val sSyn = currentSeason.synopsis.ifBlank { resolvedMain?.synopsis ?: preHydrated.synopsis }
+                    val resolvedMain = resolvedEntries[latestForAi.id]
+                    val sKey = seasonCacheKey(latestForAi.id, currentSeason.seasonNumber)
+                    val sTitle = currentSeason.displayTitle.ifBlank { resolvedMain?.title ?: latestForAi.title }
+                    val sSyn = currentSeason.synopsis.ifBlank { resolvedMain?.synopsis ?: latestForAi.synopsis }
                     val sameAsMain = currentSeason.displayTitle.isBlank() &&
-                        (currentSeason.synopsis.isBlank() || currentSeason.synopsis.trim() == preHydrated.synopsis.trim())
+                        (currentSeason.synopsis.isBlank() || currentSeason.synopsis.trim() == latestForAi.synopsis.trim())
                     val tmdbSeasonHasSyn = tmdbMeta?.seasonMeta?.get(currentSeason.seasonNumber)?.hasSpanishSynopsis == true
                     val seasonNeedTitleAi = currentSeason.displayTitle.isNotBlank() &&
                         VodSpanishHeuristic.needsLocalization(sTitle, "")
@@ -1554,7 +1588,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 if (resolvedEntries.isNotEmpty()) {
-                    val latestBase = detailCache[preHydrated.id] ?: preHydrated
+                    val latestBase = detailCache[latestForAi.id] ?: latestForAi
                     val updatedItem = applyLocalizedEntriesToMediaItem(latestBase, resolvedEntries)
                     if (updatedItem != latestBase) {
                         detailCache[updatedItem.id] = updatedItem
@@ -1567,6 +1601,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 // Keep original metadata on transient translation failures
             } finally {
                 detailAiLocalizationJobs.remove(jobKey, launchedJob)
+                _uiState.update { state ->
+                    val hasActiveForMedia = detailAiLocalizationJobs.entries.any { (k, j) ->
+                        k.startsWith("${item.id}_") && j.isActive
+                    }
+                    if (state.localizingDetailId == item.id && !hasActiveForMedia) {
+                        state.copy(localizingDetailId = null)
+                    } else {
+                        state
+                    }
+                }
             }
         }
         detailAiLocalizationJobs[jobKey] = launchedJob

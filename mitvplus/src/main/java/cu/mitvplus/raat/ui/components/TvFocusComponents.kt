@@ -535,7 +535,7 @@ fun ResilientMediaImage(
         val isTv = !BuildConfig.IS_MOBILE
         val request = remember(currentUrl, preferBackdrop, isTv, highResBackdrop, fullscreenBackdrop) {
             val reqWidth = when {
-                preferBackdrop && fullscreenBackdrop -> 1280
+                preferBackdrop && fullscreenBackdrop -> 780
                 preferBackdrop && highResBackdrop -> 780
                 isTv && preferBackdrop -> 480
                 preferBackdrop -> 640
@@ -543,7 +543,7 @@ fun ResilientMediaImage(
                 else -> 280
             }
             val reqHeight = when {
-                preferBackdrop && fullscreenBackdrop -> 720
+                preferBackdrop && fullscreenBackdrop -> 439
                 preferBackdrop && highResBackdrop -> 439
                 isTv && preferBackdrop -> 270
                 preferBackdrop -> 360
@@ -555,9 +555,11 @@ fun ResilientMediaImage(
                 .size(reqWidth, reqHeight)
                 .scale(Scale.FILL)
                 .precision(Precision.INEXACT)
-                .bitmapConfig(if (fullscreenBackdrop) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565)
+                .bitmapConfig(Bitmap.Config.RGB_565)
                 .allowHardware(true)
-                .crossfade(false)
+                .apply {
+                    if (fullscreenBackdrop) crossfade(180) else crossfade(false)
+                }
                 .build()
         }
         Box(modifier = modifier) {

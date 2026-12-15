@@ -350,7 +350,7 @@ class GeminiVodLocalizationRepository(
 
     companion object {
         private const val TAG = "VodAiLocalization"
-        private const val CACHE_FILE_NAME = "vod_ai_cache_v4.json"
+        private const val CACHE_FILE_NAME = "vod_ai_cache_v5.json"
         private const val MAX_DISK_CACHE_ENTRIES = 2500
         private const val PLACEHOLDER_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
