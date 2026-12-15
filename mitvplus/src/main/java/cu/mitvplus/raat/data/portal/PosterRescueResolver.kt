@@ -1,17 +1,23 @@
 package cu.mitvplus.raat.data.portal
 
 import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.MediaKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -21,18 +27,38 @@ import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Multi-layer artwork recovery for XuperTV / MagisTV catalog items:
+ * Multi-layer artwork recovery and horizontal preview resolution for Mi TV + catalog items:
  * 1. Tracks the currently active Magis image CDN host whenever live portal calls succeed,
  *    rewriting expired snapshot `/public/images/<uuid>` hosts (e.g. `dio3ka.lpsyujwj.xyz` -> active CDN).
  * 2. Skips known dead image CDN domains immediately instead of wasting seconds on DNS timeouts.
- * 3. Queries public IMDb Suggestion CDN (`v3.sg.media-imdb.com`) using normalized `alias` / `title`
- *    with strict similarity + type scoring, falling back to `lamovie.org` for regional Spanish titles.
+ * 3. Resolves portrait posters via IMDb Suggestion CDN & MovieZone (`lamovie.org`).
+ * 4. Resolves distinct horizontal poster artwork (with clearlogo title treatment when available)
+ *    for the detail preview card via catalog `landscapeUrl`, Cinemeta/MetaHub, TVMaze,
+ *    MovieZone backdrops, AniList banners, and IMDb stills, keeping the fullscreen detail
+ *    backdrop visually distinct from the preview card.
  */
 object PosterRescueResolver {
+
+    data class HorizontalPreviewArtwork(
+        val imageUrl: String,
+        val logoUrl: String = "",
+        val source: String = ""
+    )
+
+    internal data class ImdbSuggestionMatch(
+        val imdbId: String,
+        val imageUrl: String,
+        val width: Int,
+        val height: Int
+    ) {
+        val isLandscape: Boolean
+            get() = width > 0 && height > 0 && width.toDouble() / height.toDouble() >= 1.25
+    }
 
     private const val NEGATIVE_CACHE_TTL_MS = 10 * 60_000L
     private const val RESCUE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
     private const val RESCUE_CACHE_FILE = "poster_rescue_cache.json"
+    private const val HORIZONTAL_CACHE_FILE = "horizontal_preview_cache.json"
     private val MAX_CONCURRENT_LOOKUPS = if (BuildConfig.IS_MOBILE) 4 else 2
 
     private val deadHosts: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply {
@@ -48,6 +74,14 @@ object PosterRescueResolver {
     private val resolvedCache = ConcurrentHashMap<String, String>()
     private val resolvedTimestamps = ConcurrentHashMap<String, Long>()
     private val negativeCache = ConcurrentHashMap<String, Long>()
+
+    private val horizontalPreviewCache = ConcurrentHashMap<String, HorizontalPreviewArtwork>()
+    private val horizontalPreviewTimestamps = ConcurrentHashMap<String, Long>()
+    private val horizontalNegativeCache = ConcurrentHashMap<String, Long>()
+
+    private val secondaryBackdropCache = ConcurrentHashMap<String, String>()
+    private val secondaryBackdropNegativeCache = ConcurrentHashMap<String, Long>()
+
     private val lookupSemaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
     private val diskWriteLock = Any()
 
@@ -104,6 +138,33 @@ object PosterRescueResolver {
                 }
             }
         }
+        runCatching {
+            val hFile = File(filesDir, HORIZONTAL_CACHE_FILE)
+            if (!hFile.exists()) return@runCatching
+            val root = JSONObject(hFile.readText())
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                val imageUrl = obj.optString("imageUrl", "").trim()
+                val logoUrl = obj.optString("logoUrl", "").trim()
+                val source = obj.optString("source", "").trim()
+                val ts = obj.optLong("ts", 0L)
+                if (imageUrl.isNotEmpty() &&
+                    ts > 0L &&
+                    nowMs >= ts &&
+                    (nowMs - ts) < RESCUE_CACHE_TTL_MS &&
+                    !isKnownDeadUrl(imageUrl)
+                ) {
+                    horizontalPreviewCache[key] = HorizontalPreviewArtwork(
+                        imageUrl = imageUrl,
+                        logoUrl = logoUrl.takeUnless { isKnownDeadUrl(it) }.orEmpty(),
+                        source = source
+                    )
+                    horizontalPreviewTimestamps[key] = ts
+                }
+            }
+        }
     }
 
     private fun persistDiskCache() {
@@ -135,10 +196,46 @@ object PosterRescueResolver {
         }
     }
 
+    private fun persistHorizontalDiskCache() {
+        val dir = diskCacheDir ?: return
+        runCatching {
+            synchronized(diskWriteLock) {
+                val now = System.currentTimeMillis()
+                val maxEntries = if (BuildConfig.IS_MOBILE) 1000 else 400
+                val freshEntries = horizontalPreviewCache.entries
+                    .mapNotNull { (k, art) ->
+                        val ts = horizontalPreviewTimestamps[k] ?: now
+                        if (now >= ts && (now - ts) < RESCUE_CACHE_TTL_MS && art.imageUrl.isNotBlank()) {
+                            Triple(k, art, ts)
+                        } else {
+                            null
+                        }
+                    }
+                    .sortedByDescending { it.third }
+                    .take(maxEntries)
+                val root = JSONObject()
+                for ((k, art, ts) in freshEntries) {
+                    root.put(k, JSONObject().apply {
+                        put("imageUrl", art.imageUrl)
+                        put("logoUrl", art.logoUrl)
+                        put("source", art.source)
+                        put("ts", ts)
+                    })
+                }
+                File(dir, HORIZONTAL_CACHE_FILE).writeText(root.toString())
+            }
+        }
+    }
+
     fun resetCachesForTest() {
         resolvedCache.clear()
         resolvedTimestamps.clear()
         negativeCache.clear()
+        horizontalPreviewCache.clear()
+        horizontalPreviewTimestamps.clear()
+        horizontalNegativeCache.clear()
+        secondaryBackdropCache.clear()
+        secondaryBackdropNegativeCache.clear()
         diskCacheDir = null
         deadHosts.clear()
         deadHosts.add("dio3ka.lpsyujwj.xyz")
@@ -157,12 +254,31 @@ object PosterRescueResolver {
         return "$origin$path"
     }
 
+    fun resolveUsableCatalogUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
+        if (!isKnownDeadUrl(trimmed)) return trimmed
+        val rewritten = rewriteToActiveMagisOrigin(trimmed)
+        return rewritten?.takeIf { !isKnownDeadUrl(it) }
+    }
+
     fun cacheKey(item: MediaItem): String {
         val cleanTitle = cleanSearchTitle(item.alias.ifBlank { item.title })
         return "${item.id}|${normalizeForMatch(cleanTitle)}|${if (item.isSeriesLike) "s" else "m"}"
     }
 
+    fun horizontalPreviewCacheKey(item: MediaItem): String = "${cacheKey(item)}|hprev"
+
     fun peekCachedUrl(item: MediaItem): String? = resolvedCache[cacheKey(item)]
+
+    fun peekCachedHorizontalPreview(item: MediaItem): HorizontalPreviewArtwork? {
+        val cached = horizontalPreviewCache[horizontalPreviewCacheKey(item)] ?: return null
+        return cached.takeUnless {
+            it.imageUrl.isBlank() ||
+                isKnownDeadUrl(it.imageUrl) ||
+                it.imageUrl.equals(item.backdropUrl.trim(), ignoreCase = true)
+        }
+    }
 
     suspend fun resolvePosterUrl(
         item: MediaItem,
@@ -228,6 +344,235 @@ object PosterRescueResolver {
             negativeCache[key] = System.currentTimeMillis()
         }
         resolved
+    }
+
+    /**
+     * Resolves a horizontal, poster-style preview image (preferring assets with a title/clearlogo)
+     * distinct from the fullscreen detail backdrop:
+     * 1. Catalog's dedicated `landscapeUrl` (rewritten to live Magis CDN if needed) when alive & distinct from `backdropUrl`.
+     * 2. Cinemeta / MetaHub (`background` + transparent `logo` clearlogo) via IMDb ID.
+     * 3. TVMaze (`background` + optional `typography` clearlogo) for series/novelas/kids/anime.
+     * 4. MovieZone (`lamovie.org` horizontal `backdrop`).
+     * 5. AniList (`bannerImage`) for anime.
+     * 6. IMDb landscape suggestion thumbnail if available.
+     */
+    suspend fun resolveHorizontalPreviewArtwork(
+        item: MediaItem,
+        excludeUrls: Set<String> = emptySet(),
+        client: OkHttpClient = DnsXResolver.portalOkHttpClient()
+    ): HorizontalPreviewArtwork? = withContext(Dispatchers.IO) {
+        val key = horizontalPreviewCacheKey(item)
+        val excludedNorm = buildSet {
+            excludeUrls.mapNotNullTo(this) { it.trim().takeIf { u -> u.isNotEmpty() } }
+            item.backdropUrl.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            resolveUsableCatalogUrl(item.backdropUrl)?.let { add(it) }
+        }
+
+        horizontalPreviewCache[key]?.let { cached ->
+            if (!isExcludedUrl(cached.imageUrl, excludedNorm) && !isKnownDeadUrl(cached.imageUrl)) {
+                return@withContext cached
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        horizontalNegativeCache[key]?.let { failedAt ->
+            if (now - failedAt < NEGATIVE_CACHE_TTL_MS) return@withContext null
+        }
+
+        val resolved = withTimeoutOrNull(9_000L) {
+            lookupSemaphore.withPermit {
+                horizontalPreviewCache[key]?.let { cached ->
+                    if (!isExcludedUrl(cached.imageUrl, excludedNorm) && !isKnownDeadUrl(cached.imageUrl)) {
+                        return@withPermit cached
+                    }
+                }
+
+                // 1. Dedicated catalog horizontal poster (`landscapeUrl`), distinct from scene `backdropUrl`
+                val usableLandscape = resolveUsableCatalogUrl(item.landscapeUrl)
+                if (usableLandscape != null &&
+                    !isExcludedUrl(usableLandscape, excludedNorm) &&
+                    !usableLandscape.equals(item.posterUrl.trim(), ignoreCase = true) &&
+                    verifyImageUrl(client, usableLandscape)
+                ) {
+                    return@withPermit HorizontalPreviewArtwork(
+                        imageUrl = usableLandscape,
+                        source = "catalog_landscape"
+                    )
+                }
+
+                val queries = buildSearchQueries(item)
+                var imdbMatch: ImdbSuggestionMatch? = null
+
+                // 2. IMDb public suggester -> parallel MetaHub medium background + small clearlogo (lightweight, non-FHD)
+                for (q in queries) {
+                    val match = queryImdbMatch(client, q, item, preferredWidthPx = 640)
+                    if (match != null) {
+                        imdbMatch = match
+                        val metaHub = queryMetaHubArtworkFromImdbId(client, match.imdbId, excludedNorm)
+                        if (metaHub != null) {
+                            return@withPermit metaHub
+                        }
+                        break
+                    }
+                }
+
+                // 3. MovieZone (`lamovie.org` horizontal backdrop)
+                for (q in queries) {
+                    val mzBackdrop = queryMovieZoneBackdrop(client, q, item, excludedNorm)
+                    if (mzBackdrop != null) {
+                        return@withPermit HorizontalPreviewArtwork(
+                            imageUrl = mzBackdrop,
+                            source = "moviezone_backdrop"
+                        )
+                    }
+                }
+
+                // 4. TVMaze (background + optional typography clearlogo for series/novelas/anime)
+                if (item.isSeriesLike || item.kind == MediaKind.ANIME || item.kind == MediaKind.KIDS) {
+                    for (q in queries) {
+                        val tvMazeHit = queryTvMazeArtwork(client, q, item, excludedNorm)
+                        if (tvMazeHit != null) {
+                            return@withPermit tvMazeHit
+                        }
+                    }
+                }
+
+                // 5. AniList (`bannerImage`) for anime
+                if (item.kind == MediaKind.ANIME || HomeTab.ANIME in item.sections) {
+                    for (q in queries) {
+                        val aniHit = queryAniListBanner(client, q, item, excludedNorm)
+                        if (aniHit != null) {
+                            return@withPermit aniHit
+                        }
+                    }
+                }
+
+                // 6. IMDb landscape still (`UX640`) if suggestion returned a wide image
+                val wideImdb = imdbMatch?.takeIf {
+                    it.isLandscape && !isExcludedUrl(it.imageUrl, excludedNorm)
+                }
+                if (wideImdb != null) {
+                    return@withPermit HorizontalPreviewArtwork(
+                        imageUrl = wideImdb.imageUrl,
+                        source = "imdb_landscape"
+                    )
+                }
+
+                null
+            }
+        }
+
+        if (resolved != null) {
+            val savedAt = System.currentTimeMillis()
+            horizontalPreviewCache[key] = resolved
+            horizontalPreviewTimestamps[key] = savedAt
+            horizontalNegativeCache.remove(key)
+            persistHorizontalDiskCache()
+        } else {
+            horizontalNegativeCache[key] = System.currentTimeMillis()
+        }
+        resolved
+    }
+
+    /**
+     * Resolves a secondary backdrop for the fullscreen detail background when the catalog's
+     * own `backdropUrl` is dead, blank, or duplicates the preview box image.
+     */
+    suspend fun resolveSecondaryBackdropUrl(
+        item: MediaItem,
+        excludeUrls: Set<String> = emptySet(),
+        client: OkHttpClient = DnsXResolver.portalOkHttpClient()
+    ): String? = withContext(Dispatchers.IO) {
+        val excludedNorm = excludeUrls.mapNotNull { it.trim().takeIf { u -> u.isNotEmpty() } }.toSet()
+        val key = "${cacheKey(item)}|sec|${excludedNorm.sorted().joinToString(",").hashCode()}"
+        secondaryBackdropCache[key]?.let { cached ->
+            if (!isExcludedUrl(cached, excludedNorm) && !isKnownDeadUrl(cached)) return@withContext cached
+        }
+
+        val now = System.currentTimeMillis()
+        secondaryBackdropNegativeCache[key]?.let { failedAt ->
+            if (now - failedAt < NEGATIVE_CACHE_TTL_MS) return@withContext null
+        }
+
+        val resolved = withTimeoutOrNull(8_500L) {
+            lookupSemaphore.withPermit {
+                // 1. Rewritten catalog backdrop on active Magis origin
+                val catalogBackdrop = resolveUsableCatalogUrl(item.backdropUrl)
+                if (catalogBackdrop != null &&
+                    !isExcludedUrl(catalogBackdrop, excludedNorm) &&
+                    verifyImageUrl(client, catalogBackdrop)
+                ) {
+                    return@withPermit catalogBackdrop
+                }
+
+                val queries = buildSearchQueries(item)
+
+                // 2. MovieZone horizontal backdrop
+                for (q in queries) {
+                    val mzBackdrop = queryMovieZoneBackdrop(client, q, item, excludedNorm)
+                    if (mzBackdrop != null) {
+                        return@withPermit mzBackdrop
+                    }
+                }
+
+                // 3. IMDb Suggester -> MetaHub medium background or lightweight IMDb UX640
+                for (q in queries) {
+                    val match = queryImdbMatch(client, q, item, preferredWidthPx = 640)
+                    if (match != null) {
+                        val metaHub = queryMetaHubArtworkFromImdbId(client, match.imdbId, excludedNorm)
+                        if (metaHub != null) {
+                            return@withPermit metaHub.imageUrl
+                        }
+                        if (!isExcludedUrl(match.imageUrl, excludedNorm)) {
+                            return@withPermit match.imageUrl
+                        }
+                        break
+                    }
+                }
+
+                // 4. TVMaze background
+                if (item.isSeriesLike || item.kind == MediaKind.ANIME || item.kind == MediaKind.KIDS) {
+                    for (q in queries) {
+                        val tvMazeHit = queryTvMazeArtwork(client, q, item, excludedNorm)
+                        if (tvMazeHit != null) {
+                            return@withPermit tvMazeHit.imageUrl
+                        }
+                    }
+                }
+
+                // 5. AniList banner for anime
+                if (item.kind == MediaKind.ANIME || HomeTab.ANIME in item.sections) {
+                    for (q in queries) {
+                        val aniHit = queryAniListBanner(client, q, item, excludedNorm)
+                        if (aniHit != null) {
+                            return@withPermit aniHit.imageUrl
+                        }
+                    }
+                }
+
+                // 6. Standard rescue poster fallback (IMDb UX640 / MovieZone) if not excluded
+                val rescue = resolvePosterUrl(item, preferWide = true, client = client)
+                if (rescue != null && !isExcludedUrl(rescue, excludedNorm)) {
+                    return@withPermit rescue
+                }
+
+                null
+            }
+        }
+
+        if (resolved != null) {
+            secondaryBackdropCache[key] = resolved
+            secondaryBackdropNegativeCache.remove(key)
+        } else {
+            secondaryBackdropNegativeCache[key] = System.currentTimeMillis()
+        }
+        resolved
+    }
+
+    private fun isExcludedUrl(candidate: String, excluded: Set<String>): Boolean {
+        val clean = candidate.trim()
+        if (clean.isEmpty()) return true
+        return excluded.any { it.equals(clean, ignoreCase = true) }
     }
 
     internal fun buildSearchQueries(item: MediaItem): List<String> {
@@ -309,7 +654,13 @@ object PosterRescueResolver {
         jsonBody: String,
         item: MediaItem,
         preferredWidthPx: Int = 500
-    ): String? {
+    ): String? = selectBestImdbMatch(jsonBody, item, preferredWidthPx)?.imageUrl
+
+    internal fun selectBestImdbMatch(
+        jsonBody: String,
+        item: MediaItem,
+        preferredWidthPx: Int = 500
+    ): ImdbSuggestionMatch? {
         val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
         val arr = root.optJSONArray("d") ?: return null
         val refStrings = listOf(
@@ -319,15 +670,19 @@ object PosterRescueResolver {
 
         if (refStrings.isEmpty()) return null
 
-        var bestUrl: String? = null
+        var bestMatch: ImdbSuggestionMatch? = null
         var bestScore = Double.NEGATIVE_INFINITY
 
         for (i in 0 until arr.length()) {
             val entry = arr.optJSONObject(i) ?: continue
+            val imdbId = entry.optString("id", "").trim()
+            if (!imdbId.startsWith("tt", ignoreCase = true)) continue
+
             val qid = entry.optString("qid", "").trim()
             if (qid in setOf("videoGame", "podcastSeries", "podcastEpisode", "musicVideo")) continue
 
-            val rawImg = entry.optJSONObject("i")?.optString("imageUrl", "")?.trim().orEmpty()
+            val imgObj = entry.optJSONObject("i")
+            val rawImg = imgObj?.optString("imageUrl", "")?.trim().orEmpty()
             if (!rawImg.startsWith("http://", true) && !rawImg.startsWith("https://", true)) continue
 
             val labelNorm = normalizeForMatch(cleanSearchTitle(entry.optString("l", "")))
@@ -355,10 +710,151 @@ object PosterRescueResolver {
 
             if (score > bestScore) {
                 bestScore = score
-                bestUrl = resizeImdbImageUrl(rawImg, preferredWidthPx)
+                bestMatch = ImdbSuggestionMatch(
+                    imdbId = imdbId,
+                    imageUrl = resizeImdbImageUrl(rawImg, preferredWidthPx),
+                    width = imgObj?.optInt("width", 0) ?: 0,
+                    height = imgObj?.optInt("height", 0) ?: 0
+                )
             }
         }
 
+        return bestMatch
+    }
+
+    internal fun parseCinemetaArtwork(jsonBody: String, imdbId: String): HorizontalPreviewArtwork? {
+        val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
+        val meta = root.optJSONObject("meta") ?: return null
+        val bg = meta.optString("background", "").trim()
+            .ifBlank { "https://images.metahub.space/background/medium/$imdbId/img" }
+        if (!bg.startsWith("http://", true) && !bg.startsWith("https://", true)) return null
+        val logo = meta.optString("logo", "").trim()
+            .ifBlank { "https://images.metahub.space/logo/medium/$imdbId/img" }
+        return HorizontalPreviewArtwork(
+            imageUrl = bg,
+            logoUrl = logo.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }.orEmpty(),
+            source = "cinemeta_metahub"
+        )
+    }
+
+    internal fun selectBestTvMazeArtwork(jsonBody: String, item: MediaItem): HorizontalPreviewArtwork? {
+        val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
+        val showName = normalizeForMatch(cleanSearchTitle(root.optString("name", "")))
+        val refStrings = listOf(
+            normalizeForMatch(cleanSearchTitle(item.alias)),
+            normalizeForMatch(cleanSearchTitle(item.title))
+        ).filter { it.length >= 2 }.distinct()
+        if (showName.isEmpty() || refStrings.isEmpty()) return null
+
+        val sim = refStrings.maxOf { ref -> computeTitleSimilarity(showName, ref) }
+        if (sim < 0.72) return null
+
+        val premieredYear = root.optString("premiered", "").take(4).toIntOrNull() ?: 0
+        if (premieredYear > 0 && item.year in 1900..2027 && sim < 0.95) {
+            if (kotlin.math.abs(premieredYear - item.year) >= 12) return null
+        }
+
+        val images = root.optJSONObject("_embedded")?.optJSONArray("images") ?: return null
+        var bestBgUrl = ""
+        var bestBgWidth = 0
+        var bestTypographyUrl = ""
+
+        for (i in 0 until images.length()) {
+            val img = images.optJSONObject(i) ?: continue
+            val type = img.optString("type", "").trim().lowercase()
+            val resolutions = img.optJSONObject("resolutions")
+            val medium = resolutions?.optJSONObject("medium")
+            val original = resolutions?.optJSONObject("original")
+            val chosen = medium ?: original
+            val url = chosen?.optString("url", "")?.trim().orEmpty()
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+
+            if (type == "background") {
+                val w = chosen?.optInt("width", 0) ?: 0
+                val h = chosen?.optInt("height", 0) ?: 0
+                val aspect = if (w > 0 && h > 0) w.toDouble() / h.toDouble() else 1.78
+                if (aspect in 1.35..2.35 && w >= bestBgWidth) {
+                    bestBgUrl = url
+                    bestBgWidth = w
+                }
+            } else if (type == "typography" && bestTypographyUrl.isEmpty()) {
+                bestTypographyUrl = url
+            }
+        }
+
+        if (bestBgUrl.isEmpty()) return null
+        return HorizontalPreviewArtwork(
+            imageUrl = bestBgUrl,
+            logoUrl = bestTypographyUrl,
+            source = "tvmaze_background"
+        )
+    }
+
+    internal fun selectBestAniListBanner(jsonBody: String, item: MediaItem): HorizontalPreviewArtwork? {
+        val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
+        val mediaArr = root.optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return null
+        val refStrings = listOf(
+            normalizeForMatch(cleanSearchTitle(item.alias)),
+            normalizeForMatch(cleanSearchTitle(item.title))
+        ).filter { it.length >= 2 }.distinct()
+        if (refStrings.isEmpty()) return null
+
+        var bestUrl: String? = null
+        var bestSim = 0.0
+        for (i in 0 until mediaArr.length()) {
+            val entry = mediaArr.optJSONObject(i) ?: continue
+            val banner = entry.optString("bannerImage", "").trim()
+            if (!banner.startsWith("http://", true) && !banner.startsWith("https://", true)) continue
+            val titleObj = entry.optJSONObject("title") ?: continue
+            val candidates = listOf(
+                titleObj.optString("english", ""),
+                titleObj.optString("romaji", "")
+            ).map { normalizeForMatch(cleanSearchTitle(it)) }.filter { it.isNotEmpty() }
+            if (candidates.isEmpty()) continue
+            val sim = candidates.maxOf { c -> refStrings.maxOf { r -> computeTitleSimilarity(c, r) } }
+            if (sim >= 0.72 && sim > bestSim) {
+                bestSim = sim
+                bestUrl = banner
+            }
+        }
+        return bestUrl?.let { HorizontalPreviewArtwork(imageUrl = it, source = "anilist_banner") }
+    }
+
+    internal fun selectBestMovieZoneImage(
+        jsonBody: String,
+        item: MediaItem,
+        preferBackdrop: Boolean
+    ): String? {
+        val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return null
+        val posts = root.optJSONObject("data")?.optJSONArray("posts") ?: return null
+        val refStrings = listOf(
+            normalizeForMatch(cleanSearchTitle(item.alias)),
+            normalizeForMatch(cleanSearchTitle(item.title))
+        ).filter { it.length >= 2 }.distinct()
+        if (refStrings.isEmpty()) return null
+
+        var bestUrl: String? = null
+        var bestSim = 0.0
+        for (i in 0 until posts.length()) {
+            val obj = posts.optJSONObject(i) ?: continue
+            val hitTitle = normalizeForMatch(cleanSearchTitle(obj.optString("title", "")))
+            val sim = refStrings.maxOf { ref -> computeTitleSimilarity(hitTitle, ref) }
+            if (sim < 0.72 || sim <= bestSim) continue
+            val images = obj.optJSONObject("images")
+            val rawPath = if (preferBackdrop) {
+                images?.optString("backdrop", "")?.trim().orEmpty()
+            } else {
+                images?.optString("poster", "")?.ifBlank { images.optString("backdrop", "") }.orEmpty().trim()
+            }
+            if (rawPath.isEmpty()) continue
+            val resolved = if (rawPath.startsWith("http://", true) || rawPath.startsWith("https://", true)) {
+                rawPath
+            } else {
+                "https://lamovie.org/wp-content/uploads${if (rawPath.startsWith("/")) "" else "/"}$rawPath"
+            }
+            bestSim = sim
+            bestUrl = resolved
+        }
         return bestUrl
     }
 
@@ -376,7 +872,14 @@ object PosterRescueResolver {
         query: String,
         item: MediaItem,
         widthPx: Int
-    ): String? {
+    ): String? = queryImdbMatch(client, query, item, widthPx)?.imageUrl
+
+    private suspend fun queryImdbMatch(
+        client: OkHttpClient,
+        query: String,
+        item: MediaItem,
+        preferredWidthPx: Int
+    ): ImdbSuggestionMatch? {
         currentCoroutineContext().ensureActive()
         val encoded = URLEncoder.encode(query.lowercase(), "UTF-8").replace("+", "%20")
         val firstChar = query.lowercase().firstOrNull { it in 'a'..'z' || it in '0'..'9' } ?: 'x'
@@ -390,7 +893,98 @@ object PosterRescueResolver {
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                selectBestImdbSuggestion(body, item, widthPx)
+                selectBestImdbMatch(body, item, preferredWidthPx)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun queryMetaHubArtworkFromImdbId(
+        client: OkHttpClient,
+        imdbId: String,
+        excluded: Set<String>
+    ): HorizontalPreviewArtwork? = coroutineScope {
+        currentCoroutineContext().ensureActive()
+        if (!imdbId.startsWith("tt", ignoreCase = true)) return@coroutineScope null
+        val bgUrl = "https://images.metahub.space/background/medium/$imdbId/img"
+        if (isExcludedUrl(bgUrl, excluded)) return@coroutineScope null
+        val smallLogoUrl = "https://images.metahub.space/logo/small/$imdbId/img"
+        val mediumLogoUrl = "https://images.metahub.space/logo/medium/$imdbId/img"
+
+        val bgDeferred = async { verifyImageUrl(client, bgUrl) }
+        val smallLogoDeferred = async { verifyImageUrl(client, smallLogoUrl) }
+        val bgOk = bgDeferred.await()
+        if (!bgOk) {
+            smallLogoDeferred.cancel()
+            return@coroutineScope null
+        }
+        val resolvedLogo = when {
+            smallLogoDeferred.await() -> smallLogoUrl
+            verifyImageUrl(client, mediumLogoUrl) -> mediumLogoUrl
+            else -> ""
+        }
+        HorizontalPreviewArtwork(
+            imageUrl = bgUrl,
+            logoUrl = resolvedLogo,
+            source = "imdb_metahub"
+        )
+    }
+
+    private suspend fun queryTvMazeArtwork(
+        client: OkHttpClient,
+        query: String,
+        item: MediaItem,
+        excluded: Set<String>
+    ): HorizontalPreviewArtwork? {
+        currentCoroutineContext().ensureActive()
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://api.tvmaze.com/singlesearch/shows?q=$encoded&embed=images"
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            val candidate = DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                selectBestTvMazeArtwork(resp.body?.string().orEmpty(), item)
+            } ?: return null
+
+            if (isExcludedUrl(candidate.imageUrl, excluded)) return null
+            candidate
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun queryAniListBanner(
+        client: OkHttpClient,
+        query: String,
+        item: MediaItem,
+        excluded: Set<String>
+    ): HorizontalPreviewArtwork? {
+        currentCoroutineContext().ensureActive()
+        val graphQuery = "query (\$search: String) { Page(perPage: 5) { media(type: ANIME, search: \$search) { title { romaji english } bannerImage } } }"
+        val payload = JSONObject().apply {
+            put("query", graphQuery)
+            put("variables", JSONObject().apply { put("search", query) })
+        }.toString()
+        return try {
+            val req = Request.Builder()
+                .url("https://graphql.anilist.co")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Accept", "application/json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val parsed = selectBestAniListBanner(resp.body?.string().orEmpty(), item) ?: return@use null
+                parsed.takeUnless { isExcludedUrl(it.imageUrl, excluded) }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -408,12 +1002,6 @@ object PosterRescueResolver {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val postType = if (item.isSeriesLike) "tvshows" else "movies"
         val url = "https://lamovie.org/wp-api/v1/search?q=$encoded&postType=$postType"
-        val refStrings = listOf(
-            normalizeForMatch(cleanSearchTitle(item.alias)),
-            normalizeForMatch(cleanSearchTitle(item.title))
-        ).filter { it.length >= 2 }.distinct()
-        if (refStrings.isEmpty()) return null
-
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -423,27 +1011,36 @@ object PosterRescueResolver {
                 .build()
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val root = JSONObject(resp.body?.string().orEmpty())
-                val posts = root.optJSONObject("data")?.optJSONArray("posts") ?: return@use null
-                var bestUrl: String? = null
-                var bestSim = 0.0
-                for (i in 0 until posts.length()) {
-                    val obj = posts.optJSONObject(i) ?: continue
-                    val hitTitle = normalizeForMatch(cleanSearchTitle(obj.optString("title", "")))
-                    val sim = refStrings.maxOf { ref -> computeTitleSimilarity(hitTitle, ref) }
-                    if (sim < 0.72 || sim <= bestSim) continue
-                    val images = obj.optJSONObject("images")
-                    val rawPath = images?.optString("poster", "")?.ifBlank { images.optString("backdrop", "") }.orEmpty().trim()
-                    if (rawPath.isEmpty()) continue
-                    val resolved = if (rawPath.startsWith("http://", true) || rawPath.startsWith("https://", true)) {
-                        rawPath
-                    } else {
-                        "https://lamovie.org/wp-content/uploads${if (rawPath.startsWith("/")) "" else "/"}$rawPath"
-                    }
-                    bestSim = sim
-                    bestUrl = resolved
-                }
-                bestUrl
+                selectBestMovieZoneImage(resp.body?.string().orEmpty(), item, preferBackdrop = false)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun queryMovieZoneBackdrop(
+        client: OkHttpClient,
+        query: String,
+        item: MediaItem,
+        excluded: Set<String>
+    ): String? {
+        currentCoroutineContext().ensureActive()
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val postType = if (item.isSeriesLike) "tvshows" else "movies"
+        val url = "https://lamovie.org/wp-api/v1/search?q=$encoded&postType=$postType"
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("Referer", "https://lamovie.org/")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val hit = selectBestMovieZoneImage(resp.body?.string().orEmpty(), item, preferBackdrop = true)
+                hit?.takeUnless { isExcludedUrl(it, excluded) }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -458,15 +1055,29 @@ object PosterRescueResolver {
             val headReq = Request.Builder()
                 .url(url)
                 .head()
-                .header("User-Agent", "MiTVPlus-TV/1.0")
+                .header("User-Agent", "Mozilla/5.0")
                 .build()
-            DnsXResolver.executeCancellable(client, headReq).use { resp ->
+            val headCode = DnsXResolver.executeCancellable(client, headReq).use { resp ->
                 if (resp.isSuccessful) {
                     val ct = resp.header("Content-Type").orEmpty()
-                    return@use ct.isEmpty() || ct.startsWith("image/", ignoreCase = true)
+                    return ct.isEmpty() || ct.startsWith("image/", ignoreCase = true)
                 }
-                false
+                resp.code
             }
+            if (headCode == 403 || headCode == 405) {
+                val rangeReq = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Range", "bytes=0-1023")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .build()
+                return DnsXResolver.executeCancellable(client, rangeReq).use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val ct = resp.header("Content-Type").orEmpty()
+                    ct.isEmpty() || ct.startsWith("image/", ignoreCase = true)
+                }
+            }
+            false
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {

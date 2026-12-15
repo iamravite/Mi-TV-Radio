@@ -580,7 +580,8 @@ object SampleCatalogProvider {
                 isPortal = !streamUrl.startsWith("http", ignoreCase = true),
                 alias = alias,
                 country = country,
-                railNames = listOf(rowName)
+                railNames = listOf(rowName),
+                landscapeUrl = landscape
             )
         }
         return M3uAndCatalogParser.normalizeCatalogItems(out)

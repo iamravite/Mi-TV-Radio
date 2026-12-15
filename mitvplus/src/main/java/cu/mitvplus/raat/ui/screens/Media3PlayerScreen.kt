@@ -134,6 +134,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -338,6 +341,8 @@ fun Media3PlayerHost(
     var prematureEndReconnectedKey by remember { mutableStateOf("") }
     var lastAutoAdvanceKey by remember { mutableStateOf<String?>(null) }
     var lastAutoAdvanceAtMs by remember { mutableLongStateOf(0L) }
+    var episodeLoadedAtMs by remember(activeTarget) { mutableLongStateOf(System.currentTimeMillis()) }
+    var vodFreezeRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
 
     val effectiveVodItem = remember(activeTarget, hydratedVodItem) {
         (activeTarget as? PlayerTarget.Vod)?.let { vod ->
@@ -347,6 +352,7 @@ fun Media3PlayerHost(
                     title = M3uAndCatalogParser.cleanVodProgramTitle(h.title.ifBlank { vod.item.title }),
                     posterUrl = h.posterUrl.ifBlank { vod.item.posterUrl },
                     backdropUrl = h.backdropUrl.ifBlank { vod.item.backdropUrl },
+                    landscapeUrl = h.landscapeUrl.ifBlank { vod.item.landscapeUrl },
                     durationMinutes = vod.item.durationMinutes.takeIf { it > 0 } ?: h.durationMinutes,
                     seasons = if (vod.item.seasons.isEmpty()) h.seasons else vod.item.seasons,
                     portalType = h.portalType.ifBlank { vod.item.portalType },
@@ -361,9 +367,12 @@ fun Media3PlayerHost(
     val vodMetadataDurationMinutes = remember(activeTarget, effectiveVodItem) {
         when (val t = activeTarget) {
             is PlayerTarget.Vod -> {
-                t.episode?.durationMinutes?.takeIf { it > 0 }
-                    ?: effectiveVodItem?.durationMinutes?.takeIf { it > 0 }
-                    ?: t.item.durationMinutes.coerceAtLeast(0)
+                if (t.episode != null) {
+                    t.episode.durationMinutes.coerceAtLeast(0)
+                } else {
+                    effectiveVodItem?.durationMinutes?.takeIf { it > 0 }
+                        ?: t.item.durationMinutes.coerceAtLeast(0)
+                }
             }
             is PlayerTarget.Live -> 0
         }
@@ -688,6 +697,28 @@ fun Media3PlayerHost(
         saveVodProgressSnapshot()
         hardStopCurrentStream()
         onClosePlayer()
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                val currentVod = latestTargetState as? PlayerTarget.Vod ?: return@LifecycleEventObserver
+                val pos = runCatching { exoPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                if (resumeSeekTargetMs <= 1000L && pos > 2000L) {
+                    val itemToSave = latestEffectiveVodItem ?: currentVod.item
+                    val dur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                        playerDurationMs = runCatching { exoPlayer.duration }.getOrDefault(C.TIME_UNSET),
+                        metadataDurationMinutes = latestVodMetadataDurationMinutes
+                    )
+                    latestSaveVodProgress(itemToSave, currentVod.episode, pos, dur)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(externalTarget) {
@@ -1287,18 +1318,31 @@ fun Media3PlayerHost(
                         }
                     }
                     if (resumeSeekTargetMs > 1000L && latestTargetState is PlayerTarget.Vod) {
-                        val clamped = if (readyDur > 2000L) {
-                            resumeSeekTargetMs.coerceAtMost(readyDur - 2000L)
-                        } else {
-                            resumeSeekTargetMs
-                        }
-                        val curVodPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        val missedInitialSeek = curVodPos < 2_000L && clamped > 3_000L
-                        if (!missedInitialSeek) {
-                            currentPosMs = curVodPos
+                        val isInitialNearEndResume = readyDur > 60_000L &&
+                            lastUserVodSeekAtMs == 0L &&
+                            prematureEndReconnectedKey.isBlank() &&
+                            resumeSeekTargetMs >= readyDur - 20_000L
+                        if (isInitialNearEndResume) {
                             resumeSeekTargetMs = 0L
+                            currentPosMs = 0L
                             exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-                        } else if (resumeSeekAttempts == 0 && exoPlayer.isCurrentMediaItemSeekable) {
+                            if (exoPlayer.currentPosition > 3_000L && exoPlayer.isCurrentMediaItemSeekable) {
+                                exoPlayer.seekTo(0L)
+                            }
+                            exoPlayer.playWhenReady = true
+                        } else {
+                            val clamped = if (readyDur > 2000L) {
+                                resumeSeekTargetMs.coerceAtMost(readyDur - 2000L)
+                            } else {
+                                resumeSeekTargetMs
+                            }
+                            val curVodPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            val missedInitialSeek = curVodPos < 2_000L && clamped > 3_000L
+                            if (!missedInitialSeek) {
+                                currentPosMs = curVodPos
+                                resumeSeekTargetMs = 0L
+                                exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            } else if (resumeSeekAttempts == 0 && exoPlayer.isCurrentMediaItemSeekable) {
                             expectedSeekDiscontinuitySeq = seekDiscontinuitySeq
                             expectResumeSeekDiscontinuity = false
                             pendingVodSeekTargetMs = -1L
@@ -1333,6 +1377,7 @@ fun Media3PlayerHost(
                                 resumeSeekTargetMs = 0L
                                 exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                             }
+                        }
                         }
                     } else if (latestTargetState is PlayerTarget.Vod &&
                         lastCommittedVodSeekTargetMs > 3_000L &&
@@ -1922,7 +1967,11 @@ fun Media3PlayerHost(
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: -1
             val hasVideoTrack = exoPlayer.videoFormat != null
 
-            if (activeTarget is PlayerTarget.Live &&
+            val canWatchVodFreeze = activeTarget is PlayerTarget.Vod &&
+                resumeSeekTargetMs <= 1000L &&
+                lastCommittedVodSeekTargetMs <= 1000L &&
+                (exoPlayer.bufferedPosition - nowPos) > 1_000L
+            if ((activeTarget is PlayerTarget.Live || canWatchVodFreeze) &&
                 state == Player.STATE_READY &&
                 playing &&
                 delta > 150L &&
@@ -1938,7 +1987,7 @@ fun Media3PlayerHost(
                 videoFreezeSeconds = 0
             }
 
-            if (videoFreezeSeconds >= 5) {
+            if (activeTarget is PlayerTarget.Live && videoFreezeSeconds >= 5) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 LiveHlsBufferInterceptor.resetSession()
@@ -1962,6 +2011,25 @@ fun Media3PlayerHost(
                 lastObservedPos = nowPos
                 lastRenderedFrames = renderedNow
                 continue
+            } else if (activeTarget is PlayerTarget.Vod && videoFreezeSeconds >= 4) {
+                videoFreezeSeconds = 0
+                stalledSeconds = 0
+                if (vodFreezeRecoveryCount < 6) {
+                    vodFreezeRecoveryCount += 1
+                    val activeUrl = activeStreamOverrideUrl
+                        ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                        ?: resolvedStream?.url
+                    if (!activeUrl.isNullOrBlank()) {
+                        VodMediaCache.evictUrlCache(activeUrl)
+                    }
+                    bypassVodCache = true
+                    resumeSeekTargetMs = nowPos
+                    resumeSeekAttempts = 0
+                    retryCounter += 1
+                }
+                lastObservedPos = nowPos
+                lastRenderedFrames = renderedNow
+                continue
             }
 
             if (state == Player.STATE_READY && playing && delta > 150L) {
@@ -1970,6 +2038,7 @@ fun Media3PlayerHost(
                 if (steadyAdvanceMs >= 8_000L) {
                     liveAutoRecoveryCount = 0
                     liveEdgeSnapCount = 0
+                    vodFreezeRecoveryCount = 0
                     prematureEndReconnectedKey = ""
                 }
             } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
@@ -2690,7 +2759,8 @@ fun Media3PlayerHost(
                 alreadyReconnectedForEpisode = prematureEndReconnectedKey == episodeKey,
                 lastAutoAdvanceKey = lastAutoAdvanceKey,
                 lastAutoAdvanceAtMs = lastAutoAdvanceAtMs,
-                nowMs = System.currentTimeMillis()
+                nowMs = System.currentTimeMillis(),
+                episodeLoadedElapsedMs = (System.currentTimeMillis() - episodeLoadedAtMs).coerceAtLeast(0L)
             )
         ) {
             is VodEndAction.ReconnectAt -> {
@@ -3234,12 +3304,46 @@ fun Media3PlayerHost(
                     .zIndex(2f)
             ) {
                 if (isVodInitialOrResumeLoad) {
+                    val vodTarget = activeTarget as? PlayerTarget.Vod
+                    val vodItemNow = effectiveVodItem ?: vodTarget?.item
+                    val loadingBackdropUrl = vodItemNow?.backdropUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: vodItemNow?.landscapeUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: vodItemNow?.posterUrl?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: vodTarget?.episode?.thumbnailUrl?.trim().orEmpty()
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(PureBlack)
                             .testTag("vod_antifreeze_shield")
-                    )
+                    ) {
+                        if (loadingBackdropUrl.isNotEmpty()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(loadingBackdropUrl)
+                                    .crossfade(180)
+                                    .build(),
+                                contentDescription = M3uAndCatalogParser.cleanVodProgramTitle(vodItemNow?.title.orEmpty()),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = 0.72f }
+                                    .testTag("vod_loading_backdrop_image")
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                PureBlack.copy(alpha = 0.45f),
+                                                PureBlack.copy(alpha = 0.25f),
+                                                PureBlack.copy(alpha = 0.78f)
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                    }
                 } else if (activeTarget is PlayerTarget.Vod && !isInPlaceVodSwitch) {
                     Box(
                         modifier = Modifier

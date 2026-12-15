@@ -205,6 +205,7 @@ class NetworkRepository(
                 synopsis = detailed.synopsis.ifBlank { item.synopsis },
                 posterUrl = detailed.posterUrl.ifBlank { item.posterUrl },
                 backdropUrl = detailed.backdropUrl.ifBlank { item.backdropUrl },
+                landscapeUrl = detailed.landscapeUrl.ifBlank { item.landscapeUrl },
                 seasons = detailed.seasons.ifEmpty { item.seasons },
                 portalType = detailed.portalType.ifBlank { item.portalType },
                 alias = detailed.alias.ifBlank { item.alias },

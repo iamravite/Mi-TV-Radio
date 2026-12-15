@@ -456,10 +456,14 @@ object M3uAndCatalogParser {
                 obj,
                 "posterUrl", "poster_url", "poster", "poster_path", "image", "imageUrl", "cover", "coverUrl", "programPoster", "programImage"
             )
+            val landscapeUrl = firstNonEmpty(
+                obj,
+                "landscapeUrl", "landscape_url", "landscape"
+            )
             val backdropUrl = firstNonEmpty(
                 obj,
                 "backdropUrl", "backdrop_url", "backdrop", "backdrop_path"
-            ).ifEmpty { posterUrl }
+            ).ifEmpty { landscapeUrl.ifEmpty { posterUrl } }
             val streamUrl = firstNonEmpty(obj, "streamUrl", "stream_url", "url")
 
             if (streamUrl.isEmpty()) continue
@@ -491,7 +495,8 @@ object M3uAndCatalogParser {
                     is2026Release = year >= 2026 || RELEASE_RAIL_REGEX.containsMatchIn(railName),
                     portalType = if (isSeries) "teleplay" else "movie",
                     country = resolvedCountry,
-                    railNames = listOf(railName)
+                    railNames = listOf(railName),
+                    landscapeUrl = landscapeUrl
                 )
             )
         }
@@ -517,6 +522,7 @@ object M3uAndCatalogParser {
             obj.put("synopsis", item.synopsis)
             obj.put("posterUrl", item.posterUrl)
             obj.put("backdropUrl", item.backdropUrl)
+            obj.put("landscapeUrl", item.landscapeUrl)
             obj.put("streamUrl", item.streamUrl)
             obj.put("is2026Release", item.is2026Release)
             obj.put("portalType", item.portalType)
@@ -584,7 +590,8 @@ object M3uAndCatalogParser {
                 isMovieZone = obj.optBoolean("isMovieZone", false),
                 alias = obj.optString("alias", ""),
                 country = country,
-                railNames = parsedRailNames
+                railNames = parsedRailNames,
+                landscapeUrl = obj.optString("landscapeUrl", "")
             )
         }
         return normalizeCatalogItems(out)
@@ -744,6 +751,7 @@ object M3uAndCatalogParser {
                         genres = mergedGenres,
                         posterUrl = existing.posterUrl.ifEmpty { item.posterUrl },
                         backdropUrl = existing.backdropUrl.ifEmpty { item.backdropUrl },
+                        landscapeUrl = existing.landscapeUrl.ifEmpty { item.landscapeUrl },
                         synopsis = existing.synopsis.ifEmpty { item.synopsis },
                         alias = existing.alias.ifEmpty { item.alias },
                         country = existing.country.ifBlank { item.country },

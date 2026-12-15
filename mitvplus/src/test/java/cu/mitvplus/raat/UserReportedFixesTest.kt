@@ -20,18 +20,24 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadProgress
 import cu.mitvplus.raat.data.VodDownloadQueueManager
+import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.CatalogLoadState
+import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.model.SeasonInfo
 import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.XuperViewModel
 import cu.mitvplus.raat.ui.screens.Media3PlayerHost
 import cu.mitvplus.raat.ui.screens.VodDetailScreen
+import cu.mitvplus.raat.ui.screens.VodEndAction
+import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
 import cu.mitvplus.raat.ui.screens.WelcomeScreen
 import cu.mitvplus.raat.ui.theme.XuperTVTheme
 import kotlinx.coroutines.delay
@@ -388,4 +394,149 @@ class UserReportedFixesTest {
         assertTrue("Progress floor must never drop back to 0%", (observedFractions.firstOrNull() ?: 0f) >= 0.60f)
         manager.remove(taskId)
     }
+
+    @Test
+    fun `watchHistoryHelper prioritizes episode id over repeated number and discards near end positions`() {
+        val epA = EpisodeItem(
+            id = "ep_real_a",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            title = "Capítulo A",
+            durationMinutes = 45,
+            streamUrl = "https://cdn.example.com/a.mp4",
+            synopsis = ""
+        )
+        val epBWithRepeatedNumber = EpisodeItem(
+            id = "ep_real_b",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            title = "Capítulo B",
+            durationMinutes = 45,
+            streamUrl = "https://cdn.example.com/b.mp4",
+            synopsis = ""
+        )
+        val history = WatchHistoryEntry(
+            mediaId = "ser_repeat",
+            episodeId = "ep_real_a",
+            positionMs = 900_000L,
+            durationMs = 2_700_000L,
+            updatedAtMs = 1_000L,
+            seasonNumber = 1,
+            episodeNumber = 1
+        )
+        assertEquals(900_000L, WatchHistoryHelper.resolveResumePositionMs(history, epA))
+        assertEquals(0L, WatchHistoryHelper.resolveResumePositionMs(history, epBWithRepeatedNumber))
+        assertEquals(0L, WatchHistoryHelper.resolveResumePositionMs(history, null))
+
+        val nearEndHistory = history.copy(positionMs = 2_685_000L, durationMs = 2_700_000L)
+        assertEquals(0L, WatchHistoryHelper.resolveResumePositionMs(nearEndHistory, epA))
+    }
+
+    @androidx.media3.common.util.UnstableApi
+    @Test
+    fun `vodSubtitleSupport advances by id when numbers repeat and enforces global brake and unplayed guards`() {
+        val ep1 = EpisodeItem("id_101", 1, 1, "Cap 1", 40, "https://cdn.example.com/1.mp4", "")
+        val ep2RepeatedNum = EpisodeItem("id_102", 1, 1, "Cap 2", 42, "https://cdn.example.com/2.mp4", "")
+        val ep3 = EpisodeItem("id_103", 1, 3, "Cap 3", 45, "https://cdn.example.com/3.mp4", "")
+        val series = makeMedia("ser_chain", "Serie Cadena").copy(
+            kind = MediaKind.SERIES,
+            durationMinutes = 420,
+            seasons = listOf(SeasonInfo(1, "T1", listOf(ep1, ep2RepeatedNum, ep3)))
+        )
+
+        val next = VodSubtitleSupport.findNextDistinctEpisode(series, ep1)
+        assertEquals("id_102", next?.id)
+
+        // 0s / unplayed stream must never trigger auto-advance
+        val unplayed = VodSubtitleSupport.decideVodEndAction(
+            item = series,
+            currentEpisode = ep1,
+            currentPosMs = 2_000L,
+            realDurationMs = 0L,
+            alreadyReconnectedForEpisode = true,
+            lastAutoAdvanceKey = null,
+            lastAutoAdvanceAtMs = 0L,
+            nowMs = 100_000L,
+            episodeLoadedElapsedMs = 5_000L
+        )
+        assertEquals(VodEndAction.None, unplayed)
+
+        // Barely-loaded chapter ending early without real duration evidence must stay stopped
+        val quickCut = VodSubtitleSupport.decideVodEndAction(
+            item = series,
+            currentEpisode = ep1.copy(durationMinutes = 0),
+            currentPosMs = 65_000L,
+            realDurationMs = 0L,
+            alreadyReconnectedForEpisode = true,
+            lastAutoAdvanceKey = null,
+            lastAutoAdvanceAtMs = 0L,
+            nowMs = 100_000L,
+            episodeLoadedElapsedMs = 10_000L
+        )
+        assertEquals(VodEndAction.None, quickCut)
+
+        // Global 45s cooldown blocks chaining from ep2 -> ep3 right after ep1 -> ep2
+        val chainedBrake = VodSubtitleSupport.decideVodEndAction(
+            item = series,
+            currentEpisode = ep2RepeatedNum,
+            currentPosMs = 2_510_000L,
+            realDurationMs = 2_520_000L,
+            alreadyReconnectedForEpisode = false,
+            lastAutoAdvanceKey = VodSubtitleSupport.buildEpisodeKey(series.id, ep1),
+            lastAutoAdvanceAtMs = 100_000L,
+            nowMs = 120_000L,
+            episodeLoadedElapsedMs = 90_000L
+        )
+        assertEquals(VodEndAction.None, chainedBrake)
+    }
+
+    @Test
+    fun `magisPortalClient normalizes millisecond durations to minutes`() {
+        val client = cu.mitvplus.raat.data.portal.MagisPortalClient()
+        assertEquals(90, client.parseDurationMinutes("5400000"))
+        assertEquals(45, client.parseDurationMinutes("2700"))
+        assertEquals(112, client.parseDurationMinutes("112 min"))
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `vod player displays featured backdrop behind initial loading shield`() {
+        val vod = makeMedia("mv_backdrop_load", "Película Backdrop").copy(
+            backdropUrl = "https://cdn.example.com/featured_backdrop.jpg",
+            posterUrl = "https://cdn.example.com/poster.jpg"
+        )
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Media3PlayerHost(
+                    externalTarget = PlayerTarget.Vod(vod),
+                    isCompactScale = false,
+                    allLiveChannels = emptyList(),
+                    isLiveFavoritesMode = false,
+                    favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
+                    preferences = UserPreferencesState(),
+                    onTargetChanged = {},
+                    onClosePlayer = {},
+                    onSaveVodProgress = { _, _, _, _ -> },
+                    onToggleLiveFavoritesMode = {},
+                    onCycleFavoriteSortOrder = {},
+                    onUpdateAspectRatio = {},
+                    onUpdatePreferredResolution = {},
+                    onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+                    onResolvePlayback = { _, _, _, _ ->
+                        delay(2_000L)
+                        Result.success(ResolvedStream(url = "https://example.com/movie.mp4"))
+                    },
+                    onToggleChannelFavorite = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 2_000L) {
+            composeTestRule.onAllNodes(hasTestTag("vod_antifreeze_shield")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
+        composeTestRule.onNodeWithTag("vod_loading_backdrop_image", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithTag("vod_artwork_loader").assertExists()
+    }
 }
+

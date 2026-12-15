@@ -279,4 +279,68 @@ class SeasonalThemeTest {
         composeTestRule.onNodeWithText("Sinopsis original del catálogo.").assertExists()
         composeTestRule.onNodeWithTag("detail_localizing_badge").assertDoesNotExist()
     }
+
+    @Test
+    fun vodPreviewPlayerBox_rendersHorizontalPosterAndClearLogoWithoutDuplicatingBackdrop() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val testImageLoader = coil.ImageLoader.Builder(context)
+            .components {
+                add(
+                    coil.intercept.Interceptor { chain ->
+                        coil.request.SuccessResult(
+                            drawable = android.graphics.drawable.ColorDrawable(android.graphics.Color.DKGRAY),
+                            request = chain.request,
+                            dataSource = coil.decode.DataSource.MEMORY
+                        )
+                    }
+                )
+            }
+            .build()
+        coil.Coil.setImageLoader(testImageLoader)
+        try {
+            val movie = MediaItem(
+                id = "hprev_ui_1",
+                title = "Horizontal Preview Film",
+                year = 2025,
+                rating = 8.4,
+                durationMinutes = 115,
+                kind = MediaKind.MOVIE,
+                sections = setOf(HomeTab.MOVIES),
+                railName = "Estrenos",
+                genres = listOf("Acción"),
+                director = "Director",
+                cast = emptyList(),
+                synopsis = "Sinopsis",
+                posterUrl = "https://example.com/poster.jpg",
+                backdropUrl = "https://example.com/vod_secondary_backdrop.jpg",
+                streamUrl = "https://example.com/movie.mp4",
+                landscapeUrl = "https://example.com/vod_landscape.jpg"
+            )
+            val previewArtwork = cu.mitvplus.raat.data.portal.PosterRescueResolver.HorizontalPreviewArtwork(
+                imageUrl = "https://images.metahub.space/background/medium/tt0862856/img",
+                logoUrl = "https://images.metahub.space/logo/small/tt0862856/img",
+                source = "imdb_metahub"
+            )
+            composeTestRule.setContent {
+                XuperTVTheme {
+                    cu.mitvplus.raat.ui.components.VodPreviewPlayerBox(
+                        item = movie,
+                        previewEpisode = null,
+                        startPositionMs = 0L,
+                        preferredResolutionHeight = 720,
+                        isLoadingDetail = false,
+                        pausePlayback = false,
+                        previewArtwork = previewArtwork,
+                        onPlayFullscreen = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("detail_preview_player_box").assertExists()
+            composeTestRule.onNodeWithTag("detail_preview_poster_image", useUnmergedTree = true).assertExists()
+            composeTestRule.onNodeWithTag("detail_preview_poster_logo", useUnmergedTree = true).assertExists()
+        } finally {
+            coil.Coil.setImageLoader(coil.ImageLoader.Builder(context).build())
+        }
+    }
 }

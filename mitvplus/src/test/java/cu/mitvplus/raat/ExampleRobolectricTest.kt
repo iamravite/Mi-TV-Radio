@@ -3239,7 +3239,7 @@ class ExampleRobolectricTest {
       synopsis = ""
     )
     val ep1Duplicate = EpisodeItem(
-      id = "ep_1_dup",
+      id = "ep_1",
       seasonNumber = 1,
       episodeNumber = 1,
       title = "Piloto (Copia)",
@@ -3275,7 +3275,7 @@ class ExampleRobolectricTest {
       seasons = listOf(cu.mitvplus.raat.data.model.SeasonInfo(1, "Temporada 1", listOf(ep1, ep1Duplicate, ep2)))
     )
 
-    // 1. Premature cut (<60s with long real duration) -> 1x ReconnectAt same position
+    // 1. Premature cut (< realDuration - 25s) -> 1x ReconnectAt same position
     val premature = support.decideVodEndAction(
       item = series,
       currentEpisode = ep1,
@@ -3288,8 +3288,8 @@ class ExampleRobolectricTest {
     )
     assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.ReconnectAt(18_500L), premature)
 
-    // 2. After reconnect attempt already used, advance and skip duplicate T1E1 -> jump directly to ep2
-    val advance = support.decideVodEndAction(
+    // 2. Second premature cut in the same chapter -> stop cleanly (None), NEVER jump ahead
+    val secondPremature = support.decideVodEndAction(
       item = series,
       currentEpisode = ep1,
       currentPosMs = 18_500L,
@@ -3299,10 +3299,23 @@ class ExampleRobolectricTest {
       lastAutoAdvanceAtMs = 0L,
       nowMs = 105_000L
     )
+    assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.None, secondPremature)
+
+    // 3. Real completion near end advances cleanly and skips duplicate ep1 -> jump directly to ep2
+    val advance = support.decideVodEndAction(
+      item = series,
+      currentEpisode = ep1,
+      currentPosMs = 2_385_000L,
+      realDurationMs = 2_400_000L,
+      alreadyReconnectedForEpisode = true,
+      lastAutoAdvanceKey = null,
+      lastAutoAdvanceAtMs = 0L,
+      nowMs = 110_000L
+    )
     assertTrue(advance is cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode)
     assertEquals("ep_2", (advance as cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode).nextEpisode.id)
 
-    // 3. Anti-bounce blocks duplicate rapid advance within 90s on the same episode
+    // 4. Anti-bounce blocks duplicate rapid advance within 90s on the same episode
     val blocked = support.decideVodEndAction(
       item = series,
       currentEpisode = ep1,
@@ -3310,12 +3323,12 @@ class ExampleRobolectricTest {
       realDurationMs = 2_400_000L,
       alreadyReconnectedForEpisode = true,
       lastAutoAdvanceKey = support.buildEpisodeKey(series.id, ep1),
-      lastAutoAdvanceAtMs = 105_000L,
+      lastAutoAdvanceAtMs = 110_000L,
       nowMs = 140_000L
     )
     assertEquals(cu.mitvplus.raat.ui.screens.VodEndAction.None, blocked)
 
-    // 4. Final episode returns SeriesCompleted
+    // 5. Final episode returns SeriesCompleted
     val finale = support.decideVodEndAction(
       item = series,
       currentEpisode = ep2,

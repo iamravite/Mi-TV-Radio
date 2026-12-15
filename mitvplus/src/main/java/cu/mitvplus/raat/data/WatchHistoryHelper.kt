@@ -115,13 +115,25 @@ object WatchHistoryHelper {
 
     fun resolveResumePositionMs(history: WatchHistoryEntry?, episode: EpisodeItem?): Long {
         if (history == null || history.positionMs <= 0L) return 0L
-        if (episode == null) return history.positionMs
-        val savedEpId = history.episodeId
-        if (savedEpId.isNullOrBlank()) return history.positionMs
-        val matchesById = savedEpId == episode.id
-        val matchesByNumber = history.seasonNumber == episode.seasonNumber &&
+        if (history.durationMs > 60_000L && history.positionMs >= history.durationMs - 20_000L) {
+            return 0L
+        }
+        val savedEpId = history.episodeId?.trim().orEmpty()
+        if (episode == null) {
+            return if (savedEpId.isNotEmpty()) 0L else history.positionMs
+        }
+        val currentEpId = episode.id.trim()
+        if (savedEpId.isNotEmpty() && currentEpId.isNotEmpty()) {
+            return if (savedEpId == currentEpId) history.positionMs else 0L
+        }
+        if (savedEpId.isEmpty() && history.episodeId == null) {
+            return history.positionMs
+        }
+        val matchesByNumber = history.seasonNumber > 0 &&
+            history.episodeNumber > 0 &&
+            history.seasonNumber == episode.seasonNumber &&
             history.episodeNumber == episode.episodeNumber
-        return if (matchesById || matchesByNumber) history.positionMs else 0L
+        return if (matchesByNumber) history.positionMs else 0L
     }
 
     fun formatResumeTime(positionMs: Long): String {

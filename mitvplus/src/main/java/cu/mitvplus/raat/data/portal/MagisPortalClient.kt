@@ -1304,6 +1304,7 @@ class MagisPortalClient(
                         cast = explicitCast,
                         posterUrl = parsedSeasonItem?.posterUrl.orEmpty(),
                         backdropUrl = parsedSeasonItem?.backdropUrl.orEmpty(),
+                        landscapeUrl = parsedSeasonItem?.landscapeUrl.orEmpty(),
                         displayTitle = parsedSeasonItem?.title.orEmpty(),
                         country = explicitCountry
                     )
@@ -2355,10 +2356,18 @@ class MagisPortalClient(
 
         val iconUrl = imageFromAsset(asset, "icon")
         val posterUrl = imageFromAsset(asset, "poster")
+        val explicitLandscapeUrl = imageFromAsset(asset, "landscape")
         val stageUrl = imageFromAsset(asset, "stage")
 
         val primaryPoster = iconUrl.ifEmpty { posterUrl }
-        val primaryBackdrop = stageUrl.ifEmpty { posterUrl.ifEmpty { iconUrl } }
+        val primaryLandscape = explicitLandscapeUrl.ifEmpty {
+            if (iconUrl.isNotEmpty() && posterUrl.isNotEmpty() && !posterUrl.equals(iconUrl, ignoreCase = true)) {
+                posterUrl
+            } else {
+                ""
+            }
+        }
+        val primaryBackdrop = stageUrl.ifEmpty { primaryLandscape.ifEmpty { posterUrl.ifEmpty { iconUrl } } }
 
         val rawDate = asset.optString("releaseTime").ifBlank { asset.optString("releaseDate") }.trim()
         val year = rawDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
@@ -2470,7 +2479,8 @@ class MagisPortalClient(
                 isMovieZone = false,
                 alias = alias,
                 country = country,
-                railNames = listOf(cleanRailName)
+                railNames = listOf(cleanRailName),
+                landscapeUrl = primaryLandscape
             )
         )
     }
@@ -2551,12 +2561,15 @@ class MagisPortalClient(
                     asset.optString("landscapeUrl").ifBlank { asset.optString("bannerImage") }
                 }
             }
+            "landscape" -> asset.optString("landscapeUrl").ifBlank {
+                asset.optString("landscape").ifBlank { asset.optString("bannerImage") }
+            }
             else -> ""
         }
         return normalizePortalImage(fallback)
     }
 
-    private fun parseDurationMinutes(raw: String): Int {
+    internal fun parseDurationMinutes(raw: String): Int {
         val clean = raw.trim()
         if (clean.isEmpty()) return 95
         val hms = Regex("""^(\d{1,2}):(\d{2}):(\d{2})$""").find(clean)
@@ -2568,6 +2581,7 @@ class MagisPortalClient(
         val num = Regex("""(\d+)""").find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
         return when {
             num == null -> 95
+            num >= 60_000 -> (num / 60_000).coerceAtLeast(1)
             num > 1000 -> (num / 60).coerceAtLeast(1)
             else -> num.coerceAtLeast(1)
         }

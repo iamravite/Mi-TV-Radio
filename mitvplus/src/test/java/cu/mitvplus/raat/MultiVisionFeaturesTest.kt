@@ -1129,7 +1129,7 @@ class MultiVisionFeaturesTest {
             streamUrl = "https://cdn.example.com/1.mp4",
             synopsis = ""
         )
-        val ep1Dup = ep1.copy(id = "ep_1_dup", title = "Cap 1 Dup")
+        val ep1SameIdDup = ep1.copy(title = "Cap 1 Dup")
         val ep2 = cu.mitvplus.raat.data.model.EpisodeItem(
             id = "ep_2",
             seasonNumber = 1,
@@ -1155,7 +1155,7 @@ class MultiVisionFeaturesTest {
             posterUrl = "",
             backdropUrl = "",
             streamUrl = "",
-            seasons = listOf(cu.mitvplus.raat.data.model.SeasonInfo(1, "T1", listOf(ep1, ep1Dup, ep2)))
+            seasons = listOf(cu.mitvplus.raat.data.model.SeasonInfo(1, "T1", listOf(ep1, ep1SameIdDup, ep2)))
         )
 
         assertEquals(
@@ -1171,18 +1171,34 @@ class MultiVisionFeaturesTest {
                 nowMs = 10_000L
             )
         )
+        // Second premature cut in the same episode MUST stop cleanly instead of jumping ahead (v3.1.130)
+        assertEquals(
+            cu.mitvplus.raat.ui.screens.VodEndAction.None,
+            support.decideVodEndAction(
+                item = series,
+                currentEpisode = ep1,
+                currentPosMs = 12_000L,
+                realDurationMs = 2_400_000L,
+                alreadyReconnectedForEpisode = true,
+                lastAutoAdvanceKey = null,
+                lastAutoAdvanceAtMs = 0L,
+                nowMs = 15_000L
+            )
+        )
+        // Real end advances past same-ID duplicate to ep_2
         val adv = support.decideVodEndAction(
             item = series,
             currentEpisode = ep1,
-            currentPosMs = 12_000L,
+            currentPosMs = 2_390_000L,
             realDurationMs = 2_400_000L,
             alreadyReconnectedForEpisode = true,
             lastAutoAdvanceKey = null,
             lastAutoAdvanceAtMs = 0L,
-            nowMs = 15_000L
+            nowMs = 100_000L
         )
         assertTrue(adv is cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode)
         assertEquals("ep_2", (adv as cu.mitvplus.raat.ui.screens.VodEndAction.AdvanceToEpisode).nextEpisode.id)
+        // Global 45s brake blocks chaining ep2 immediately after advancing from ep1 (v3.1.128)
         assertEquals(
             cu.mitvplus.raat.ui.screens.VodEndAction.None,
             support.decideVodEndAction(
@@ -1192,8 +1208,8 @@ class MultiVisionFeaturesTest {
                 realDurationMs = 2_400_000L,
                 alreadyReconnectedForEpisode = true,
                 lastAutoAdvanceKey = support.buildEpisodeKey(series.id, ep1),
-                lastAutoAdvanceAtMs = 15_000L,
-                nowMs = 45_000L
+                lastAutoAdvanceAtMs = 100_000L,
+                nowMs = 130_000L
             )
         )
         assertEquals(
@@ -1206,7 +1222,7 @@ class MultiVisionFeaturesTest {
                 alreadyReconnectedForEpisode = false,
                 lastAutoAdvanceKey = null,
                 lastAutoAdvanceAtMs = 0L,
-                nowMs = 95_000L
+                nowMs = 200_000L
             )
         )
     }

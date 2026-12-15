@@ -257,6 +257,102 @@ class MagisCryptoAndPortalTest {
     }
 
     @Test
+    fun horizontalPreviewAndSecondaryBackdrop_resolveLightweightDistinctArtwork_andPreserveSnapshotLandscape() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val snapshot = SampleCatalogProvider.loadPortalSnapshot(context)
+        val trickItem = snapshot.firstOrNull { it.title == "Trick 'r Treat" }
+        assertNotNull(trickItem)
+        assertTrue(trickItem!!.landscapeUrl.isNotBlank())
+        assertTrue(!trickItem.landscapeUrl.equals(trickItem.backdropUrl, ignoreCase = true))
+
+        val imdbJson = """
+            {
+              "d": [
+                {"id":"tt0862856","l":"Trick 'r Treat","qid":"movie","y":2007,"rank":500,"i":{"imageUrl":"https://m.media-amazon.com/images/M/trick._V1_.jpg","width":500,"height":750}}
+              ]
+            }
+        """.trimIndent()
+        val mzJson = """
+            {
+              "data": {
+                "posts": [
+                  {
+                    "title": "Trick 'r Treat",
+                    "images": {
+                      "poster": "/2025/trick_poster.jpg",
+                      "backdrop": "https://cdn.example.org/trick_mz_backdrop.jpg"
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val mockInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            when {
+                url.contains("v3.sg.media-imdb.com/suggestion/") -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(imdbJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+                url == "https://images.metahub.space/background/medium/tt0862856/img" -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .header("Content-Type", "image/jpeg")
+                    .body("".toResponseBody("image/jpeg".toMediaType()))
+                    .build()
+                url == "https://images.metahub.space/logo/small/tt0862856/img" -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .header("Content-Type", "image/png")
+                    .body("".toResponseBody("image/png".toMediaType()))
+                    .build()
+                url.contains("lamovie.org/wp-api/v1/search") -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(mzJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+                else -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(404).message("Not Found")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+        }
+        val mockClient = OkHttpClient.Builder().addInterceptor(mockInterceptor).build()
+
+        cu.mitvplus.raat.data.portal.PosterRescueResolver.resetCachesForTest()
+        val tempDir = kotlin.io.path.createTempDirectory("hprev_cache_test").toFile()
+        try {
+            cu.mitvplus.raat.data.portal.PosterRescueResolver.initDiskCache(tempDir)
+            val preview = cu.mitvplus.raat.data.portal.PosterRescueResolver.resolveHorizontalPreviewArtwork(
+                item = trickItem,
+                excludeUrls = setOf(trickItem.backdropUrl),
+                client = mockClient
+            )
+            assertNotNull(preview)
+            assertEquals("https://images.metahub.space/background/medium/tt0862856/img", preview!!.imageUrl)
+            assertEquals("https://images.metahub.space/logo/small/tt0862856/img", preview.logoUrl)
+            assertEquals("imdb_metahub", preview.source)
+
+            // Secondary backdrop for fullscreen background must exclude the preview image and pick another provider
+            val secondaryBackdrop = cu.mitvplus.raat.data.portal.PosterRescueResolver.resolveSecondaryBackdropUrl(
+                item = trickItem,
+                excludeUrls = setOf(preview.imageUrl),
+                client = mockClient
+            )
+            assertEquals("https://cdn.example.org/trick_mz_backdrop.jpg", secondaryBackdrop)
+            assertTrue(!secondaryBackdrop.equals(preview.imageUrl, ignoreCase = true))
+
+            // Clear in-memory caches, reload from disk cache and verify persistence
+            cu.mitvplus.raat.data.portal.PosterRescueResolver.resetCachesForTest()
+            cu.mitvplus.raat.data.portal.PosterRescueResolver.initDiskCache(tempDir)
+            val cachedCopy = cu.mitvplus.raat.data.portal.PosterRescueResolver.peekCachedHorizontalPreview(trickItem)
+            assertEquals(preview, cachedCopy)
+        } finally {
+            cu.mitvplus.raat.data.portal.PosterRescueResolver.resetCachesForTest()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun githubUpdateManager_parsesLatestReleaseJson() {
         val sampleJson = """
             {

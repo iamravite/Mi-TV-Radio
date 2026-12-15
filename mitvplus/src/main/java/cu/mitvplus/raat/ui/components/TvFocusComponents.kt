@@ -463,10 +463,20 @@ fun ResilientMediaImage(
     isScrollSettled: Boolean = true,
     highResBackdrop: Boolean = false,
     fullscreenBackdrop: Boolean = false,
+    excludeRescueUrls: Set<String> = emptySet(),
+    useSecondaryBackdropResolver: Boolean = false,
     onLoadSuccessStateChanged: (Boolean) -> Unit = {},
     loading: @Composable () -> Unit = {},
     fallback: @Composable () -> Unit = {}
 ) {
+    val normalizedExcluded = remember(excludeRescueUrls) {
+        excludeRescueUrls.mapNotNull { it.trim().takeIf { u -> u.isNotEmpty() } }.toSet()
+    }
+    fun isExcluded(url: String): Boolean {
+        val clean = url.trim()
+        return clean.isNotEmpty() && normalizedExcluded.any { it.equals(clean, ignoreCase = true) }
+    }
+
     val primaryUrl = remember(item.id, item.posterUrl, item.backdropUrl, preferBackdrop) {
         if (preferBackdrop) {
             item.backdropUrl.ifBlank { item.posterUrl }
@@ -478,37 +488,58 @@ fun ResilientMediaImage(
         if (preferBackdrop) item.posterUrl else item.backdropUrl
     }
 
-    val initialCandidate = remember(item.id, primaryUrl, alternateUrl) {
+    val initialCandidate = remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) {
+        val rewrittenPrimary = PosterRescueResolver.rewriteToActiveMagisOrigin(primaryUrl)
+        val rewrittenAlternate = PosterRescueResolver.rewriteToActiveMagisOrigin(alternateUrl)
         when {
-            primaryUrl.isNotBlank() && !PosterRescueResolver.isKnownDeadUrl(primaryUrl) -> primaryUrl
-            else -> {
-                val rewritten = PosterRescueResolver.rewriteToActiveMagisOrigin(primaryUrl)
-                when {
-                    rewritten != null && !PosterRescueResolver.isKnownDeadUrl(rewritten) -> rewritten
-                    alternateUrl.isNotBlank() && !PosterRescueResolver.isKnownDeadUrl(alternateUrl) -> alternateUrl
-                    else -> PosterRescueResolver.peekCachedUrl(item)
-                }
-            }
+            primaryUrl.isNotBlank() &&
+                !PosterRescueResolver.isKnownDeadUrl(primaryUrl) &&
+                !isExcluded(primaryUrl) -> primaryUrl
+            rewrittenPrimary != null &&
+                !PosterRescueResolver.isKnownDeadUrl(rewrittenPrimary) &&
+                !isExcluded(rewrittenPrimary) -> rewrittenPrimary
+            alternateUrl.isNotBlank() &&
+                !PosterRescueResolver.isKnownDeadUrl(alternateUrl) &&
+                !isExcluded(alternateUrl) -> alternateUrl
+            rewrittenAlternate != null &&
+                !PosterRescueResolver.isKnownDeadUrl(rewrittenAlternate) &&
+                !isExcluded(rewrittenAlternate) -> rewrittenAlternate
+            else -> PosterRescueResolver.peekCachedUrl(item)?.takeUnless { isExcluded(it) }
         }
     }
 
-    var activeUrl by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(initialCandidate) }
-    var isRescuing by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(initialCandidate == null) }
-    var triedAlternate by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
-    var triedRescue by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
-    var rescueExhausted by remember(item.id, primaryUrl, alternateUrl) { mutableStateOf(false) }
+    var activeUrl by remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) { mutableStateOf(initialCandidate) }
+    var isRescuing by remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) { mutableStateOf(initialCandidate == null) }
+    var triedAlternate by remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) { mutableStateOf(false) }
+    var triedRescue by remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) { mutableStateOf(false) }
+    var rescueExhausted by remember(item.id, primaryUrl, alternateUrl, normalizedExcluded) { mutableStateOf(false) }
 
-    LaunchedEffect(item.id, primaryUrl, isRescuing, shouldLoadImage, isScrollSettled) {
+    LaunchedEffect(
+        item.id,
+        primaryUrl,
+        normalizedExcluded,
+        useSecondaryBackdropResolver,
+        isRescuing,
+        shouldLoadImage,
+        isScrollSettled
+    ) {
         if (!shouldLoadImage || !isRescuing || triedRescue) return@LaunchedEffect
         if (!isScrollSettled) {
             delay(120L)
         }
         onLoadSuccessStateChanged(false)
-        val rescued = PosterRescueResolver.resolvePosterUrl(
-            item = item,
-            failedUrl = primaryUrl.ifBlank { alternateUrl },
-            preferWide = preferBackdrop
-        )
+        val rescued = if (useSecondaryBackdropResolver) {
+            PosterRescueResolver.resolveSecondaryBackdropUrl(
+                item = item,
+                excludeUrls = normalizedExcluded
+            )
+        } else {
+            PosterRescueResolver.resolvePosterUrl(
+                item = item,
+                failedUrl = primaryUrl.ifBlank { alternateUrl },
+                preferWide = preferBackdrop
+            )?.takeUnless { isExcluded(it) }
+        }
         triedRescue = true
         if (!rescued.isNullOrBlank()) {
             activeUrl = rescued
@@ -535,18 +566,18 @@ fun ResilientMediaImage(
         val isTv = !BuildConfig.IS_MOBILE
         val request = remember(currentUrl, preferBackdrop, isTv, highResBackdrop, fullscreenBackdrop) {
             val reqWidth = when {
-                preferBackdrop && fullscreenBackdrop -> 780
-                preferBackdrop && highResBackdrop -> 780
+                preferBackdrop && fullscreenBackdrop -> 640
+                preferBackdrop && highResBackdrop -> 640
                 isTv && preferBackdrop -> 480
-                preferBackdrop -> 640
+                preferBackdrop -> 560
                 isTv -> 210
                 else -> 280
             }
             val reqHeight = when {
-                preferBackdrop && fullscreenBackdrop -> 439
-                preferBackdrop && highResBackdrop -> 439
+                preferBackdrop && fullscreenBackdrop -> 360
+                preferBackdrop && highResBackdrop -> 360
                 isTv && preferBackdrop -> 270
-                preferBackdrop -> 360
+                preferBackdrop -> 315
                 isTv -> 310
                 else -> 412
             }
@@ -583,7 +614,8 @@ fun ResilientMediaImage(
                     if (!triedAlternate &&
                         alternateUrl.isNotBlank() &&
                         alternateUrl != currentUrl &&
-                        !PosterRescueResolver.isKnownDeadUrl(alternateUrl)
+                        !PosterRescueResolver.isKnownDeadUrl(alternateUrl) &&
+                        !isExcluded(alternateUrl)
                     ) {
                         triedAlternate = true
                         activeUrl = alternateUrl

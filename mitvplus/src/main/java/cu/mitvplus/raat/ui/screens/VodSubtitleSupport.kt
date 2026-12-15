@@ -1078,12 +1078,14 @@ internal object VodSubtitleSupport {
         val cur = allEps[curIdx]
         for (idx in (curIdx + 1) until allEps.size) {
             val candidate = allEps[idx]
-            val sameId = candidate.id.isNotBlank() && candidate.id == cur.id
-            val sameNumbering = cur.seasonNumber > 0 && cur.episodeNumber > 0 &&
-                candidate.seasonNumber == cur.seasonNumber &&
-                candidate.episodeNumber == cur.episodeNumber
-            if (!sameId && !sameNumbering) {
-                return candidate
+            val bothHaveId = cur.id.isNotBlank() && candidate.id.isNotBlank()
+            if (bothHaveId) {
+                if (candidate.id != cur.id) return candidate
+            } else {
+                val sameNumbering = cur.seasonNumber > 0 && cur.episodeNumber > 0 &&
+                    candidate.seasonNumber == cur.seasonNumber &&
+                    candidate.episodeNumber == cur.episodeNumber
+                if (!sameNumbering) return candidate
             }
         }
         return null
@@ -1097,23 +1099,44 @@ internal object VodSubtitleSupport {
         alreadyReconnectedForEpisode: Boolean,
         lastAutoAdvanceKey: String?,
         lastAutoAdvanceAtMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        episodeLoadedElapsedMs: Long = Long.MAX_VALUE
     ): VodEndAction {
         val epKey = buildEpisodeKey(item.id, currentEpisode)
-        val isPrematureCut = !alreadyReconnectedForEpisode &&
-            currentPosMs > 0L &&
-            when {
-                realDurationMs > 30_000L -> currentPosMs < (realDurationMs - 25_000L)
-                else -> currentPosMs < 60_000L
-            }
+        val metaDurationMs = if (currentEpisode != null) {
+            currentEpisode.durationMinutes.takeIf { it > 0 }?.let { it * 60_000L } ?: 0L
+        } else {
+            item.durationMinutes.takeIf { it > 0 }?.let { it * 60_000L } ?: 0L
+        }
+        val effectiveDurationMs = when {
+            realDurationMs > 60_000L -> realDurationMs
+            metaDurationMs > 60_000L -> metaDurationMs
+            else -> realDurationMs
+        }
+        val isBeforeKnownEnd = when {
+            effectiveDurationMs > 30_000L -> currentPosMs < (effectiveDurationMs - 25_000L)
+            else -> currentPosMs < 60_000L
+        }
+        val isPrematureCut = currentPosMs > 0L && isBeforeKnownEnd
         if (isPrematureCut) {
-            return VodEndAction.ReconnectAt(currentPosMs)
+            return if (!alreadyReconnectedForEpisode) {
+                VodEndAction.ReconnectAt(currentPosMs)
+            } else {
+                VodEndAction.None
+            }
         }
         val allEps = item.seasons.flatMap { it.episodes }
         if (allEps.isEmpty()) {
             return VodEndAction.None
         }
+        val atRealEnd = effectiveDurationMs > 60_000L && currentPosMs >= (effectiveDurationMs - 25_000L)
+        if (!atRealEnd && (currentPosMs <= 3_000L || (episodeLoadedElapsedMs in 0L until 60_000L && currentPosMs < 120_000L))) {
+            return VodEndAction.None
+        }
         val elapsedSinceAdvance = nowMs - lastAutoAdvanceAtMs
+        if (lastAutoAdvanceAtMs > 0L && elapsedSinceAdvance in 0L until 45_000L) {
+            return VodEndAction.None
+        }
         if (lastAutoAdvanceKey == epKey && elapsedSinceAdvance in 0L until 90_000L) {
             return VodEndAction.None
         }

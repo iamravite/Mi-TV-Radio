@@ -118,6 +118,7 @@ import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.data.portal.PosterRescueResolver
 import cu.mitvplus.raat.ui.components.CountryFlagsRow
 import cu.mitvplus.raat.ui.components.ResilientMediaImage
 import cu.mitvplus.raat.ui.components.SeasonalParticlesOverlay
@@ -318,6 +319,7 @@ fun VodDetailScreen(
     val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
+    val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: item.landscapeUrl
     val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
     val displayMediaItem = remember(
         item,
@@ -331,6 +333,7 @@ fun VodDetailScreen(
         displaySynopsis,
         displayPosterUrl,
         displayBackdropUrl,
+        displayLandscapeUrl,
         displayCountry
     ) {
         item.copy(
@@ -344,9 +347,45 @@ fun VodDetailScreen(
             synopsis = displaySynopsis,
             posterUrl = displayPosterUrl,
             backdropUrl = displayBackdropUrl,
+            landscapeUrl = displayLandscapeUrl,
             country = displayCountry
         )
     }
+
+    val previewArtworkKey = "${displayMediaItem.id}|${displayMediaItem.title}|${displayMediaItem.backdropUrl}|${displayMediaItem.landscapeUrl}"
+    var previewArtwork by remember(previewArtworkKey) {
+        mutableStateOf(PosterRescueResolver.peekCachedHorizontalPreview(displayMediaItem))
+    }
+    var previewArtworkSettled by remember(previewArtworkKey) {
+        mutableStateOf(previewArtwork != null)
+    }
+    LaunchedEffect(previewArtworkKey) {
+        if (!previewArtworkSettled) {
+            previewArtwork = PosterRescueResolver.resolveHorizontalPreviewArtwork(
+                item = displayMediaItem,
+                excludeUrls = setOfNotNull(displayMediaItem.backdropUrl.takeIf { it.isNotBlank() })
+            )
+            previewArtworkSettled = true
+        }
+    }
+    val excludedBackdropUrls = remember(previewArtwork, displayLandscapeUrl, displayMediaItem.backdropUrl) {
+        buildSet {
+            previewArtwork?.imageUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            previewArtwork?.logoUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            val usableLandscape = PosterRescueResolver.resolveUsableCatalogUrl(displayLandscapeUrl)
+            if (usableLandscape != null && !usableLandscape.equals(displayMediaItem.backdropUrl.trim(), ignoreCase = true)) {
+                add(usableLandscape)
+            }
+        }
+    }
+    val canLoadBackdropImmediately = remember(displayMediaItem.backdropUrl, excludedBackdropUrls, previewArtworkSettled) {
+        val raw = displayMediaItem.backdropUrl.trim()
+        val isAliveCatalog = raw.isNotEmpty() &&
+            !PosterRescueResolver.isKnownDeadUrl(raw) &&
+            excludedBackdropUrls.none { it.equals(raw, ignoreCase = true) }
+        isAliveCatalog || previewArtworkSettled
+    }
+
     val seasonSummaryLabel = currentSeason?.let { season ->
         val epCount = season.episodes.size
         val epWord = if (epCount == 1) "episodio" else "episodios"
@@ -393,12 +432,15 @@ fun VodDetailScreen(
                 }
             }
     ) {
-        // Fullscreen atmospheric backdrop using the catalog photo + seasonal overlay
+        // Fullscreen atmospheric backdrop using the VOD's secondary photo (or backup) + seasonal overlay
         ResilientMediaImage(
             item = displayMediaItem,
             preferBackdrop = true,
             highResBackdrop = true,
             fullscreenBackdrop = true,
+            shouldLoadImage = canLoadBackdropImmediately,
+            excludeRescueUrls = excludedBackdropUrls,
+            useSecondaryBackdropResolver = true,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -464,6 +506,7 @@ fun VodDetailScreen(
                             preferredResolutionHeight = preferences.preferredResolutionHeight,
                             isLoadingDetail = isLoadingDetail,
                             pausePlayback = showAudioSubsModal || pausePreview,
+                            previewArtwork = previewArtwork,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
@@ -742,6 +785,7 @@ fun VodDetailScreen(
                             preferredResolutionHeight = preferences.preferredResolutionHeight,
                             isLoadingDetail = isLoadingDetail,
                             pausePlayback = showAudioSubsModal || pausePreview,
+                            previewArtwork = previewArtwork,
                             modifier = Modifier
                                 .weight(0.9f)
                                 .aspectRatio(16f / 9f)
