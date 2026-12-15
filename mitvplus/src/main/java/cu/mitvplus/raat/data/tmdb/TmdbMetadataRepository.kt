@@ -29,6 +29,7 @@ data class TmdbSeasonMetadata(
     val seasonNumber: Int,
     val title: String = "",
     val synopsis: String = "",
+    val hasSpanishSynopsis: Boolean = false,
     val year: Int = 0,
     val rating: Double = 0.0,
     val posterUrl: String = ""
@@ -41,6 +42,8 @@ data class TmdbResolvedMetadata(
     val title: String,
     val originalTitle: String,
     val synopsis: String,
+    val hasSpanishTitle: Boolean = false,
+    val hasSpanishSynopsis: Boolean = false,
     val rating: Double,
     val voteCount: Int,
     val year: Int,
@@ -146,9 +149,10 @@ class TmdbMetadataRepository(
         private const val TAG = "TmdbMetadataRepo"
         private const val BASE_API = "https://api.themoviedb.org/3"
         private const val IMG_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
+        private const val IMG_POSTER_AMBIENT_BASE = "https://image.tmdb.org/t/p/w780"
         private const val IMG_BACKDROP_PREVIEW_BASE = "https://image.tmdb.org/t/p/w780"
-        private const val IMG_BACKDROP_AMBIENT_BASE = "https://image.tmdb.org/t/p/w300"
-        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v2.json"
+        private const val IMG_BACKDROP_AMBIENT_BASE = "https://image.tmdb.org/t/p/w1280"
+        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v3.json"
         private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         private const val NEGATIVE_TTL_MS = 30L * 60L * 1000L
         private const val MAX_CACHE_ENTRIES = 1500
@@ -156,13 +160,39 @@ class TmdbMetadataRepository(
         private const val MIN_MATCH_SCORE = 66.0
 
         private val TRAILING_TAGS_REGEX = Regex(
-            """(\[[^\]]*]|\((?:19|20)\d{2}\)|\b(?:4k|uhd|fhd|hd|1080p|720p|latino|lat|sub|subtitulada|castellano|dual|espa[ñn]ol|es)\b|\b(?:temporada|season)\s*\d+\b|\bs\d{1,2}(?:e\d{1,2})?\b)""",
+            """(\[[^\]]*]|\((?:19|20)\d{2}\)|\((?:lat|esp|sub|cast|dual|vose|multi|eng|en)\)|\b(?:4k|uhd|fhd|hd|1080p|720p|latino|lat|sub|subtitulada|castellano|dual|espa[ñn]ol|esp|vose|es)\b|\b(?:temporada|season)\s*\d+\b|\bs\d{1,2}(?:e\d{1,2})?\b)""",
             RegexOption.IGNORE_CASE
         )
         private val EXTRACT_YEAR_REGEX = Regex("""\b((?:19|20)\d{2})\b""")
         private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}\s]+""")
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
         private val LEADING_ARTICLES = setOf("the", "a", "an", "el", "la", "los", "las", "un", "una")
+        private val SPANISH_COMMON_WORDS = setOf(
+            "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al",
+            "en", "con", "por", "para", "sin", "sobre", "entre", "hacia", "hasta", "desde",
+            "que", "quien", "cuando", "donde", "como", "mientras", "aunque", "pero", "porque",
+            "su", "sus", "se", "le", "les", "lo", "es", "son", "era", "fue", "ha", "han",
+            "está", "están", "tiene", "tienen", "puede", "pueden", "todo", "toda", "todos",
+            "todas", "muy", "más", "también", "después", "antes", "y", "o", "mi", "tu",
+            "nuestro", "nuestra", "nuestros", "nuestras", "vida", "historia", "familia",
+            "navidad", "nochebuena", "amor", "casa", "hogar", "ciudad", "pueblo", "mujer",
+            "hombre", "joven", "niño", "niña", "hija", "hijo", "madre", "padre", "amigos",
+            "película", "serie", "temporada", "mundo", "secreto", "regreso", "regresa",
+            "descubre", "encuentra", "decide", "intenta", "regalo", "milagro", "estrella",
+            "sueño", "sueños", "destino", "víspera", "invierno", "nieve", "deseo", "deseos",
+            "bella", "príncipe", "princesa", "rey", "reina", "ángel", "boda", "fiesta",
+            "feliz", "dulce", "último", "última", "nuevo", "nueva", "tiempo", "verdad"
+        )
+        private val ENGLISH_STOPWORDS = setOf(
+            "the", "and", "of", "in", "to", "an", "is", "are", "was", "were", "be",
+            "been", "being", "with", "for", "from", "into", "by", "on", "at", "that",
+            "this", "these", "those", "who", "whom", "whose", "which", "when", "where",
+            "while", "after", "before", "about", "against", "between", "through", "during",
+            "my", "his", "her", "their", "its", "your", "our", "they", "them", "she", "he",
+            "you", "we", "it", "but", "not", "or", "as", "has", "have", "had", "will",
+            "would", "shall", "should", "can", "could", "must", "may", "might", "do",
+            "does", "did"
+        )
     }
 
     private val client: OkHttpClient by lazy {
@@ -318,28 +348,40 @@ class TmdbMetadataRepository(
         val (tmdbId, mediaType) = candidateMatch
 
         val mxDetail = executeTmdbGet(
-            "/$mediaType/$tmdbId?language=es-MX&append_to_response=credits,images,translations&include_image_language=null,es,en"
+            "/$mediaType/$tmdbId?language=es-MX&append_to_response=credits,images,translations,alternative_titles&include_image_language=null,es,en"
         ) ?: return null
-
-        val rawTitleMx = extractTitle(mxDetail, mediaType)
-        val rawOverviewMx = mxDetail.optString("overview", "").trim()
-        val translationsArr = mxDetail.optJSONObject("translations")?.optJSONArray("translations")
-
-        val spanishLocs = collectSpanishTranslations(translationsArr, rawTitleMx, rawOverviewMx)
-        val englishOverview = extractEnglishOverview(translationsArr)
-
-        val finalTitle = selectBestSpanishTitle(spanishLocs)
-        val spanishOverview = selectBestSpanishOverview(spanishLocs)
-        val finalSynopsis = when {
-            spanishOverview.isNotBlank() -> spanishOverview
-            VodSpanishHeuristic.isPlaceholderSynopsis(item.synopsis) && englishOverview.isNotBlank() -> englishOverview
-            else -> ""
-        }
 
         val originalTitle = if (mediaType == "tv") {
             mxDetail.optString("original_name", "").trim()
         } else {
             mxDetail.optString("original_title", "").trim()
+        }
+        val originalLanguage = mxDetail.optString("original_language", "").trim().lowercase(Locale.ROOT)
+        val rawTitleMx = extractTitle(mxDetail, mediaType)
+        val rawOverviewMx = mxDetail.optString("overview", "").trim()
+        val translationsArr = mxDetail.optJSONObject("translations")?.optJSONArray("translations")
+        val altTitlesObj = mxDetail.optJSONObject("alternative_titles")
+
+        val spanishLocs = collectSpanishTranslations(
+            translationsArr = translationsArr,
+            altTitlesObj = altTitlesObj,
+            mxTitleFallback = rawTitleMx,
+            mxOverviewFallback = rawOverviewMx,
+            originalTitle = originalTitle,
+            originalLanguage = originalLanguage
+        )
+        val englishOverview = extractEnglishOverview(translationsArr).ifBlank {
+            if (originalLanguage == "en") rawOverviewMx else ""
+        }
+
+        val finalTitle = selectBestSpanishTitle(spanishLocs, originalTitle, originalLanguage)
+        val spanishOverview = selectBestSpanishOverview(spanishLocs, englishOverview, originalLanguage)
+        val hasSpanishTitle = finalTitle.isNotBlank()
+        val hasSpanishSynopsis = spanishOverview.isNotBlank()
+        val finalSynopsis = when {
+            hasSpanishSynopsis -> spanishOverview
+            VodSpanishHeuristic.isPlaceholderSynopsis(item.synopsis) && englishOverview.isNotBlank() -> englishOverview
+            else -> ""
         }
 
         val voteAverage = mxDetail.optDouble("vote_average", 0.0)
@@ -389,12 +431,13 @@ class TmdbMetadataRepository(
         }
         val ambientBackdropUrl = when {
             ambientBackdropPath.startsWith("/") -> "$IMG_BACKDROP_AMBIENT_BASE$ambientBackdropPath"
-            posterUrl.isNotEmpty() -> posterUrl
+            previewBackdropPath.startsWith("/") -> "$IMG_BACKDROP_AMBIENT_BASE$previewBackdropPath"
+            posterPath.startsWith("/") -> "$IMG_POSTER_AMBIENT_BASE$posterPath"
             else -> ""
         }
 
         val seasonMap = if (mediaType == "tv" && selectedSeasonNumber != null) {
-            val sMeta = fetchSeasonMeta(tmdbId, selectedSeasonNumber)
+            val sMeta = fetchSeasonMeta(tmdbId, selectedSeasonNumber, originalLanguage)
             mapOf(selectedSeasonNumber to sMeta)
         } else {
             emptyMap()
@@ -407,6 +450,8 @@ class TmdbMetadataRepository(
             title = finalTitle,
             originalTitle = originalTitle,
             synopsis = finalSynopsis,
+            hasSpanishTitle = hasSpanishTitle,
+            hasSpanishSynopsis = hasSpanishSynopsis,
             rating = if (voteCount > 0) voteAverage else 0.0,
             voteCount = voteCount,
             year = parsedYear,
@@ -425,20 +470,29 @@ class TmdbMetadataRepository(
     private data class LocalizedCandidate(
         val regionPriority: Int,
         val title: String,
-        val overview: String
+        val overview: String,
+        val fromSpanishSlot: Boolean
     )
 
     private fun collectSpanishTranslations(
         translationsArr: JSONArray?,
+        altTitlesObj: JSONObject?,
         mxTitleFallback: String,
-        mxOverviewFallback: String
+        mxOverviewFallback: String,
+        originalTitle: String,
+        originalLanguage: String
     ): List<LocalizedCandidate> {
         val out = mutableListOf<LocalizedCandidate>()
+        val normOrig = normalizeForMatch(originalTitle)
+        val mxMatchesOrig = normOrig.isNotEmpty() &&
+            normalizeForMatch(mxTitleFallback) == normOrig &&
+            originalLanguage != "es"
         if (mxTitleFallback.isNotBlank() || mxOverviewFallback.isNotBlank()) {
             out += LocalizedCandidate(
-                regionPriority = 0,
+                regionPriority = if (mxMatchesOrig) 4 else 0,
                 title = mxTitleFallback.trim(),
-                overview = mxOverviewFallback.trim()
+                overview = mxOverviewFallback.trim(),
+                fromSpanishSlot = !mxMatchesOrig
             )
         }
         if (translationsArr != null) {
@@ -457,7 +511,33 @@ class TmdbMetadataRepository(
                     "ES" -> 3
                     else -> 4
                 }
-                out += LocalizedCandidate(regionPriority = prio, title = t, overview = ov)
+                out += LocalizedCandidate(
+                    regionPriority = prio,
+                    title = t,
+                    overview = ov,
+                    fromSpanishSlot = true
+                )
+            }
+        }
+        val altArr = altTitlesObj?.optJSONArray("titles") ?: altTitlesObj?.optJSONArray("results")
+        if (altArr != null) {
+            for (i in 0 until altArr.length()) {
+                val alt = altArr.optJSONObject(i) ?: continue
+                val country = alt.optString("iso_3166_1", "").trim().uppercase(Locale.ROOT)
+                val prio = when (country) {
+                    "MX" -> 5
+                    "419", "AR", "CO", "CL", "PE", "VE", "EC", "UY" -> 6
+                    "ES" -> 7
+                    else -> continue
+                }
+                val t = alt.optString("title", "").ifBlank { alt.optString("name", "") }.trim()
+                if (t.isBlank()) continue
+                out += LocalizedCandidate(
+                    regionPriority = prio,
+                    title = t,
+                    overview = "",
+                    fromSpanishSlot = true
+                )
             }
         }
         return out.sortedBy { it.regionPriority }
@@ -479,35 +559,133 @@ class TmdbMetadataRepository(
         return fallbackEn
     }
 
-    private fun selectBestSpanishTitle(candidates: List<LocalizedCandidate>): String {
-        for (c in candidates) {
-            if (c.title.isBlank()) continue
-            if (!VodSpanishHeuristic.hasClearForeignSignal(c.title) &&
-                VodSpanishHeuristic.isLikelySpanishText(c.title, isTitle = true)
-            ) {
-                return c.title
+    private fun hasSpanishAccent(text: String): Boolean {
+        for (i in 0 until text.length) {
+            when (text[i]) {
+                'á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ',
+                'Á', 'É', 'Í', 'Ó', 'Ú', 'Ü', 'Ñ',
+                '¿', '¡' -> return true
             }
         }
+        return false
+    }
+
+    private fun hasDisallowedScriptOrForeignDiacritics(text: String): Boolean {
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            val code = ch.code
+            if ((code in 0x0370..0x03FF) || (code in 0x0400..0x052F) ||
+                (code in 0x0590..0x05FF) || (code in 0x0600..0x06FF) ||
+                (code in 0x0900..0x097F) || (code in 0x0E00..0x0E7F) ||
+                (code in 0x1100..0x11FF) || (code in 0x3040..0x30FF) ||
+                (code in 0x4E00..0x9FFF) || (code in 0xAC00..0xD7AF)
+            ) {
+                return true
+            }
+            when (ch) {
+                'ç', 'Ç', 'ã', 'Ã', 'õ', 'Õ',
+                'â', 'Â', 'ê', 'Ê', 'ô', 'Ô',
+                'à', 'À', 'è', 'È', 'ì', 'Ì', 'ò', 'Ò', 'ù', 'Ù',
+                'î', 'Î', 'û', 'Û', 'ë', 'Ë', 'ï', 'Ï', 'ä', 'Ä', 'ö', 'Ö',
+                'ß', 'š', 'Š', 'ž', 'Ž', 'č', 'Č', 'ř', 'Ř', 'ł', 'Ł',
+                'ą', 'Ą', 'ę', 'Ę', 'ś', 'Ś', 'ź', 'Ź', 'ż', 'Ż',
+                'ğ', 'Ğ', 'ş', 'Ş', 'ı', 'İ', 'ă', 'Ă', 'ț', 'Ț', 'ș', 'Ș' -> return true
+            }
+        }
+        return false
+    }
+
+    private fun tokenizeTmdbWords(text: String): List<String> =
+        text.lowercase(Locale.ROOT)
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.isNotEmpty() }
+
+    private fun isAcceptableTmdbSpanishTitle(
+        title: String,
+        originalTitle: String,
+        originalLanguage: String,
+        fromSpanishSlot: Boolean
+    ): Boolean {
+        val clean = title.trim()
+        if (clean.isBlank()) return false
+        if (hasDisallowedScriptOrForeignDiacritics(clean)) return false
+        val tokens = tokenizeTmdbWords(clean)
+        if (tokens.isEmpty()) return false
+        val engStopHits = tokens.count { it in ENGLISH_STOPWORDS }
+        val esWordHits = tokens.count { it in SPANISH_COMMON_WORDS }
+        val accent = hasSpanishAccent(clean)
+
+        if (originalLanguage == "es") {
+            return engStopHits == 0 || esWordHits >= engStopHits
+        }
+
+        val sameAsOrig = originalTitle.isNotBlank() &&
+            normalizeForMatch(clean) == normalizeForMatch(originalTitle)
+        if (sameAsOrig) {
+            return (accent || esWordHits >= 1) &&
+                engStopHits == 0 &&
+                !VodSpanishHeuristic.hasClearForeignSignal(clean)
+        }
+
+        if (!fromSpanishSlot) {
+            return !VodSpanishHeuristic.hasClearForeignSignal(clean) &&
+                (accent || esWordHits >= 1)
+        }
+
+        if (engStopHits > esWordHits && !accent) return false
+        if (VodSpanishHeuristic.hasClearForeignSignal(clean) && esWordHits == 0 && !accent) return false
+        return true
+    }
+
+    private fun isAcceptableTmdbSpanishOverview(
+        overview: String,
+        englishOverview: String,
+        originalLanguage: String
+    ): Boolean {
+        val clean = overview.trim()
+        if (clean.isBlank() || VodSpanishHeuristic.isPlaceholderSynopsis(clean)) return false
+        if (hasDisallowedScriptOrForeignDiacritics(clean)) return false
+        if (englishOverview.isNotBlank() &&
+            normalizeForMatch(clean) == normalizeForMatch(englishOverview)
+        ) {
+            return false
+        }
+        val tokens = tokenizeTmdbWords(clean)
+        if (tokens.isEmpty()) return false
+        val engStopHits = tokens.count { it in ENGLISH_STOPWORDS }
+        val esWordHits = tokens.count { it in SPANISH_COMMON_WORDS }
+        val accent = hasSpanishAccent(clean)
+
+        if (originalLanguage == "es") {
+            return engStopHits <= 1 || esWordHits >= engStopHits * 2
+        }
+        if (esWordHits == 0 && !accent) return false
+        if (engStopHits > 0 && esWordHits < engStopHits * 2) return false
+        return esWordHits >= 2 || (accent && esWordHits >= 1)
+    }
+
+    private fun selectBestSpanishTitle(
+        candidates: List<LocalizedCandidate>,
+        originalTitle: String,
+        originalLanguage: String
+    ): String {
         for (c in candidates) {
-            if (c.title.isNotBlank() && !VodSpanishHeuristic.hasClearForeignSignal(c.title)) {
+            if (c.title.isBlank()) continue
+            if (isAcceptableTmdbSpanishTitle(c.title, originalTitle, originalLanguage, c.fromSpanishSlot)) {
                 return c.title
             }
         }
         return ""
     }
 
-    private fun selectBestSpanishOverview(candidates: List<LocalizedCandidate>): String {
+    private fun selectBestSpanishOverview(
+        candidates: List<LocalizedCandidate>,
+        englishOverview: String,
+        originalLanguage: String
+    ): String {
         for (c in candidates) {
             if (c.overview.isBlank()) continue
-            if (VodSpanishHeuristic.isLikelySpanishText(c.overview, isTitle = false)) {
-                return c.overview
-            }
-        }
-        for (c in candidates) {
-            if (c.overview.isNotBlank() &&
-                !VodSpanishHeuristic.hasClearForeignSignal(c.overview) &&
-                VodSpanishHeuristic.countSpanishMarkers(c.overview) >= 1
-            ) {
+            if (isAcceptableTmdbSpanishOverview(c.overview, englishOverview, originalLanguage)) {
                 return c.overview
             }
         }
@@ -546,25 +724,36 @@ class TmdbMetadataRepository(
         return primary to secondary
     }
 
-    private suspend fun fetchSeasonMeta(tmdbId: Int, seasonNumber: Int): TmdbSeasonMetadata {
+    private suspend fun fetchSeasonMeta(
+        tmdbId: Int,
+        seasonNumber: Int,
+        originalLanguage: String = ""
+    ): TmdbSeasonMetadata {
         val mxSeason = executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-MX&append_to_response=translations")
             ?: return TmdbSeasonMetadata(seasonNumber = seasonNumber)
         val mxOverview = mxSeason.optString("overview", "").trim()
         val mxName = mxSeason.optString("name", "").trim()
         val translationsArr = mxSeason.optJSONObject("translations")?.optJSONArray("translations")
 
-        val spanishLocs = collectSpanishTranslations(translationsArr, mxName, mxOverview)
-        var finalOverview = selectBestSpanishOverview(spanishLocs)
-        if (finalOverview.isBlank()) {
+        val englishOv = extractEnglishOverview(translationsArr)
+        val spanishLocs = collectSpanishTranslations(
+            translationsArr = translationsArr,
+            altTitlesObj = null,
+            mxTitleFallback = mxName,
+            mxOverviewFallback = mxOverview,
+            originalTitle = "",
+            originalLanguage = originalLanguage
+        )
+        var spanishOv = selectBestSpanishOverview(spanishLocs, englishOv, originalLanguage)
+        if (spanishOv.isBlank()) {
             val esSeason = executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-ES")
             val esOv = esSeason?.optString("overview", "")?.trim().orEmpty()
-            if (esOv.isNotBlank() && VodSpanishHeuristic.isLikelySpanishText(esOv, isTitle = false)) {
-                finalOverview = esOv
-            } else {
-                val enOv = extractEnglishOverview(translationsArr)
-                if (enOv.isNotBlank()) finalOverview = enOv
+            if (isAcceptableTmdbSpanishOverview(esOv, englishOv, originalLanguage)) {
+                spanishOv = esOv
             }
         }
+        val hasSpanishOv = spanishOv.isNotBlank()
+        val finalOverview = if (hasSpanishOv) spanishOv else englishOv
 
         val year = mxSeason.optString("air_date", "").trim()
             .take(4).toIntOrNull()?.takeIf { it in 1900..2030 } ?: 0
@@ -577,6 +766,7 @@ class TmdbMetadataRepository(
             seasonNumber = seasonNumber,
             title = "",
             synopsis = finalOverview,
+            hasSpanishSynopsis = hasSpanishOv,
             year = year,
             rating = rating,
             posterUrl = posterUrl
@@ -596,7 +786,7 @@ class TmdbMetadataRepository(
             .firstNotNullOfOrNull { EXTRACT_YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
             ?.takeIf { it in 1900..2030 }
         val refYear = extractedTitleYear ?: item.year.takeIf { it in 1900..2030 } ?: 0
-        val yearMayBeDefaultPortal = extractedTitleYear == null && item.isPortal && (refYear == 2025 || refYear == 2026)
+        val yearMayBeDefaultPortal = extractedTitleYear == null && item.isPortal && refYear >= 2023
 
         var bestMatch: Pair<Int, String>? = null
         var bestScore = Double.NEGATIVE_INFINITY
@@ -832,11 +1022,40 @@ class TmdbMetadataRepository(
         val union = cTokens.union(rTokens).size
         val jaccard = intersection.toDouble() / union.toDouble()
         val containment = intersection.toDouble() / minOf(cTokens.size, rTokens.size).toDouble()
-        return when {
-            jaccard >= 0.6 -> 0.55 + jaccard * 0.35
-            containment >= 0.85 && maxOf(cTokens.size, rTokens.size) <= minOf(cTokens.size, rTokens.size) + 2 -> 0.65
-            else -> 0.0
+        if (jaccard >= 0.6) return 0.55 + jaccard * 0.35
+        if (containment >= 0.85 && maxOf(cTokens.size, rTokens.size) <= minOf(cTokens.size, rTokens.size) + 2) return 0.65
+
+        val maxLen = maxOf(cNoArt.length, rNoArt.length)
+        if (maxLen >= 8 && intersection >= 1 && abs(cTokens.size - rTokens.size) <= 1) {
+            val charSim = 1.0 - (levenshteinDistance(cNoArt, rNoArt).toDouble() / maxLen.toDouble())
+            if (charSim >= 0.78) return 0.50 + (charSim - 0.78) * 1.4
         }
+        return 0.0
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        if (m == 0) return n
+        if (n == 0) return m
+        var prev = IntArray(n + 1) { it }
+        var curr = IntArray(n + 1)
+        for (i in 1..m) {
+            curr[0] = i
+            val ca = a[i - 1]
+            for (j in 1..n) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    curr[j - 1] + 1,
+                    prev[j] + 1,
+                    prev[j - 1] + cost
+                )
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[n]
     }
 
     private suspend fun persistCacheAsync() {
@@ -867,6 +1086,8 @@ class TmdbMetadataRepository(
             put("title", entry.title)
             put("originalTitle", entry.originalTitle)
             put("synopsis", entry.synopsis)
+            put("hasSpanishTitle", entry.hasSpanishTitle)
+            put("hasSpanishSynopsis", entry.hasSpanishSynopsis)
             put("rating", entry.rating)
             put("voteCount", entry.voteCount)
             put("year", entry.year)
@@ -885,6 +1106,7 @@ class TmdbMetadataRepository(
                     put("seasonNumber", sm.seasonNumber)
                     put("title", sm.title)
                     put("synopsis", sm.synopsis)
+                    put("hasSpanishSynopsis", sm.hasSpanishSynopsis)
                     put("year", sm.year)
                     put("rating", sm.rating)
                     put("posterUrl", sm.posterUrl)
@@ -921,6 +1143,7 @@ class TmdbMetadataRepository(
                     seasonNumber = sObj.optInt("seasonNumber", num),
                     title = sObj.optString("title", ""),
                     synopsis = sObj.optString("synopsis", ""),
+                    hasSpanishSynopsis = sObj.optBoolean("hasSpanishSynopsis", false),
                     year = sObj.optInt("year", 0),
                     rating = sObj.optDouble("rating", 0.0),
                     posterUrl = sObj.optString("posterUrl", "")
@@ -928,13 +1151,17 @@ class TmdbMetadataRepository(
             }
         }
 
+        val title = obj.optString("title", "")
+        val synopsis = obj.optString("synopsis", "")
         return TmdbResolvedMetadata(
             cacheKey = cacheKey,
             tmdbId = tmdbId,
             mediaType = mediaType,
-            title = obj.optString("title", ""),
+            title = title,
             originalTitle = obj.optString("originalTitle", ""),
-            synopsis = obj.optString("synopsis", ""),
+            synopsis = synopsis,
+            hasSpanishTitle = obj.optBoolean("hasSpanishTitle", title.isNotBlank()),
+            hasSpanishSynopsis = obj.optBoolean("hasSpanishSynopsis", synopsis.isNotBlank()),
             rating = obj.optDouble("rating", 0.0),
             voteCount = obj.optInt("voteCount", 0),
             year = obj.optInt("year", 0),

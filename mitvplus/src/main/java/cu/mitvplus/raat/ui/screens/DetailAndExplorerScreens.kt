@@ -110,6 +110,7 @@ import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import cu.mitvplus.raat.ui.components.CountryFlagsRow
 import cu.mitvplus.raat.ui.components.ResilientMediaImage
+import cu.mitvplus.raat.ui.components.SeasonalParticlesOverlay
 import cu.mitvplus.raat.ui.components.VodPreviewPlayerBox
 import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
@@ -342,8 +343,8 @@ fun VodDetailScreen(
     }
     val ambientBackdropItem = remember(displayMediaItem) {
         val ambientUrl = displayMediaItem.ambientBackdropUrl
-            .ifBlank { displayMediaItem.posterUrl }
             .ifBlank { displayMediaItem.backdropUrl }
+            .ifBlank { displayMediaItem.posterUrl }
         displayMediaItem.copy(backdropUrl = ambientUrl)
     }
     val seasonSummaryLabel = currentSeason?.let { season ->
@@ -394,7 +395,7 @@ fun VodDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (seasonalPalette.isSeasonal) Color.Transparent else CinemaBackground)
+            .background(CinemaBackground)
             .focusGroup()
             .tvHandleBackPress(enabled = !isMobile) {
                 if (showAudioSubsModal) {
@@ -404,30 +405,28 @@ fun VodDetailScreen(
                 }
             }
     ) {
-        // Atmospheric backdrop (distinct from the 16:9 preview card and lightweight)
+        // Fullscreen atmospheric backdrop (distinct from the 16:9 preview card and HD-crisp)
         ResilientMediaImage(
             item = ambientBackdropItem,
             preferBackdrop = true,
-            highResBackdrop = false,
+            highResBackdrop = true,
+            fullscreenBackdrop = true,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp)
+            modifier = Modifier.fillMaxSize()
         )
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp)
+                .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            CinemaScrimDark.copy(alpha = 0.72f),
-                            if (seasonalPalette.isSeasonal) CinemaBackground.copy(alpha = 0.72f) else CinemaBackground
-                        )
+                        0.0f to CinemaScrimDark.copy(alpha = 0.62f),
+                        0.45f to CinemaBackground.copy(alpha = 0.72f),
+                        1.0f to CinemaBackground.copy(alpha = 0.90f)
                     )
                 )
         )
+        SeasonalParticlesOverlay(palette = seasonalPalette)
 
         LazyColumn(
             state = listState,

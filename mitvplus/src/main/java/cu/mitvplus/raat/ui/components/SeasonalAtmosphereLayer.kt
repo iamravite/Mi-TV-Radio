@@ -172,47 +172,127 @@ fun SeasonalAtmosphereLayer(
         }
 
         // Subtle seasonal animated Canvas details
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            when (palette.season) {
-                ActiveSeason.CHRISTMAS -> drawChristmasParticles(
-                    seeds = seeds,
-                    progress = driftProgress,
-                    pulse = pulsePhase,
-                    gold = palette.accentPrimary,
-                    emerald = palette.accentSecondary
+        SeasonalParticlesCanvas(
+            palette = palette,
+            seeds = seeds,
+            driftProgress = driftProgress,
+            pulsePhase = pulsePhase,
+            reusablePath = reusablePath
+        )
+    }
+}
+
+@Composable
+fun SeasonalParticlesOverlay(
+    palette: SeasonalPalette,
+    modifier: Modifier = Modifier
+) {
+    if (!palette.isSeasonal) return
+
+    val isMobile = BuildConfig.IS_MOBILE
+    val particleCount = if (isMobile) 20 else 16
+    val seeds = remember(palette.season, particleCount) { buildParticleSeeds(particleCount) }
+
+    val transition = rememberInfiniteTransition(label = "seasonal_detail_particles")
+    val driftProgress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "seasonal_detail_drift"
+    )
+    val pulsePhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "seasonal_detail_pulse"
+    )
+    val reusablePath = remember { Path() }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to palette.ambientGlowTop.copy(alpha = 0.28f),
+                        0.5f to Color.Transparent,
+                        1.0f to palette.ambientGlowBottom.copy(alpha = 0.24f)
+                    )
                 )
-                ActiveSeason.NEW_YEAR -> drawNewYearParticles(
-                    seeds = seeds,
-                    progress = driftProgress,
-                    pulse = pulsePhase,
-                    champagne = palette.accentPrimary,
-                    indigo = palette.accentSecondary,
-                    path = reusablePath
-                )
-                ActiveSeason.PRIDE -> drawPrideBokeh(
-                    seeds = seeds,
-                    progress = driftProgress,
-                    pulse = pulsePhase,
-                    colors = palette.prideColors
-                )
-                ActiveSeason.HALLOWEEN -> drawHalloweenAtmosphere(
-                    seeds = seeds,
-                    progress = driftProgress,
-                    pulse = pulsePhase,
-                    amber = palette.accentPrimary,
-                    violet = palette.accentSecondary,
-                    path = reusablePath
-                )
-                ActiveSeason.THANKSGIVING -> drawThanksgivingLeaves(
-                    seeds = seeds,
-                    progress = driftProgress,
-                    pulse = pulsePhase,
-                    gold = palette.accentPrimary,
-                    copper = palette.accentSecondary,
-                    path = reusablePath
-                )
-                ActiveSeason.NONE -> Unit
-            }
+        )
+        if (palette.season == ActiveSeason.PRIDE && palette.prideColors.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .align(Alignment.TopCenter)
+                    .background(palette.hairlineBrush())
+            )
+        }
+        SeasonalParticlesCanvas(
+            palette = palette,
+            seeds = seeds,
+            driftProgress = driftProgress,
+            pulsePhase = pulsePhase,
+            reusablePath = reusablePath
+        )
+    }
+}
+
+@Composable
+private fun SeasonalParticlesCanvas(
+    palette: SeasonalPalette,
+    seeds: List<SeasonalParticleSeed>,
+    driftProgress: Float,
+    pulsePhase: Float,
+    reusablePath: Path
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        when (palette.season) {
+            ActiveSeason.CHRISTMAS -> drawChristmasParticles(
+                seeds = seeds,
+                progress = driftProgress,
+                pulse = pulsePhase,
+                gold = palette.accentPrimary,
+                emerald = palette.accentSecondary
+            )
+            ActiveSeason.NEW_YEAR -> drawNewYearParticles(
+                seeds = seeds,
+                progress = driftProgress,
+                pulse = pulsePhase,
+                champagne = palette.accentPrimary,
+                indigo = palette.accentSecondary,
+                path = reusablePath
+            )
+            ActiveSeason.PRIDE -> drawPrideBokeh(
+                seeds = seeds,
+                progress = driftProgress,
+                pulse = pulsePhase,
+                colors = palette.prideColors
+            )
+            ActiveSeason.HALLOWEEN -> drawHalloweenAtmosphere(
+                seeds = seeds,
+                progress = driftProgress,
+                pulse = pulsePhase,
+                amber = palette.accentPrimary,
+                violet = palette.accentSecondary,
+                path = reusablePath
+            )
+            ActiveSeason.THANKSGIVING -> drawThanksgivingLeaves(
+                seeds = seeds,
+                progress = driftProgress,
+                pulse = pulsePhase,
+                gold = palette.accentPrimary,
+                copper = palette.accentSecondary,
+                path = reusablePath
+            )
+            ActiveSeason.NONE -> Unit
         }
     }
 }

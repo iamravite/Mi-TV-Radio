@@ -490,8 +490,10 @@ fun XuperTVApp(
         }
     }
 
-    val seasonalPalette = remember(preferences.seasonalThemeMode, resumeSignal) {
-        val season = SeasonalThemeResolver.resolveActiveSeason(preferences.seasonalThemeMode)
+    val seasonalPalette = remember(resumeSignal) {
+        val season = SeasonalThemeResolver.resolveActiveSeason(
+            cu.mitvplus.raat.data.model.SeasonalThemeMode.AUTO
+        )
         SeasonalThemeResolver.paletteFor(season)
     }
 
@@ -503,7 +505,7 @@ fun XuperTVApp(
     ) {
         SeasonalAtmosphereLayer(
             palette = seasonalPalette,
-            active = !isFullscreenPlayer,
+            active = !isFullscreenPlayer && uiState.currentScreen !is AppScreen.Detail,
             isSplash = uiState.currentScreen == AppScreen.Welcome
         )
         Box(
@@ -943,7 +945,6 @@ fun XuperTVApp(
                         onRemoveSavedTitle = { mediaId -> viewModel.removeSavedTitle(mediaId) },
                         onResetChannelResolutions = { viewModel.clearPerChannelResolutions() },
                         onUpdateDnsSystemMode = { mode -> viewModel.updatePlaybackSettings(dnsSystemMode = mode) },
-                        onUpdateSeasonalThemeMode = { mode -> viewModel.updatePlaybackSettings(seasonalThemeMode = mode) },
                         onM3uPanelOpened = { viewModel.ensureM3uSourcesLoaded() },
                         onOpenDetail = { item ->
                             viewModel.cacheVodItem(item)

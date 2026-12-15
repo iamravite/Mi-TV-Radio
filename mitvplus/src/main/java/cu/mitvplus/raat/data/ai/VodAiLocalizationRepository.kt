@@ -254,6 +254,17 @@ object VodSpanishHeuristic {
         return false
     }
 
+    private val STRICT_ENGLISH_GRAMMAR = setOf(
+        "the", "and", "of", "in", "to", "an", "is", "are", "was", "were", "be",
+        "been", "being", "with", "for", "from", "into", "by", "on", "at", "that",
+        "this", "these", "those", "who", "whom", "whose", "which", "when", "where",
+        "while", "after", "before", "about", "against", "between", "through", "during",
+        "my", "his", "her", "their", "its", "your", "our", "they", "them", "she", "he",
+        "you", "we", "it", "but", "not", "or", "as", "has", "have", "had", "will",
+        "would", "shall", "should", "can", "could", "must", "may", "might", "do",
+        "does", "did"
+    )
+
     fun hasClearForeignSignal(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isBlank()) return false
@@ -261,6 +272,15 @@ object VodSpanishHeuristic {
         if (hasNonSpanishLatinDiacritic(trimmed)) return true
         val tokens = tokenizeLowerWords(trimmed)
         return tokens.any { it in FOREIGN_KEYWORDS }
+    }
+
+    fun hasStrongEnglishGrammarSignal(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return false
+        if (containsNonLatinScript(trimmed)) return true
+        if (hasNonSpanishLatinDiacritic(trimmed)) return true
+        val tokens = tokenizeLowerWords(trimmed)
+        return tokens.any { it in STRICT_ENGLISH_GRAMMAR }
     }
 
     fun countSpanishMarkers(text: String): Int {
@@ -413,15 +433,15 @@ class GeminiVodLocalizationRepository(
         val hasRealSynopsis = !VodSpanishHeuristic.isPlaceholderSynopsis(entry.synopsis)
         val titleWords = entry.title.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val titleOk = entry.title.isNotBlank() &&
-            !VodSpanishHeuristic.hasClearForeignSignal(entry.title) && (
+            !VodSpanishHeuristic.hasStrongEnglishGrammarSignal(entry.title) && (
             VodSpanishHeuristic.isLikelySpanishText(entry.title, isTitle = true) ||
-                entry.titleWasTranslated ||
-                (entry.isAiGenerated && titleWords.size <= 1)
+                (entry.titleWasTranslated && (!VodSpanishHeuristic.hasClearForeignSignal(entry.title) || VodSpanishHeuristic.countSpanishMarkers(entry.title) >= 1)) ||
+                (entry.isAiGenerated && titleWords.size <= 1 && !VodSpanishHeuristic.hasClearForeignSignal(entry.title))
             )
         val synopsisOk = !hasRealSynopsis || (
-            !VodSpanishHeuristic.hasClearForeignSignal(entry.synopsis) && (
+            !VodSpanishHeuristic.hasStrongEnglishGrammarSignal(entry.synopsis) && (
                 VodSpanishHeuristic.isLikelySpanishText(entry.synopsis, isTitle = false) ||
-                    (entry.synopsisWasProcessed && VodSpanishHeuristic.countSpanishMarkers(entry.synopsis) >= 1)
+                    (entry.synopsisWasProcessed && VodSpanishHeuristic.countSpanishMarkers(entry.synopsis) >= 2)
                 )
             )
         return titleOk && synopsisOk
@@ -432,10 +452,13 @@ class GeminiVodLocalizationRepository(
         val cand = candidateTitle.trim()
         if (raw.isBlank()) return false
         if (cand.isBlank()) return true
-        if (VodSpanishHeuristic.hasClearForeignSignal(cand)) return true
+        if (VodSpanishHeuristic.hasStrongEnglishGrammarSignal(cand)) return true
         if (cand.equals(raw, ignoreCase = true) && !VodSpanishHeuristic.isLikelySpanishText(raw, isTitle = true)) {
             val words = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (words.size >= 2 || VodSpanishHeuristic.hasClearForeignSignal(raw)) return true
+        }
+        if (VodSpanishHeuristic.hasClearForeignSignal(cand) && VodSpanishHeuristic.countSpanishMarkers(cand) == 0) {
+            return true
         }
         return false
     }
@@ -445,7 +468,7 @@ class GeminiVodLocalizationRepository(
         if (VodSpanishHeuristic.isPlaceholderSynopsis(raw)) return false
         val cand = candidateSynopsis.trim()
         if (cand.isBlank() || VodSpanishHeuristic.isPlaceholderSynopsis(cand)) return true
-        if (VodSpanishHeuristic.hasClearForeignSignal(cand)) return true
+        if (VodSpanishHeuristic.hasStrongEnglishGrammarSignal(cand)) return true
         if (cand.equals(raw, ignoreCase = true) && !VodSpanishHeuristic.isLikelySpanishText(raw, isTitle = false)) {
             return true
         }
@@ -1018,12 +1041,20 @@ class GeminiVodLocalizationRepository(
         return apiSemaphore.withPermit {
             withContext(Dispatchers.IO) {
                 for (modelId in FREE_TIER_MODELS.take(2)) {
+                    val modelPayload = JSONObject(payloadJson).apply {
+                        if (modelId.startsWith("gemini-2.5", ignoreCase = true)) {
+                            optJSONObject("generationConfig")?.put(
+                                "thinkingConfig",
+                                JSONObject().apply { put("thinkingBudget", 0) }
+                            )
+                        }
+                    }.toString()
                     val result = runCatching {
                         val req = Request.Builder()
                             .url("$BASE_URL/$modelId:generateContent")
                             .addHeader("Content-Type", "application/json")
                             .addHeader("x-goog-api-key", apiKey)
-                            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                            .post(modelPayload.toRequestBody(JSON_MEDIA_TYPE))
                             .build()
                         client.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) return@use null

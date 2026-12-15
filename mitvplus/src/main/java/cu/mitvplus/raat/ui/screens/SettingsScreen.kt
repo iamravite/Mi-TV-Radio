@@ -48,7 +48,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
@@ -116,7 +115,6 @@ import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.DnsSystemMode
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
-import cu.mitvplus.raat.data.model.SeasonalThemeMode
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
@@ -181,7 +179,6 @@ fun SettingsScreen(
     onRemoveSavedTitle: (String) -> Unit,
     onResetChannelResolutions: () -> Unit = {},
     onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {},
-    onUpdateSeasonalThemeMode: (SeasonalThemeMode) -> Unit = {},
     onM3uPanelOpened: () -> Unit = {},
     onOpenDetail: (MediaItem) -> Unit,
     onBack: () -> Unit
@@ -373,8 +370,7 @@ fun SettingsScreen(
                             preferences = preferences,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions,
-                            onUpdateDnsSystemMode = onUpdateDnsSystemMode,
-                            onUpdateSeasonalThemeMode = onUpdateSeasonalThemeMode
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -558,8 +554,7 @@ fun SettingsScreen(
                             onFocusSidebar = { focusSidebar(SettingsPanel.PLAYBACK) },
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions,
-                            onUpdateDnsSystemMode = onUpdateDnsSystemMode,
-                            onUpdateSeasonalThemeMode = onUpdateSeasonalThemeMode
+                            onUpdateDnsSystemMode = onUpdateDnsSystemMode
                         )
 
                         SettingsPanel.SUBTITLES -> SubtitlesAndAudioPanel(
@@ -971,8 +966,7 @@ private fun PlaybackSettingsPanel(
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
     ) -> Unit,
     onResetChannelResolutions: () -> Unit,
-    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {},
-    onUpdateSeasonalThemeMode: (SeasonalThemeMode) -> Unit = {}
+    onUpdateDnsSystemMode: (DnsSystemMode) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val resolutionOptions = listOf(
@@ -1112,46 +1106,6 @@ private fun PlaybackSettingsPanel(
             }
         }
 
-        item {
-            val seasonalPalette = LocalSeasonalPalette.current
-            val activeSeasonBadge = if (preferences.seasonalThemeMode == SeasonalThemeMode.AUTO) {
-                val activeName = seasonalPalette.shortBadgeLabel.ifBlank { "Clásico" }
-                "Auto · $activeName"
-            } else {
-                preferences.seasonalThemeMode.label
-            }
-            SettingsGroupCard(
-                title = "Apariencia y Tema de Temporada",
-                icon = Icons.Filled.AutoAwesome,
-                activeBadge = activeSeasonBadge,
-                accentGold = seasonalPalette.isSeasonal
-            ) {
-                Text(
-                    text = "Decora automáticamente la interfaz según la fecha: Navidad (1–25 dic), Fin de Año (26 dic–3 ene), Pride (julio), Halloween (octubre) y Acción de Gracias (noviembre).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SeasonalThemeMode.entries.forEachIndexed { idx, mode ->
-                        XuperTvPillButton(
-                            text = mode.label,
-                            isSelected = preferences.seasonalThemeMode == mode,
-                            isGoldAccent = mode != SeasonalThemeMode.OFF,
-                            onClick = { onUpdateSeasonalThemeMode(mode) },
-                            testTag = "settings_season_${mode.name.lowercase()}",
-                            modifier = Modifier.tvLeftEdgeBackTo(
-                                enabled = !isMobile,
-                                initialIsLeftEdge = idx == 0,
-                                onLeftEdge = onFocusSidebar
-                            )
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 
