@@ -749,7 +749,7 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
-                .setTsExtractorTimestampSearchBytes(1500 * 1024)
+                .setTsExtractorTimestampSearchBytes(400 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
@@ -1101,8 +1101,10 @@ internal object VodSubtitleSupport {
         val epKey = buildEpisodeKey(item.id, currentEpisode)
         val isPrematureCut = !alreadyReconnectedForEpisode &&
             currentPosMs > 0L &&
-            currentPosMs < 60_000L &&
-            (realDurationMs <= 0L || currentPosMs < realDurationMs - 15_000L)
+            when {
+                realDurationMs > 30_000L -> currentPosMs < (realDurationMs - 25_000L)
+                else -> currentPosMs < 60_000L
+            }
         if (isPrematureCut) {
             return VodEndAction.ReconnectAt(currentPosMs)
         }

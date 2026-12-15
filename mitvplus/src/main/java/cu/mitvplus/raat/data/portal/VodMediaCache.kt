@@ -6,15 +6,19 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,15 +36,15 @@ import java.util.concurrent.ConcurrentHashMap
  * Provides:
  * 1. Singleton sparse-range [SimpleCache] + [CacheDataSource.Factory] for instant back-seeks,
  *    resume head/moov reads, and resilience against Starlink Mini micro-handovers.
- * 2. Short-TTL resolved stream cache & single-flight background pre-warmer triggered when opening
- *    VOD details so pressing Play / Resume hits a warm DNS+TLS socket without poisoning cache metadata.
+ * 2. Short-TTL resolved stream cache, single-flight in-flight resolve deduplication, and
+ *    background pre-warmer that caches head/moov bytes in [SimpleCache] + warms DNS/TLS sockets.
  */
 @OptIn(UnstableApi::class)
 object VodMediaCache {
 
     private const val RESOLVED_TTL_MS = 15L * 60_000L
     private const val MAX_RESOLVED_ENTRIES = 64
-    private const val PREWARM_RANGE_END_BYTE = 32_767L
+    private const val PREWARM_RANGE_END_BYTE = 196_607L
     private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
     private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
     private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
@@ -60,6 +64,7 @@ object VodMediaCache {
     )
 
     private val resolutionCache = ConcurrentHashMap<String, CachedResolution>()
+    private val inFlightVodResolves = ConcurrentHashMap<String, CompletableDeferred<Result<ResolvedStream>>>()
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -85,11 +90,30 @@ object VodMediaCache {
 
     private val cacheLock = Any()
 
+    private fun baseVodKey(mediaId: String, episodeId: String?): String =
+        "${mediaId.trim()}|${episodeId.orEmpty().trim()}"
+
     private fun resolutionKey(
         mediaId: String,
         episodeId: String?,
         preferredHeight: Int
-    ): String = "${mediaId.trim()}|${episodeId.orEmpty().trim()}|$preferredHeight"
+    ): String = "${baseVodKey(mediaId, episodeId)}|$preferredHeight"
+
+    private fun adaptStreamForPreferredHeight(
+        stream: ResolvedStream,
+        preferredHeight: Int
+    ): ResolvedStream {
+        val variants = stream.qualityVariants
+        if (variants.size <= 1) return stream
+        val chosenIdx = M3uAndCatalogParser.selectBestVariantIndex(variants, preferredHeight)
+        val chosen = variants.getOrNull(chosenIdx) ?: return stream
+        if (chosen.streamUrl.isBlank()) return stream
+        return stream.copy(
+            url = chosen.streamUrl,
+            headers = chosen.headers.ifEmpty { stream.headers },
+            selectedTrackIndex = chosenIdx
+        )
+    }
 
     fun getCachedResolvedStream(
         mediaId: String,
@@ -99,13 +123,20 @@ object VodMediaCache {
         force: Boolean
     ): ResolvedStream? {
         if (force || trackIndex != null) return null
+        val now = System.currentTimeMillis()
         val key = resolutionKey(mediaId, episodeId, preferredHeight)
-        val entry = resolutionCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.resolvedAtMs > RESOLVED_TTL_MS) {
-            resolutionCache.remove(key)
-            return null
+        resolutionCache[key]?.let { entry ->
+            if (now - entry.resolvedAtMs > RESOLVED_TTL_MS) {
+                resolutionCache.remove(key)
+            } else {
+                return entry.stream
+            }
         }
-        return entry.stream
+        val prefix = "${baseVodKey(mediaId, episodeId)}|"
+        val fallbackEntry = resolutionCache.entries.firstOrNull { (k, v) ->
+            k.startsWith(prefix) && (now - v.resolvedAtMs <= RESOLVED_TTL_MS)
+        } ?: return null
+        return adaptStreamForPreferredHeight(fallbackEntry.value.stream, preferredHeight)
     }
 
     fun putCachedResolvedStream(
@@ -125,6 +156,44 @@ object VodMediaCache {
                 val oldestKey = resolutionCache.entries.minByOrNull { it.value.resolvedAtMs }?.key ?: break
                 resolutionCache.remove(oldestKey)
             }
+        }
+    }
+
+    suspend fun awaitOrExecuteVodResolve(
+        mediaId: String,
+        episodeId: String?,
+        preferredHeight: Int,
+        block: suspend () -> Result<ResolvedStream>
+    ): Result<ResolvedStream> {
+        val baseKey = baseVodKey(mediaId, episodeId)
+        val existing = inFlightVodResolves[baseKey]
+        if (existing != null) {
+            val shared = runCatching { existing.await() }.getOrNull()
+            if (shared != null && shared.isSuccess) {
+                return shared.map { adaptStreamForPreferredHeight(it, preferredHeight) }
+            }
+        }
+        val own = CompletableDeferred<Result<ResolvedStream>>()
+        val racer = inFlightVodResolves.putIfAbsent(baseKey, own)
+        if (racer != null) {
+            val shared = runCatching { racer.await() }.getOrNull()
+            if (shared != null && shared.isSuccess) {
+                return shared.map { adaptStreamForPreferredHeight(it, preferredHeight) }
+            }
+        }
+        return try {
+            val res = block()
+            own.complete(res)
+            res
+        } catch (ce: CancellationException) {
+            own.cancel(ce)
+            throw ce
+        } catch (t: Throwable) {
+            val fail = Result.failure<ResolvedStream>(t)
+            own.complete(fail)
+            fail
+        } finally {
+            inFlightVodResolves.remove(baseKey, own)
         }
     }
 
@@ -221,12 +290,23 @@ object VodMediaCache {
         }
     }
 
-    fun cancelPrewarm(keepLiveChannelId: String? = null) {
-        activePrewarmJob?.cancel()
-        activePrewarmJob = null
-        activePrewarmKey = null
-        activeBatchPrewarmJob?.cancel()
-        activeBatchPrewarmJob = null
+    fun cancelPrewarm(
+        keepLiveChannelId: String? = null,
+        keepVodMediaId: String? = null,
+        keepVodEpisodeId: String? = null
+    ) {
+        val keepVodBase = keepVodMediaId?.takeIf { it.isNotBlank() }?.let { baseVodKey(it, keepVodEpisodeId) }
+        val activeBaseMatches = keepVodBase != null &&
+            activePrewarmKey?.startsWith("$keepVodBase|") == true
+        if (!activeBaseMatches) {
+            activePrewarmJob?.cancel()
+            activePrewarmJob = null
+            activePrewarmKey = null
+        }
+        if (keepVodBase == null || inFlightVodResolves[keepVodBase] == null) {
+            activeBatchPrewarmJob?.cancel()
+            activeBatchPrewarmJob = null
+        }
         if (keepLiveChannelId == null || activeLivePrewarmChannelId != keepLiveChannelId) {
             activeLivePrewarmJob?.cancel()
             activeLivePrewarmJob = null
@@ -235,6 +315,7 @@ object VodMediaCache {
     }
 
     private suspend fun prewarmSingleVod(
+        context: Context?,
         mediaId: String,
         episodeId: String?,
         preferredHeight: Int,
@@ -248,7 +329,12 @@ object VodMediaCache {
             trackIndex = null,
             force = false
         )
-        val stream = cached ?: resolveBlock().getOrNull()?.also { resolved ->
+        val stream = cached ?: awaitOrExecuteVodResolve(
+            mediaId = mediaId,
+            episodeId = episodeId,
+            preferredHeight = preferredHeight,
+            block = resolveBlock
+        ).getOrNull()?.also { resolved ->
             putCachedResolvedStream(
                 mediaId = mediaId,
                 episodeId = episodeId,
@@ -279,11 +365,48 @@ object VodMediaCache {
             .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
             ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
 
+        val isHls = targetUrl.contains(".m3u8", ignoreCase = true)
+        if (!isHls && context != null) {
+            val httpFactory = OkHttpDataSource.Factory(httpClient).apply {
+                setUserAgent(userAgent)
+                if (targetHeaders.isNotEmpty()) {
+                    setDefaultRequestProperties(targetHeaders)
+                }
+            }
+            val dataSourceFactory = buildVodDataSourceFactory(
+                context = context,
+                httpDataSourceFactory = httpFactory,
+                targetUrl = targetUrl
+            )
+            val prewarmedViaCache = runCatching {
+                val ds = dataSourceFactory.createDataSource()
+                val spec = DataSpec.Builder()
+                    .setUri(targetUrl)
+                    .setPosition(0L)
+                    .setLength(PREWARM_RANGE_END_BYTE + 1L)
+                    .build()
+                try {
+                    ds.open(spec)
+                    val buf = ByteArray(16 * 1024)
+                    var readTotal = 0L
+                    while (readTotal <= PREWARM_RANGE_END_BYTE) {
+                        val r = ds.read(buf, 0, buf.size)
+                        if (r <= 0) break
+                        readTotal += r.toLong()
+                    }
+                    true
+                } finally {
+                    runCatching { ds.close() }
+                }
+            }.getOrDefault(false)
+            if (prewarmedViaCache) return
+        }
+
         val reqBuilder = Request.Builder()
             .url(targetUrl)
             .get()
             .header("User-Agent", userAgent)
-        if (!targetUrl.contains(".m3u8", ignoreCase = true)) {
+        if (!isHls) {
             reqBuilder.header("Range", "bytes=0-$PREWARM_RANGE_END_BYTE")
         }
         targetHeaders.forEach { (hKey, hVal) ->
@@ -292,7 +415,7 @@ object VodMediaCache {
             }
         }
         DnsXResolver.executeCancellable(httpClient, reqBuilder.build()).use { resp ->
-            if (resp.isSuccessful && !targetUrl.contains(".m3u8", ignoreCase = true)) {
+            if (resp.isSuccessful && !isHls) {
                 val buf = ByteArray(8 * 1024)
                 val bodyStream = resp.body?.byteStream()
                 if (bodyStream != null) {
@@ -308,11 +431,11 @@ object VodMediaCache {
     }
 
     /**
-     * Resolves and pre-warms DNS and the HTTP/1.1 keep-alive TLS socket while the user browses
-     * [VodDetailScreen], without writing bounded range responses into [SimpleCache].
+     * Resolves and pre-warms DNS, HTTP/1.1 keep-alive TLS socket, and head/moov bytes in [SimpleCache]
+     * while the user browses [VodDetailScreen].
      */
     fun prewarmVodStreamAsync(
-        @Suppress("UNUSED_PARAMETER") context: Context,
+        context: Context,
         mediaId: String,
         episodeId: String?,
         preferredHeight: Int,
@@ -323,9 +446,11 @@ object VodMediaCache {
         if (activePrewarmKey == key && activePrewarmJob?.isActive == true) return
         activePrewarmJob?.cancel()
         activePrewarmKey = key
+        val appCtx = context.applicationContext
         activePrewarmJob = prewarmScope.launch {
             try {
                 prewarmSingleVod(
+                    context = appCtx,
                     mediaId = mediaId,
                     episodeId = episodeId,
                     preferredHeight = preferredHeight,
@@ -342,7 +467,7 @@ object VodMediaCache {
 
     /**
      * Batch-prewarms all "Continuar viendo" VOD entries concurrently (bounded) during the splash
-     * loader so resuming directly from Home hits a resolved stream and warm DNS/TLS socket.
+     * loader so resuming directly from Home hits a resolved stream, cached head bytes, and warm socket.
      */
     fun startBatchPrewarmAsync(
         context: Context,
@@ -352,8 +477,9 @@ object VodMediaCache {
         onPrepare: (suspend () -> Unit)? = null
     ): Job {
         activeBatchPrewarmJob?.cancel()
+        val appCtx = context.applicationContext
         val job = prewarmScope.launch {
-            runCatching { getOrCreateCache(context) }
+            runCatching { getOrCreateCache(appCtx) }
             if (onPrepare != null) {
                 try {
                     onPrepare()
@@ -363,14 +489,15 @@ object VodMediaCache {
                 }
             }
             if (candidates.isEmpty()) return@launch
-            val semaphore = kotlinx.coroutines.sync.Semaphore(maxConcurrency.coerceIn(1, 8))
-            kotlinx.coroutines.coroutineScope {
+            val semaphore = Semaphore(maxConcurrency.coerceIn(1, 8))
+            coroutineScope {
                 candidates.map { candidate ->
                     launch {
                         try {
                             semaphore.withPermit {
-                                kotlinx.coroutines.withTimeoutOrNull(perItemTimeoutMs) {
+                                withTimeoutOrNull(perItemTimeoutMs) {
                                     prewarmSingleVod(
+                                        context = appCtx,
                                         mediaId = candidate.mediaId,
                                         episodeId = candidate.episodeId,
                                         preferredHeight = candidate.preferredHeight,

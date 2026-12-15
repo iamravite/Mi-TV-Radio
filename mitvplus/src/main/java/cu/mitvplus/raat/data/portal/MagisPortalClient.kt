@@ -2364,33 +2364,52 @@ class MagisPortalClient(
             rawTags.contains("anime", true) ||
             rowName.contains("anime", true)
 
+        val hasNovelaHint = genres.any {
+            it.contains("novela", true) ||
+                it.contains("turqu", true) ||
+                it.contains("dorama", true) ||
+                it.contains("kdrama", true)
+        } ||
+            rowName.contains("novela", true) ||
+            rowName.contains("turqu", true) ||
+            rowName.contains("corean", true) ||
+            rowName.contains("dorama", true) ||
+            rawTags.contains("novela", true)
+
         val sections = mutableSetOf<HomeTab>()
         when (rootKey) {
             "featured" -> sections += HomeTab.FEATURED
-            "movies" -> if (!isSeries) sections += HomeTab.MOVIES
-            "series" -> if (isSeries) sections += HomeTab.SERIES
+            "movies" -> sections += if (isSeries) HomeTab.SERIES else HomeTab.MOVIES
+            "series" -> {
+                sections += HomeTab.SERIES
+                if (hasNovelaHint) sections += HomeTab.NOVELAS
+            }
             "anime" -> sections += HomeTab.ANIME
             "kids" -> sections += HomeTab.KIDS
             "free" -> {
-                if (!isSeries) sections += HomeTab.MOVIES else sections += HomeTab.SERIES
+                if (hasKidsHint) sections += HomeTab.KIDS
+                if (hasAnimeHint) sections += HomeTab.ANIME
+                sections += if (isSeries) HomeTab.SERIES else HomeTab.MOVIES
             }
-        }
-        if (hasKidsHint) sections += HomeTab.KIDS
-        if (hasAnimeHint) sections += HomeTab.ANIME
-        if (isSeries && HomeTab.ANIME !in sections && HomeTab.KIDS !in sections) {
-            sections += HomeTab.SERIES
-        }
-        if (!isSeries && HomeTab.MOVIES !in sections && HomeTab.ANIME !in sections && HomeTab.KIDS !in sections) {
-            sections += HomeTab.MOVIES
-        }
-        if (genres.any { it.contains("novela", true) } || rowName.contains("novela", true)) {
-            sections += HomeTab.NOVELAS
+            else -> {
+                if (hasKidsHint) sections += HomeTab.KIDS
+                if (hasAnimeHint) sections += HomeTab.ANIME
+                if (isSeries && HomeTab.ANIME !in sections && HomeTab.KIDS !in sections) {
+                    sections += HomeTab.SERIES
+                }
+                if (!isSeries && HomeTab.MOVIES !in sections && HomeTab.ANIME !in sections && HomeTab.KIDS !in sections) {
+                    sections += HomeTab.MOVIES
+                }
+                if (hasNovelaHint) {
+                    sections += HomeTab.NOVELAS
+                }
+            }
         }
 
         val kind = when {
             HomeTab.ANIME in sections -> MediaKind.ANIME
             HomeTab.KIDS in sections -> MediaKind.KIDS
-            HomeTab.NOVELAS in sections -> MediaKind.NOVELA
+            HomeTab.NOVELAS in sections && rootKey !in setOf("featured", "series") -> MediaKind.NOVELA
             isSeries -> MediaKind.SERIES
             else -> MediaKind.MOVIE
         }

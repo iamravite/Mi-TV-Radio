@@ -576,6 +576,23 @@ object M3uAndCatalogParser {
         "ep", "episode"
     )
 
+    private val NOVELA_CANDIDATE_REGEX = Regex(
+        """(novela|telenovela|turqu|turca|turco|corean|dorama|kdrama|k-drama)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isNovelaCandidate(item: MediaItem, extraText: String = ""): Boolean {
+        if (item.kind == MediaKind.NOVELA || HomeTab.NOVELAS in item.sections) return true
+        val haystack = buildString {
+            append(item.railName).append(' ')
+            append(item.genres.joinToString(" ")).append(' ')
+            append(item.title).append(' ')
+            append(item.alias).append(' ')
+            append(extraText)
+        }
+        return NOVELA_CANDIDATE_REGEX.containsMatchIn(haystack)
+    }
+
     fun ensureConsistentMediaClassification(item: MediaItem): MediaItem {
         val cleanedTitle = cleanVodProgramTitle(item.title).ifBlank { item.title.trim() }
         val pType = item.portalType.trim().lowercase()
@@ -597,17 +614,24 @@ object M3uAndCatalogParser {
             }
             if (isSeries) {
                 remove(HomeTab.MOVIES)
-                if (HomeTab.ANIME !in this && HomeTab.KIDS !in this && HomeTab.NOVELAS !in this) {
+                if (HomeTab.FEATURED !in this &&
+                    HomeTab.ANIME !in this &&
+                    HomeTab.KIDS !in this &&
+                    HomeTab.NOVELAS !in this
+                ) {
                     add(HomeTab.SERIES)
                 }
             } else {
                 remove(HomeTab.SERIES)
                 remove(HomeTab.NOVELAS)
-                if (HomeTab.ANIME !in this && HomeTab.KIDS !in this) {
+                if (HomeTab.FEATURED !in this &&
+                    HomeTab.ANIME !in this &&
+                    HomeTab.KIDS !in this
+                ) {
                     add(HomeTab.MOVIES)
                 }
             }
-            if (isEmpty() || this == setOf(HomeTab.FEATURED)) {
+            if (isEmpty()) {
                 add(if (isSeries) HomeTab.SERIES else HomeTab.MOVIES)
             }
         }

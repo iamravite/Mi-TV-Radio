@@ -30,11 +30,13 @@ data class GitHubReleaseInfo(
     val assetDigest: String = "",
     val assetApiUrl: String = ""
 ) {
+    fun normalizedSha256(): String = GitHubUpdateManager.normalizeSha256(assetDigest)
+
     fun fingerprint(): String {
         return listOf(
             versionCode.toString(),
             assetId.toString(),
-            assetDigest.trim().lowercase(),
+            normalizedSha256(),
             assetUpdatedAt.trim(),
             apkSizeBytes.toString()
         ).joinToString("|")
@@ -116,6 +118,37 @@ object GitHubUpdateManager {
         }
     }
 
+    fun normalizeSha256(raw: String?): String {
+        val candidate = raw
+            ?.trim()
+            ?.takeUnless { it.equals("null", ignoreCase = true) }
+            ?.removePrefix("sha256:")
+            ?.removePrefix("SHA256:")
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+        return if (candidate.length == 64 && candidate.all { it in '0'..'9' || it in 'a'..'f' }) {
+            candidate
+        } else {
+            ""
+        }
+    }
+
+    private fun extractSha256FromNotes(notes: String, assetName: String): String {
+        if (notes.isBlank() || assetName.isBlank()) return ""
+        val escapedName = Regex.escape(assetName.trim())
+        val patterns = listOf(
+            Regex("""$escapedName[^\r\n0-9a-fA-F]{1,32}([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE),
+            Regex("""([0-9a-fA-F]{64})\s+\*?$escapedName""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in patterns) {
+            val match = regex.find(notes) ?: continue
+            val hex = normalizeSha256(match.groupValues.getOrNull(1))
+            if (hex.isNotEmpty()) return hex
+        }
+        return ""
+    }
+
     fun parseReleaseJson(
         rawJson: String,
         targetVariant: String = BuildConfig.APP_VARIANT
@@ -123,31 +156,36 @@ object GitHubUpdateManager {
         val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
         if (obj.optBoolean("draft", false)) return null
 
-        val tag = obj.optString("tag_name", "").trim()
-        val releaseName = obj.optString("name", "").trim().ifEmpty { tag }
-        val notes = obj.optString("body", "").trim()
+        val tag = obj.optString("tag_name", "").takeUnless { obj.isNull("tag_name") }?.trim().orEmpty()
+        val releaseName = obj.optString("name", "").takeUnless { obj.isNull("name") }?.trim().orEmpty().ifEmpty { tag }
+        val notes = obj.optString("body", "").takeUnless { obj.isNull("body") }?.trim().orEmpty()
         val assets = obj.optJSONArray("assets") ?: return null
 
         val apkAssets = mutableListOf<CandidateApkAsset>()
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "").trim()
-            val browserUrl = asset.optString("browser_download_url", "").trim()
-            val apiUrl = asset.optString("url", "").trim()
+            val name = asset.optString("name", "").takeUnless { asset.isNull("name") }?.trim().orEmpty()
+            val browserUrl = asset.optString("browser_download_url", "")
+                .takeUnless { asset.isNull("browser_download_url") }?.trim().orEmpty()
+            val apiUrl = asset.optString("url", "")
+                .takeUnless { asset.isNull("url") }?.trim().orEmpty()
             val usableUrl = browserUrl.takeIf { it.startsWith("https://", ignoreCase = true) }
                 ?: apiUrl.takeIf { it.startsWith("https://", ignoreCase = true) }
                 ?: ""
             if (name.endsWith(".apk", ignoreCase = true) && usableUrl.isNotEmpty()) {
                 val lower = name.lowercase()
                 if (!isMiTvPlusAssetName(lower)) continue
+                val rawDigest = if (asset.isNull("digest")) "" else asset.optString("digest", "").trim()
+                val resolvedDigest = normalizeSha256(rawDigest)
+                    .ifEmpty { extractSha256FromNotes(notes, name) }
                 apkAssets += CandidateApkAsset(
                     name = name,
                     url = usableUrl,
                     apiUrl = apiUrl.takeIf { it.startsWith("https://", ignoreCase = true) }.orEmpty(),
                     size = asset.optLong("size", 0L),
-                    updatedAt = asset.optString("updated_at", "").trim(),
+                    updatedAt = asset.optString("updated_at", "").takeUnless { asset.isNull("updated_at") }?.trim().orEmpty(),
                     assetId = asset.optLong("id", 0L),
-                    digest = asset.optString("digest", "").trim(),
+                    digest = resolvedDigest,
                     isMovil = isMovilAssetName(lower),
                     isFireTv = isFireTvAssetName(lower)
                 )
@@ -168,7 +206,7 @@ object GitHubUpdateManager {
         val selected = best ?: return null
 
         val parsedCode = parseVersionCode(tag).takeIf { it > 0 } ?: parseVersionCode(selected.name)
-        if (parsedCode <= 0) return null
+        if (parsedCode <= 0 && selected.digest.isEmpty()) return null
 
         val variantFileTag = if (targetVariant.equals("movil", ignoreCase = true) ||
             targetVariant.equals("mobile", ignoreCase = true)
@@ -196,18 +234,30 @@ object GitHubUpdateManager {
         installedApkSha256: String? = null,
         acknowledgedFingerprint: String? = null
     ): Boolean {
-        if (release.versionCode > currentVersionCode) return true
-        if (release.versionCode < currentVersionCode) return false
+        val remoteSha = release.normalizedSha256()
+        val localSha = normalizeSha256(installedApkSha256)
 
-        val remoteSha = release.assetDigest
-            .removePrefix("sha256:")
-            .removePrefix("SHA256:")
-            .trim()
-            .lowercase()
-        val localSha = installedApkSha256?.trim()?.lowercase().orEmpty()
+        // Primary check: any change in the GitHub release APK SHA-256 vs the installed APK SHA-256
+        // signals a new build to install, regardless of versionCode tag.
         if (remoteSha.isNotEmpty() && localSha.isNotEmpty()) {
             return remoteSha != localSha
         }
+
+        // If local APK SHA-256 is unavailable on device, compare remote SHA-256 against the
+        // acknowledged/previously installed release SHA-256 before falling back to versionCode/size.
+        if (remoteSha.isNotEmpty() && !acknowledgedFingerprint.isNullOrBlank()) {
+            val ackSha = acknowledgedFingerprint
+                .split('|')
+                .getOrNull(2)
+                ?.let(::normalizeSha256)
+                .orEmpty()
+            if (ackSha.isNotEmpty()) {
+                return remoteSha != ackSha
+            }
+        }
+
+        if (release.versionCode > currentVersionCode) return true
+        if (release.versionCode < currentVersionCode) return false
 
         if (!acknowledgedFingerprint.isNullOrBlank() && release.fingerprint() != acknowledgedFingerprint) {
             return true
@@ -248,7 +298,7 @@ object GitHubUpdateManager {
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }.getOrNull()
             val updateTime = pkgInfo?.lastUpdateTime ?: 0L
-            val sha256 = if (apkFile != null && apkFile.exists() && size in 1L..(150L * 1024L * 1024L)) {
+            val sha256 = if (apkFile != null && apkFile.exists() && size in 1L..(300L * 1024L * 1024L)) {
                 computeFileSha256(apkFile)
             } else {
                 null
@@ -282,13 +332,13 @@ object GitHubUpdateManager {
                     val parsedVer = parseVersionCode(file.name)
                     val isForeignVariant = (isMovilAssetName(lower) && !BuildConfig.IS_MOBILE) ||
                         (isFireTvAssetName(lower) && BuildConfig.IS_MOBILE)
-                    val isOlderVersion = parsedVer in 1 until currentVersionCode
-                    val isSameVersionInstalled = parsedVer == currentVersionCode && (
-                        installedApkSha256.isNullOrBlank() ||
-                            computeFileSha256(file)?.equals(installedApkSha256, ignoreCase = true) == true
-                        )
+                    val localSha = normalizeSha256(installedApkSha256)
+                    val fileSha = if (localSha.isNotEmpty()) normalizeSha256(computeFileSha256(file)) else ""
+                    val isSameShaInstalled = localSha.isNotEmpty() && fileSha == localSha
+                    val isSameOrOlderWithoutSha = localSha.isEmpty() &&
+                        (parsedVer in 1 until currentVersionCode || parsedVer == currentVersionCode)
                     val isExpired = now - file.lastModified() > 24L * 60L * 60L * 1000L
-                    isForeignVariant || isOlderVersion || isSameVersionInstalled || isExpired
+                    isForeignVariant || isSameShaInstalled || isSameOrOlderWithoutSha || isExpired
                 }
                 else -> true
             }

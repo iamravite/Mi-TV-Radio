@@ -76,14 +76,44 @@ class NetworkRepository(
                 }
                 val combined = batches.flatten()
                 if (combined.isNotEmpty()) {
-                    return@runCatching M3uAndCatalogParser.normalizeCatalogItems(combined)
+                    val normalized = M3uAndCatalogParser.normalizeCatalogItems(combined)
+                    val scoped = when (tab) {
+                        HomeTab.FEATURED -> normalized.filter { HomeTab.FEATURED in it.sections }
+                        HomeTab.MOVIES -> normalized.filter { HomeTab.MOVIES in it.sections }
+                        HomeTab.SERIES -> normalized.filter { HomeTab.SERIES in it.sections }
+                        HomeTab.ANIME -> normalized.filter { HomeTab.ANIME in it.sections }
+                        HomeTab.KIDS -> normalized.filter { HomeTab.KIDS in it.sections }
+                        HomeTab.NOVELAS -> {
+                            val strict = normalized.filter { M3uAndCatalogParser.isNovelaCandidate(it) }
+                            val pool = strict.ifEmpty {
+                                normalized.filter { item ->
+                                    item.genres.any { g ->
+                                        g.contains("roman", ignoreCase = true) ||
+                                            g.contains("drama", ignoreCase = true)
+                                    } || item.railName.contains("roman", ignoreCase = true)
+                                }
+                            }
+                            pool.map { item ->
+                                if (HomeTab.NOVELAS in item.sections) item
+                                else item.copy(sections = item.sections + HomeTab.NOVELAS)
+                            }
+                        }
+                        HomeTab.LIVE -> emptyList()
+                    }
+                    return@runCatching scoped
                 }
             }
 
             // Backup provider: MovieZone scoped strictly to the opened tab
             val mzItems = movieZoneClient.fetchHome(mzRoot, 1).getOrDefault(emptyList())
             if (mzItems.isNotEmpty()) {
-                return@runCatching M3uAndCatalogParser.normalizeCatalogItems(mzItems)
+                val normalizedMz = M3uAndCatalogParser.normalizeCatalogItems(mzItems)
+                return@runCatching when (tab) {
+                    HomeTab.NOVELAS -> normalizedMz
+                        .filter { M3uAndCatalogParser.isNovelaCandidate(it) }
+                        .map { if (HomeTab.NOVELAS in it.sections) it else it.copy(sections = it.sections + HomeTab.NOVELAS) }
+                    else -> normalizedMz
+                }
             }
 
             val rawErr = portalClient.status().lastError
@@ -235,74 +265,87 @@ class NetworkRepository(
             return@withContext Result.success(cached)
         }
 
-        if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
-            val targetId = episode?.id ?: item.id
-            val seriesId = if (episode != null) item.id else null
-            val mzResult = movieZoneClient.resolve(targetId, seriesId)
-            mzResult.getOrNull()?.let { resolved ->
-                VodMediaCache.putCachedResolvedStream(
-                    mediaId = item.id,
-                    episodeId = episode?.id,
+        val resolveNetworkBlock: suspend () -> Result<ResolvedStream> = {
+            if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
+                val targetId = episode?.id ?: item.id
+                val seriesId = if (episode != null) item.id else null
+                val mzResult = movieZoneClient.resolve(targetId, seriesId)
+                mzResult.getOrNull()?.let { resolved ->
+                    VodMediaCache.putCachedResolvedStream(
+                        mediaId = item.id,
+                        episodeId = episode?.id,
+                        preferredHeight = preferredHeight,
+                        trackIndex = trackIndex,
+                        stream = resolved
+                    )
+                }
+                mzResult
+            } else {
+                val targetId = episode?.id ?: item.id
+                val seriesId = if (episode != null) episode.seriesId.ifBlank { item.id } else null
+                if (autoResetOnBlock && portalClient.resetIdentityIfCooledDown()) {
+                    VodMediaCache.clearResolvedStreamCache()
+                }
+                var portalResult = portalClient.resolveVod(
+                    contentId = targetId,
+                    seriesContentId = seriesId,
                     preferredHeight = preferredHeight,
-                    trackIndex = trackIndex,
-                    stream = resolved
+                    trackIndex = trackIndex
                 )
+                if (portalResult.isFailure &&
+                    !autoResetOnBlock &&
+                    isPortalOrBlockError(portalResult.exceptionOrNull()) &&
+                    portalClient.resetIdentityIfCooledDown()
+                ) {
+                    VodMediaCache.clearResolvedStreamCache()
+                    portalResult = portalClient.resolveVod(
+                        contentId = targetId,
+                        seriesContentId = seriesId,
+                        preferredHeight = preferredHeight,
+                        trackIndex = trackIndex
+                    )
+                }
+                if (portalResult.isSuccess) {
+                    portalResult.getOrNull()?.let { resolved ->
+                        VodMediaCache.putCachedResolvedStream(
+                            mediaId = item.id,
+                            episodeId = episode?.id,
+                            preferredHeight = preferredHeight,
+                            trackIndex = trackIndex,
+                            stream = resolved
+                        )
+                    }
+                    portalResult
+                } else {
+                    // Rescue via MovieZone when Magis fails for a movie/episode
+                    val rescueResult = rescueVodViaMovieZone(item, episode)
+                    if (rescueResult != null) {
+                        val rescued = rescueResult.copy(sourceLabel = "Respaldo HD")
+                        VodMediaCache.putCachedResolvedStream(
+                            mediaId = item.id,
+                            episodeId = episode?.id,
+                            preferredHeight = preferredHeight,
+                            trackIndex = trackIndex,
+                            stream = rescued
+                        )
+                        Result.success(rescued)
+                    } else {
+                        portalResult
+                    }
+                }
             }
-            return@withContext mzResult
         }
 
-        val targetId = episode?.id ?: item.id
-        val seriesId = if (episode != null) episode.seriesId.ifBlank { item.id } else null
-        if (autoResetOnBlock && portalClient.resetIdentityIfCooledDown()) {
-            VodMediaCache.clearResolvedStreamCache()
-        }
-        var portalResult = portalClient.resolveVod(
-            contentId = targetId,
-            seriesContentId = seriesId,
-            preferredHeight = preferredHeight,
-            trackIndex = trackIndex
-        )
-        if (portalResult.isFailure &&
-            !autoResetOnBlock &&
-            isPortalOrBlockError(portalResult.exceptionOrNull()) &&
-            portalClient.resetIdentityIfCooledDown()
-        ) {
-            VodMediaCache.clearResolvedStreamCache()
-            portalResult = portalClient.resolveVod(
-                contentId = targetId,
-                seriesContentId = seriesId,
-                preferredHeight = preferredHeight,
-                trackIndex = trackIndex
-            )
-        }
-        if (portalResult.isSuccess) {
-            portalResult.getOrNull()?.let { resolved ->
-                VodMediaCache.putCachedResolvedStream(
-                    mediaId = item.id,
-                    episodeId = episode?.id,
-                    preferredHeight = preferredHeight,
-                    trackIndex = trackIndex,
-                    stream = resolved
-                )
-            }
-            return@withContext portalResult
-        }
-
-        // Rescue via MovieZone when Magis fails for a movie/episode
-        val rescueResult = rescueVodViaMovieZone(item, episode)
-        if (rescueResult != null) {
-            val rescued = rescueResult.copy(sourceLabel = "Respaldo HD")
-            VodMediaCache.putCachedResolvedStream(
+        if (!force && !autoResetOnBlock && trackIndex == null) {
+            VodMediaCache.awaitOrExecuteVodResolve(
                 mediaId = item.id,
                 episodeId = episode?.id,
                 preferredHeight = preferredHeight,
-                trackIndex = trackIndex,
-                stream = rescued
+                block = resolveNetworkBlock
             )
-            return@withContext Result.success(rescued)
+        } else {
+            resolveNetworkBlock()
         }
-
-        portalResult
     }
 
     private suspend fun rescueVodViaMovieZone(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {

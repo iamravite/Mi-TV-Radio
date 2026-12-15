@@ -548,7 +548,7 @@ jobs:
           ls -lh release-assets/
           TAG="v${APP_VER}"
           TITLE="Mi TV, Mi Radio & Mi TV + v${APP_VER}"
-          NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)** y **Mi TV + (TV + Móvil - cu.mitvplus.raat)**."
+          BASE_NOTES="Compilación Release unificada (${APP_VER}) para **Mi TV (Apklis - cu.mtw.raat)**, **Mi Radio (Apklis / Radio - cu.mrw.raat)** y **Mi TV + (TV + Móvil - cu.mitvplus.raat)**."
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" \
@@ -558,6 +558,18 @@ jobs:
             gh release create "$TAG" "${FILES[@]}" \
               --repo "${{ github.repository }}" \
               --title "$TITLE" \
-              --notes "$NOTES" \
+              --notes "$BASE_NOTES" \
               --target "${{ github.sha }}"
           fi
+
+          # Publish exact SHA-256 checksums for every APK asset in the release body as a resilient fallback
+          RELEASE_SHA_NOTES=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '
+            "'"$BASE_NOTES"'\n\n### SHA-256 APKs\n" + (
+              [.assets[] | select(.name | endswith(".apk")) | "- `" + .name + "`: `" + ((.digest // "") | sub("^sha256:"; "")) + "`"] | join("\n")
+            )
+          ' 2>/dev/null || true)
+          if [ -z "$RELEASE_SHA_NOTES" ] || echo "$RELEASE_SHA_NOTES" | grep -q '``'; then
+            LOCAL_SUMS=$(for f in "${FILES[@]}"; do printf -- "- \`%s\`: \`%s\`\n" "$(basename "$f")" "$(sha256sum "$f" | awk '{print $1}')"; done)
+            RELEASE_SHA_NOTES="${BASE_NOTES}"$'\n\n### SHA-256 APKs\n'"${LOCAL_SUMS}"
+          fi
+          gh release edit "$TAG" --repo "${{ github.repository }}" --notes "$RELEASE_SHA_NOTES" || true

@@ -186,6 +186,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, MediaItem>()
     private val defaultFavSeedMutex = Mutex()
     private val vodTabProjections = mutableMapOf<HomeTab, TabVodProjection>()
+    private val vodByTab = java.util.concurrent.ConcurrentHashMap<HomeTab, List<MediaItem>>()
     private var projectedVodSource: List<MediaItem>? = null
     private var activeSearchToken: Long = 0L
     private var userToggledLiveFavorites: Boolean = false
@@ -741,36 +742,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun readRemoteCatalogCache(): List<MediaItem> {
-        return runCatching {
-            val file = java.io.File(appContext.filesDir, "remote_catalog_cache.json")
-            if (!file.exists()) return@runCatching emptyList()
-            M3uAndCatalogParser.parseCatalogCacheJson(file.readText())
-        }.getOrDefault(emptyList())
-    }
-
-    private fun writeRemoteCatalogCache(items: List<MediaItem>) {
-        runCatching {
-            if (items.isEmpty()) return@runCatching
-            val file = java.io.File(appContext.filesDir, "remote_catalog_cache.json")
-            if (!BuildConfig.IS_MOBILE) {
-                val usableBytes = appContext.filesDir.usableSpace
-                if (usableBytes < 180L * 1024L * 1024L) {
-                    if (file.exists()) file.delete()
-                    return@runCatching
-                }
-            }
-            val maxItems = if (BuildConfig.IS_MOBILE) 1800 else 900
-            val balanced = CatalogDiskCache.selectBalancedVodCacheItems(items, maxItems = maxItems)
-            file.writeText(M3uAndCatalogParser.serializeCatalogCacheJson(balanced))
-        }
-    }
-
     private fun startContinueWatchingPrewarm(
         prefs: UserPreferencesState,
-        seedItems: List<MediaItem> = emptyList()
+        seedItems: List<MediaItem> = emptyList(),
+        maxEntries: Int? = null
     ): Job? {
-        val historyEntries = prefs.watchHistory.values.sortedByDescending { it.updatedAtMs }
+        val rawHistoryEntries = prefs.watchHistory.values.sortedByDescending { it.updatedAtMs }
+        val historyEntries = if (maxEntries != null && maxEntries > 0) {
+            rawHistoryEntries.take(maxEntries)
+        } else {
+            rawHistoryEntries
+        }
         if (historyEntries.isEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { VodMediaCache.getOrCreateCache(appContext) }
@@ -951,6 +933,49 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun partitionSnapshotForMissingTabs(
+        snapshot: List<MediaItem>,
+        cachedByTab: Map<HomeTab, List<MediaItem>>
+    ): MutableMap<HomeTab, List<MediaItem>> {
+        val out = linkedMapOf<HomeTab, List<MediaItem>>()
+        for (tab in HomeTab.entries) {
+            if (tab == HomeTab.LIVE) continue
+            val existing = cachedByTab[tab]
+            if (!existing.isNullOrEmpty()) {
+                out[tab] = existing
+            } else {
+                out[tab] = when (tab) {
+                    HomeTab.FEATURED -> snapshot.filter { HomeTab.FEATURED in it.sections }
+                    HomeTab.MOVIES -> snapshot.filter { HomeTab.MOVIES in it.sections }
+                    HomeTab.SERIES -> snapshot.filter { HomeTab.SERIES in it.sections }
+                    HomeTab.ANIME -> snapshot.filter { HomeTab.ANIME in it.sections }
+                    HomeTab.KIDS -> snapshot.filter { HomeTab.KIDS in it.sections }
+                    HomeTab.NOVELAS -> snapshot.filter {
+                        HomeTab.NOVELAS in it.sections || M3uAndCatalogParser.isNovelaCandidate(it)
+                    }
+                    HomeTab.LIVE -> emptyList()
+                }
+            }
+        }
+        return out
+    }
+
+    private fun buildCombinedVodCatalog(byTab: Map<HomeTab, List<MediaItem>>): List<MediaItem> {
+        val ordered = buildList {
+            for (tab in listOf(
+                HomeTab.FEATURED,
+                HomeTab.MOVIES,
+                HomeTab.SERIES,
+                HomeTab.KIDS,
+                HomeTab.ANIME,
+                HomeTab.NOVELAS
+            )) {
+                byTab[tab]?.let(::addAll)
+            }
+        }
+        return M3uAndCatalogParser.normalizeCatalogItems(ordered)
+    }
+
     private suspend fun loadCatalogInternal(
         allowLiveReplacement: Boolean = false,
         initialPrefs: UserPreferencesState? = null
@@ -960,8 +985,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         val prefsForPrewarm = initialPrefs ?: prefsRepo.preferencesFlow.first()
 
-        val (cachedRemote, vodTabTimestamps) = withContext(Dispatchers.IO) {
-            val cached = readRemoteCatalogCache()
+        val (cachedByTab, vodTabTimestamps) = withContext(Dispatchers.IO) {
+            val cached = CatalogDiskCache.readVodTabCatalogs(appContext.filesDir)
             val timestamps = if (cached.isNotEmpty()) CatalogDiskCache.readVodTabTimestamps(appContext.filesDir) else emptyMap()
             cached to timestamps
         }
@@ -970,7 +995,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             .filter { tab ->
                 tab != HomeTab.LIVE &&
                     CatalogDiskCache.isFresh(vodTabTimestamps[tab.name] ?: 0L, nowMs) &&
-                    cachedRemote.count { tab in it.sections } >= 5
+                    (cachedByTab[tab]?.size ?: 0) >= 5
             }
             .toSet()
         if (!allowLiveReplacement) {
@@ -978,18 +1003,28 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         val isActiveTabCacheFresh = activeTab in freshCachedVodTabs
 
-        val (initialBase, initialProjection, initialPopular) = withContext(Dispatchers.Default) {
-            val snapshot = SampleCatalogProvider.loadPortalSnapshot(appContext)
-            val combinedInitial = if (cachedRemote.isNotEmpty()) {
-                cachedRemote + snapshot
+        val (initialTabMap, initialBase, initialProjection, initialPopular) = withContext(Dispatchers.Default) {
+            val snapshot = if (freshCachedVodTabs.size < HomeTab.entries.count { it != HomeTab.LIVE }) {
+                SampleCatalogProvider.loadPortalSnapshot(appContext)
             } else {
-                snapshot
+                emptyList()
             }
-            val normalized = M3uAndCatalogParser.normalizeCatalogItems(combinedInitial)
-            val featuredProj = buildTabProjection(normalized, HomeTab.FEATURED)
-            val projection = if (activeTab == HomeTab.FEATURED) featuredProj else buildTabProjection(normalized, activeTab)
+            val partitioned = partitionSnapshotForMissingTabs(snapshot, cachedByTab)
+            val normalized = buildCombinedVodCatalog(partitioned)
+            val featuredPool = partitioned[HomeTab.FEATURED].orEmpty()
+            val featuredProj = buildTabProjection(featuredPool, HomeTab.FEATURED)
+            val activePool = partitioned[activeTab].orEmpty()
+            val projection = if (activeTab == HomeTab.FEATURED) featuredProj else buildTabProjection(activePool, activeTab)
             val popular = computePopularVodItemsFromPool(featuredProj.filtered)
-            Triple(normalized, projection, popular)
+            listOf(partitioned, normalized, projection, popular)
+        }.let { list ->
+            @Suppress("UNCHECKED_CAST")
+            Tuple4(
+                list[0] as Map<HomeTab, List<MediaItem>>,
+                list[1] as List<MediaItem>,
+                list[2] as TabVodProjection,
+                list[3] as List<MediaItem>
+            )
         }
 
         if (prefsForPrewarm.watchHistory.isNotEmpty()) {
@@ -1012,13 +1047,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        vodByTab.clear()
+        vodByTab.putAll(initialTabMap)
         projectedVodSource = initialBase
         vodTabProjections.clear()
         vodTabProjections[activeTab] = initialProjection
 
         val remoteJob = if (allowLiveReplacement || !isActiveTabCacheFresh) {
             viewModelScope.launch {
-                fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = allowLiveReplacement)
+                fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = true)
             }.also {
                 vodTabLoadJobs[activeTab] = it
                 initialCatalogSyncJob = it
@@ -1056,6 +1093,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         scheduleBackgroundVodTabSync()
     }
 
+    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
     private fun scheduleBackgroundVodTabSync() {
         backgroundVodSyncJob?.cancel()
         backgroundVodSyncJob = viewModelScope.launch {
@@ -1076,7 +1115,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
                 fetchAndMergeRemoteVodTab(tab, forceUpdateProjection = false)
-                kotlinx.coroutines.delay(180L)
+                delay(180L)
             }
         }
     }
@@ -1089,8 +1128,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         vodTabLoadJobs[tab] = viewModelScope.launch {
             if (!forceReload) {
                 val (cachedCount, isFresh) = withContext(Dispatchers.IO) {
-                    val cached = readRemoteCatalogCache()
-                    val count = cached.count { tab in it.sections }
+                    val count = vodByTab[tab]?.size
+                        ?: CatalogDiskCache.readVodTabCatalogs(appContext.filesDir)[tab]?.size
+                        ?: 0
                     val fresh = count >= 5 && CatalogDiskCache.isVodTabFresh(appContext.filesDir, tab)
                     count to fresh
                 }
@@ -1118,19 +1158,32 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val nowMs = System.currentTimeMillis()
         fetched.take(80).forEach { cacheVodItem(it) }
 
+        val prevTabItems = vodByTab[tab].orEmpty()
+        vodByTab[tab] = fetched
+        val snapshotByTab = vodByTab.toMap()
+
         val currentBase = _uiState.value.vodItems
         val combinedResult = withContext(Dispatchers.Default) {
-            val combined = M3uAndCatalogParser.normalizeCatalogItems(fetched + currentBase)
-            val shouldUpdate = combined.size != currentBase.size ||
+            val combined = buildCombinedVodCatalog(snapshotByTab)
+            val tabChanged = prevTabItems.size != fetched.size ||
+                prevTabItems.map { it.id to it.railName } != fetched.map { it.id to it.railName }
+            val shouldUpdate = tabChanged ||
+                combined.size != currentBase.size ||
                 combined.map { it.id } != currentBase.map { it.id } ||
                 forceUpdateProjection
             if (shouldUpdate) {
                 val active = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: tab
-                val featuredProj = buildTabProjection(combined, HomeTab.FEATURED)
+                val featuredPool = snapshotByTab[HomeTab.FEATURED].orEmpty()
+                val featuredProj = buildTabProjection(featuredPool, HomeTab.FEATURED)
                 val map = buildMap {
                     put(HomeTab.FEATURED, featuredProj)
-                    if (tab != HomeTab.FEATURED) put(tab, buildTabProjection(combined, tab))
-                    if (active != HomeTab.FEATURED && active != tab) put(active, buildTabProjection(combined, active))
+                    if (tab != HomeTab.FEATURED) {
+                        put(tab, buildTabProjection(fetched, tab))
+                    }
+                    if (active != HomeTab.FEATURED && active != tab) {
+                        val activePool = snapshotByTab[active].orEmpty()
+                        put(active, buildTabProjection(activePool, active))
+                    }
                 }
                 val popular = computePopularVodItemsFromPool(featuredProj.filtered)
                 Triple(combined, map, popular)
@@ -1140,11 +1193,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         val (combined, projections, updatedPopular) = combinedResult
         withContext(Dispatchers.IO) {
-            val existingCached = readRemoteCatalogCache()
-            val liveToPersist = M3uAndCatalogParser.normalizeCatalogItems(fetched + existingCached)
-                .filter { it.isPortal }
-                .ifEmpty { combined.filter { it.isPortal }.ifEmpty { fetched } }
-            writeRemoteCatalogCache(liveToPersist)
+            CatalogDiskCache.writeVodTabCatalog(appContext.filesDir, tab, fetched)
             CatalogDiskCache.markVodTabUpdated(appContext.filesDir, tab, nowMs)
         }
         if (projections != null) {
@@ -1214,6 +1263,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun replaceItemInState(updated: MediaItem) {
+        vodByTab.forEach { (tab, list) ->
+            if (list.any { it.id == updated.id }) {
+                vodByTab[tab] = list.map { if (it.id == updated.id) updated.copy(railName = it.railName, sections = it.sections) else it }
+            }
+        }
         _uiState.update { state ->
             val inVod = state.vodItems.any { it.id == updated.id }
             val inRemote = state.remoteSearchResults.any { it.id == updated.id }
@@ -1236,11 +1290,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildTabProjection(items: List<MediaItem>, tab: HomeTab): TabVodProjection {
-        val pool = items.filter { item ->
+    private fun buildTabProjection(tabItems: List<MediaItem>, tab: HomeTab): TabVodProjection {
+        val pool = tabItems.filter { item ->
             !item.isAdultContent &&
-                !M3uAndCatalogParser.isProhibitedAdultEntry(item.title, item.alias, item.railName) &&
-                (tab == HomeTab.FEATURED || tab in item.sections)
+                !M3uAndCatalogParser.isProhibitedAdultEntry(item.title, item.alias, item.railName)
         }
         val heroItems = M3uAndCatalogParser.selectHeroItems(pool, tab, count = 6)
         val ranked = M3uAndCatalogParser.rankNewestAndPopular(pool, tab)
@@ -1254,35 +1307,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val key = item.railName.ifBlank { tab.label }
                 grouped.getOrPut(key) { mutableListOf() }.add(item)
             }
-            val allRails = grouped.map { (title, list) -> CatalogRail(title, list) }
-            val new2026 = allRails.filter {
-                it.title.contains("2026", ignoreCase = true) ||
-                    it.title.contains("Novedad", ignoreCase = true) ||
-                    it.title.contains("teatral", ignoreCase = true)
-            }
-            val others = allRails.filterNot { it in new2026 }
-            val orderedCategories = (others.take(2) + new2026 + others.drop(2)).distinctBy { it.title }
-            val baseRails = if (orderedCategories.size == 1 && pool.size >= 4) {
-                orderedCategories + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
+            val orderedRails = grouped.map { (title, list) -> CatalogRail(title, list) }
+            if (orderedRails.size == 1 && pool.size >= 4) {
+                orderedRails + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
             } else {
-                orderedCategories
-            }
-
-            if (tab == HomeTab.FEATURED) {
-                val apiHeaderItems = M3uAndCatalogParser.selectApiFeaturedHeaderItems(pool, maxCount = 10)
-                val popularItems = ranked.distinctBy { it.id }.take(12)
-                val leadingRails = buildList {
-                    if (apiHeaderItems.isNotEmpty()) {
-                        add(CatalogRail("Destacados", apiHeaderItems))
-                    }
-                    if (popularItems.isNotEmpty()) {
-                        add(CatalogRail("Títulos más vistos", popularItems))
-                    }
-                }
-                val leadingTitles = leadingRails.map { it.title }.toSet()
-                leadingRails + baseRails.filterNot { it.title in leadingTitles }
-            } else {
-                baseRails
+                orderedRails
             }
         }
         return TabVodProjection(
@@ -1293,14 +1322,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun buildAllTabProjections(items: List<MediaItem>): Map<HomeTab, TabVodProjection> {
-        val map = linkedMapOf<HomeTab, TabVodProjection>()
-        for (tab in HomeTab.entries) {
-            if (tab != HomeTab.LIVE) {
-                map[tab] = buildTabProjection(items, tab)
+    private fun sourceItemsForTab(tab: HomeTab, fallbackAll: List<MediaItem>): List<MediaItem> {
+        val scoped = vodByTab[tab]
+        if (!scoped.isNullOrEmpty()) return scoped
+        return when (tab) {
+            HomeTab.NOVELAS -> fallbackAll.filter {
+                HomeTab.NOVELAS in it.sections || M3uAndCatalogParser.isNovelaCandidate(it)
             }
+            else -> fallbackAll.filter { tab in it.sections }
         }
-        return map
     }
 
     private fun projectionForTab(tab: HomeTab): TabVodProjection {
@@ -1310,7 +1340,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             vodTabProjections.clear()
         }
         return vodTabProjections.getOrPut(tab) {
-            buildTabProjection(currentItems, tab)
+            buildTabProjection(sourceItemsForTab(tab, currentItems), tab)
         }
     }
 
@@ -1363,7 +1393,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
-        VodMediaCache.cancelPrewarm()
         cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
             cancelActivePlaybackConnections()
@@ -1377,6 +1406,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val history = preferences.value.watchHistory[effectiveItem.id]
         val episodeToPlay = episode ?: WatchHistoryHelper.resolveResumeEpisode(effectiveItem, history)
         val resumeMs = WatchHistoryHelper.resolveResumePositionMs(history, episodeToPlay)
+        VodMediaCache.cancelPrewarm(
+            keepVodMediaId = effectiveItem.id,
+            keepVodEpisodeId = episodeToPlay?.id
+        )
         if ((episodeToPlay != null || effectiveItem.isSeriesLike) &&
             effectiveItem.seasons.isEmpty() &&
             (effectiveItem.isPortal || effectiveItem.isMovieZone)
@@ -1458,7 +1491,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closePlayer() {
-        val closingLiveChannel = (_uiState.value.activePlayback as? PlayerTarget.Live)?.channel
+        val closingTarget = _uiState.value.activePlayback
+        val closingLiveChannel = (closingTarget as? PlayerTarget.Live)?.channel
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         cancelActivePlaybackConnections()
@@ -1472,6 +1506,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 activePlayback = null,
                 focusRestoreNonce = state.focusRestoreNonce + 1
             )
+        }
+        if (closingTarget is PlayerTarget.Vod) {
+            viewModelScope.launch {
+                val latestPrefs = prefsRepo.preferencesFlow.first()
+                startContinueWatchingPrewarm(
+                    prefs = latestPrefs,
+                    seedItems = _uiState.value.vodItems,
+                    maxEntries = 2
+                )
+            }
         }
     }
 
@@ -2359,8 +2403,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         null
                     }
                     if (rawRelease != null && release == null &&
-                        rawRelease.versionCode == cu.mitvplus.raat.BuildConfig.VERSION_CODE &&
-                        effectiveAckFp.isBlank()
+                        effectiveAckFp != rawRelease.fingerprint()
                     ) {
                         prefsRepo.saveUpdateTrackingState(acknowledgedFingerprint = rawRelease.fingerprint())
                     }

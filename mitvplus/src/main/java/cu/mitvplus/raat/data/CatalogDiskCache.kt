@@ -20,6 +20,7 @@ object CatalogDiskCache {
     private const val MIN_TV_FREE_BYTES: Long = 160L * 1024L * 1024L
 
     private const val VOD_META_FILE = "vod_tab_cache_meta.json"
+    private const val VOD_BY_TAB_FILE = "remote_catalog_by_tab_v2.json"
     private const val LIVE_PORTAL_FILE = "live_portal_cache.json"
     private const val M3U_CACHE_FILE = "m3u_channels_cache.json"
 
@@ -94,6 +95,50 @@ object CatalogDiskCache {
                 obj.put(k, v)
             }
             File(filesDir, VOD_META_FILE).writeText(obj.toString())
+        }
+    }
+
+    fun readVodTabCatalogs(filesDir: File): Map<HomeTab, List<cu.mitvplus.raat.data.model.MediaItem>> {
+        return runCatching {
+            val file = File(filesDir, VOD_BY_TAB_FILE)
+            if (!file.exists()) return@runCatching emptyMap()
+            val obj = JSONObject(file.readText())
+            val out = linkedMapOf<HomeTab, List<cu.mitvplus.raat.data.model.MediaItem>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val tab = runCatching { HomeTab.valueOf(key) }.getOrNull() ?: continue
+                if (tab == HomeTab.LIVE) continue
+                val arr = obj.optJSONArray(key) ?: continue
+                val parsed = M3uAndCatalogParser.parseCatalogCacheJson(arr.toString())
+                if (parsed.isNotEmpty()) {
+                    out[tab] = parsed
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun writeVodTabCatalog(
+        filesDir: File,
+        tab: HomeTab,
+        items: List<cu.mitvplus.raat.data.model.MediaItem>
+    ) {
+        if (tab == HomeTab.LIVE || items.isEmpty()) return
+        runCatching {
+            val file = File(filesDir, VOD_BY_TAB_FILE)
+            if (!hasSafeDiskSpace(filesDir)) {
+                if (file.exists() && !BuildConfig.IS_MOBILE) file.delete()
+                return@runCatching
+            }
+            val current = readVodTabCatalogs(filesDir).toMutableMap()
+            val perTabCap = if (BuildConfig.IS_MOBILE) 650 else 320
+            current[tab] = items.filter { it.isPortal || it.isMovieZone }.ifEmpty { items }.take(perTabCap)
+            val root = JSONObject()
+            for ((k, list) in current) {
+                root.put(k.name, JSONArray(M3uAndCatalogParser.serializeCatalogCacheJson(list)))
+            }
+            file.writeText(root.toString())
         }
     }
 
