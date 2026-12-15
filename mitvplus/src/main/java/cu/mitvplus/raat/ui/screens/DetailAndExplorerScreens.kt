@@ -4,15 +4,12 @@ import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -160,7 +157,6 @@ fun VodDetailScreen(
     relatedItems: List<MediaItem>,
     preferences: UserPreferencesState,
     isLoadingDetail: Boolean = false,
-    isLocalizingDetail: Boolean = false,
     pausePreview: Boolean = false,
     isCompactScale: Boolean,
     listState: LazyListState = rememberLazyListState(),
@@ -168,7 +164,6 @@ fun VodDetailScreen(
     focusRestoreNonce: Int = 0,
     activeDownloadKeys: Set<String> = emptySet(),
     completedDownloadKeys: Set<String> = emptySet(),
-    onEnsureLocalized: (MediaItem, Int?) -> Unit = { _, _ -> },
     onRememberFocus: (String) -> Unit = {},
     onBack: () -> Unit,
     onPlay: (MediaItem, EpisodeItem?) -> Unit,
@@ -323,7 +318,6 @@ fun VodDetailScreen(
     val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
-    val displayAmbientBackdropUrl = currentSeason?.ambientBackdropUrl?.takeIf { it.isNotBlank() } ?: item.ambientBackdropUrl
     val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
     val displayMediaItem = remember(
         item,
@@ -337,7 +331,6 @@ fun VodDetailScreen(
         displaySynopsis,
         displayPosterUrl,
         displayBackdropUrl,
-        displayAmbientBackdropUrl,
         displayCountry
     ) {
         item.copy(
@@ -351,15 +344,8 @@ fun VodDetailScreen(
             synopsis = displaySynopsis,
             posterUrl = displayPosterUrl,
             backdropUrl = displayBackdropUrl,
-            ambientBackdropUrl = displayAmbientBackdropUrl,
             country = displayCountry
         )
-    }
-    val ambientBackdropItem = remember(displayMediaItem) {
-        val ambientUrl = displayMediaItem.ambientBackdropUrl
-            .ifBlank { displayMediaItem.backdropUrl }
-            .ifBlank { displayMediaItem.posterUrl }
-        displayMediaItem.copy(backdropUrl = ambientUrl)
     }
     val seasonSummaryLabel = currentSeason?.let { season ->
         val epCount = season.episodes.size
@@ -385,18 +371,6 @@ fun VodDetailScreen(
         }
     }
 
-    LaunchedEffect(
-        item.id,
-        item.title,
-        item.synopsis,
-        item.seasons.size,
-        currentSeason?.seasonNumber,
-        currentSeason?.displayTitle,
-        currentSeason?.synopsis
-    ) {
-        onEnsureLocalized(item, currentSeason?.seasonNumber)
-    }
-
     BackHandler {
         if (showAudioSubsModal) {
             showAudioSubsModal = false
@@ -419,9 +393,9 @@ fun VodDetailScreen(
                 }
             }
     ) {
-        // Fullscreen atmospheric backdrop (distinct from the 16:9 preview card and HD-crisp)
+        // Fullscreen atmospheric backdrop using the catalog photo + seasonal overlay
         ResilientMediaImage(
-            item = ambientBackdropItem,
+            item = displayMediaItem,
             preferBackdrop = true,
             highResBackdrop = true,
             fullscreenBackdrop = true,
@@ -498,8 +472,6 @@ fun VodDetailScreen(
                             onResolvePreview = onResolvePreview,
                             onPlayFullscreen = { onPlay(item, previewEpisode) }
                         )
-
-                        DetailLocalizationStatusBadge(visible = isLocalizingDetail)
 
                         AnimatedContent(
                             targetState = displayTitle,
@@ -646,7 +618,6 @@ fun VodDetailScreen(
                                             }
                                         )
                                 )
-                                DetailLocalizationStatusBadge(visible = isLocalizingDetail)
                             }
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -1069,38 +1040,6 @@ fun VodDetailScreen(
                 isLoadingTracks = isResolvingModalTracks,
                 onUpdate = onUpdateAudioAndSubtitles,
                 onClose = { showAudioSubsModal = false }
-            )
-        }
-    }
-}
-
-@Composable
-private fun DetailLocalizationStatusBadge(visible: Boolean) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(220)) + expandVertically(tween(220)),
-        exit = fadeOut(tween(240)) + shrinkVertically(tween(240))
-    ) {
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(CinemaSurfaceElevated.copy(alpha = 0.9f))
-                .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-                .testTag("detail_localizing_badge"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.8.dp,
-                color = XuperGold
-            )
-            Text(
-                text = "Buscando ficha en español…",
-                style = MaterialTheme.typography.labelSmall,
-                color = XuperGold,
-                fontWeight = FontWeight.Medium
             )
         }
     }

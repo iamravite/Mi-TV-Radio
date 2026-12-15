@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -246,12 +247,78 @@ fun SeasonalParticlesOverlay(
 }
 
 @Composable
+fun SeasonalPlayerBottomBarEffect(
+    palette: SeasonalPalette,
+    modifier: Modifier = Modifier
+) {
+    if (!palette.isSeasonal) return
+
+    val isMobile = BuildConfig.IS_MOBILE
+    val particleCount = if (isMobile) 14 else 12
+    val seeds = remember(palette.season, particleCount) { buildParticleSeeds(particleCount) }
+
+    val transition = rememberInfiniteTransition(label = "seasonal_player_bar")
+    val driftProgress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "seasonal_player_bar_drift"
+    )
+    val pulsePhase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5_200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "seasonal_player_bar_pulse"
+    )
+    val reusablePath = remember { Path() }
+
+    Box(
+        modifier = modifier
+            .clipToBounds()
+            .testTag("player_bottom_seasonal_effect")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.32f to palette.ambientGlowTop.copy(alpha = 0.28f),
+                        1.0f to palette.ambientGlowBottom.copy(alpha = 0.46f)
+                    )
+                )
+        )
+        SeasonalParticlesCanvas(
+            palette = palette,
+            seeds = seeds,
+            driftProgress = driftProgress,
+            pulsePhase = pulsePhase,
+            reusablePath = reusablePath,
+            compactBar = true
+        )
+        SeasonalAccentHairline(
+            palette = palette,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .alpha(0.78f)
+        )
+    }
+}
+
+@Composable
 private fun SeasonalParticlesCanvas(
     palette: SeasonalPalette,
     seeds: List<SeasonalParticleSeed>,
     driftProgress: Float,
     pulsePhase: Float,
-    reusablePath: Path
+    reusablePath: Path,
+    compactBar: Boolean = false
 ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         when (palette.season) {
@@ -260,7 +327,8 @@ private fun SeasonalParticlesCanvas(
                 progress = driftProgress,
                 pulse = pulsePhase,
                 gold = palette.accentPrimary,
-                emerald = palette.accentSecondary
+                emerald = palette.accentSecondary,
+                compactBar = compactBar
             )
             ActiveSeason.NEW_YEAR -> drawNewYearParticles(
                 seeds = seeds,
@@ -268,13 +336,15 @@ private fun SeasonalParticlesCanvas(
                 pulse = pulsePhase,
                 champagne = palette.accentPrimary,
                 indigo = palette.accentSecondary,
-                path = reusablePath
+                path = reusablePath,
+                compactBar = compactBar
             )
             ActiveSeason.PRIDE -> drawPrideBokeh(
                 seeds = seeds,
                 progress = driftProgress,
                 pulse = pulsePhase,
-                colors = palette.prideColors
+                colors = palette.prideColors,
+                compactBar = compactBar
             )
             ActiveSeason.HALLOWEEN -> drawHalloweenAtmosphere(
                 seeds = seeds,
@@ -282,7 +352,8 @@ private fun SeasonalParticlesCanvas(
                 pulse = pulsePhase,
                 amber = palette.accentPrimary,
                 violet = palette.accentSecondary,
-                path = reusablePath
+                path = reusablePath,
+                compactBar = compactBar
             )
             ActiveSeason.THANKSGIVING -> drawThanksgivingLeaves(
                 seeds = seeds,
@@ -290,7 +361,8 @@ private fun SeasonalParticlesCanvas(
                 pulse = pulsePhase,
                 gold = palette.accentPrimary,
                 copper = palette.accentSecondary,
-                path = reusablePath
+                path = reusablePath,
+                compactBar = compactBar
             )
             ActiveSeason.NONE -> Unit
         }
@@ -302,13 +374,18 @@ private fun DrawScope.drawChristmasParticles(
     progress: Float,
     pulse: Float,
     gold: Color,
-    emerald: Color
+    emerald: Color,
+    compactBar: Boolean = false
 ) {
-    // Twinkling top garland fairy-light dots
-    val lightCount = 11
+    // Twinkling garland fairy-light dots
+    val lightCount = if (compactBar) 13 else 11
     for (i in 0 until lightCount) {
         val x = size.width * ((i + 0.5f) / lightCount)
-        val y = (10f + sin(i * 1.1f) * 6f).dp.toPx()
+        val y = if (compactBar) {
+            size.height * 0.30f + (sin(i * 1.1f) * 4f).dp.toPx()
+        } else {
+            (10f + sin(i * 1.1f) * 6f).dp.toPx()
+        }
         val twinkle = 0.35f + 0.45f * ((sin(pulse + i * 0.9f) + 1f) * 0.5f)
         val tint = when (i % 3) {
             0 -> gold
@@ -355,14 +432,23 @@ private fun DrawScope.drawNewYearParticles(
     pulse: Float,
     champagne: Color,
     indigo: Color,
-    path: Path
+    path: Path,
+    compactBar: Boolean = false
 ) {
-    // Delicate upper-corner champagne starburst glints
-    val bursts = listOf(
-        Offset(size.width * 0.14f, size.height * 0.13f),
-        Offset(size.width * 0.86f, size.height * 0.16f),
-        Offset(size.width * 0.62f, size.height * 0.09f)
-    )
+    // Delicate champagne starburst glints
+    val bursts = if (compactBar) {
+        listOf(
+            Offset(size.width * 0.14f, size.height * 0.36f),
+            Offset(size.width * 0.86f, size.height * 0.42f),
+            Offset(size.width * 0.62f, size.height * 0.30f)
+        )
+    } else {
+        listOf(
+            Offset(size.width * 0.14f, size.height * 0.13f),
+            Offset(size.width * 0.86f, size.height * 0.16f),
+            Offset(size.width * 0.62f, size.height * 0.09f)
+        )
+    }
     bursts.forEachIndexed { idx, center ->
         val twinkle = 0.25f + 0.5f * ((sin(pulse + idx * 1.9f) + 1f) * 0.5f)
         val arm = (8f + idx * 3f).dp.toPx() * (0.7f + 0.3f * twinkle)
@@ -404,11 +490,17 @@ private fun DrawScope.drawPrideBokeh(
     seeds: List<SeasonalParticleSeed>,
     progress: Float,
     pulse: Float,
-    colors: List<Color>
+    colors: List<Color>,
+    compactBar: Boolean = false
 ) {
     if (colors.isEmpty()) return
     seeds.forEach { s ->
-        val y = ((s.yOffset + progress * (s.speedFactor * 0.45f)) % 1f) * (size.height * 0.55f)
+        val rawFrac = (s.yOffset + progress * (s.speedFactor * 0.45f)) % 1f
+        val y = if (compactBar) {
+            (0.22f + rawFrac * 0.72f) * size.height
+        } else {
+            rawFrac * (size.height * 0.55f)
+        }
         val sway = sin(progress * 2f * PI.toFloat() + s.swayPhase) * s.swayAmplitude.dp.toPx()
         val x = (s.xFraction * size.width + sway).coerceIn(0f, size.width)
         val tint = colors[s.colorIndex % colors.size]
@@ -432,10 +524,11 @@ private fun DrawScope.drawHalloweenAtmosphere(
     pulse: Float,
     amber: Color,
     violet: Color,
-    path: Path
+    path: Path,
+    compactBar: Boolean = false
 ) {
     // Subtle corner cobweb filigree in top-right corner
-    val webRadius = 86.dp.toPx()
+    val webRadius = (if (compactBar) 52f else 86f).dp.toPx()
     val origin = Offset(size.width, 0f)
     val webColor = violet.copy(alpha = 0.16f)
     for (angleDeg in listOf(105f, 130f, 155f, 175f)) {
@@ -466,7 +559,11 @@ private fun DrawScope.drawHalloweenAtmosphere(
     // 3 tiny silhouetted bats gliding gently in upper mist
     for (b in 0 until 3) {
         val bx = (((b * 0.31f) + progress * (0.4f + b * 0.12f)) % 1.1f - 0.05f) * size.width
-        val by = size.height * (0.08f + b * 0.055f) + sin(pulse + b * 2.1f) * 8.dp.toPx()
+        val by = if (compactBar) {
+            size.height * (0.30f + b * 0.14f) + sin(pulse + b * 2.1f) * 4.dp.toPx()
+        } else {
+            size.height * (0.08f + b * 0.055f) + sin(pulse + b * 2.1f) * 8.dp.toPx()
+        }
         val wingSpan = (9f + b * 2f).dp.toPx()
         val wingLift = sin(pulse * 3f + b) * 3.5.dp.toPx()
         path.reset()
@@ -501,13 +598,14 @@ private fun DrawScope.drawThanksgivingLeaves(
     pulse: Float,
     gold: Color,
     copper: Color,
-    path: Path
+    path: Path,
+    compactBar: Boolean = false
 ) {
     seeds.forEach { s ->
         val y = ((s.yOffset + progress * (s.speedFactor * 0.65f)) % 1f) * size.height
         val sway = sin(progress * 2f * PI.toFloat() + s.swayPhase) * (s.swayAmplitude * 1.2f).dp.toPx()
         val x = (s.xFraction * size.width + sway).coerceIn(0f, size.width)
-        val leafSize = (s.radiusDp * 1.45f).dp.toPx()
+        val leafSize = (s.radiusDp * (if (compactBar) 1.15f else 1.45f)).dp.toPx()
         val tint = when (s.colorIndex % 3) {
             0 -> gold
             1 -> copper

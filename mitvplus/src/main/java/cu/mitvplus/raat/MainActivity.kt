@@ -798,7 +798,6 @@ fun XuperTVApp(
                                 relatedItems = related,
                                 preferences = preferences,
                                 isLoadingDetail = uiState.isLoadingDetail,
-                                isLocalizingDetail = uiState.localizingDetailId == item.id,
                                 pausePreview = isFullscreenPlayer || uiState.updateState.showPromptDialog,
                                 isCompactScale = isCompactScale,
                                 listState = detailListState,
@@ -806,9 +805,6 @@ fun XuperTVApp(
                                 focusRestoreNonce = uiState.focusRestoreNonce,
                                 activeDownloadKeys = activeDownloadKeys,
                                 completedDownloadKeys = completedDownloadKeys,
-                                onEnsureLocalized = { media, seasonNumber ->
-                                    viewModel.ensureVodItemLocalized(media, seasonNumber)
-                                },
                                 onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
                                 onBack = { viewModel.navigateBack() },
                                 onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },

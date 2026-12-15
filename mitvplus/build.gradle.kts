@@ -1,8 +1,6 @@
-import java.io.StringReader
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -35,35 +33,6 @@ val releasesReadTokenProp: String =
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
-fun resolveSecretValue(key: String): String {
-  fun parseDotEnv(text: String?): String? {
-    if (text.isNullOrBlank()) return null
-    val props = Properties()
-    props.load(StringReader(text))
-    return props.getProperty(key)
-      ?.trim()
-      ?.removeSurrounding("\"")
-      ?.removeSurrounding("'")
-      ?.takeIf { it.isNotBlank() }
-  }
-  val fromDotEnv = parseDotEnv(
-    providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
-  )
-  val fromGradleProp = providers.gradleProperty(key).orNull?.trim()?.takeIf { it.isNotBlank() }
-  val fromEnvVar = providers.environmentVariable(key).orNull?.trim()?.takeIf { it.isNotBlank() }
-  val fromExample = parseDotEnv(
-    providers.fileContents(rootProject.layout.projectDirectory.file(".env.example")).asText.orNull
-  )
-  return (fromDotEnv ?: fromGradleProp ?: fromEnvVar ?: fromExample ?: "")
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-}
-
-val geminiApiKeyProp: String = resolveSecretValue("GEMINI_API_KEY")
-val tmdbApiKeyProp: String = resolveSecretValue("TMDB_API_KEY")
-  .takeUnless { it == "TMDB_API_KEY_DEFAULT_VALUE" }
-  .orEmpty()
-
 android {
   namespace = "cu.mitvplus.raat"
   compileSdk = 36
@@ -78,8 +47,6 @@ android {
     buildConfigField("String", "APP_VARIANT", "\"$requestedAppVariant\"")
     buildConfigField("Boolean", "IS_MOBILE", (requestedAppVariant == "movil").toString())
     buildConfigField("String", "RELEASES_READ_TOKEN", "\"$releasesReadTokenProp\"")
-    buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKeyProp\"")
-    buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKeyProp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -178,8 +145,6 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-  ignoreList.add("GEMINI_API_KEY")
-  ignoreList.add("TMDB_API_KEY")
 }
 
 dependencies {

@@ -188,6 +188,7 @@ import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.ui.PlayerTarget
+import cu.mitvplus.raat.ui.components.SeasonalPlayerBottomBarEffect
 import cu.mitvplus.raat.ui.components.TvKeyBackGuard
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
@@ -201,6 +202,7 @@ import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.LiveEmerald
+import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
 import cu.mitvplus.raat.ui.theme.SubtitleLime
@@ -3372,27 +3374,36 @@ fun Media3PlayerHost(
                 }
 
                 // Bottom Control Bar (shared uniform aesthetic between Live TV and VOD)
-                BoxWithConstraints(
+                val seasonalPalette = LocalSeasonalPalette.current
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
-                        .then(
-                            if (isMobile) {
-                                Modifier
-                                    .windowInsetsPadding(WindowInsets.navigationBars)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures { bumpOsd() }
-                                    }
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .padding(
-                            horizontal = if (isMobile) 14.dp else 28.dp,
-                            vertical = if (isMobile) 12.dp else 16.dp
-                        )
                 ) {
+                    SeasonalPlayerBottomBarEffect(
+                        palette = seasonalPalette,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isMobile) {
+                                    Modifier
+                                        .windowInsetsPadding(WindowInsets.navigationBars)
+                                        .pointerInput(Unit) {
+                                            detectTapGestures { bumpOsd() }
+                                        }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(
+                                horizontal = if (isMobile) 14.dp else 28.dp,
+                                vertical = if (isMobile) 12.dp else 16.dp
+                            )
+                    ) {
                     val isNarrowPortrait = maxWidth < 600.dp
                     val bottomActionMinHeight = if (isMobile) 48.dp else 40.dp
                     Column(
@@ -3833,6 +3844,7 @@ fun Media3PlayerHost(
                         }
                     }
                     }
+                    }
                 }
             }
         }
@@ -3925,16 +3937,22 @@ fun Media3PlayerHost(
                 M3uAndCatalogParser.inferChannelCategory(zapChannel.name, zapChannel.category)
                     .ifBlank { zapChannel.category }
             }
+            val seasonalPalette = LocalSeasonalPalette.current
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, CinemaScrimDeep, CinemaVoid)))
-                    .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
-                    .padding(horizontal = if (isMobile) 14.dp else 28.dp, vertical = if (isMobile) 12.dp else 16.dp)
                     .testTag("player_live_zap_banner")
             ) {
+                SeasonalPlayerBottomBarEffect(
+                    palette = seasonalPalette,
+                    modifier = Modifier.matchParentSize()
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isMobile) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
+                        .padding(horizontal = if (isMobile) 14.dp else 28.dp, vertical = if (isMobile) 12.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

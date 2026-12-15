@@ -17,17 +17,10 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.data.WatchHistoryHelper
-import cu.mitvplus.raat.data.ai.GeminiVodLocalizationRepository
-import cu.mitvplus.raat.data.ai.VodAiLocalizationRepository
-import cu.mitvplus.raat.data.ai.VodLocalizedEntry
-import cu.mitvplus.raat.data.ai.VodSpanishHeuristic
-import cu.mitvplus.raat.data.ai.episodeCacheKey
-import cu.mitvplus.raat.data.ai.seasonCacheKey
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
 import cu.mitvplus.raat.data.portal.VodMediaCache
-import cu.mitvplus.raat.data.tmdb.TmdbMetadataRepository
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.CatalogRail
@@ -138,7 +131,6 @@ data class XuperUiState(
     val isSyncingMoreLiveChannels: Boolean = false,
     val livePortalStatusMessage: String? = null,
     val isLoadingDetail: Boolean = false,
-    val localizingDetailId: String? = null,
     val searchQuery: String = "",
     val submittedSearchQuery: String = "",
     val searchSubmissionNonce: Int = 0,
@@ -169,8 +161,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
     private val downloadQueue = VodDownloadQueueManager.getInstance(appContext)
-    private val aiLocalizationRepo: VodAiLocalizationRepository = GeminiVodLocalizationRepository(appContext.filesDir)
-    private val tmdbMetadataRepo = TmdbMetadataRepository(appContext.filesDir)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
         scope = viewModelScope,
@@ -217,8 +207,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var liveCategoriesSessionSyncedAtMs: Long = 0L
     private val vodTabLoadJobs = java.util.concurrent.ConcurrentHashMap<HomeTab, Job>()
-    private val detailAiLocalizationJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val detailAiLocalizationSignatures = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var hasBootstrappedLivePortal = false
     private var hasRefreshedInitialM3u = false
     private val liveDiskCachePreloadMutex = Mutex()
@@ -291,9 +279,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         focusedVodPrewarmJob = null
         focusedLivePrewarmJob?.cancel()
         focusedLivePrewarmJob = null
-        detailAiLocalizationJobs.values.forEach { it.cancel() }
-        detailAiLocalizationJobs.clear()
-        detailAiLocalizationSignatures.clear()
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
@@ -1125,19 +1110,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         vodTabProjections.clear()
         vodTabProjections[activeTab] = initialProjection
 
-        val hydratedBase = initialBase.map { item ->
-            val cachedItem = detailCache[item.id] ?: item
-            applyCachedMetadata(cachedItem)
-        }
-        if (hydratedBase !== initialBase) {
-            projectedVodSource = hydratedBase
-        }
+        val hydratedBase = initialBase.map { item -> detailCache[item.id] ?: item }
+        projectedVodSource = hydratedBase
 
         // Instant UI reveal from local cache/snapshot; remote refresh and prewarming run asynchronously
         _uiState.update {
             it.copy(
                 vodItems = hydratedBase,
-                popularVodItems = initialPopular.map { applyCachedMetadata(it) },
+                popularVodItems = initialPopular,
                 catalogState = CatalogLoadState.Ready("Mi TV + · ${hydratedBase.size} títulos")
             )
         }
@@ -1209,12 +1189,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         forceUpdateProjection: Boolean = false
     ) {
         awaitPlaybackYield()
-        val rawFetched = networkRepo.fetchPortalCatalogForTab(tab).getOrElse { err ->
+        val fetched = networkRepo.fetchPortalCatalogForTab(tab).getOrElse { err ->
             if (err is CancellationException) throw err
             emptyList()
         }
-        if (rawFetched.isEmpty()) return
-        val fetched = rawFetched.map { applyCachedMetadata(it) }
+        if (fetched.isEmpty()) return
 
         val nowMs = System.currentTimeMillis()
         loadedRemoteVodTabs += tab
@@ -1276,7 +1255,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun cacheVodItem(item: MediaItem) {
         val current = detailCache[item.id]
         if (current == null || (current.seasons.isEmpty() && item.seasons.isNotEmpty())) {
-            detailCache[item.id] = applyCachedMetadata(item)
+            detailCache[item.id] = item
             if (detailCache.size > 2500) {
                 val protectedIds = buildSet {
                     addAll(preferences.value.watchHistory.keys)
@@ -1318,22 +1297,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isLoadingDetail = true) }
             }
             try {
-                val rawEnriched = networkRepo.fetchMediaDetail(candidate)
-                val latestKnown = detailCache[mediaId] ?: candidate
-                val enriched = mergeLocalizedTitleWithFetchedDetail(latestKnown, rawEnriched)
+                val enriched = networkRepo.fetchMediaDetail(candidate)
                 detailCache[mediaId] = enriched
                 replaceItemInState(enriched)
-                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId == mediaId) {
-                    val cachedTmdb = tmdbMetadataRepo.peekCached(mediaId)
-                    val stillNeedsSyn = cachedTmdb?.hasSpanishSynopsis != true &&
-                        !VodSpanishHeuristic.isPlaceholderSynopsis(enriched.synopsis) &&
-                        VodSpanishHeuristic.needsLocalization("", enriched.synopsis)
-                    val seasonNeedsLoc = enriched.seasons.size != latestKnown.seasons.size &&
-                        enriched.seasons.isNotEmpty()
-                    if (stillNeedsSyn || seasonNeedsLoc || cachedTmdb == null) {
-                        ensureVodItemLocalized(enriched, forceRestartIfSignatureChanged = true)
-                    }
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1344,350 +1310,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-    }
-
-    private fun applyCachedMetadata(item: MediaItem): MediaItem {
-        val tmdbMeta = tmdbMetadataRepo.peekCached(item.id)
-        val tmdbApplied = tmdbMeta?.applyToMediaItem(item) ?: item
-        val needAiTitle = tmdbMeta?.hasSpanishTitle != true &&
-            VodSpanishHeuristic.needsLocalization(tmdbApplied.title, "")
-        val needAiSynopsis = tmdbMeta?.hasSpanishSynopsis != true &&
-            !VodSpanishHeuristic.isPlaceholderSynopsis(tmdbApplied.synopsis) &&
-            VodSpanishHeuristic.needsLocalization("", tmdbApplied.synopsis)
-        val seasonNeedsAi = tmdbApplied.seasons.any { season ->
-            val tmdbSeasonHasSyn = tmdbMeta?.seasonMeta?.get(season.seasonNumber)?.hasSpanishSynopsis == true
-            val seasonTitleNeeds = season.displayTitle.isNotBlank() &&
-                VodSpanishHeuristic.needsLocalization(season.displayTitle, "")
-            val seasonSynNeeds = !tmdbSeasonHasSyn &&
-                season.synopsis.isNotBlank() &&
-                !VodSpanishHeuristic.isPlaceholderSynopsis(season.synopsis) &&
-                VodSpanishHeuristic.needsLocalization("", season.synopsis)
-            seasonTitleNeeds || seasonSynNeeds
-        }
-        if (!needAiTitle && !needAiSynopsis && !seasonNeedsAi) {
-            return tmdbApplied
-        }
-        val aiApplied = aiLocalizationRepo.applyCachedToMediaItem(tmdbApplied)
-        return tmdbApplied.copy(
-            title = if (needAiTitle) aiApplied.title else tmdbApplied.title,
-            alias = if (needAiTitle) aiApplied.alias else tmdbApplied.alias,
-            synopsis = if (needAiSynopsis) aiApplied.synopsis else tmdbApplied.synopsis,
-            seasons = if (seasonNeedsAi) {
-                aiApplied.seasons.mapIndexed { idx, aiSeason ->
-                    val baseSeason = tmdbApplied.seasons.getOrNull(idx) ?: return@mapIndexed aiSeason
-                    val tmdbSeasonHasSyn = tmdbMeta?.seasonMeta?.get(baseSeason.seasonNumber)?.hasSpanishSynopsis == true
-                    aiSeason.copy(
-                        synopsis = if (tmdbSeasonHasSyn) baseSeason.synopsis else aiSeason.synopsis
-                    )
-                }
-            } else {
-                tmdbApplied.seasons
-            }
-        )
-    }
-
-    private fun mergeLocalizedTitleWithFetchedDetail(
-        previous: MediaItem,
-        rawEnriched: MediaItem
-    ): MediaItem {
-        val enriched = applyCachedMetadata(rawEnriched)
-        val tmdbMeta = tmdbMetadataRepo.peekCached(rawEnriched.id)
-        val titleStillRaw = enriched.title.equals(rawEnriched.title, ignoreCase = true)
-        val prevHadTranslatedTitle = !previous.title.equals(rawEnriched.title, ignoreCase = true) &&
-            (previous.alias.equals(rawEnriched.title, ignoreCase = true) ||
-                !VodSpanishHeuristic.hasClearForeignSignal(previous.title))
-        val keepPrevTitle = titleStillRaw && prevHadTranslatedTitle
-
-        val prevHasRealSyn = !VodSpanishHeuristic.isPlaceholderSynopsis(previous.synopsis) &&
-            !VodSpanishHeuristic.hasClearForeignSignal(previous.synopsis)
-        val enrichedNeedsSyn = VodSpanishHeuristic.isPlaceholderSynopsis(enriched.synopsis) ||
-            VodSpanishHeuristic.needsLocalization("", enriched.synopsis)
-        val keepPrevSyn = prevHasRealSyn && enrichedNeedsSyn && tmdbMeta?.hasSpanishSynopsis != true
-
-        return enriched.copy(
-            title = if (keepPrevTitle) previous.title else enriched.title,
-            alias = if (keepPrevTitle) previous.alias.ifBlank { rawEnriched.title } else enriched.alias,
-            synopsis = if (keepPrevSyn) previous.synopsis else enriched.synopsis
-        )
-    }
-
-    fun ensureVodItemLocalized(
-        item: MediaItem,
-        selectedSeasonNumber: Int? = null,
-        forceRestartIfSignatureChanged: Boolean = false
-    ) {
-        if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) return
-        val baseSnapshot = detailCache[item.id] ?: item
-        val snapshotSeason = selectedSeasonNumber?.let { sNum ->
-            baseSnapshot.seasons.firstOrNull { it.seasonNumber == sNum }
-        } ?: baseSnapshot.seasons.firstOrNull()
-
-        val tmdbDone = !tmdbMetadataRepo.hasConfiguredApiKey() ||
-            tmdbMetadataRepo.wasCheckedRecently(baseSnapshot, snapshotSeason?.seasonNumber)
-        val cachedTmdb = tmdbMetadataRepo.peekCached(baseSnapshot.id)
-        val mainNeedsAi = (cachedTmdb?.hasSpanishTitle != true &&
-            VodSpanishHeuristic.needsLocalization(baseSnapshot.title, "")) ||
-            (cachedTmdb?.hasSpanishSynopsis != true &&
-                !VodSpanishHeuristic.isPlaceholderSynopsis(baseSnapshot.synopsis) &&
-                VodSpanishHeuristic.needsLocalization("", baseSnapshot.synopsis))
-        val cachedSeasonHasSyn = snapshotSeason != null &&
-            cachedTmdb?.seasonMeta?.get(snapshotSeason.seasonNumber)?.hasSpanishSynopsis == true
-        val seasonNeedsAi = snapshotSeason != null &&
-            ((snapshotSeason.displayTitle.isNotBlank() &&
-                VodSpanishHeuristic.needsLocalization(snapshotSeason.displayTitle, "")) ||
-                (!cachedSeasonHasSyn &&
-                    snapshotSeason.synopsis.isNotBlank() &&
-                    !VodSpanishHeuristic.isPlaceholderSynopsis(snapshotSeason.synopsis) &&
-                    VodSpanishHeuristic.needsLocalization("", snapshotSeason.synopsis)))
-        if (tmdbDone && !mainNeedsAi && !seasonNeedsAi && !_uiState.value.isLoadingDetail) {
-            return
-        }
-
-        val jobKey = "${baseSnapshot.id}_${snapshotSeason?.seasonNumber ?: -1}"
-        val signature = buildString {
-            append(baseSnapshot.title.trim()).append('|')
-            append(baseSnapshot.synopsis.trim()).append('|')
-            append(snapshotSeason?.displayTitle.orEmpty().trim()).append('|')
-            append(snapshotSeason?.synopsis.orEmpty().trim()).append('|')
-            append(tmdbDone)
-        }
-        val activeJob = detailAiLocalizationJobs[jobKey]
-        if (activeJob?.isActive == true) {
-            if (!forceRestartIfSignatureChanged || detailAiLocalizationSignatures[jobKey] == signature) {
-                return
-            }
-            activeJob.cancel()
-        }
-        detailAiLocalizationSignatures[jobKey] = signature
-
-        lateinit var launchedJob: Job
-        launchedJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                    return@launch
-                }
-                _uiState.update { it.copy(localizingDetailId = item.id) }
-
-                // 1) Immediately query TMDb using the opened card's title & year (no blocking wait)
-                val latestStart = detailCache[item.id] ?: item
-                val seasonNumForTmdb = selectedSeasonNumber ?: latestStart.seasons.firstOrNull()?.seasonNumber
-                val tmdbMeta = if (tmdbMetadataRepo.hasConfiguredApiKey()) {
-                    tmdbMetadataRepo.resolveForDetail(latestStart, seasonNumForTmdb)
-                } else {
-                    tmdbMetadataRepo.peekCached(latestStart.id)
-                }
-                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                    return@launch
-                }
-
-                val currentBase = detailCache[item.id] ?: latestStart
-                val tmdbHydrated = tmdbMeta?.applyToMediaItem(currentBase) ?: currentBase
-                if (tmdbHydrated != currentBase) {
-                    detailCache[tmdbHydrated.id] = tmdbHydrated
-                    replaceItemInState(tmdbHydrated)
-                }
-
-                val preHydrated = applyCachedMetadata(detailCache[item.id] ?: tmdbHydrated)
-                if (preHydrated != tmdbHydrated) {
-                    detailCache[preHydrated.id] = preHydrated
-                    replaceItemInState(preHydrated)
-                }
-
-                if (!aiLocalizationRepo.hasConfiguredApiKey()) {
-                    return@launch
-                }
-
-                // 2) Only if TMDb lacked Spanish synopsis and portal detail is still loading a placeholder synopsis,
-                // wait briefly so Gemini can translate the portal synopsis when it arrives.
-                var waitedCycles = 0
-                while (tmdbMeta?.hasSpanishSynopsis != true &&
-                    _uiState.value.isLoadingDetail &&
-                    VodSpanishHeuristic.isPlaceholderSynopsis((detailCache[item.id] ?: preHydrated).synopsis) &&
-                    waitedCycles < 15
-                ) {
-                    if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                        return@launch
-                    }
-                    delay(100L)
-                    waitedCycles++
-                }
-                if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
-                    return@launch
-                }
-
-                val latestForAi = applyCachedMetadata(detailCache[item.id] ?: preHydrated)
-                if (latestForAi != (detailCache[item.id] ?: preHydrated)) {
-                    detailCache[latestForAi.id] = latestForAi
-                    replaceItemInState(latestForAi)
-                }
-
-                val currentSeason = selectedSeasonNumber?.let { sNum ->
-                    latestForAi.seasons.firstOrNull { it.seasonNumber == sNum }
-                } ?: latestForAi.seasons.firstOrNull()
-
-                val resolvedEntries = linkedMapOf<String, VodLocalizedEntry>()
-
-                val tmdbHasTitle = tmdbMeta?.hasSpanishTitle == true
-                val tmdbHasSynopsis = tmdbMeta?.hasSpanishSynopsis == true
-                val needMainTitleAi = !tmdbHasTitle &&
-                    VodSpanishHeuristic.needsLocalization(latestForAi.title, "")
-                val needMainSynopsisAi = !tmdbHasSynopsis &&
-                    !VodSpanishHeuristic.isPlaceholderSynopsis(latestForAi.synopsis) &&
-                    VodSpanishHeuristic.needsLocalization("", latestForAi.synopsis)
-
-                if ((needMainTitleAi || needMainSynopsisAi) &&
-                    !aiLocalizationRepo.isAlreadyResolvedOutput(latestForAi.id, latestForAi.title, latestForAi.synopsis)
-                ) {
-                    val mainRes = aiLocalizationRepo.localizeSingle(
-                        cacheKey = latestForAi.id,
-                        rawTitle = latestForAi.title,
-                        rawSynopsis = if (needMainSynopsisAi) latestForAi.synopsis else ""
-                    )
-                    if (mainRes.isSuccess) {
-                        val aiEntry = mainRes.getOrThrow()
-                        resolvedEntries[latestForAi.id] = aiEntry.copy(
-                            title = if (needMainTitleAi) aiEntry.title else latestForAi.title,
-                            synopsis = if (needMainSynopsisAi) aiEntry.synopsis else latestForAi.synopsis
-                        )
-                    }
-                }
-
-                if (currentSeason != null &&
-                    (currentSeason.displayTitle.isNotBlank() || currentSeason.synopsis.isNotBlank()) &&
-                    (_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId == item.id
-                ) {
-                    val resolvedMain = resolvedEntries[latestForAi.id]
-                    val sKey = seasonCacheKey(latestForAi.id, currentSeason.seasonNumber)
-                    val sTitle = currentSeason.displayTitle.ifBlank { resolvedMain?.title ?: latestForAi.title }
-                    val sSyn = currentSeason.synopsis.ifBlank { resolvedMain?.synopsis ?: latestForAi.synopsis }
-                    val sameAsMain = currentSeason.displayTitle.isBlank() &&
-                        (currentSeason.synopsis.isBlank() || currentSeason.synopsis.trim() == latestForAi.synopsis.trim())
-                    val tmdbSeasonHasSyn = tmdbMeta?.seasonMeta?.get(currentSeason.seasonNumber)?.hasSpanishSynopsis == true
-                    val seasonNeedTitleAi = currentSeason.displayTitle.isNotBlank() &&
-                        VodSpanishHeuristic.needsLocalization(sTitle, "")
-                    val seasonNeedSynAi = !tmdbSeasonHasSyn &&
-                        !VodSpanishHeuristic.isPlaceholderSynopsis(sSyn) &&
-                        VodSpanishHeuristic.needsLocalization("", sSyn)
-                    if (!sameAsMain &&
-                        (seasonNeedTitleAi || seasonNeedSynAi) &&
-                        !aiLocalizationRepo.isAlreadyResolvedOutput(sKey, sTitle, sSyn)
-                    ) {
-                        val seasonRes = aiLocalizationRepo.localizeSingle(
-                            cacheKey = sKey,
-                            rawTitle = sTitle,
-                            rawSynopsis = if (seasonNeedSynAi) sSyn else ""
-                        )
-                        if (seasonRes.isSuccess) {
-                            val sEntry = seasonRes.getOrThrow()
-                            resolvedEntries[sKey] = sEntry.copy(
-                                title = if (seasonNeedTitleAi) sEntry.title else currentSeason.displayTitle,
-                                synopsis = if (seasonNeedSynAi) sEntry.synopsis else currentSeason.synopsis
-                            )
-                        }
-                    }
-                }
-
-                if (resolvedEntries.isNotEmpty()) {
-                    val latestBase = detailCache[latestForAi.id] ?: latestForAi
-                    val updatedItem = applyLocalizedEntriesToMediaItem(latestBase, resolvedEntries)
-                    if (updatedItem != latestBase) {
-                        detailCache[updatedItem.id] = updatedItem
-                        replaceItemInState(updatedItem)
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Keep original metadata on transient translation failures
-            } finally {
-                detailAiLocalizationJobs.remove(jobKey, launchedJob)
-                _uiState.update { state ->
-                    val hasActiveForMedia = detailAiLocalizationJobs.entries.any { (k, j) ->
-                        k.startsWith("${item.id}_") && j.isActive
-                    }
-                    if (state.localizingDetailId == item.id && !hasActiveForMedia) {
-                        state.copy(localizingDetailId = null)
-                    } else {
-                        state
-                    }
-                }
-            }
-        }
-        detailAiLocalizationJobs[jobKey] = launchedJob
-    }
-
-    private fun applyLocalizedEntriesToMediaItem(
-        item: MediaItem,
-        entries: Map<String, VodLocalizedEntry>
-    ): MediaItem {
-        val mainEntry = entries[item.id]
-        val nextTitle = mainEntry?.title?.takeIf { it.isNotBlank() } ?: item.title
-        val entryHasRealSynopsis = mainEntry != null &&
-            mainEntry.synopsis.isNotBlank() &&
-            !VodSpanishHeuristic.isPlaceholderSynopsis(mainEntry.synopsis)
-        val itemHasRealSynopsis = item.synopsis.isNotBlank() &&
-            !VodSpanishHeuristic.isPlaceholderSynopsis(item.synopsis)
-        val nextSynopsis = when {
-            entryHasRealSynopsis -> mainEntry.synopsis
-            itemHasRealSynopsis -> item.synopsis
-            mainEntry?.synopsis?.isNotBlank() == true -> mainEntry.synopsis
-            else -> item.synopsis
-        }
-        val nextAlias = if (!nextTitle.equals(item.title, ignoreCase = true) && item.alias.isBlank()) {
-            item.title
-        } else {
-            item.alias
-        }
-        val nextSeasons = if (item.seasons.isEmpty()) {
-            item.seasons
-        } else {
-            item.seasons.map { season ->
-                val sEntry = entries[seasonCacheKey(item.id, season.seasonNumber)]
-                val nextEps = season.episodes.map { ep ->
-                    val epEntry = entries[episodeCacheKey(item.id, ep.id)]
-                    if (epEntry != null) {
-                        val epEntryHasRealSyn = epEntry.synopsis.isNotBlank() &&
-                            !VodSpanishHeuristic.isPlaceholderSynopsis(epEntry.synopsis)
-                        val epHasRealSyn = ep.synopsis.isNotBlank() &&
-                            !VodSpanishHeuristic.isPlaceholderSynopsis(ep.synopsis)
-                        ep.copy(
-                            title = epEntry.title.ifBlank { ep.title },
-                            synopsis = when {
-                                epEntryHasRealSyn -> epEntry.synopsis
-                                epHasRealSyn -> ep.synopsis
-                                else -> epEntry.synopsis.ifBlank { ep.synopsis }
-                            }
-                        )
-                    } else {
-                        ep
-                    }
-                }
-                if (sEntry != null || nextEps != season.episodes) {
-                    val sEntryHasRealSyn = sEntry != null &&
-                        sEntry.synopsis.isNotBlank() &&
-                        !VodSpanishHeuristic.isPlaceholderSynopsis(sEntry.synopsis)
-                    val sHasRealSyn = season.synopsis.isNotBlank() &&
-                        !VodSpanishHeuristic.isPlaceholderSynopsis(season.synopsis)
-                    season.copy(
-                        displayTitle = sEntry?.title?.takeIf { it.isNotBlank() } ?: season.displayTitle,
-                        synopsis = when {
-                            sEntryHasRealSyn -> sEntry.synopsis
-                            sHasRealSyn -> season.synopsis
-                            else -> sEntry?.synopsis?.takeIf { it.isNotBlank() } ?: season.synopsis
-                        },
-                        episodes = nextEps
-                    )
-                } else {
-                    season
-                }
-            }
-        }
-        return item.copy(
-            title = nextTitle,
-            synopsis = nextSynopsis,
-            alias = nextAlias,
-            seasons = nextSeasons
-        )
     }
 
     private fun replaceItemInState(updated: MediaItem) {
@@ -1885,13 +1507,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             val enriched = if (needsDetail) {
                 runCatching { networkRepo.fetchMediaDetail(candidate) }
                     .getOrNull()
-                    ?.let { raw -> mergeLocalizedTitleWithFetchedDetail(candidate, raw) }
                     ?.also {
                         detailCache[item.id] = it
                         replaceItemInState(it)
                     } ?: candidate
             } else {
-                applyCachedMetadata(candidate)
+                candidate
             }
             if (isPlaybackActiveFlow.value) return@launch
             val history = preferences.value.watchHistory[enriched.id]
@@ -2708,9 +2329,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         searchJob = viewModelScope.launch {
             var remote = emptyList<MediaItem>()
             try {
-                remote = networkRepo.searchRemote(clean).map {
-                    applyCachedMetadata(it)
-                }
+                remote = networkRepo.searchRemote(clean)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
