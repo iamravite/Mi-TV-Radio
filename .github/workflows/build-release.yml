@@ -124,58 +124,82 @@ jobs:
         env:
           BUILD_APP: ${{ steps.prep.outputs.build_app }}
           BUILD_RADIO: ${{ steps.prep.outputs.build_radio }}
+          BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
+          BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
           HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
           HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          MITVPLUS_GOOGLE_SERVICES_JSON_RAW: ${{ secrets.MITVPLUS_GOOGLE_SERVICES_JSON }}
         run: |
           if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
             echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD y KEY_ALIAS)."
             exit 1
           fi
 
-          if [ "$BUILD_APP" = "true" ] || [ "$BUILD_RADIO" = "true" ]; then
-            python3 - <<'PY'
+          python3 - <<'PY'
           import base64, json, os, sys
-          raw = (os.environ.get("GOOGLE_SERVICES_JSON_RAW") or "").strip()
-          if not raw:
-              print("::error::Falta el secreto GOOGLE_SERVICES_JSON en GitHub.")
-              sys.exit(1)
-          text = raw
-          if not text.lstrip().startswith("{"):
+
+          def parse_gs(raw, label):
+              raw = (raw or "").strip()
+              if not raw:
+                  return None, None
+              text = raw
+              if not text.lstrip().startswith("{"):
+                  try:
+                      text = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")
+                  except Exception as exc:
+                      print(f"::error::{label} no es JSON ni Base64 UTF-8 válido: {exc}")
+                      sys.exit(1)
               try:
-                  text = base64.b64decode("".join(raw.split()), validate=False).decode("utf-8")
+                  data = json.loads(text)
               except Exception as exc:
-                  print(f"::error::GOOGLE_SERVICES_JSON no es JSON ni Base64 UTF-8 válido: {exc}")
+                  print(f"::error::{label} contiene JSON inválido: {exc}")
                   sys.exit(1)
-          try:
-              data = json.loads(text)
-          except Exception as exc:
-              print(f"::error::GOOGLE_SERVICES_JSON contiene JSON inválido: {exc}")
-              sys.exit(1)
-          clients = data.get("client")
-          if not isinstance(data, dict) or not data.get("project_info") or not isinstance(clients, list) or not clients:
-              print("::error::GOOGLE_SERVICES_JSON no tiene la estructura esperada de Firebase (project_info / client).")
-              sys.exit(1)
-          formatted = json.dumps(data, indent=2, ensure_ascii=False)
-          with open("app/google-services.json", "w", encoding="utf-8") as f:
-              f.write(formatted)
-          pkg_names = {
-              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              for c in clients if isinstance(c, dict)
-          }
-          if "cu.mrw.raat" in pkg_names:
-              with open("radio/google-services.json", "w", encoding="utf-8") as f:
-                  f.write(formatted)
-              print("OK: Generados app/google-services.json y radio/google-services.json.")
-          else:
-              print("OK: Generado app/google-services.json.")
-              print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")
+              clients = data.get("client")
+              if not isinstance(data, dict) or not data.get("project_info") or not isinstance(clients, list) or not clients:
+                  print(f"::error::{label} no tiene la estructura esperada de Firebase (project_info / client).")
+                  sys.exit(1)
+              pkg_names = {
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for c in clients if isinstance(c, dict)
+              }
+              return json.dumps(data, indent=2, ensure_ascii=False), pkg_names
+
+          build_app = os.environ.get("BUILD_APP") == "true"
+          build_radio = os.environ.get("BUILD_RADIO") == "true"
+          build_mitvplus = (os.environ.get("BUILD_MITVPLUS_TV") == "true") or (os.environ.get("BUILD_MITVPLUS_MOVIL") == "true")
+
+          main_formatted, main_pkgs = parse_gs(os.environ.get("GOOGLE_SERVICES_JSON_RAW"), "GOOGLE_SERVICES_JSON")
+          mitvplus_formatted, mitvplus_pkgs = parse_gs(os.environ.get("MITVPLUS_GOOGLE_SERVICES_JSON_RAW"), "MITVPLUS_GOOGLE_SERVICES_JSON")
+
+          if build_app or build_radio:
+              if not main_formatted:
+                  print("::error::Falta el secreto GOOGLE_SERVICES_JSON en GitHub.")
+                  sys.exit(1)
+              with open("app/google-services.json", "w", encoding="utf-8") as f:
+                  f.write(main_formatted)
+              if "cu.mrw.raat" in main_pkgs:
+                  with open("radio/google-services.json", "w", encoding="utf-8") as f:
+                      f.write(main_formatted)
+                  print("OK: Generados app/google-services.json y radio/google-services.json.")
+              else:
+                  print("OK: Generado app/google-services.json.")
+                  print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")
+
+          if build_mitvplus:
+              if mitvplus_formatted and "cu.mitvplus.raat" in mitvplus_pkgs:
+                  with open("mitvplus/google-services.json", "w", encoding="utf-8") as f:
+                      f.write(mitvplus_formatted)
+                  print("OK: Generado mitvplus/google-services.json desde MITVPLUS_GOOGLE_SERVICES_JSON.")
+              elif main_formatted and "cu.mitvplus.raat" in main_pkgs:
+                  with open("mitvplus/google-services.json", "w", encoding="utf-8") as f:
+                      f.write(main_formatted)
+                  print("OK: Generado mitvplus/google-services.json desde GOOGLE_SERVICES_JSON.")
+              else:
+                  print("::warning::Falta el secreto MITVPLUS_GOOGLE_SERVICES_JSON (paquete cu.mitvplus.raat); la traducción automática con Gemini en Mi TV + no se inicializará hasta configurarlo en GitHub Secrets.")
           PY
-          else
-            echo "Mi TV + seleccionado sin Apklis/Radio: se omite google-services.json."
-          fi
 
       - name: Set up JDK 21
         if: steps.prep.outputs.has_builds == 'true'

@@ -28,3 +28,11 @@
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 -dontwarn kotlinx.coroutines.**
+
+# Firebase AI Logic, App Check & reCAPTCHA
+-keep class com.google.firebase.** { *; }
+-dontwarn com.google.firebase.**
+-keep class com.google.android.recaptcha.** { *; }
+-dontwarn com.google.android.recaptcha.**
+-dontwarn com.google.android.gms.**
+-keep class cu.mitvplus.raat.firebase.** { *; }
