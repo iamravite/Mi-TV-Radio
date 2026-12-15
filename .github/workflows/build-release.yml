@@ -131,7 +131,6 @@ jobs:
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
           HAS_KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' }}
           GOOGLE_SERVICES_JSON_RAW: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          MITVPLUS_GOOGLE_SERVICES_JSON_RAW: ${{ secrets.MITVPLUS_GOOGLE_SERVICES_JSON }}
         run: |
           if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ] || [ "$HAS_KEY_ALIAS" != "true" ]; then
             echo "::error::Faltan secretos de firma en GitHub (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD y KEY_ALIAS)."
@@ -169,10 +168,8 @@ jobs:
 
           build_app = os.environ.get("BUILD_APP") == "true"
           build_radio = os.environ.get("BUILD_RADIO") == "true"
-          build_mitvplus = (os.environ.get("BUILD_MITVPLUS_TV") == "true") or (os.environ.get("BUILD_MITVPLUS_MOVIL") == "true")
 
           main_formatted, main_pkgs = parse_gs(os.environ.get("GOOGLE_SERVICES_JSON_RAW"), "GOOGLE_SERVICES_JSON")
-          mitvplus_formatted, mitvplus_pkgs = parse_gs(os.environ.get("MITVPLUS_GOOGLE_SERVICES_JSON_RAW"), "MITVPLUS_GOOGLE_SERVICES_JSON")
 
           if build_app or build_radio:
               if not main_formatted:
@@ -187,18 +184,6 @@ jobs:
               else:
                   print("OK: Generado app/google-services.json.")
                   print("::warning::GOOGLE_SERVICES_JSON no incluye el cliente Android cu.mrw.raat; agrega cu.mrw.raat en Firebase para activar FCM en Mi Radio.")
-
-          if build_mitvplus:
-              if mitvplus_formatted and "cu.mitvplus.raat" in mitvplus_pkgs:
-                  with open("mitvplus/google-services.json", "w", encoding="utf-8") as f:
-                      f.write(mitvplus_formatted)
-                  print("OK: Generado mitvplus/google-services.json desde MITVPLUS_GOOGLE_SERVICES_JSON.")
-              elif main_formatted and "cu.mitvplus.raat" in main_pkgs:
-                  with open("mitvplus/google-services.json", "w", encoding="utf-8") as f:
-                      f.write(main_formatted)
-                  print("OK: Generado mitvplus/google-services.json desde GOOGLE_SERVICES_JSON.")
-              else:
-                  print("::warning::Falta el secreto MITVPLUS_GOOGLE_SERVICES_JSON (paquete cu.mitvplus.raat); la traducción automática con Gemini en Mi TV + no se inicializará hasta configurarlo en GitHub Secrets.")
           PY
 
       - name: Set up JDK 21
@@ -265,9 +250,16 @@ jobs:
           BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
           BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          rm -f my-upload-key.jks
-          trap 'rm -f my-upload-key.jks' EXIT
+          rm -f my-upload-key.jks .env
+          trap 'rm -f my-upload-key.jks .env' EXIT
+          if [ -n "${GEMINI_API_KEY:-}" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+            echo "OK: GEMINI_API_KEY configurada en .env para traducción automática en Mi TV +."
+          else
+            echo "::warning::Falta el secreto GEMINI_API_KEY en GitHub; la traducción automática en Mi TV + quedará desactivada hasta configurarlo."
+          fi
           keytool -genkeypair -noprompt \
             -keystore my-upload-key.jks \
             -alias upload \

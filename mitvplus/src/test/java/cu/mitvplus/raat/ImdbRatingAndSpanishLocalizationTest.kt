@@ -413,6 +413,67 @@ class ImdbRatingAndSpanishLocalizationTest {
     }
 
     @Test
+    fun translateToSpanish_usesGeminiRestApiWithHeaderKey_andFailsOverOn429() = runBlocking {
+        val seenModels = mutableListOf<String>()
+        val seenKeys = mutableListOf<String>()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            seenModels += url
+            seenKeys += req.header("x-goog-api-key").orEmpty()
+            when {
+                url.contains("/models/gemini-4-hydrogen:generateContent") -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(429).message("Too Many Requests")
+                    .body("""{"error":{"message":"Quota exceeded"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+                url.contains("/models/gemini-3.5-flash-lite:generateContent") -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(
+                        """
+                        {
+                          "candidates": [{
+                            "content": {
+                              "parts": [
+                                {"thought": true, "text": "thinking..."},
+                                {"text": "{\"titleEs\":\"No miren arriba\",\"synopsisEs\":\"Dos astrónomos intentan advertir a la humanidad sobre un cometa mortal.\",\"genresEs\":[\"Comedia\",\"Drama\"],\"imdbSearchTitleEn\":\"Don't Look Up\"}"}
+                              ]
+                            }
+                          }]
+                        }
+                        """.trimIndent().toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+                else -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(404).message("Not Found")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor(interceptor).build()
+
+        val result = VodMetadataLocalizer.translateToSpanish(
+            sourceTitle = "Don't Look Up",
+            sourceSynopsis = "Two low-level astronomers must go on a giant media tour to warn mankind of an approaching comet.",
+            sourceGenres = listOf("Comedy", "Drama"),
+            catalogSpanishTitleHint = "No miren arriba",
+            year = 2021,
+            isSeries = false,
+            client = client,
+            apiKeyOverride = "test-key-123"
+        )
+
+        assertTrue(result is VodMetadataLocalizer.LocalizationResult.Success)
+        val data = (result as VodMetadataLocalizer.LocalizationResult.Success).data
+        assertEquals("No miren arriba", data.titleEs)
+        assertEquals("Dos astrónomos intentan advertir a la humanidad sobre un cometa mortal.", data.synopsisEs)
+        assertEquals(listOf("Comedia", "Drama"), data.genresEs)
+        assertEquals(2, seenModels.size)
+        assertTrue(seenModels[0].endsWith("/models/gemini-4-hydrogen:generateContent"))
+        assertTrue(seenModels[1].endsWith("/models/gemini-3.5-flash-lite:generateContent"))
+        assertTrue(seenKeys.all { it == "test-key-123" })
+    }
+
+    @Test
     fun vodDetailScreen_formatsImdbRatingWithDotUnderSpanishLocale() {
         val prevLocale = java.util.Locale.getDefault()
         try {

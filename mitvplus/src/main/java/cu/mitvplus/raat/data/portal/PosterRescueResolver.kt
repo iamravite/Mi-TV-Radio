@@ -1409,7 +1409,8 @@ object PosterRescueResolver {
             val inferredTitle = VodMetadataLocalizer.resolveOriginalEnglishTitleForImdb(
                 spanishTitle = cleanSearchTitle(item.title),
                 year = item.year,
-                isSeries = item.isSeriesLike
+                isSeries = item.isSeriesLike,
+                client = client
             )
             if (!inferredTitle.isNullOrBlank()) {
                 val hintItem = item.copy(alias = inferredTitle)
@@ -1434,7 +1435,8 @@ object PosterRescueResolver {
                         sourceGenres = item.genres,
                         catalogSpanishTitleHint = null,
                         year = item.year,
-                        isSeries = item.isSeriesLike
+                        isSeries = item.isSeriesLike,
+                        client = client
                     )
                 ) {
                     is VodMetadataLocalizer.LocalizationResult.Success -> {
@@ -1514,7 +1516,8 @@ object PosterRescueResolver {
                     sourceGenres = rawGenres.ifEmpty { item.genres },
                     catalogSpanishTitleHint = catalogSpanishHint,
                     year = cinemeta?.year ?: item.year,
-                    isSeries = primaryType == "series"
+                    isSeries = primaryType == "series",
+                    client = client
                 )
             ) {
                 is VodMetadataLocalizer.LocalizationResult.Success -> {

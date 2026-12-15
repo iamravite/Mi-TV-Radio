@@ -1,34 +1,36 @@
 package cu.mitvplus.raat.data.portal
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import cu.mitvplus.raat.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 
 object VodMetadataLocalizer {
 
     private const val TAG = "VodMetadataLocalizer"
+    private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+    private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     private const val PRIMARY_TIMEOUT_MS = 25_000L
     private const val FALLBACK_TIMEOUT_MS = 35_000L
+    private const val GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    private const val API_KEY_DEFAULT_PLACEHOLDER = "GEMINI_API_KEY_DEFAULT_VALUE"
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-    private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-    private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-    private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    private val TRANSIENT_HTTP_STATUSES = setOf(429, 503, 504)
+    private val NON_TRANSIENT_HTTP_STATUSES = setOf(400, 401, 403, 404)
+    private val TRANSIENT_ERROR_PHRASES = listOf(
         "unavailable",
         "overloaded",
         "high demand",
@@ -39,6 +41,11 @@ object VodMetadataLocalizer {
         "too many requests",
         "deadline exceeded"
     )
+
+    private class GeminiHttpException(
+        val statusCode: Int,
+        override val message: String
+    ) : IOException("Gemini HTTP $statusCode: $message")
 
     private val ENGLISH_STOPWORD_REGEX = Regex(
         """\b(the|and|of|in|to|for|is|are|was|were|by|at|an|it|she|with|from|into|out|up|when|where|which|while|after|before|their|they|them|this|that|these|those|have|has|had|been|being|will|would|could|should|about|between|through|under|over|against|during|without|within|because|who|whom|whose|his|her|its|our|your|man|men|woman|women|boy|girl|child|children|young|world|life|story|secret|secrets|family|friend|friends|dark|dead|death|war|love|loves|new|old|one|two|three|first|last|must|find|finds|discovers|becomes|forced|returns|tries|takes|makes|gets|goes|comes|sees|knows|lives|steals|follows|tells|fight|battle|journey|mystery|murder|crime|police|school|town|city|earth|human|time|year|years|day|days|night|home|set|based|true)\b""",
@@ -102,63 +109,47 @@ object VodMetadataLocalizer {
 
     private val translationCache = ConcurrentHashMap<String, LocalizedVodText>()
 
-    private val translationSchema = Schema.obj(
-        properties = mapOf(
-            "titleEs" to Schema.string(
-                description = "Título traducido o adaptado al español de forma natural."
-            ),
-            "synopsisEs" to Schema.string(
-                description = "Sinopsis traducida al español natural, claro y fluido."
-            ),
-            "genresEs" to Schema.array(
-                items = Schema.string(),
-                description = "Lista de géneros traducidos al español."
-            ),
-            "imdbSearchTitleEn" to Schema.string(
-                description = "Título original en inglés exacto usado en IMDb."
-            )
-        ),
-        optionalProperties = listOf("genresEs", "imdbSearchTitleEn")
-    )
+    private const val SYSTEM_PROMPT =
+        "Eres un traductor experto de catálogos de cine y televisión al español. " +
+            "Traduce siempre el título y la sinopsis al español natural (neutro/hispanoamericano), " +
+            "conservando nombres propios de personajes o lugares cuando corresponda. " +
+            "Si ya se proporciona un título oficial en español en el catálogo que coincide con la obra, " +
+            "úsalo o respétalo; si el título está en inglés u otro idioma, tradúcelo o adáptalo al español. " +
+            "Traduce también los géneros al español. Responde únicamente usando el esquema JSON solicitado."
 
-    private val systemPrompt = content {
-        text(
-            "Eres un traductor experto de catálogos de cine y televisión al español. " +
-                "Traduce siempre el título y la sinopsis al español natural (neutro/hispanoamericano), " +
-                "conservando nombres propios de personajes o lugares cuando corresponda. " +
-                "Si ya se proporciona un título oficial en español en el catálogo que coincide con la obra, " +
-                "úsalo o respétalo; si el título está en inglés u otro idioma, tradúcelo o adáptalo al español. " +
-                "Traduce también los géneros al español. Responde únicamente usando el esquema JSON solicitado."
-        )
-    }
-
-    private fun translationConfig(level: ThinkingLevel) = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = translationSchema
-        maxOutputTokens = 4096
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = level
-        }
-    }
-
-    private val primaryModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = translationConfig(ThinkingLevel.LOW),
-            systemInstruction = systemPrompt
-        )
-    }
-
-    private val fallbackModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = translationConfig(ThinkingLevel.MINIMAL),
-            systemInstruction = systemPrompt
-        )
+    private fun buildResponseSchemaJson(): JSONObject = JSONObject().apply {
+        put("type", "OBJECT")
+        put("properties", JSONObject().apply {
+            put("titleEs", JSONObject().apply {
+                put("type", "STRING")
+                put("description", "Título traducido o adaptado al español de forma natural.")
+            })
+            put("synopsisEs", JSONObject().apply {
+                put("type", "STRING")
+                put("description", "Sinopsis traducida al español natural, claro y fluido.")
+            })
+            put("genresEs", JSONObject().apply {
+                put("type", "ARRAY")
+                put("items", JSONObject().put("type", "STRING"))
+                put("description", "Lista de géneros traducidos al español.")
+            })
+            put("imdbSearchTitleEn", JSONObject().apply {
+                put("type", "STRING")
+                put("description", "Título original en inglés exacto usado en IMDb.")
+            })
+        })
+        put("required", JSONArray(listOf("titleEs", "synopsisEs")))
     }
 
     fun clearCacheForTest() {
         translationCache.clear()
+    }
+
+    private fun resolveApiKey(apiKeyOverride: String? = null): String {
+        val candidate = (apiKeyOverride ?: BuildConfig.GEMINI_API_KEY).trim()
+        return candidate.takeUnless {
+            it.isEmpty() || it.equals(API_KEY_DEFAULT_PLACEHOLDER, ignoreCase = true)
+        }.orEmpty()
     }
 
     fun translateKnownGenre(rawGenre: String): String {
@@ -215,38 +206,113 @@ object VodMetadataLocalizer {
         return false
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is SocketTimeoutException) return true
+        if (e is GeminiHttpException) {
+            if (e.statusCode in NON_TRANSIENT_HTTP_STATUSES) return false
+            if (e.statusCode in TRANSIENT_HTTP_STATUSES) return true
+            val lower = e.message.lowercase()
+            return TRANSIENT_ERROR_PHRASES.any { it in lower }
         }
         return false
     }
 
-    private suspend fun <T> runWithFallback(
-        block: suspend (GenerativeModel) -> T
-    ): T {
+    private suspend fun executeGenerateContent(
+        client: OkHttpClient,
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        prompt: String
+    ): String {
+        val payload = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+                put("responseSchema", buildResponseSchemaJson())
+                put("maxOutputTokens", 4096)
+                put("thinkingConfig", JSONObject().apply {
+                    put("thinkingLevel", thinkingLevel)
+                })
+            })
+        }
+
+        val req = Request.Builder()
+            .url("$GEMINI_API_BASE_URL/$modelName:generateContent")
+            .header("x-goog-api-key", apiKey)
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return DnsXResolver.executeCancellable(client, req).use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val parsedError = runCatching {
+                    JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("").ifBlank { rawBody.take(240) }
+                throw GeminiHttpException(resp.code, parsedError.ifBlank { resp.message })
+            }
+            extractCandidateJsonText(rawBody)
+        }
+    }
+
+    private fun extractCandidateJsonText(rawResponse: String): String {
+        if (rawResponse.isBlank()) return ""
+        val root = JSONObject(rawResponse)
+        val candidates = root.optJSONArray("candidates") ?: return ""
+        val first = candidates.optJSONObject(0) ?: return ""
+        val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return ""
+        return buildString {
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val text = part.optString("text", "")
+                if (text.isNotEmpty()) append(text)
+            }
+        }.trim()
+    }
+
+    private suspend fun runWithFallback(
+        client: OkHttpClient,
+        apiKey: String,
+        prompt: String
+    ): String {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                executeGenerateContent(
+                    client = client,
+                    apiKey = apiKey,
+                    modelName = PRIMARY_MODEL,
+                    thinkingLevel = "LOW",
+                    prompt = prompt
+                )
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary translation model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (!isTransientFailure(e)) {
                 throw e
             }
             Log.w(TAG, "Primary translation model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            executeGenerateContent(
+                client = client,
+                apiKey = apiKey,
+                modelName = FALLBACK_MODEL,
+                thinkingLevel = "MINIMAL",
+                prompt = prompt
+            )
+        }
     }
 
     suspend fun translateToSpanish(
@@ -255,8 +321,15 @@ object VodMetadataLocalizer {
         sourceGenres: List<String>,
         catalogSpanishTitleHint: String? = null,
         year: Int = 0,
-        isSeries: Boolean = false
+        isSeries: Boolean = false,
+        client: OkHttpClient = DnsXResolver.portalOkHttpClient(),
+        apiKeyOverride: String? = null
     ): LocalizationResult {
+        val apiKey = resolveApiKey(apiKeyOverride)
+        if (apiKey.isEmpty()) {
+            return LocalizationResult.Error("GEMINI_API_KEY no configurada.")
+        }
+
         val cleanTitle = sourceTitle.trim()
         val cleanSynopsis = sourceSynopsis.trim()
         val cacheKey = buildString {
@@ -300,16 +373,11 @@ object VodMetadataLocalizer {
         }
 
         return try {
-            val jsonString = runWithFallback { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                    }
-                }
-                buffer.toString()
-            }
+            val jsonString = runWithFallback(
+                client = client,
+                apiKey = apiKey,
+                prompt = prompt
+            )
             if (jsonString.isBlank()) {
                 return LocalizationResult.Error("El servicio de traducción devolvió una respuesta vacía.")
             }
@@ -354,8 +422,12 @@ object VodMetadataLocalizer {
     suspend fun resolveOriginalEnglishTitleForImdb(
         spanishTitle: String,
         year: Int = 0,
-        isSeries: Boolean = false
+        isSeries: Boolean = false,
+        client: OkHttpClient = DnsXResolver.portalOkHttpClient(),
+        apiKeyOverride: String? = null
     ): String? {
+        val apiKey = resolveApiKey(apiKeyOverride)
+        if (apiKey.isEmpty()) return null
         val clean = spanishTitle.trim()
         if (clean.length < 2) return null
         val prompt = buildString {
@@ -366,16 +438,11 @@ object VodMetadataLocalizer {
             append(". Devuelve titleEs en español, synopsisEs vacío, y el título de IMDb en imdbSearchTitleEn.")
         }
         return try {
-            val jsonString = runWithFallback { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                    }
-                }
-                buffer.toString()
-            }
+            val jsonString = runWithFallback(
+                client = client,
+                apiKey = apiKey,
+                prompt = prompt
+            )
             if (jsonString.isBlank()) return null
             JSONObject(jsonString).optString("imdbSearchTitleEn", "").trim().takeIf { it.isNotEmpty() }
         } catch (ce: CancellationException) {

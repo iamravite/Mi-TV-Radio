@@ -1,4 +1,3 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -6,8 +5,6 @@ import java.time.format.DateTimeFormatter
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 val havanaDateVersion: String =
@@ -35,6 +32,38 @@ val releasesReadTokenProp: String =
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+fun normalizeGeminiKey(raw: String?): String? =
+  raw?.trim()?.takeIf {
+    it.isNotEmpty() && !it.equals("GEMINI_API_KEY_DEFAULT_VALUE", ignoreCase = true)
+  }
+
+val geminiApiKeyFromDotEnv =
+  providers.fileContents(rootProject.layout.projectDirectory.file(".env"))
+    .asText
+    .map { text ->
+      val extracted =
+        text.lineSequence()
+          .map { it.trim() }
+          .firstOrNull { line ->
+            line.isNotEmpty() && !line.startsWith("#") && line.startsWith("GEMINI_API_KEY=")
+          }
+          ?.substringAfter("GEMINI_API_KEY=")
+          ?.trim()
+          ?.removeSurrounding("\"")
+          ?.removeSurrounding("'")
+      normalizeGeminiKey(extracted)
+    }
+
+val geminiApiKeyProp: String =
+  providers.gradleProperty("GEMINI_API_KEY")
+    .map { normalizeGeminiKey(it) }
+    .orElse(providers.environmentVariable("GEMINI_API_KEY").map { normalizeGeminiKey(it) })
+    .orElse(geminiApiKeyFromDotEnv)
+    .orElse("")
+    .get()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
   namespace = "cu.mitvplus.raat"
   compileSdk = 36
@@ -49,6 +78,7 @@ android {
     buildConfigField("String", "APP_VARIANT", "\"$requestedAppVariant\"")
     buildConfigField("Boolean", "IS_MOBILE", (requestedAppVariant == "movil").toString())
     buildConfigField("String", "RELEASES_READ_TOKEN", "\"$releasesReadTokenProp\"")
+    buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKeyProp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -143,20 +173,9 @@ android {
   }
 }
 
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-}
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  implementation(platform(libs.firebase.bom))
-  implementation(libs.firebase.ai)
-  implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
