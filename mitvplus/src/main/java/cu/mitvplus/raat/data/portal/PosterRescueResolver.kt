@@ -1117,13 +1117,16 @@ object PosterRescueResolver {
         val year: Int?,
         val country: String?,
         val rating: Double?,
-        val imdbId: String? = null
+        val imdbId: String? = null,
+        val liveImdbRating: Double? = null,
+        val liveImdbRatingText: String? = null
     )
 
     internal data class ImdbLivePageFacts(
         val rating: Double?,
         val year: Int? = null,
-        val country: String? = null
+        val country: String? = null,
+        val ratingText: String? = null
     )
 
     private data class CinemetaFacts(
@@ -1131,6 +1134,9 @@ object PosterRescueResolver {
         val year: Int?,
         val country: String?
     )
+
+    private val imdbFactsNegativeTimestamps = ConcurrentHashMap<String, Long>()
+    private const val IMDB_LIVE_RETRY_TTL_MS = 30_000L
 
     private val JSON_LD_SCRIPT_REGEX = Regex(
         """<script\b[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
@@ -1140,6 +1146,14 @@ object PosterRescueResolver {
     private val IMDB_COUNTRIES_OF_ORIGIN_REGEX = Regex(""""countriesOfOrigin"\s*:\s*\{\s*"countries"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
     private val IMDB_COUNTRY_TEXT_REGEX = Regex(""""text"\s*:\s*"([^"]+)"""")
     private val IMDB_COUNTRY_ID_REGEX = Regex(""""id"\s*:\s*"([A-Z]{2})"""")
+    private val IMDB_RATINGS_SUMMARY_REGEX = Regex(
+        """"ratingsSummary"\s*:\s*\{[^}]*?"aggregateRating"\s*:\s*([0-9]+(?:[.,][0-9]+)?)""",
+        RegexOption.DOT_MATCHES_ALL
+    )
+    private val IMDB_HERO_RATING_SPAN_REGEX = Regex(
+        """data-testid=["']hero-rating-bar__aggregate-rating__score["'][^>]*>\s*<span[^>]*>([0-9]+(?:[.,][0-9]+)?)</span>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
 
     internal fun parseImdbRatingValue(raw: Any?): Double? {
         val parsed = when (raw) {
@@ -1176,9 +1190,16 @@ object PosterRescueResolver {
         return names.joinToString(", ").takeIf { it.isNotEmpty() }
     }
 
+    internal fun formatImdbExactRatingText(raw: Any?, parsed: Double): String {
+        val rawStr = raw?.toString()?.trim()?.replace(',', '.').orEmpty()
+        if (parsed == 10.0 && rawStr == "10") return "10"
+        return String.format(java.util.Locale.US, "%.1f", parsed)
+    }
+
     internal fun parseImdbLivePageFacts(html: String): ImdbLivePageFacts? {
         if (html.isBlank()) return null
         var rating: Double? = null
+        var ratingText: String? = null
         var year: Int? = null
         var country: String? = null
 
@@ -1187,13 +1208,35 @@ object PosterRescueResolver {
             if (rawJson.isEmpty()) continue
             val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: continue
             if (rating == null) {
-                rating = parseImdbRatingValue(obj.optJSONObject("aggregateRating")?.opt("ratingValue"))
+                val rawRating = obj.optJSONObject("aggregateRating")?.opt("ratingValue")
+                val parsed = parseImdbRatingValue(rawRating)
+                if (parsed != null) {
+                    rating = parsed
+                    ratingText = formatImdbExactRatingText(rawRating, parsed)
+                }
             }
             if (year == null) {
                 year = parseYear4(obj.optString("datePublished", ""))
             }
             if (country == null) {
                 country = parseCountryListFromJson(obj.opt("countryOfOrigin"))
+            }
+        }
+
+        if (rating == null) {
+            val heroRaw = IMDB_HERO_RATING_SPAN_REGEX.find(html)?.groupValues?.getOrNull(1)
+            val heroParsed = parseImdbRatingValue(heroRaw)
+            if (heroParsed != null) {
+                rating = heroParsed
+                ratingText = formatImdbExactRatingText(heroRaw, heroParsed)
+            }
+        }
+        if (rating == null) {
+            val summaryRaw = IMDB_RATINGS_SUMMARY_REGEX.find(html)?.groupValues?.getOrNull(1)
+            val summaryParsed = parseImdbRatingValue(summaryRaw)
+            if (summaryParsed != null) {
+                rating = summaryParsed
+                ratingText = formatImdbExactRatingText(summaryRaw, summaryParsed)
             }
         }
 
@@ -1220,7 +1263,7 @@ object PosterRescueResolver {
         }
 
         return if (rating != null || year != null || country != null) {
-            ImdbLivePageFacts(rating = rating, year = year, country = country)
+            ImdbLivePageFacts(rating = rating, year = year, country = country, ratingText = ratingText)
         } else {
             null
         }
@@ -1269,21 +1312,23 @@ object PosterRescueResolver {
         }
     }
 
-    private suspend fun fetchLiveImdbPageFacts(
+    private suspend fun fetchImdbTitleHtml(
         client: OkHttpClient,
-        imdbId: String
-    ): ImdbLivePageFacts? = withTimeoutOrNull(3_000L) {
+        url: String,
+        mobileUa: Boolean = false
+    ): ImdbLivePageFacts? {
         currentCoroutineContext().ensureActive()
-        val url = "https://www.imdb.com/title/$imdbId/"
-        try {
+        return try {
+            val ua = if (mobileUa) {
+                "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            } else {
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            }
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "text/html,application/xhtml+xml")
                 .header("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                )
+                .header("User-Agent", ua)
                 .build()
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -1297,10 +1342,106 @@ object PosterRescueResolver {
         }
     }
 
+    private suspend fun fetchImdbGraphQlFacts(
+        client: OkHttpClient,
+        imdbId: String
+    ): ImdbLivePageFacts? {
+        currentCoroutineContext().ensureActive()
+        val query = """
+            query {
+              title(id: "$imdbId") {
+                ratingsSummary { aggregateRating }
+                releaseYear { year }
+                countriesOfOrigin { countries { text id } }
+              }
+            }
+        """.trimIndent()
+        val payload = JSONObject().apply { put("query", query) }.toString()
+        return try {
+            val req = Request.Builder()
+                .url("https://caching.graphql.imdb.com/")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val titleObj = JSONObject(body).optJSONObject("data")?.optJSONObject("title") ?: return@use null
+                val rawRating = titleObj.optJSONObject("ratingsSummary")?.opt("aggregateRating")
+                val parsedRating = parseImdbRatingValue(rawRating)
+                val ratingText = parsedRating?.let { formatImdbExactRatingText(rawRating, it) }
+                val year = titleObj.optJSONObject("releaseYear")?.optInt("year", 0)?.takeIf { it in 1900..2100 }
+                val countriesArr = titleObj.optJSONObject("countriesOfOrigin")?.optJSONArray("countries")
+                val country = buildList {
+                    if (countriesArr != null) {
+                        for (i in 0 until countriesArr.length()) {
+                            val cObj = countriesArr.optJSONObject(i) ?: continue
+                            val label = cObj.optString("text", "").trim().ifEmpty {
+                                cObj.optString("id", "").trim()
+                            }
+                            if (label.isNotEmpty()) add(label)
+                        }
+                    }
+                }.distinct().joinToString(", ").takeIf { it.isNotEmpty() }
+                if (parsedRating != null || year != null || country != null) {
+                    ImdbLivePageFacts(rating = parsedRating, year = year, country = country, ratingText = ratingText)
+                } else {
+                    null
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun fetchLiveImdbPageFacts(
+        client: OkHttpClient,
+        imdbId: String
+    ): ImdbLivePageFacts? = withTimeoutOrNull(7_500L) {
+        currentCoroutineContext().ensureActive()
+        val desktop = fetchImdbTitleHtml(client, "https://www.imdb.com/title/$imdbId/", mobileUa = false)
+        if (desktop?.rating != null) return@withTimeoutOrNull desktop
+
+        val mobile = fetchImdbTitleHtml(client, "https://m.imdb.com/title/$imdbId/", mobileUa = true)
+        if (mobile?.rating != null) {
+            return@withTimeoutOrNull ImdbLivePageFacts(
+                rating = mobile.rating,
+                ratingText = mobile.ratingText,
+                year = desktop?.year ?: mobile.year,
+                country = desktop?.country ?: mobile.country
+            )
+        }
+
+        val graphql = fetchImdbGraphQlFacts(client, imdbId)
+        if (graphql?.rating != null) {
+            return@withTimeoutOrNull ImdbLivePageFacts(
+                rating = graphql.rating,
+                ratingText = graphql.ratingText,
+                year = desktop?.year ?: mobile?.year ?: graphql.year,
+                country = desktop?.country ?: mobile?.country ?: graphql.country
+            )
+        }
+
+        desktop ?: mobile ?: graphql
+    }
+
     suspend fun resolveImdbFacts(client: OkHttpClient, item: MediaItem): ImdbFactsMeta? = coroutineScope {
         currentCoroutineContext().ensureActive()
         val key = cacheKey(item)
-        imdbFactsCache[key]?.let { return@coroutineScope it }
+        val cached = imdbFactsCache[key]
+        if (cached != null) {
+            val failedAt = imdbFactsNegativeTimestamps[key]
+            val canRetryLive = cached.liveImdbRating == null &&
+                failedAt != null &&
+                (System.currentTimeMillis() - failedAt) >= IMDB_LIVE_RETRY_TTL_MS
+            if (!canRetryLive) {
+                return@coroutineScope cached
+            }
+        }
 
         val queries = buildSearchQueries(item)
         var match: ImdbSuggestionMatch? = null
@@ -1344,9 +1485,16 @@ object PosterRescueResolver {
             year = resolvedYear,
             country = resolvedCountry,
             rating = resolvedRating,
-            imdbId = imdbId
+            imdbId = imdbId,
+            liveImdbRating = liveImdb?.rating,
+            liveImdbRatingText = liveImdb?.ratingText
         )
         imdbFactsCache[key] = result
+        if (liveImdb?.rating != null) {
+            imdbFactsNegativeTimestamps.remove(key)
+        } else {
+            imdbFactsNegativeTimestamps[key] = System.currentTimeMillis()
+        }
         result
     }
 }
