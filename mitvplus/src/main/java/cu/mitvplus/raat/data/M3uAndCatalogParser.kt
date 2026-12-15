@@ -1729,11 +1729,11 @@ object M3uAndCatalogParser {
             put("jordania", "JO")
             put("jordan", "JO")
 
-            val esLocale = Locale("es")
+            val esLocale = Locale.forLanguageTag("es")
             for (iso in Locale.getISOCountries()) {
                 val upperIso = iso.uppercase(Locale.ROOT)
                 putIfAbsent(upperIso.lowercase(Locale.ROOT), upperIso)
-                val loc = Locale("", upperIso)
+                val loc = Locale.Builder().setRegion(upperIso).build()
                 val esName = normalizeForSearch(loc.getDisplayCountry(esLocale))
                 if (esName.isNotEmpty()) putIfAbsent(esName, upperIso)
                 val enName = normalizeForSearch(loc.getDisplayCountry(Locale.ENGLISH))
@@ -1742,31 +1742,22 @@ object M3uAndCatalogParser {
         }
     }
 
-    private fun isoToFlagEmoji(iso2: String): String {
-        val upper = iso2.trim().uppercase(Locale.ROOT)
-        if (upper.length != 2 || upper[0] !in 'A'..'Z' || upper[1] !in 'A'..'Z') return ""
-        val first = 0x1F1E6 + (upper[0].code - 'A'.code)
-        val second = 0x1F1E6 + (upper[1].code - 'A'.code)
-        return String(Character.toChars(first)) + String(Character.toChars(second))
-    }
-
-    fun countryFlagsFromText(rawCountry: String): String {
+    fun countryIsoCodesFromText(rawCountry: String): List<String> {
         val clean = sanitizeProviderText(rawCountry, "")
             .takeUnless { it.equals("null", true) || it.equals("undefined", true) || it == "—" || it == "-" }
             .orEmpty()
-        if (clean.isEmpty()) return ""
+        if (clean.isEmpty()) return emptyList()
         return clean.split(',', '/', '|')
             .asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals("null", true) }
             .mapNotNull { token ->
                 val key = normalizeForSearch(token)
-                val iso = COUNTRY_NAME_TO_ISO[key]
-                iso?.let(::isoToFlagEmoji)?.takeIf { it.isNotEmpty() }
+                COUNTRY_NAME_TO_ISO[key]?.takeIf { it.length == 2 }
             }
             .distinct()
             .take(2)
-            .joinToString(" ")
+            .toList()
     }
 
     fun inferCountryFromHint(railName: String, genres: List<String> = emptyList()): String {

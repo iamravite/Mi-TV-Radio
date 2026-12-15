@@ -108,6 +108,7 @@ import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.ui.components.CountryFlagsRow
 import cu.mitvplus.raat.ui.components.ResilientMediaImage
 import cu.mitvplus.raat.ui.components.VodPreviewPlayerBox
 import cu.mitvplus.raat.ui.components.XuperPosterCard
@@ -432,12 +433,11 @@ fun VodDetailScreen(
                 val formattedDuration = remember(displayDuration) {
                     M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
                 }
-                val countryFlags = remember(displayCountry) {
-                    M3uAndCatalogParser.countryFlagsFromText(displayCountry)
+                val countryIsoCodes = remember(displayCountry) {
+                    M3uAndCatalogParser.countryIsoCodesFromText(displayCountry)
                 }
-                val metaLine = remember(displayYear, formattedDuration, displayDirector) {
+                val metaLine = remember(formattedDuration, displayDirector) {
                     listOfNotNull(
-                        displayYear.takeIf { it > 0 }?.toString(),
                         formattedDuration.takeIf { it.isNotEmpty() },
                         displayDirector.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
                     ).joinToString(" · ")
@@ -478,41 +478,12 @@ fun VodDetailScreen(
                             color = TextPrimary
                         )
 
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (countryFlags.isNotEmpty()) {
-                                    Text(
-                                        text = countryFlags,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("detail_country_flags")
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                }
-                                Icon(
-                                    imageVector = Icons.Filled.Star,
-                                    contentDescription = null,
-                                    tint = XuperGold,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = String.format("%.1f", displayRating),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = XuperGold
-                                )
-                            }
-                            if (metaLine.isNotEmpty()) {
-                                Text(
-                                    text = metaLine,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = TextSecondary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
+                        VodDetailMetaSummaryRow(
+                            year = displayYear,
+                            countryIsoCodes = countryIsoCodes,
+                            rating = displayRating,
+                            metaLine = metaLine
+                        )
 
                         if (!seasonSummaryLabel.isNullOrBlank()) {
                             Box(
@@ -611,41 +582,12 @@ fun VodDetailScreen(
 
                             Spacer(modifier = Modifier.height(8.dp))
 
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (countryFlags.isNotEmpty()) {
-                                        Text(
-                                            text = countryFlags,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("detail_country_flags")
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Filled.Star,
-                                        contentDescription = null,
-                                        tint = XuperGold,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = String.format("%.1f", displayRating),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold
-                                    )
-                                }
-                                if (metaLine.isNotEmpty()) {
-                                    Text(
-                                        text = metaLine,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = TextSecondary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
+                            VodDetailMetaSummaryRow(
+                                year = displayYear,
+                                countryIsoCodes = countryIsoCodes,
+                                rating = displayRating,
+                                metaLine = metaLine
+                            )
 
                             if (!seasonSummaryLabel.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -1014,6 +956,79 @@ fun VodDetailScreen(
                 isLoadingTracks = isResolvingModalTracks,
                 onUpdate = onUpdateAudioAndSubtitles,
                 onClose = { showAudioSubsModal = false }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VodDetailMetaSummaryRow(
+    year: Int,
+    countryIsoCodes: List<String>,
+    rating: Double,
+    metaLine: String
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterVertically),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (year > 0) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    XuperCrimsonDark.copy(alpha = 0.85f),
+                                    CinemaSurfaceElevated
+                                )
+                            )
+                        )
+                        .border(1.2.dp, XuperGold.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                        .testTag("detail_year_badge")
+                ) {
+                    Text(
+                        text = year.toString(),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = XuperGold
+                    )
+                }
+            }
+            if (countryIsoCodes.isNotEmpty()) {
+                CountryFlagsRow(isoCodes = countryIsoCodes)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Star,
+                    contentDescription = null,
+                    tint = XuperGold,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = String.format("%.1f", rating),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = XuperGold
+                )
+            }
+        }
+        if (metaLine.isNotEmpty()) {
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextSecondary,
+                modifier = Modifier.align(Alignment.CenterVertically)
             )
         }
     }

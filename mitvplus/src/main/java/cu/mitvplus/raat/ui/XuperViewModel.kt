@@ -1373,6 +1373,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         lateinit var launchedJob: Job
         launchedJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                var waitedCycles = 0
+                while (_uiState.value.isLoadingDetail &&
+                    VodSpanishHeuristic.isPlaceholderSynopsis((detailCache[item.id] ?: item).synopsis) &&
+                    waitedCycles < 25
+                ) {
+                    if ((_uiState.value.currentScreen as? AppScreen.Detail)?.mediaId != item.id) {
+                        return@launch
+                    }
+                    delay(100L)
+                    waitedCycles++
+                }
                 val preHydrated = aiLocalizationRepo.applyCachedToMediaItem(detailCache[item.id] ?: item)
                 if (preHydrated != item) {
                     detailCache[preHydrated.id] = preHydrated

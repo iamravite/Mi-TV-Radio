@@ -134,6 +134,23 @@ object VodSpanishHeuristic {
         "dragon", "materialists", "later", "smurfs", "know", "what", "fantastic",
         "four", "nobody", "slayer", "bold", "beautiful", "roofman", "phone",
         "springsteen", "zootopia", "anaconda", "sponge", "supreme",
+        "christmas", "eve", "belle", "holiday", "holidays", "santa", "claus",
+        "winter", "miracle", "gift", "gifts", "wish", "wishes", "angel", "angels",
+        "snow", "mistletoe", "wedding", "bride", "groom", "royal", "kiss",
+        "everything", "nothing", "something", "someone", "anyone", "everyone",
+        "meet", "meets", "met", "finding", "falling", "loving", "missing",
+        "saving", "chasing", "dream", "dreams", "hope", "faith", "joy",
+        "merry", "happy", "sweet", "perfect", "pretty", "lovely", "wonderful",
+        "handsome", "lucky", "crazy", "best", "worst", "better", "ever",
+        "season", "seasons", "until", "although", "though", "since", "once",
+        "soon", "here", "there", "then", "now", "again", "away", "town",
+        "need", "needs", "needed", "want", "wants", "wanted", "loves", "loved",
+        "falls", "fell", "decides", "decide", "decided", "plans", "planned",
+        "returned", "spends", "spend", "spent", "arrives", "arrive", "arrived",
+        "brings", "brought", "helped", "tried", "keeps", "keep", "kept",
+        "starts", "start", "started", "ends", "end", "ended", "party", "planner",
+        "business", "company", "dog", "cat", "puppy", "shop", "store", "bakery",
+        "inn", "farm", "ranch", "spirit", "magical", "romantic", "why", "how",
         // Portuguese / French / Italian / German signals (distinct from Spanish)
         "não", "nao", "você", "voce", "uma", "um", "são", "sao", "pelo", "pela",
         "pelos", "pelas", "dos", "das", "mais", "muito", "também", "tambem", "seu",
@@ -312,15 +329,14 @@ class GeminiVodLocalizationRepository(
 
     companion object {
         private const val TAG = "VodAiLocalization"
-        private const val CACHE_FILE_NAME = "vod_ai_cache_v3.json"
+        private const val CACHE_FILE_NAME = "vod_ai_cache_v4.json"
         private const val MAX_DISK_CACHE_ENTRIES = 2500
         private const val PLACEHOLDER_KEY = "GEMINI_API_KEY_DEFAULT_VALUE"
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val FREE_TIER_MODELS = listOf(
-            "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
-            "gemini-2.0-flash-lite",
+            "gemini-2.5-flash-lite",
             "gemini-2.0-flash"
         )
     }
@@ -392,19 +408,50 @@ class GeminiVodLocalizationRepository(
 
     private fun isEntryCompleteSpanish(entry: VodLocalizedEntry): Boolean {
         val hasRealSynopsis = !VodSpanishHeuristic.isPlaceholderSynopsis(entry.synopsis)
-        val titleOk = !VodSpanishHeuristic.hasClearForeignSignal(entry.title) && (
+        val titleWords = entry.title.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val titleOk = entry.title.isNotBlank() &&
+            !VodSpanishHeuristic.hasClearForeignSignal(entry.title) && (
             VodSpanishHeuristic.isLikelySpanishText(entry.title, isTitle = true) ||
                 entry.titleWasTranslated ||
-                entry.isAiGenerated
+                (entry.isAiGenerated && titleWords.size <= 1)
             )
         val synopsisOk = !hasRealSynopsis || (
             !VodSpanishHeuristic.hasClearForeignSignal(entry.synopsis) && (
                 VodSpanishHeuristic.isLikelySpanishText(entry.synopsis, isTitle = false) ||
-                    entry.synopsisWasProcessed ||
-                    VodSpanishHeuristic.countSpanishMarkers(entry.synopsis) >= 1
+                    (entry.synopsisWasProcessed && VodSpanishHeuristic.countSpanishMarkers(entry.synopsis) >= 1)
                 )
             )
         return titleOk && synopsisOk
+    }
+
+    private fun needsTitleRepair(rawTitle: String, candidateTitle: String): Boolean {
+        val raw = rawTitle.trim()
+        val cand = candidateTitle.trim()
+        if (raw.isBlank()) return false
+        if (cand.isBlank()) return true
+        if (VodSpanishHeuristic.hasClearForeignSignal(cand)) return true
+        if (cand.equals(raw, ignoreCase = true) && !VodSpanishHeuristic.isLikelySpanishText(raw, isTitle = true)) {
+            val words = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.size >= 2 || VodSpanishHeuristic.hasClearForeignSignal(raw)) return true
+        }
+        return false
+    }
+
+    private fun needsSynopsisRepair(rawSynopsis: String, candidateSynopsis: String): Boolean {
+        val raw = rawSynopsis.trim()
+        if (VodSpanishHeuristic.isPlaceholderSynopsis(raw)) return false
+        val cand = candidateSynopsis.trim()
+        if (cand.isBlank() || VodSpanishHeuristic.isPlaceholderSynopsis(cand)) return true
+        if (VodSpanishHeuristic.hasClearForeignSignal(cand)) return true
+        if (cand.equals(raw, ignoreCase = true) && !VodSpanishHeuristic.isLikelySpanishText(raw, isTitle = false)) {
+            return true
+        }
+        if (!VodSpanishHeuristic.isLikelySpanishText(cand, isTitle = false) &&
+            VodSpanishHeuristic.countSpanishMarkers(cand) < 2
+        ) {
+            return true
+        }
+        return false
     }
 
     private fun recordResolvedEntry(entry: VodLocalizedEntry) {
@@ -576,7 +623,24 @@ class GeminiVodLocalizationRepository(
                 requests = listOf(VodLocalizationRequestItem(cacheKey, rawTitle, rawSynopsis)),
                 isPrioritySingle = true
             )
-            val entry = result.getOrNull()?.get(cacheKey)
+            var entry = result.getOrNull()?.get(cacheKey)
+            if (entry != null) {
+                val repairTitle = needsTitleRepair(rawTitle, entry.title)
+                val repairSynopsis = needsSynopsisRepair(rawSynopsis, entry.synopsis)
+                if (repairTitle || repairSynopsis) {
+                    val repaired = executeSingleRepairCall(
+                        cacheKey = cacheKey,
+                        rawTitle = rawTitle,
+                        rawSynopsis = rawSynopsis,
+                        existingEntry = entry,
+                        repairTitle = repairTitle,
+                        repairSynopsis = repairSynopsis
+                    )
+                    if (repaired != null) {
+                        entry = repaired
+                    }
+                }
+            }
             val finalResult = if (entry != null) {
                 recordResolvedEntry(entry)
                 persistDiskCache()
@@ -670,8 +734,14 @@ class GeminiVodLocalizationRepository(
                             if (resp.isSuccessful) {
                                 val parsed = parseGeminiResponse(rawBody, requests)
                                 if (parsed.isNotEmpty()) {
-                                    val incomplete = parsed.values.any { !isEntryCompleteSpanish(it) } ||
-                                        parsed.size < requests.size
+                                    val incomplete = parsed.values.any { parsedEntry ->
+                                        val req = requests.firstOrNull { it.cacheKey == parsedEntry.cacheKey }
+                                        !isEntryCompleteSpanish(parsedEntry) ||
+                                            (req != null && (
+                                                needsTitleRepair(req.rawTitle, parsedEntry.title) ||
+                                                    needsSynopsisRepair(req.rawSynopsis, parsedEntry.synopsis)
+                                                ))
+                                    } || parsed.size < requests.size
                                     if (!incomplete || idx == FREE_TIER_MODELS.lastIndex) {
                                         return@withContext Result.success(parsed)
                                     }
@@ -750,13 +820,14 @@ class GeminiVodLocalizationRepository(
         }
 
         val systemText = """
-            Eres traductor obligatorio y exacto de un catálogo de cine y series al idioma ESPAÑOL (español latinoamericano natural).
-            Para CADA elemento en el arreglo JSON "items", DEBES traducir TANTO "title" como "synopsis" al ESPAÑOL:
-            1. "titleEs": Traduce SIEMPRE el título ("title") al ESPAÑOL natural (o usa su título oficial conocido en español). NUNCA dejes artículos, adjetivos, verbos o sustantivos en inglés u otro idioma extranjero (por ejemplo: "Bring Her Back" -> "Haz que regrese", "The Gorge" -> "El desfiladero", "Sinners" -> "Pecadores", "Companion" -> "Compañera", "Presence" -> "Presencia", "The Unholy Trinity" -> "La trinidad impía"). Solo mantén palabras que ya estén en español o nombres propios de personas reales/personajes sin traducción en español.
+            Eres traductor profesional obligatorio de un catálogo de cine y series al idioma ESPAÑOL (español neutro/latinoamericano natural).
+            Para CADA elemento en el arreglo JSON "items", DEBES traducir OBLIGATORIAMENTE TANTO "title" como "synopsis" al ESPAÑOL:
+            1. "titleEs": Traduce SIEMPRE el título ("title") completo al ESPAÑOL natural.
+               - PROHIBIDO devolver el título en inglés o en otro idioma extranjero, incluso si la película no tiene título oficial conocido en español: tradúcelo al español igualmente (ejemplos: "All for Christmas" -> "Todo por la Navidad", "A Belle for Christmas" -> "Una bella para Navidad", "All About Christmas Eve" -> "Todo sobre la víspera de Navidad", "Bring Her Back" -> "Haz que regrese", "The Gorge" -> "El desfiladero", "Sinners" -> "Pecadores").
+               - Solo deja palabras sin cambiar si YA están en español o si es únicamente un nombre propio de una sola palabra sin palabras en inglés.
             2. "synopsisEs": Si "synopsis" viene vacío "", devuélvelo vacío "". Si "synopsis" tiene texto:
-               - Traduce TODA la descripción completa al ESPAÑOL natural, oración por oración, de principio a fin.
-               - PROHIBIDO resumir, acortar, recortar o omitir detalles o frases de la trama. Devuelve la traducción completa y fiel de toda la sinopsis original.
-               - NUNCA dejes texto en inglés, portugués, francés ni otro idioma.
+               - Traduce OBLIGATORIAMENTE TODA la descripción completa al ESPAÑOL natural, oración por oración, de principio a fin.
+               - PROHIBIDO devolver la descripción en inglés, dejarla vacía, resumirla, acortarla o omitir detalles o frases de la trama.
             Devuelve EXCLUSIVAMENTE JSON válido que siga el esquema exacto conservando el mismo "id" de entrada.
         """.trimIndent()
 
@@ -833,6 +904,170 @@ class GeminiVodLocalizationRepository(
             )
             put("generationConfig", genConfig)
         }.toString()
+    }
+
+    private suspend fun executeSingleRepairCall(
+        cacheKey: String,
+        rawTitle: String,
+        rawSynopsis: String,
+        existingEntry: VodLocalizedEntry,
+        repairTitle: Boolean,
+        repairSynopsis: Boolean
+    ): VodLocalizedEntry? {
+        val apiKey = apiKeyProvider().trim()
+        if (apiKey.isEmpty() || apiKey.equals(PLACEHOLDER_KEY, ignoreCase = true)) return null
+        val reqItem = VodLocalizationRequestItem(
+            cacheKey = cacheKey,
+            rawTitle = rawTitle,
+            rawSynopsis = rawSynopsis
+        )
+        val hasRealSynopsis = !VodSpanishHeuristic.isPlaceholderSynopsis(rawSynopsis)
+        val repairSystem = buildString {
+            appendLine("Eres un traductor estricto al ESPAÑOL. El intento anterior dejó texto sin traducir.")
+            if (repairTitle) {
+                appendLine("- 'titleEs' DEBE ser una traducción completa al español de '$rawTitle'. NO repitas palabras en inglés como 'Christmas', 'Eve', 'For', 'About', 'All', 'A', 'Belle'. Tradúcelo completamente al español.")
+            } else {
+                appendLine("- Mantén 'titleEs' como '${existingEntry.title}'.")
+            }
+            if (repairSynopsis && hasRealSynopsis) {
+                appendLine("- 'synopsisEs' DEBE ser la traducción completa al español de toda la sinopsis. PROHIBIDO devolver texto en inglés o vacío.")
+            } else {
+                appendLine("- Mantén 'synopsisEs' como '${existingEntry.synopsis}'.")
+            }
+            append("Devuelve SOLO JSON válido según el esquema.")
+        }
+        val itemJson = JSONObject().apply {
+            put("id", cacheKey)
+            put("title", rawTitle.trim())
+            put("synopsis", if (hasRealSynopsis) rawSynopsis.trim().take(3500) else "")
+        }
+        val schema = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject().apply {
+                    put(
+                        "items",
+                        JSONObject().apply {
+                            put("type", "ARRAY")
+                            put(
+                                "items",
+                                JSONObject().apply {
+                                    put("type", "OBJECT")
+                                    put(
+                                        "properties",
+                                        JSONObject().apply {
+                                            put("id", JSONObject().apply { put("type", "STRING") })
+                                            put("titleEs", JSONObject().apply { put("type", "STRING") })
+                                            put("synopsisEs", JSONObject().apply { put("type", "STRING") })
+                                        }
+                                    )
+                                    put("required", JSONArray().apply {
+                                        put("id")
+                                        put("titleEs")
+                                        put("synopsisEs")
+                                    })
+                                }
+                            )
+                        }
+                    )
+                }
+            )
+            put("required", JSONArray().apply { put("items") })
+        }
+        val payloadJson = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply { put("text", repairSystem) })
+                    })
+                }
+            )
+            put(
+                "contents",
+                JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().apply {
+                                put(JSONObject().apply {
+                                    put("text", JSONObject().apply {
+                                        put("items", JSONArray().apply { put(itemJson) })
+                                    }.toString())
+                                })
+                            })
+                        }
+                    )
+                }
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", 0.2)
+                    put("maxOutputTokens", 8192)
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", schema)
+                }
+            )
+        }.toString()
+
+        return apiSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                for (modelId in FREE_TIER_MODELS.take(2)) {
+                    val result = runCatching {
+                        val req = Request.Builder()
+                            .url("$BASE_URL/$modelId:generateContent")
+                            .addHeader("Content-Type", "application/json")
+                            .addHeader("x-goog-api-key", apiKey)
+                            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use null
+                            val body = resp.body?.string().orEmpty()
+                            parseGeminiResponse(body, listOf(reqItem))[cacheKey]
+                        }
+                    }.getOrNull() ?: continue
+
+                    val mergedTitle = if (!repairTitle) {
+                        existingEntry.title
+                    } else if (!needsTitleRepair(rawTitle, result.title)) {
+                        result.title
+                    } else if (!result.title.equals(rawTitle.trim(), ignoreCase = true)) {
+                        result.title
+                    } else {
+                        existingEntry.title
+                    }
+
+                    val mergedSynopsis = if (!repairSynopsis || !hasRealSynopsis) {
+                        existingEntry.synopsis
+                    } else if (!needsSynopsisRepair(rawSynopsis, result.synopsis)) {
+                        result.synopsis
+                    } else if (!result.synopsis.equals(rawSynopsis.trim(), ignoreCase = true) && result.synopsis.isNotBlank()) {
+                        result.synopsis
+                    } else {
+                        existingEntry.synopsis
+                    }
+
+                    val merged = VodLocalizedEntry(
+                        cacheKey = cacheKey,
+                        title = mergedTitle,
+                        synopsis = mergedSynopsis,
+                        titleWasTranslated = !mergedTitle.equals(rawTitle.trim(), ignoreCase = true),
+                        synopsisWasProcessed = hasRealSynopsis && !mergedSynopsis.equals(rawSynopsis.trim(), ignoreCase = true),
+                        isAiGenerated = true,
+                        sourceFingerprint = existingEntry.sourceFingerprint
+                    )
+                    if (!needsTitleRepair(rawTitle, merged.title) && !needsSynopsisRepair(rawSynopsis, merged.synopsis)) {
+                        return@withContext merged
+                    }
+                    if (merged != existingEntry) {
+                        return@withContext merged
+                    }
+                }
+                null
+            }
+        }
     }
 
     internal fun parseGeminiResponse(
