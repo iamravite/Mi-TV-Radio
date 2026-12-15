@@ -157,14 +157,6 @@ fun WelcomeScreen(
                 style = MaterialTheme.typography.labelLarge,
                 color = TextSecondary
             )
-
-            if (seasonalPalette.isSeasonal) {
-                Spacer(modifier = Modifier.height(14.dp))
-                SeasonalAccentHairline(
-                    palette = seasonalPalette,
-                    modifier = Modifier.width(140.dp)
-                )
-            }
         }
     }
 }

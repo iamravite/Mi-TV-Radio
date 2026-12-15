@@ -160,8 +160,8 @@ fun SeasonalAtmosphereLayer(
                 )
         )
 
-        // Top prism ribbon for Pride or soft accent aura at the very top edge
-        if (palette.season == ActiveSeason.PRIDE && palette.prideColors.isNotEmpty()) {
+        // Top prism ribbon for Pride or soft accent aura at the very top edge (never on splash)
+        if (!isSplash && palette.season == ActiveSeason.PRIDE && palette.prideColors.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

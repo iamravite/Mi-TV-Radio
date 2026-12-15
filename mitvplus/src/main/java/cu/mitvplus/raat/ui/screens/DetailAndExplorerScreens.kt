@@ -360,7 +360,14 @@ fun VodDetailScreen(
         }
     }
 
-    LaunchedEffect(item.id, item.title, item.synopsis, currentSeason?.seasonNumber) {
+    LaunchedEffect(
+        item.id,
+        item.title,
+        item.synopsis,
+        item.seasons.size,
+        currentSeason?.seasonNumber,
+        currentSeason?.episodes?.size ?: 0
+    ) {
         onEnsureLocalized(item, currentSeason?.seasonNumber)
     }
 

@@ -261,24 +261,48 @@ object VodMediaCache {
         }
     }
 
+    fun evictUrlCache(url: String) {
+        val clean = url.trim()
+        if (clean.isBlank()) return
+        runCatching {
+            simpleCache?.removeResource(clean)
+        }
+    }
+
     /**
-     * Wraps [httpDataSourceFactory] in an LRU sparse-range [CacheDataSource.Factory] for remote
-     * progressive VOD streams while bypassing cache for local `file://` / `content://` and `.m3u8` HLS manifests.
+     * Wraps [httpDataSourceFactory] in a read-only LRU sparse-range [CacheDataSource.Factory]
+     * during active VOD playback so prewarmed head/moov bytes open instantly without flash writes
+     * or stale range metadata interfering with forward seeks.
      */
     fun buildVodDataSourceFactory(
         context: Context,
         httpDataSourceFactory: DataSource.Factory,
         targetUrl: String,
-        isHls: Boolean = false
+        isHls: Boolean = false,
+        bypassCache: Boolean = false
     ): DataSource.Factory {
         val defaultUpstream = DefaultDataSource.Factory(context, httpDataSourceFactory)
-        val isLocalOrHls = isHls ||
+        val isLocalOrHls = bypassCache ||
+            isHls ||
             targetUrl.startsWith("file://", ignoreCase = true) ||
             targetUrl.startsWith("content://", ignoreCase = true) ||
             targetUrl.contains(".m3u8", ignoreCase = true) ||
             Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
         if (isLocalOrHls) return defaultUpstream
 
+        val cache = getOrCreateCache(context) ?: return defaultUpstream
+        return CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(defaultUpstream)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    private fun buildPrewarmWriteDataSourceFactory(
+        context: Context,
+        httpDataSourceFactory: DataSource.Factory
+    ): DataSource.Factory {
+        val defaultUpstream = DefaultDataSource.Factory(context, httpDataSourceFactory)
         val cache = getOrCreateCache(context) ?: return defaultUpstream
         val cacheSinkFactory = CacheDataSink.Factory()
             .setCache(cache)
@@ -411,10 +435,9 @@ object VodMediaCache {
                     setDefaultRequestProperties(targetHeaders)
                 }
             }
-            val dataSourceFactory = buildVodDataSourceFactory(
+            val dataSourceFactory = buildPrewarmWriteDataSourceFactory(
                 context = context,
-                httpDataSourceFactory = httpFactory,
-                targetUrl = targetUrl
+                httpDataSourceFactory = httpFactory
             )
             val prewarmedViaCache = runCatching {
                 val ds = dataSourceFactory.createDataSource()
@@ -444,9 +467,13 @@ object VodMediaCache {
                 } finally {
                     runCatching { ds.close() }
                 }
+                if (totalLengthBytes == null || totalLengthBytes <= 0L) {
+                    evictUrlCache(targetUrl)
+                    return@runCatching true
+                }
                 currentCoroutineContext().ensureActive()
                 // Pre-cache trailing moov atom for non-faststart MP4s so open & seek start at 0ms
-                val tailStart = totalLengthBytes?.takeIf {
+                val tailStart = totalLengthBytes.takeIf {
                     it > PREWARM_RANGE_END_BYTE + 1L + PREWARM_TAIL_BYTES
                 }?.minus(PREWARM_TAIL_BYTES)
                 if (tailStart != null) {
