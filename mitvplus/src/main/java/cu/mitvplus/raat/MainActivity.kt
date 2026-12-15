@@ -991,7 +991,13 @@ fun XuperTVApp(
                     )
                 },
                 onToggleChannelFavorite = { chId -> viewModel.toggleChannelFavorite(chId) },
-                onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) }
+                onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) },
+                onPrewarmNextVodEpisode = { mediaItem, nextEp ->
+                    viewModel.prewarmNextVodEpisode(mediaItem, nextEp)
+                },
+                onPrewarmAdjacentLiveChannels = { channelId ->
+                    viewModel.prewarmAdjacentLiveChannels(channelId)
+                }
             )
         }
 

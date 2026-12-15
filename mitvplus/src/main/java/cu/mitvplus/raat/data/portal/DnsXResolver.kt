@@ -86,8 +86,10 @@ object DnsXResolver : Dns {
     )
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val staleCache = ConcurrentHashMap<String, List<InetAddress>>()
     private val lookupLocks = ConcurrentHashMap<String, Any>()
     private val providerDownUntil = ConcurrentHashMap<String, Long>()
+    private val providerLatencyMs = ConcurrentHashMap<String, Long>()
     private val ipv4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private val sharedClientInit = AtomicBoolean(false)
     private val portalClientInit = AtomicBoolean(false)
@@ -97,6 +99,9 @@ object DnsXResolver : Dns {
     private val playerClientInit = AtomicBoolean(false)
     private val downloadClientInit = AtomicBoolean(false)
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
+    private val dohRaceExecutor by lazy { Executors.newFixedThreadPool(4) }
+    private val systemDnsExecutor by lazy { Executors.newCachedThreadPool() }
+    private val prewarmExecutor by lazy { Executors.newFixedThreadPool(3) }
 
     private fun buildBoundedDispatcher(maxTotal: Int, maxPerHost: Int): Dispatcher =
         Dispatcher().apply {
@@ -107,10 +112,10 @@ object DnsXResolver : Dns {
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(Dns.SYSTEM)
-            .dispatcher(buildBoundedDispatcher(maxTotal = 4, maxPerHost = 2))
-            .connectionPool(ConnectionPool(2, 60, TimeUnit.SECONDS))
-            .connectTimeout(1800, TimeUnit.MILLISECONDS)
-            .readTimeout(2200, TimeUnit.MILLISECONDS)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 12, maxPerHost = 4))
+            .connectionPool(ConnectionPool(6, 120, TimeUnit.SECONDS))
+            .connectTimeout(1300, TimeUnit.MILLISECONDS)
+            .readTimeout(1600, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -157,6 +162,39 @@ object DnsXResolver : Dns {
             !addr.isMulticastAddress
     }
 
+    fun prewarmHostsAsync(hosts: Collection<String>) {
+        val unique = hosts.asSequence()
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && !isIpv4(it) }
+            .distinct()
+            .toList()
+        for (host in unique) {
+            val cached = cache[host]
+            if (cached != null && System.currentTimeMillis() < cached.expiresAtMs) continue
+            runCatching {
+                prewarmExecutor.execute {
+                    runCatching { lookup(host) }
+                }
+            }
+        }
+    }
+
+    private fun lookupSystemDnsWithTimeout(hostname: String, timeoutMs: Long = 1_400L): List<InetAddress> {
+        val future = runCatching {
+            systemDnsExecutor.submit<List<InetAddress>> {
+                Dns.SYSTEM.lookup(hostname)
+                    .filter(::isUsablePublicAddress)
+                    .sortedBy { if (it is Inet4Address) 0 else 1 }
+            }
+        }.getOrNull() ?: return emptyList()
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS).orEmpty()
+        } catch (_: Exception) {
+            future.cancel(true)
+            emptyList()
+        }
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         val clean = hostname.trim().lowercase()
         if (clean.isEmpty()) throw UnknownHostException("Empty hostname")
@@ -179,10 +217,11 @@ object DnsXResolver : Dns {
 
             val mode = currentDnsMode
             if (mode == DnsSystemMode.API_DOH) {
-                // Original API DoH multi-resolver first to bypass ISP DNS blocking/poisoning
+                // Parallel DoH race first to bypass ISP DNS blocking/poisoning at minimum latency
                 val dohAddresses = queryDohSynchronously(clean)
                 if (dohAddresses.isNotEmpty()) {
                     cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                    staleCache[clean] = dohAddresses
                     return dohAddresses
                 }
 
@@ -195,38 +234,35 @@ object DnsXResolver : Dns {
                     }
                 }
 
-                val systemAddrs = runCatching {
-                    Dns.SYSTEM.lookup(hostname)
-                        .filter(::isUsablePublicAddress)
-                        .sortedBy { if (it is Inet4Address) 0 else 1 }
-                }.getOrDefault(emptyList())
+                val systemAddrs = lookupSystemDnsWithTimeout(hostname)
                 if (systemAddrs.isNotEmpty()) {
                     cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                    staleCache[clean] = systemAddrs
                     return systemAddrs
+                }
+
+                staleCache[clean]?.takeIf { it.isNotEmpty() }?.let { stale ->
+                    cache[clean] = CacheEntry(stale, freshNow + 30_000L, "stale")
+                    return stale
                 }
 
                 throw UnknownHostException("DoH and System DNS failed for $hostname")
             } else {
-                // Fast path: try System DNS first when network uses healthy DNS (e.g. Starlink/Cloudflare 1.1.1.1),
-                // rejecting poisoned/private responses so blocked networks still fall through to DoH immediately.
-                val systemAddrs = runCatching {
-                    Dns.SYSTEM.lookup(hostname)
-                        .filter(::isUsablePublicAddress)
-                        .sortedBy { if (it is Inet4Address) 0 else 1 }
-                }.getOrDefault(emptyList())
+                // Fast bounded System DNS first; if slow/poisoned, race DoH in parallel immediately
+                val systemAddrs = lookupSystemDnsWithTimeout(hostname)
                 if (systemAddrs.isNotEmpty()) {
                     cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
+                    staleCache[clean] = systemAddrs
                     return systemAddrs
                 }
 
-                // Fall back to DoH to bypass ISP DNS poisoning/blocks
                 val dohAddresses = queryDohSynchronously(clean)
                 if (dohAddresses.isNotEmpty()) {
                     cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                    staleCache[clean] = dohAddresses
                     return dohAddresses
                 }
 
-                // Fall back to static bootstrap IPs for known portal hosts
                 val bootstrapIps = staticBootstrap[clean]
                 if (!bootstrapIps.isNullOrEmpty()) {
                     val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
@@ -234,6 +270,11 @@ object DnsXResolver : Dns {
                         cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
                         return addrs
                     }
+                }
+
+                staleCache[clean]?.takeIf { it.isNotEmpty() }?.let { stale ->
+                    cache[clean] = CacheEntry(stale, freshNow + 30_000L, "stale")
+                    return stale
                 }
 
                 throw UnknownHostException("System DNS and DoH failed for $hostname")
@@ -257,42 +298,76 @@ object DnsXResolver : Dns {
         return out.distinctBy { it.hostAddress }
     }
 
+    private fun queryDohProvider(host: String, provider: DohProvider): Pair<List<InetAddress>, Boolean> {
+        val startedMs = System.currentTimeMillis()
+        return try {
+            val url = "https://${provider.ip}${provider.path}?name=$host&type=A"
+            val client = dohClientsByIp[provider.ip] ?: dohClient
+            val req = Request.Builder()
+                .url(url)
+                .header("Host", provider.sni)
+                .header("Accept", "application/dns-json")
+                .header("User-Agent", "MiTVPlus-TV/1.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val ips = parseDohJsonAddresses(body)
+                    if (ips.isNotEmpty()) {
+                        providerDownUntil.remove(provider.ip)
+                        providerLatencyMs[provider.ip] = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
+                        return ips to false
+                    }
+                    if (runCatching { JSONObject(body).optInt("Status", 0) }.getOrDefault(0) == 3) {
+                        providerDownUntil.remove(provider.ip)
+                        return emptyList<InetAddress>() to true
+                    }
+                } else if (resp.code == 429 || resp.code >= 500) {
+                    providerDownUntil[provider.ip] = System.currentTimeMillis() + PROVIDER_COOLDOWN_MS
+                } else if (resp.code in 400..499) {
+                    providerDownUntil.remove(provider.ip)
+                }
+            }
+            emptyList<InetAddress>() to false
+        } catch (_: Exception) {
+            providerDownUntil[provider.ip] = System.currentTimeMillis() + PROVIDER_COOLDOWN_MS
+            emptyList<InetAddress>() to false
+        }
+    }
+
     private fun queryDohSynchronously(host: String): List<InetAddress> {
         val now = System.currentTimeMillis()
-        val ready = providers.filter { now >= (providerDownUntil[it.ip] ?: 0L) }
-        val pool = ready.ifEmpty { providers.take(4) }
+        val ready = providers
+            .filter { now >= (providerDownUntil[it.ip] ?: 0L) }
+            .sortedBy { providerLatencyMs[it.ip] ?: 500L }
+        val pool = ready.ifEmpty { providers }.take(4)
+        if (pool.isEmpty()) return emptyList()
 
-        for (provider in pool.take(4)) {
-            try {
-                val url = "https://${provider.ip}${provider.path}?name=$host&type=A"
-                val client = dohClientsByIp[provider.ip] ?: dohClient
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Host", provider.sni)
-                    .header("Accept", "application/dns-json")
-                    .header("User-Agent", "MiTVPlus-TV/1.0")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        val ips = parseDohJsonAddresses(body)
-                        if (ips.isNotEmpty()) {
-                            providerDownUntil.remove(provider.ip)
-                            return ips
-                        }
-                        if (runCatching { JSONObject(body).optInt("Status", 0) }.getOrDefault(0) == 3) {
-                            providerDownUntil.remove(provider.ip)
-                            return emptyList()
-                        }
-                    } else if (resp.code == 429 || resp.code >= 500) {
-                        providerDownUntil[provider.ip] = now + PROVIDER_COOLDOWN_MS
-                    } else if (resp.code in 400..499) {
-                        providerDownUntil.remove(provider.ip)
-                    }
+        // Race top healthy DoH resolvers simultaneously — first valid IPv4 list wins in ~50-150ms
+        val completionService = java.util.concurrent.ExecutorCompletionService<Pair<List<InetAddress>, Boolean>>(dohRaceExecutor)
+        val futures = pool.map { provider ->
+            completionService.submit { queryDohProvider(host, provider) }
+        }
+        var nxDomainCount = 0
+        try {
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_900L)
+            var remaining = futures.size
+            while (remaining > 0) {
+                val waitNs = deadlineNs - System.nanoTime()
+                if (waitNs <= 0L) break
+                val done = completionService.poll(waitNs, TimeUnit.NANOSECONDS) ?: break
+                remaining--
+                val (ips, isNxDomain) = runCatching { done.get() }.getOrDefault(emptyList<InetAddress>() to false)
+                if (ips.isNotEmpty()) {
+                    return ips
                 }
-            } catch (_: Exception) {
-                providerDownUntil[provider.ip] = now + PROVIDER_COOLDOWN_MS
+                if (isNxDomain) {
+                    nxDomainCount++
+                    if (nxDomainCount >= 2) return emptyList()
+                }
             }
+        } finally {
+            futures.forEach { it.cancel(true) }
         }
         return emptyList()
     }
@@ -312,8 +387,8 @@ object DnsXResolver : Dns {
     fun imageOkHttpClient(): OkHttpClient = imageClient
 
     /**
-     * Immediately cancels in-flight playback/prefetch HTTP calls.
-     * Keeps warm VOD keep-alive sockets pooled for fast resume/seeks unless [evictIdleConnections] is called.
+     * Immediately cancels in-flight playback/prefetch HTTP calls while preserving warm
+     * keep-alive sockets in ConnectionPool so channel zaps and VOD seeks don't redo TLS handshakes.
      */
     fun cancelPlayerStreamCalls() {
         val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
@@ -322,14 +397,6 @@ object DnsXResolver : Dns {
         raw?.dispatcher?.cancelAll()
         vod?.dispatcher?.cancelAll()
         wrapped?.dispatcher?.cancelAll()
-        if (raw != null || wrapped != null) {
-            runCatching {
-                socketTeardownExecutor.execute {
-                    runCatching { raw?.connectionPool?.evictAll() }
-                    runCatching { wrapped?.connectionPool?.evictAll() }
-                }
-            }
-        }
     }
 
     /**
@@ -440,15 +507,15 @@ object DnsXResolver : Dns {
         portalClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 10 else 6, maxPerHost = 4))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 90, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 14 else 10, maxPerHost = 6))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 8 else 6, 120, TimeUnit.SECONDS))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -463,13 +530,13 @@ object DnsXResolver : Dns {
             .dns(this)
             .dispatcher(
                 buildBoundedDispatcher(
-                    maxTotal = if (BuildConfig.IS_MOBILE) 28 else 18,
-                    maxPerHost = if (BuildConfig.IS_MOBILE) 10 else 8
+                    maxTotal = if (BuildConfig.IS_MOBILE) 32 else 22,
+                    maxPerHost = if (BuildConfig.IS_MOBILE) 12 else 10
                 )
             )
             .connectionPool(
                 ConnectionPool(
-                    if (BuildConfig.IS_MOBILE) 18 else 12,
+                    if (BuildConfig.IS_MOBILE) 20 else 14,
                     180,
                     TimeUnit.SECONDS
                 )
@@ -480,8 +547,8 @@ object DnsXResolver : Dns {
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
@@ -496,16 +563,16 @@ object DnsXResolver : Dns {
         rawPlayerClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 16 else 8, maxPerHost = if (BuildConfig.IS_MOBILE) 6 else 4))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 3, 90, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 18 else 12, maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 8 else 6, 120, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)

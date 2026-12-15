@@ -255,7 +255,7 @@ fun VodCategoryHomeContent(
     fun focusVodRailCard(targetRailIdx: Int, preferredCol: Int): Boolean {
         if (targetRailIdx !in rails.indices) return false
         val targetRail = rails[targetRailIdx]
-        val preview = targetRail.items.take(10)
+        val preview = targetRail.items
         if (preview.isEmpty()) return false
         val targetRowState = rowStateFor("rail_${tab.name}_${targetRail.title}")
         val visStart = targetRowState.firstVisibleItemIndex.coerceIn(0, preview.lastIndex)
@@ -294,7 +294,7 @@ fun VodCategoryHomeContent(
                     val targetId = rest.removePrefix("${rail.title}_")
                     runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
                     withFrameNanos { }
-                    val itemIdx = rail.items.take(10).indexOfFirst { it.id == targetId }
+                    val itemIdx = rail.items.indexOfFirst { it.id == targetId }
                     if (itemIdx >= 0) {
                         runCatching { rowStateFor("rail_${tab.name}_${rail.title}").scrollToItem(itemIdx) }
                         withFrameNanos { }
@@ -562,7 +562,7 @@ fun VodCategoryHomeContent(
             key = { _, rail -> "${tab.name}_${rail.title}" },
             contentType = { _, _ -> "vod_rail" }
         ) { railIdx, rail ->
-            val railPreview = remember(rail.title, rail.items) { rail.items.take(10) }
+            val railPreview = remember(rail.title, rail.items) { rail.items }
             val railRowState = rowStateFor("rail_${tab.name}_${rail.title}")
             val isRailRowVisible = "${tab.name}_${rail.title}" in visibleRowKeys
             val visibleRailItemKeys by remember(railRowState) {

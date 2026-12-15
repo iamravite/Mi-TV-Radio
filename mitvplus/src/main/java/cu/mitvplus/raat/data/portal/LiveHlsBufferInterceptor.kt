@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 object LiveHlsBufferInterceptor : Interceptor {
 
     private val MAX_CACHE_BYTES: Int
-        get() = if (BuildConfig.IS_MOBILE) 36 * 1024 * 1024 else 24 * 1024 * 1024
+        get() = if (BuildConfig.IS_MOBILE) 48 * 1024 * 1024 else 32 * 1024 * 1024
     private val MAX_SINGLE_SEGMENT_BYTES: Int
         get() = if (BuildConfig.IS_MOBILE) 16 * 1024 * 1024 else 12 * 1024 * 1024
     private const val CACHE_TTL_MS = 120_000L
@@ -140,7 +140,7 @@ object LiveHlsBufferInterceptor : Interceptor {
 
             val existingFuture = inFlightPrefetches[cacheKey]
             if (existingFuture != null) {
-                val prefetched = runCatching { existingFuture.get(3, TimeUnit.SECONDS) }.getOrNull()
+                val prefetched = runCatching { existingFuture.get(5, TimeUnit.SECONDS) }.getOrNull()
                 if (prefetched != null) {
                     return buildCachedResponse(request, prefetched)
                 }
@@ -262,6 +262,7 @@ object LiveHlsBufferInterceptor : Interceptor {
         var isMaster = false
         var targetDuration = 5.0
         var hasStartTag = false
+        var existingStartOffsetSec: Double? = null
         var headerInsertIdx = 0
         var mediaSequenceIdx = -1
         var originalMediaSequence = 0L
@@ -299,6 +300,8 @@ object LiveHlsBufferInterceptor : Interceptor {
                     }
                     line.startsWith("#EXT-X-START:", ignoreCase = true) -> {
                         hasStartTag = true
+                        val offsetMatch = Regex("""TIME-OFFSET=(-?\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(line)
+                        existingStartOffsetSec = offsetMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     }
                     line.startsWith("#EXTINF:", ignoreCase = true) -> {
                         lastExtinfDuration = line.substringAfter(':')
@@ -371,16 +374,18 @@ object LiveHlsBufferInterceptor : Interceptor {
         }
 
         // 2. Inject safe #EXT-X-START offset on sliding windows >= 4 segments when absent
+        var effectiveStartOffsetSec: Double? = existingStartOffsetSec
         if (!hasStartTag && rawSegIndices.size >= 4) {
             val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
             val safeOffset = (totalWindowSec * 0.45).coerceIn(6.0, (totalWindowSec - targetDuration).coerceAtLeast(6.0))
                 .coerceAtMost(12.0)
+            effectiveStartOffsetSec = -safeOffset
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
             lines.add(insertAt, startLine)
         }
 
-        // 3. Collect tail segments & encryption keys to prefetch into RAM buffer
+        // 3. Collect encryption keys, playback-entry (#EXT-X-START) cushion segments, and live-edge tail segments
         val prefetchUrls = mutableListOf<String>()
         if (baseUrl != null) {
             for (kUrl in keyUrls) {
@@ -404,12 +409,42 @@ object LiveHlsBufferInterceptor : Interceptor {
                     }
                 }
             }
+            val startSegPos = effectiveStartOffsetSec?.let { offsetSec ->
+                if (offsetSec < 0.0) {
+                    val backFromEndSec = -offsetSec
+                    var acc = 0.0
+                    var found = (rawSegIndices.size - 1).coerceAtLeast(0)
+                    for (pos in rawSegDurations.indices.reversed()) {
+                        acc += rawSegDurations[pos].coerceAtLeast(0.5)
+                        found = pos
+                        if (acc >= backFromEndSec) break
+                    }
+                    found
+                } else {
+                    var acc = 0.0
+                    var found = 0
+                    for (pos in rawSegDurations.indices) {
+                        acc += rawSegDurations[pos].coerceAtLeast(0.5)
+                        found = pos
+                        if (acc >= offsetSec) break
+                    }
+                    found
+                }
+            }
+            if (startSegPos != null) {
+                for (pos in startSegPos..(startSegPos + 1).coerceAtMost(rawSegIndices.lastIndex)) {
+                    val segLine = lines[rawSegIndices[pos]].trim()
+                    if (segLine.isNotEmpty() && !segLine.startsWith("#")) {
+                        baseUrl.resolve(segLine)?.toString()?.let { prefetchUrls += it }
+                    }
+                }
+            }
             val tailSegIndices = if (rawSegIndices.size >= 3) {
                 rawSegIndices.takeLast(3)
             } else {
                 rawSegIndices
             }
-            for (idx in tailSegIndices) {
+            for (idx in tailSegIndices.asReversed()) {
                 val segLine = lines[idx].trim()
                 if (segLine.isNotEmpty() && !segLine.startsWith("#")) {
                     baseUrl.resolve(segLine)?.toString()?.let { prefetchUrls += it }
@@ -426,12 +461,12 @@ object LiveHlsBufferInterceptor : Interceptor {
     private fun schedulePrefetch(urls: List<String>, headers: Headers) {
         val client = rawClientProvider?.invoke() ?: return
         val gen = sessionGeneration.get()
-        // Prefetch up to 2 newest uncached segments on Fire TV (3 on mobile) so 1080p HLS stays cushioned
-        val maxPrefetch = if (BuildConfig.IS_MOBILE) 3 else 2
+        // Prefetch priority-ordered uncached targets (keys + #EXT-X-START cushion + live tail)
+        val maxPrefetch = if (BuildConfig.IS_MOBILE) 4 else 3
         val uncached = urls.filter { url ->
             val cached = getCachedSegment(url)
             cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
-        }.takeLast(maxPrefetch)
+        }.take(maxPrefetch)
         if (uncached.isEmpty()) return
 
         val activeScope = synchronized(scopeLock) { prefetchScope }

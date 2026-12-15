@@ -44,7 +44,8 @@ object VodMediaCache {
 
     private const val RESOLVED_TTL_MS = 15L * 60_000L
     private const val MAX_RESOLVED_ENTRIES = 64
-    private const val PREWARM_RANGE_END_BYTE = 196_607L
+    private const val PREWARM_RANGE_END_BYTE = 524_287L
+    private const val PREWARM_TAIL_BYTES = 262_144L
     private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
     private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
     private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
@@ -385,8 +386,16 @@ object VodMediaCache {
                     .setPosition(0L)
                     .setLength(PREWARM_RANGE_END_BYTE + 1L)
                     .build()
+                var totalLengthBytes: Long? = null
                 try {
                     ds.open(spec)
+                    totalLengthBytes = ds.responseHeaders.entries
+                        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                        ?.value
+                        ?.firstOrNull()
+                        ?.substringAfterLast('/')
+                        ?.trim()
+                        ?.toLongOrNull()
                     val buf = ByteArray(16 * 1024)
                     var readTotal = 0L
                     while (readTotal <= PREWARM_RANGE_END_BYTE) {
@@ -394,10 +403,36 @@ object VodMediaCache {
                         if (r <= 0) break
                         readTotal += r.toLong()
                     }
-                    true
                 } finally {
                     runCatching { ds.close() }
                 }
+                // Pre-cache trailing moov atom for non-faststart MP4s so open & seek start at 0ms
+                val tailStart = totalLengthBytes?.takeIf {
+                    it > PREWARM_RANGE_END_BYTE + 1L + PREWARM_TAIL_BYTES
+                }?.minus(PREWARM_TAIL_BYTES)
+                if (tailStart != null) {
+                    val tailDs = dataSourceFactory.createDataSource()
+                    val tailSpec = DataSpec.Builder()
+                        .setUri(targetUrl)
+                        .setPosition(tailStart)
+                        .setLength(PREWARM_TAIL_BYTES)
+                        .build()
+                    runCatching {
+                        try {
+                            tailDs.open(tailSpec)
+                            val buf = ByteArray(16 * 1024)
+                            var tailRead = 0L
+                            while (tailRead < PREWARM_TAIL_BYTES) {
+                                val r = tailDs.read(buf, 0, buf.size)
+                                if (r <= 0) break
+                                tailRead += r.toLong()
+                            }
+                        } finally {
+                            runCatching { tailDs.close() }
+                        }
+                    }
+                }
+                true
             }.getOrDefault(false)
             if (prewarmedViaCache) return
         }
@@ -461,6 +496,35 @@ object VodMediaCache {
                 throw ce
             } catch (_: Exception) {
                 // Best-effort prewarm; playback path will handle real errors cleanly
+            }
+        }
+    }
+
+    /**
+     * Silently pre-resolves & caches the next episode while watching a series episode
+     * so auto-next / episode switching starts instantaneously.
+     */
+    fun prewarmNextEpisodeAsync(
+        context: Context,
+        mediaId: String,
+        episodeId: String?,
+        preferredHeight: Int,
+        preferredAudioLanguage: String,
+        resolveBlock: suspend () -> Result<ResolvedStream>
+    ) {
+        val appCtx = context.applicationContext
+        prewarmScope.launch {
+            runCatching {
+                withTimeoutOrNull(8_000L) {
+                    prewarmSingleVod(
+                        context = appCtx,
+                        mediaId = mediaId,
+                        episodeId = episodeId,
+                        preferredHeight = preferredHeight,
+                        preferredAudioLanguage = preferredAudioLanguage,
+                        resolveBlock = resolveBlock
+                    )
+                }
             }
         }
     }
