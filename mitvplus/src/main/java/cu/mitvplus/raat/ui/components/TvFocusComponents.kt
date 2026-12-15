@@ -705,68 +705,28 @@ fun XuperPosterCard(
                 }
             )
 
-            // Top badges (Rating + 2026)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(if (isTv) 8.dp else 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                val topLeftLabel = topLeftBadgeOverride ?: if (item.is2026Release) "2026" else null
-                val badgeTextStyle = if (isTv) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
-                if (topLeftLabel != null) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .padding(end = 4.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (topLeftBadgeOverride != null) CinemaScrimDeep else XuperCrimson)
-                            .padding(
-                                horizontal = if (isTv) 7.dp else 5.dp,
-                                vertical = if (isTv) 3.dp else 2.dp
-                            )
-                    ) {
-                        Text(
-                            text = topLeftLabel,
-                            style = badgeTextStyle,
-                            color = if (topLeftBadgeOverride != null) XuperGold else TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
-                }
-
-                Row(
+            // Top badges (e.g. 2026 release)
+            val topLeftLabel = topLeftBadgeOverride ?: if (item.is2026Release) "2026" else null
+            val badgeTextStyle = if (isTv) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
+            if (topLeftLabel != null) {
+                Box(
                     modifier = Modifier
+                        .padding(if (isTv) 8.dp else 6.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(CinemaScrimDeep)
+                        .background(if (topLeftBadgeOverride != null) CinemaScrimDeep else XuperCrimson)
                         .padding(
-                            horizontal = if (isTv) 6.dp else 5.dp,
+                            horizontal = if (isTv) 7.dp else 5.dp,
                             vertical = if (isTv) 3.dp else 2.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
+                        )
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = XuperGold,
-                        modifier = Modifier.size(if (isTv) 13.dp else 11.dp)
-                    )
-                    Spacer(modifier = Modifier.width(if (isTv) 3.dp else 2.dp))
-                    val ratingLabel = remember(item.rating) {
-                        String.format(java.util.Locale.US, "%.1f", item.rating)
-                    }
                     Text(
-                        text = ratingLabel,
+                        text = topLeftLabel,
                         style = badgeTextStyle,
-                        color = XuperGold,
+                        color = if (topLeftBadgeOverride != null) XuperGold else TextPrimary,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

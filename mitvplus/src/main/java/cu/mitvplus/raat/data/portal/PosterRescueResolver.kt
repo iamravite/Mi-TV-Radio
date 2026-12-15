@@ -1084,4 +1084,92 @@ object PosterRescueResolver {
             false
         }
     }
+
+    data class ImdbSpanishMeta(
+        val title: String?,
+        val description: String?,
+        val rating: Double?,
+        val year: Int?,
+        val genres: List<String>?,
+        val director: String?,
+        val cast: List<String>?,
+        val posterUrl: String?,
+        val backdropUrl: String?
+    )
+
+    suspend fun resolveImdbSpanishMetadata(client: OkHttpClient, item: MediaItem): ImdbSpanishMeta? = coroutineScope {
+        currentCoroutineContext().ensureActive()
+        val queries = buildSearchQueries(item)
+        var match: ImdbSuggestionMatch? = null
+        for (q in queries) {
+            val m = queryImdbMatch(client, q, item, 500)
+            if (m != null) {
+                match = m
+                break
+            }
+        }
+        val imdbId = match?.imdbId ?: return@coroutineScope null
+        val typePath = if (item.isSeriesLike) "series" else "movie"
+        val url = "https://v3-cinemeta.strem.io/meta/$typePath/$imdbId.json"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            DnsXResolver.executeCancellable(client, req).use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string().orEmpty()
+                val root = JSONObject(body)
+                val meta = root.optJSONObject("meta") ?: return@use null
+                val name = meta.optString("name", "").trim()
+                val description = meta.optString("description", "").trim()
+                val rating = meta.optDouble("imdbRating", -1.0).takeIf { it >= 0.0 }
+                val releaseInfo = meta.optString("releaseInfo", "").trim()
+                val year = releaseInfo.take(4).toIntOrNull() ?: meta.optInt("year", 0)
+
+                val genresArr = meta.optJSONArray("genres")
+                val genres = mutableListOf<String>()
+                if (genresArr != null) {
+                    for (i in 0 until genresArr.length()) {
+                        genresArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { genres.add(it) }
+                    }
+                }
+
+                val directorArr = meta.optJSONArray("director")
+                val directors = mutableListOf<String>()
+                if (directorArr != null) {
+                    for (i in 0 until directorArr.length()) {
+                        directorArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { directors.add(it) }
+                    }
+                }
+                val director = directors.joinToString(", ").takeIf { it.isNotEmpty() }
+
+                val castArr = meta.optJSONArray("cast")
+                val cast = mutableListOf<String>()
+                if (castArr != null) {
+                    for (i in 0 until castArr.length()) {
+                        castArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { cast.add(it) }
+                    }
+                }
+
+                val poster = meta.optString("poster", "").trim()
+                val background = meta.optString("background", "").trim()
+
+                ImdbSpanishMeta(
+                    title = name.takeIf { it.isNotEmpty() },
+                    description = description.takeIf { it.isNotEmpty() },
+                    rating = rating,
+                    year = year.takeIf { it > 1900 },
+                    genres = genres.takeIf { it.isNotEmpty() },
+                    director = director,
+                    cast = cast.takeIf { it.isNotEmpty() },
+                    posterUrl = poster.takeIf { it.startsWith("http", true) },
+                    backdropUrl = background.takeIf { it.startsWith("http", true) }
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

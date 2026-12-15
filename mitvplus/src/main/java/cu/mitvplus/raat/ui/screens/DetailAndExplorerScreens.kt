@@ -148,8 +148,11 @@ import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
 import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -301,28 +304,59 @@ fun VodDetailScreen(
         }
     }
 
-    val safeSeasonIndex = if (item.seasons.isNotEmpty()) {
-        selectedSeasonIndex.coerceIn(0, item.seasons.lastIndex)
+        var imdbSpanishMeta by remember(item.id) { mutableStateOf<PosterRescueResolver.ImdbSpanishMeta?>(null) }
+    LaunchedEffect(item.id) {
+        val meta = withContext(Dispatchers.IO) {
+            runCatching {
+                PosterRescueResolver.resolveImdbSpanishMetadata(DnsXResolver.portalOkHttpClient(), item)
+            }.getOrNull()
+        }
+        if (meta != null) {
+            imdbSpanishMeta = meta
+        }
+    }
+
+    val baseItem = remember(item, imdbSpanishMeta) {
+        val im = imdbSpanishMeta
+        if (im != null) {
+            item.copy(
+                title = im.title ?: item.title,
+                synopsis = im.description ?: item.synopsis,
+                rating = im.rating ?: item.rating,
+                year = im.year ?: item.year,
+                genres = im.genres ?: item.genres,
+                director = im.director ?: item.director,
+                cast = im.cast ?: item.cast,
+                posterUrl = im.posterUrl ?: item.posterUrl,
+                backdropUrl = im.backdropUrl ?: item.backdropUrl
+            )
+        } else {
+            item
+        }
+    }
+
+    val safeSeasonIndex = if (baseItem.seasons.isNotEmpty()) {
+        selectedSeasonIndex.coerceIn(0, baseItem.seasons.lastIndex)
     } else {
         -1
     }
-    val currentSeason = if (safeSeasonIndex >= 0) item.seasons[safeSeasonIndex] else null
-    val displayTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() } ?: item.title
-    val displayYear = currentSeason?.year?.takeIf { it > 1900 } ?: item.year
-    val displayRating = currentSeason?.rating?.takeIf { it > 0.0 } ?: item.rating
+    val currentSeason = if (safeSeasonIndex >= 0) baseItem.seasons[safeSeasonIndex] else null
+    val displayTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() } ?: baseItem.title
+    val displayYear = currentSeason?.year?.takeIf { it > 1900 } ?: baseItem.year
+    val displayRating = currentSeason?.rating?.takeIf { it > 0.0 } ?: baseItem.rating
     val displayDuration = currentSeason?.durationMinutes?.takeIf { it > 0 }
         ?: currentSeason?.episodes?.firstOrNull { it.durationMinutes > 0 }?.durationMinutes
-        ?: item.durationMinutes
-    val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: item.director
-    val displayGenres = currentSeason?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
-    val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: item.cast
-    val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
-    val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
-    val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
-    val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: item.landscapeUrl
-    val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
+        ?: baseItem.durationMinutes
+    val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: baseItem.director
+    val displayGenres = currentSeason?.genres?.takeIf { it.isNotEmpty() } ?: baseItem.genres
+    val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: baseItem.cast
+    val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: baseItem.synopsis
+    val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: baseItem.posterUrl
+    val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: baseItem.backdropUrl
+    val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: baseItem.landscapeUrl
+    val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: baseItem.country
     val displayMediaItem = remember(
-        item,
+        baseItem,
         displayTitle,
         displayYear,
         displayRating,
@@ -336,7 +370,7 @@ fun VodDetailScreen(
         displayLandscapeUrl,
         displayCountry
     ) {
-        item.copy(
+        baseItem.copy(
             title = displayTitle,
             year = displayYear,
             rating = displayRating,
