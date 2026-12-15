@@ -3,6 +3,7 @@ package cu.mitvplus.raat.data.ai
 import android.util.Log
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -341,12 +342,14 @@ class GeminiVodLocalizationRepository(
         )
     }
 
-    private val client: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(35, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        httpClient ?: DnsXResolver.sharedOkHttpClient().newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(28, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val memoryCache = ConcurrentHashMap<String, VodLocalizedEntry>()
     private val outputFingerprints = ConcurrentHashMap<String, String>()

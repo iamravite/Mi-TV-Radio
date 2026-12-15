@@ -154,7 +154,8 @@ data class SeasonInfo(
     val posterUrl: String = "",
     val backdropUrl: String = "",
     val displayTitle: String = "",
-    val country: String = ""
+    val country: String = "",
+    val ambientBackdropUrl: String = ""
 )
 
 data class MediaItem(
@@ -184,7 +185,8 @@ data class MediaItem(
     val isMovieZone: Boolean = false,
     val alias: String = "",
     val country: String = "",
-    val railNames: List<String> = emptyList()
+    val railNames: List<String> = emptyList(),
+    val ambientBackdropUrl: String = ""
 ) {
     val effectiveRailNames: List<String>
         get() = railNames.ifEmpty { listOfNotNull(railName.takeIf { it.isNotBlank() }) }

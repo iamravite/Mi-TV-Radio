@@ -4,6 +4,7 @@ import android.util.Log
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.ai.VodSpanishHeuristic
 import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,6 @@ import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -51,6 +51,7 @@ data class TmdbResolvedMetadata(
     val country: String,
     val posterUrl: String,
     val backdropUrl: String,
+    val ambientBackdropUrl: String = "",
     val seasonMeta: Map<Int, TmdbSeasonMetadata> = emptyMap(),
     val cachedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -74,6 +75,9 @@ data class TmdbResolvedMetadata(
         val nextCountry = country.trim().takeIf { it.isNotEmpty() } ?: base.country
         val nextPoster = posterUrl.trim().takeIf { it.isNotEmpty() } ?: base.posterUrl
         val nextBackdrop = backdropUrl.trim().takeIf { it.isNotEmpty() } ?: base.backdropUrl
+        val nextAmbient = ambientBackdropUrl.trim().takeIf { it.isNotEmpty() }
+            ?: nextPoster.takeIf { it.isNotEmpty() && !it.equals(nextBackdrop, ignoreCase = true) }
+            ?: base.ambientBackdropUrl
 
         val nextSeasons = if (base.seasons.isEmpty() || seasonMeta.isEmpty()) {
             base.seasons
@@ -81,10 +85,11 @@ data class TmdbResolvedMetadata(
             base.seasons.map { season ->
                 val sMeta = seasonMeta[season.seasonNumber] ?: return@map season
                 season.copy(
-                    displayTitle = season.displayTitle.ifBlank {
-                        sMeta.title.takeIf { it.isNotBlank() && !it.equals("Temporada ${season.seasonNumber}", true) }
-                            ?: nextTitle
-                    },
+                    // Keep season.displayTitle blank unless it already had a non-generic custom title,
+                    // so DetailScreen renders the localized series title instead of "Season 1".
+                    displayTitle = season.displayTitle.takeIf {
+                        it.isNotBlank() && !isGenericSeasonLabel(it)
+                    }.orEmpty(),
                     synopsis = sMeta.synopsis.takeIf {
                         it.isNotBlank() && !VodSpanishHeuristic.isPlaceholderSynopsis(it)
                     } ?: season.synopsis,
@@ -92,6 +97,7 @@ data class TmdbResolvedMetadata(
                     rating = if (sMeta.rating > 0.0) sMeta.rating else season.rating,
                     posterUrl = sMeta.posterUrl.takeIf { it.isNotBlank() } ?: season.posterUrl,
                     backdropUrl = season.backdropUrl.ifBlank { nextBackdrop },
+                    ambientBackdropUrl = season.ambientBackdropUrl.ifBlank { nextAmbient },
                     country = season.country.ifBlank { nextCountry },
                     genres = season.genres.ifEmpty { nextGenres },
                     director = season.director.ifBlank { nextDirector },
@@ -113,8 +119,21 @@ data class TmdbResolvedMetadata(
             country = nextCountry,
             posterUrl = nextPoster,
             backdropUrl = nextBackdrop,
+            ambientBackdropUrl = nextAmbient,
             seasons = nextSeasons
         )
+    }
+
+    companion object {
+        private val GENERIC_SEASON_REGEX = Regex(
+            """^(?:temporada|season|miniserie|miniseries|libro|book|parte|part)\s*\d*$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isGenericSeasonLabel(label: String): Boolean {
+            val clean = label.trim()
+            return clean.isEmpty() || GENERIC_SEASON_REGEX.matches(clean)
+        }
     }
 }
 
@@ -126,9 +145,10 @@ class TmdbMetadataRepository(
     companion object {
         private const val TAG = "TmdbMetadataRepo"
         private const val BASE_API = "https://api.themoviedb.org/3"
-        private const val IMG_POSTER_BASE = "https://image.tmdb.org/t/p/w500"
-        private const val IMG_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
-        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v1.json"
+        private const val IMG_POSTER_BASE = "https://image.tmdb.org/t/p/w342"
+        private const val IMG_BACKDROP_PREVIEW_BASE = "https://image.tmdb.org/t/p/w780"
+        private const val IMG_BACKDROP_AMBIENT_BASE = "https://image.tmdb.org/t/p/w300"
+        private const val CACHE_FILE_NAME = "tmdb_metadata_cache_v2.json"
         private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         private const val NEGATIVE_TTL_MS = 30L * 60L * 1000L
         private const val MAX_CACHE_ENTRIES = 1500
@@ -145,11 +165,9 @@ class TmdbMetadataRepository(
         private val LEADING_ARTICLES = setOf("the", "a", "an", "el", "la", "los", "las", "un", "una")
     }
 
-    private val client: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        httpClient ?: DnsXResolver.sharedOkHttpClient()
+    }
 
     private val memoryCache = ConcurrentHashMap<String, TmdbResolvedMetadata>()
     private val negativeCache = ConcurrentHashMap<String, Long>()
@@ -254,13 +272,11 @@ class TmdbMetadataRepository(
                 prev
             }
         }
-        if (leaderDeferred == null) {
-            return activeDeferred.await()
-        }
+        val activeLeader = leaderDeferred ?: return activeDeferred.await()
 
         return try {
             val resolved = withContext(Dispatchers.IO) {
-                if (existing != null && needsSeasonFetch && selectedSeasonNumber != null) {
+                if (existing != null && needsSeasonFetch) {
                     val seasonMeta = fetchSeasonMeta(existing.tmdbId, selectedSeasonNumber)
                     val updated = existing.copy(
                         seasonMeta = existing.seasonMeta + (selectedSeasonNumber to seasonMeta),
@@ -280,17 +296,17 @@ class TmdbMetadataRepository(
                 memoryCache[item.id] = resolved
                 persistCacheAsync()
             }
-            leaderDeferred!!.complete(resolved ?: existing)
+            activeLeader.complete(resolved ?: existing)
             resolved ?: existing
         } catch (ce: CancellationException) {
-            leaderDeferred!!.cancel(ce)
+            activeLeader.cancel(ce)
             throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "TMDb lookup failed for ${item.title}: ${t.message}")
-            leaderDeferred!!.complete(existing)
+            activeLeader.complete(existing)
             existing
         } finally {
-            inFlight.remove(flightKey, leaderDeferred)
+            inFlight.remove(flightKey, activeLeader)
         }
     }
 
@@ -301,30 +317,24 @@ class TmdbMetadataRepository(
         val candidateMatch = findBestCandidate(item) ?: return null
         val (tmdbId, mediaType) = candidateMatch
 
-        val mxDetail = executeTmdbGet("/$mediaType/$tmdbId?language=es-MX&append_to_response=credits")
-            ?: return null
+        val mxDetail = executeTmdbGet(
+            "/$mediaType/$tmdbId?language=es-MX&append_to_response=credits,images,translations&include_image_language=null,es,en"
+        ) ?: return null
 
         val rawTitleMx = extractTitle(mxDetail, mediaType)
         val rawOverviewMx = mxDetail.optString("overview", "").trim()
-        val needsEsEsFallback = rawOverviewMx.isBlank() ||
-            !VodSpanishHeuristic.isLikelySpanishText(rawOverviewMx, isTitle = false) ||
-            rawTitleMx.isBlank() ||
-            VodSpanishHeuristic.hasClearForeignSignal(rawTitleMx)
+        val translationsArr = mxDetail.optJSONObject("translations")?.optJSONArray("translations")
 
-        val esDetail = if (needsEsEsFallback) {
-            executeTmdbGet("/$mediaType/$tmdbId?language=es-ES")
-        } else {
-            null
+        val spanishLocs = collectSpanishTranslations(translationsArr, rawTitleMx, rawOverviewMx)
+        val englishOverview = extractEnglishOverview(translationsArr)
+
+        val finalTitle = selectBestSpanishTitle(spanishLocs)
+        val spanishOverview = selectBestSpanishOverview(spanishLocs)
+        val finalSynopsis = when {
+            spanishOverview.isNotBlank() -> spanishOverview
+            VodSpanishHeuristic.isPlaceholderSynopsis(item.synopsis) && englishOverview.isNotBlank() -> englishOverview
+            else -> ""
         }
-
-        val finalTitle = pickBetterSpanishTitle(
-            mxTitle = rawTitleMx,
-            esTitle = esDetail?.let { extractTitle(it, mediaType) }.orEmpty()
-        )
-        val finalSynopsis = pickBetterSpanishOverview(
-            mxOverview = rawOverviewMx,
-            esOverview = esDetail?.optString("overview", "")?.trim().orEmpty()
-        )
 
         val originalTitle = if (mediaType == "tv") {
             mxDetail.optString("original_name", "").trim()
@@ -369,9 +379,19 @@ class TmdbMetadataRepository(
         val country = extractCountries(mxDetail)
 
         val posterPath = mxDetail.optString("poster_path", "").trim()
-        val backdropPath = mxDetail.optString("backdrop_path", "").trim()
         val posterUrl = if (posterPath.startsWith("/")) "$IMG_POSTER_BASE$posterPath" else ""
-        val backdropUrl = if (backdropPath.startsWith("/")) "$IMG_BACKDROP_BASE$backdropPath" else ""
+
+        val (previewBackdropPath, ambientBackdropPath) = selectDistinctBackdrops(mxDetail)
+        val backdropUrl = if (previewBackdropPath.startsWith("/")) {
+            "$IMG_BACKDROP_PREVIEW_BASE$previewBackdropPath"
+        } else {
+            ""
+        }
+        val ambientBackdropUrl = when {
+            ambientBackdropPath.startsWith("/") -> "$IMG_BACKDROP_AMBIENT_BASE$ambientBackdropPath"
+            posterUrl.isNotEmpty() -> posterUrl
+            else -> ""
+        }
 
         val seasonMap = if (mediaType == "tv" && selectedSeasonNumber != null) {
             val sMeta = fetchSeasonMeta(tmdbId, selectedSeasonNumber)
@@ -397,30 +417,155 @@ class TmdbMetadataRepository(
             country = country,
             posterUrl = posterUrl,
             backdropUrl = backdropUrl,
+            ambientBackdropUrl = ambientBackdropUrl,
             seasonMeta = seasonMap
         )
     }
 
+    private data class LocalizedCandidate(
+        val regionPriority: Int,
+        val title: String,
+        val overview: String
+    )
+
+    private fun collectSpanishTranslations(
+        translationsArr: JSONArray?,
+        mxTitleFallback: String,
+        mxOverviewFallback: String
+    ): List<LocalizedCandidate> {
+        val out = mutableListOf<LocalizedCandidate>()
+        if (mxTitleFallback.isNotBlank() || mxOverviewFallback.isNotBlank()) {
+            out += LocalizedCandidate(
+                regionPriority = 0,
+                title = mxTitleFallback.trim(),
+                overview = mxOverviewFallback.trim()
+            )
+        }
+        if (translationsArr != null) {
+            for (i in 0 until translationsArr.length()) {
+                val tr = translationsArr.optJSONObject(i) ?: continue
+                val lang = tr.optString("iso_639_1", "").trim().lowercase(Locale.ROOT)
+                if (lang != "es") continue
+                val country = tr.optString("iso_3166_1", "").trim().uppercase(Locale.ROOT)
+                val data = tr.optJSONObject("data") ?: continue
+                val t = data.optString("title", "").ifBlank { data.optString("name", "") }.trim()
+                val ov = data.optString("overview", "").trim()
+                if (t.isBlank() && ov.isBlank()) continue
+                val prio = when (country) {
+                    "MX" -> 1
+                    "419", "" -> 2
+                    "ES" -> 3
+                    else -> 4
+                }
+                out += LocalizedCandidate(regionPriority = prio, title = t, overview = ov)
+            }
+        }
+        return out.sortedBy { it.regionPriority }
+    }
+
+    private fun extractEnglishOverview(translationsArr: JSONArray?): String {
+        if (translationsArr == null) return ""
+        var fallbackEn = ""
+        for (i in 0 until translationsArr.length()) {
+            val tr = translationsArr.optJSONObject(i) ?: continue
+            val lang = tr.optString("iso_639_1", "").trim().lowercase(Locale.ROOT)
+            if (lang != "en") continue
+            val country = tr.optString("iso_3166_1", "").trim().uppercase(Locale.ROOT)
+            val ov = tr.optJSONObject("data")?.optString("overview", "")?.trim().orEmpty()
+            if (ov.isBlank()) continue
+            if (country == "US") return ov
+            if (fallbackEn.isBlank()) fallbackEn = ov
+        }
+        return fallbackEn
+    }
+
+    private fun selectBestSpanishTitle(candidates: List<LocalizedCandidate>): String {
+        for (c in candidates) {
+            if (c.title.isBlank()) continue
+            if (!VodSpanishHeuristic.hasClearForeignSignal(c.title) &&
+                VodSpanishHeuristic.isLikelySpanishText(c.title, isTitle = true)
+            ) {
+                return c.title
+            }
+        }
+        for (c in candidates) {
+            if (c.title.isNotBlank() && !VodSpanishHeuristic.hasClearForeignSignal(c.title)) {
+                return c.title
+            }
+        }
+        return ""
+    }
+
+    private fun selectBestSpanishOverview(candidates: List<LocalizedCandidate>): String {
+        for (c in candidates) {
+            if (c.overview.isBlank()) continue
+            if (VodSpanishHeuristic.isLikelySpanishText(c.overview, isTitle = false)) {
+                return c.overview
+            }
+        }
+        for (c in candidates) {
+            if (c.overview.isNotBlank() &&
+                !VodSpanishHeuristic.hasClearForeignSignal(c.overview) &&
+                VodSpanishHeuristic.countSpanishMarkers(c.overview) >= 1
+            ) {
+                return c.overview
+            }
+        }
+        return ""
+    }
+
+    private fun selectDistinctBackdrops(detailObj: JSONObject): Pair<String, String> {
+        val defaultBackdrop = detailObj.optString("backdrop_path", "").trim()
+            .takeIf { it.startsWith("/") }.orEmpty()
+        val backdropsArr = detailObj.optJSONObject("images")?.optJSONArray("backdrops")
+        if (backdropsArr == null || backdropsArr.length() == 0) {
+            return defaultBackdrop to ""
+        }
+        data class BackdropOption(val path: String, val score: Double)
+        val options = mutableListOf<BackdropOption>()
+        val seenPaths = mutableSetOf<String>()
+        for (i in 0 until minOf(backdropsArr.length(), 20)) {
+            val b = backdropsArr.optJSONObject(i) ?: continue
+            val path = b.optString("file_path", "").trim()
+            if (!path.startsWith("/") || !seenPaths.add(path)) continue
+            val iso = b.optString("iso_639_1", "").trim().lowercase(Locale.ROOT)
+            val voteAvg = b.optDouble("vote_average", 0.0).takeIf { it.isFinite() } ?: 0.0
+            val voteCnt = b.optInt("vote_count", 0)
+            var score = voteAvg + minOf(voteCnt, 20) * 0.25
+            when (iso) {
+                "", "null" -> score += 8.0 // textless wide still looks cleanest
+                "es" -> score += 5.0
+                else -> score += 1.0
+            }
+            options += BackdropOption(path = path, score = score)
+        }
+        if (options.isEmpty()) return defaultBackdrop to ""
+        val ranked = options.sortedByDescending { it.score }
+        val primary = defaultBackdrop.ifBlank { ranked.first().path }
+        val secondary = ranked.firstOrNull { !it.path.equals(primary, ignoreCase = true) }?.path.orEmpty()
+        return primary to secondary
+    }
+
     private suspend fun fetchSeasonMeta(tmdbId: Int, seasonNumber: Int): TmdbSeasonMetadata {
-        val mxSeason = executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-MX")
+        val mxSeason = executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-MX&append_to_response=translations")
             ?: return TmdbSeasonMetadata(seasonNumber = seasonNumber)
         val mxOverview = mxSeason.optString("overview", "").trim()
         val mxName = mxSeason.optString("name", "").trim()
-        val needFallback = mxOverview.isBlank() ||
-            !VodSpanishHeuristic.isLikelySpanishText(mxOverview, isTitle = false)
-        val esSeason = if (needFallback) {
-            executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-ES")
-        } else {
-            null
+        val translationsArr = mxSeason.optJSONObject("translations")?.optJSONArray("translations")
+
+        val spanishLocs = collectSpanishTranslations(translationsArr, mxName, mxOverview)
+        var finalOverview = selectBestSpanishOverview(spanishLocs)
+        if (finalOverview.isBlank()) {
+            val esSeason = executeTmdbGet("/tv/$tmdbId/season/$seasonNumber?language=es-ES")
+            val esOv = esSeason?.optString("overview", "")?.trim().orEmpty()
+            if (esOv.isNotBlank() && VodSpanishHeuristic.isLikelySpanishText(esOv, isTitle = false)) {
+                finalOverview = esOv
+            } else {
+                val enOv = extractEnglishOverview(translationsArr)
+                if (enOv.isNotBlank()) finalOverview = enOv
+            }
         }
-        val finalOverview = pickBetterSpanishOverview(
-            mxOverview = mxOverview,
-            esOverview = esSeason?.optString("overview", "")?.trim().orEmpty()
-        )
-        val finalName = pickBetterSpanishTitle(
-            mxTitle = mxName,
-            esTitle = esSeason?.optString("name", "")?.trim().orEmpty()
-        )
+
         val year = mxSeason.optString("air_date", "").trim()
             .take(4).toIntOrNull()?.takeIf { it in 1900..2030 } ?: 0
         val rating = mxSeason.optDouble("vote_average", 0.0)
@@ -430,7 +575,7 @@ class TmdbMetadataRepository(
         val posterUrl = if (posterPath.startsWith("/")) "$IMG_POSTER_BASE$posterPath" else ""
         return TmdbSeasonMetadata(
             seasonNumber = seasonNumber,
-            title = finalName,
+            title = "",
             synopsis = finalOverview,
             year = year,
             rating = rating,
@@ -578,33 +723,6 @@ class TmdbMetadataRepository(
         return primary.ifBlank {
             if (mediaType == "tv") obj.optString("original_name", "").trim()
             else obj.optString("original_title", "").trim()
-        }
-    }
-
-    private fun pickBetterSpanishTitle(mxTitle: String, esTitle: String): String {
-        if (mxTitle.isBlank()) return esTitle
-        if (esTitle.isBlank()) return mxTitle
-        val mxForeign = VodSpanishHeuristic.hasClearForeignSignal(mxTitle)
-        val esForeign = VodSpanishHeuristic.hasClearForeignSignal(esTitle)
-        val mxSpanish = VodSpanishHeuristic.isLikelySpanishText(mxTitle, isTitle = true)
-        val esSpanish = VodSpanishHeuristic.isLikelySpanishText(esTitle, isTitle = true)
-        return when {
-            !mxForeign && mxSpanish -> mxTitle
-            mxForeign && !esForeign && esSpanish -> esTitle
-            !mxSpanish && esSpanish -> esTitle
-            else -> mxTitle
-        }
-    }
-
-    private fun pickBetterSpanishOverview(mxOverview: String, esOverview: String): String {
-        if (mxOverview.isBlank()) return esOverview
-        if (esOverview.isBlank()) return mxOverview
-        val mxSpanish = VodSpanishHeuristic.isLikelySpanishText(mxOverview, isTitle = false)
-        val esSpanish = VodSpanishHeuristic.isLikelySpanishText(esOverview, isTitle = false)
-        return when {
-            mxSpanish -> mxOverview
-            esSpanish -> esOverview
-            else -> mxOverview
         }
     }
 
@@ -759,6 +877,7 @@ class TmdbMetadataRepository(
             put("country", entry.country)
             put("posterUrl", entry.posterUrl)
             put("backdropUrl", entry.backdropUrl)
+            put("ambientBackdropUrl", entry.ambientBackdropUrl)
             put("cachedAtMs", entry.cachedAtMs)
             val seasonsObj = JSONObject()
             entry.seasonMeta.forEach { (num, sm) ->
@@ -826,6 +945,7 @@ class TmdbMetadataRepository(
             country = obj.optString("country", ""),
             posterUrl = obj.optString("posterUrl", ""),
             backdropUrl = obj.optString("backdropUrl", ""),
+            ambientBackdropUrl = obj.optString("ambientBackdropUrl", ""),
             seasonMeta = seasonMap,
             cachedAtMs = obj.optLong("cachedAtMs", 0L)
         )

@@ -308,6 +308,7 @@ fun VodDetailScreen(
     val displaySynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() } ?: item.synopsis
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
+    val displayAmbientBackdropUrl = currentSeason?.ambientBackdropUrl?.takeIf { it.isNotBlank() } ?: item.ambientBackdropUrl
     val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
     val displayMediaItem = remember(
         item,
@@ -321,6 +322,7 @@ fun VodDetailScreen(
         displaySynopsis,
         displayPosterUrl,
         displayBackdropUrl,
+        displayAmbientBackdropUrl,
         displayCountry
     ) {
         item.copy(
@@ -334,8 +336,15 @@ fun VodDetailScreen(
             synopsis = displaySynopsis,
             posterUrl = displayPosterUrl,
             backdropUrl = displayBackdropUrl,
+            ambientBackdropUrl = displayAmbientBackdropUrl,
             country = displayCountry
         )
+    }
+    val ambientBackdropItem = remember(displayMediaItem) {
+        val ambientUrl = displayMediaItem.ambientBackdropUrl
+            .ifBlank { displayMediaItem.posterUrl }
+            .ifBlank { displayMediaItem.backdropUrl }
+        displayMediaItem.copy(backdropUrl = ambientUrl)
     }
     val seasonSummaryLabel = currentSeason?.let { season ->
         val epCount = season.episodes.size
@@ -395,11 +404,11 @@ fun VodDetailScreen(
                 }
             }
     ) {
-        // Atmospheric backdrop
+        // Atmospheric backdrop (distinct from the 16:9 preview card and lightweight)
         ResilientMediaImage(
-            item = displayMediaItem,
+            item = ambientBackdropItem,
             preferBackdrop = true,
-            highResBackdrop = true,
+            highResBackdrop = false,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier

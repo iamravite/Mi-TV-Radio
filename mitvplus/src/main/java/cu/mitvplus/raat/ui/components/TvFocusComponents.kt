@@ -534,14 +534,14 @@ fun ResilientMediaImage(
         val isTv = !BuildConfig.IS_MOBILE
         val request = remember(currentUrl, preferBackdrop, isTv, highResBackdrop) {
             val reqWidth = when {
-                preferBackdrop && highResBackdrop -> 960
+                preferBackdrop && highResBackdrop -> 780
                 isTv && preferBackdrop -> 480
                 preferBackdrop -> 640
                 isTv -> 210
                 else -> 280
             }
             val reqHeight = when {
-                preferBackdrop && highResBackdrop -> 540
+                preferBackdrop && highResBackdrop -> 439
                 isTv && preferBackdrop -> 270
                 preferBackdrop -> 360
                 isTv -> 310

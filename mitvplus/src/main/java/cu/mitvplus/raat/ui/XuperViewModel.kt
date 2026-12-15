@@ -1399,8 +1399,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         val activeJob = detailAiLocalizationJobs[jobKey]
         if (activeJob?.isActive == true) {
-            if (detailAiLocalizationSignatures[jobKey] == signature) return
-            activeJob.cancel()
+            return
         }
         detailAiLocalizationSignatures[jobKey] = signature
 
