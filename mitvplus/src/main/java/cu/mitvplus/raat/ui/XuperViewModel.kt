@@ -1497,10 +1497,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             if (isPlaybackActiveFlow.value) return@launch
             cacheVodItem(item)
             val candidate = detailCache[item.id] ?: item
-            PosterRescueResolver.prefetchImdbSpanishMetadata(
-                client = DnsXResolver.portalOkHttpClient(),
-                item = candidate
-            )
             val needsDetail = (candidate.isPortal || candidate.isMovieZone) && (
                 (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
                     candidate.posterUrl.isBlank() ||
@@ -1519,12 +1515,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 candidate
             }
             if (isPlaybackActiveFlow.value) return@launch
-            if (enriched !== candidate) {
-                PosterRescueResolver.prefetchImdbSpanishMetadata(
-                    client = DnsXResolver.portalOkHttpClient(),
-                    item = enriched
-                )
-            }
             val history = preferences.value.watchHistory[enriched.id]
             val resumeEp = WatchHistoryHelper.resolveResumeEpisode(enriched, history)
             prewarmVodDetail(enriched, resumeEp)

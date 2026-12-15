@@ -32,38 +32,6 @@ val releasesReadTokenProp: String =
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
-fun normalizeGeminiKey(raw: String?): String? =
-  raw?.trim()?.takeIf {
-    it.isNotEmpty() && !it.equals("GEMINI_API_KEY_DEFAULT_VALUE", ignoreCase = true)
-  }
-
-val geminiApiKeyFromDotEnv =
-  providers.fileContents(rootProject.layout.projectDirectory.file(".env"))
-    .asText
-    .map { text ->
-      val extracted =
-        text.lineSequence()
-          .map { it.trim() }
-          .firstOrNull { line ->
-            line.isNotEmpty() && !line.startsWith("#") && line.startsWith("GEMINI_API_KEY=")
-          }
-          ?.substringAfter("GEMINI_API_KEY=")
-          ?.trim()
-          ?.removeSurrounding("\"")
-          ?.removeSurrounding("'")
-      normalizeGeminiKey(extracted)
-    }
-
-val geminiApiKeyProp: String =
-  providers.gradleProperty("GEMINI_API_KEY")
-    .map { normalizeGeminiKey(it) }
-    .orElse(providers.environmentVariable("GEMINI_API_KEY").map { normalizeGeminiKey(it) })
-    .orElse(geminiApiKeyFromDotEnv)
-    .orElse("")
-    .get()
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-
 android {
   namespace = "cu.mitvplus.raat"
   compileSdk = 36
@@ -78,7 +46,6 @@ android {
     buildConfigField("String", "APP_VARIANT", "\"$requestedAppVariant\"")
     buildConfigField("Boolean", "IS_MOBILE", (requestedAppVariant == "movil").toString())
     buildConfigField("String", "RELEASES_READ_TOKEN", "\"$releasesReadTokenProp\"")
-    buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKeyProp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

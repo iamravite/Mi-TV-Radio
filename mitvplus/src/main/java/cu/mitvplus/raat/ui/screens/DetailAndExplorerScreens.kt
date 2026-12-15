@@ -149,7 +149,6 @@ import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.VodMetadataLocalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -306,78 +305,54 @@ fun VodDetailScreen(
         }
     }
 
-    var imdbSpanishMeta by remember(item.id) {
-        mutableStateOf(PosterRescueResolver.peekCachedImdbSpanishMetadata(item))
+    var imdbFacts by remember(item.id) {
+        mutableStateOf<PosterRescueResolver.ImdbFactsMeta?>(null)
     }
-    LaunchedEffect(item.id) {
-        if (imdbSpanishMeta == null) {
+    LaunchedEffect(item.id, item.alias) {
+        if (imdbFacts == null) {
             val meta = withContext(Dispatchers.IO) {
                 runCatching {
-                    PosterRescueResolver.resolveImdbSpanishMetadata(DnsXResolver.portalOkHttpClient(), item)
+                    PosterRescueResolver.resolveImdbFacts(DnsXResolver.portalOkHttpClient(), item)
                 }.getOrNull()
             }
             if (meta != null) {
-                imdbSpanishMeta = meta
+                imdbFacts = meta
             }
         }
     }
 
-    val baseItem = remember(item, imdbSpanishMeta) {
-        val im = imdbSpanishMeta
-        if (im != null) {
-            item.copy(
-                title = im.title ?: item.title,
-                synopsis = im.description ?: item.synopsis,
-                rating = im.rating ?: item.rating,
-                year = im.year ?: item.year,
-                genres = im.genres ?: item.genres,
-                director = im.director ?: item.director,
-                cast = im.cast ?: item.cast,
-                posterUrl = item.posterUrl.ifBlank { im.posterUrl.orEmpty() },
-                backdropUrl = item.backdropUrl
-            )
-        } else {
-            item
-        }
-    }
-
-    val safeSeasonIndex = if (baseItem.seasons.isNotEmpty()) {
-        selectedSeasonIndex.coerceIn(0, baseItem.seasons.lastIndex)
+    val safeSeasonIndex = if (item.seasons.isNotEmpty()) {
+        selectedSeasonIndex.coerceIn(0, item.seasons.lastIndex)
     } else {
         -1
     }
-    val currentSeason = if (safeSeasonIndex >= 0) baseItem.seasons[safeSeasonIndex] else null
+    val currentSeason = if (safeSeasonIndex >= 0) item.seasons[safeSeasonIndex] else null
     val seasonTitle = currentSeason?.displayTitle?.takeIf { it.isNotBlank() }
-    val displayTitle = imdbSpanishMeta?.title?.takeIf { it.isNotBlank() }
-        ?: seasonTitle
-        ?: baseItem.title
-    val displayYear = currentSeason?.year?.takeIf { it > 1900 } ?: baseItem.year
-    val displayRating = imdbSpanishMeta?.rating?.takeIf { it > 0.0 }
+    val displayTitle = seasonTitle ?: item.title
+    val displayYear = imdbFacts?.year?.takeIf { it in 1900..2100 }
+        ?: currentSeason?.year?.takeIf { it > 1900 }
+        ?: item.year
+    val displayRating = imdbFacts?.rating?.takeIf { it > 0.0 }
         ?: currentSeason?.rating?.takeIf { it > 0.0 }
-        ?: baseItem.rating
+        ?: item.rating
     val displayDuration = currentSeason?.durationMinutes?.takeIf { it > 0 }
         ?: currentSeason?.episodes?.firstOrNull { it.durationMinutes > 0 }?.durationMinutes
-        ?: baseItem.durationMinutes
-    val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: baseItem.director
-    val displayGenres = imdbSpanishMeta?.genres?.takeIf { it.isNotEmpty() }
-        ?: currentSeason?.genres?.takeIf { it.isNotEmpty() }
-        ?: baseItem.genres
-    val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: baseItem.cast
+        ?: item.durationMinutes
+    val displayDirector = currentSeason?.director?.takeIf { it.isNotBlank() } ?: item.director
+    val displayGenres = currentSeason?.genres?.takeIf { it.isNotEmpty() } ?: item.genres
+    val displayCast = currentSeason?.cast?.takeIf { it.isNotEmpty() } ?: item.cast
     val seasonSynopsis = currentSeason?.synopsis?.takeIf { it.isNotBlank() }
-    val hasDistinctSpanishSeasonSynopsis = seasonSynopsis != null &&
-        !seasonSynopsis.equals(item.synopsis, ignoreCase = true) &&
-        !VodMetadataLocalizer.looksEnglish(seasonSynopsis)
-    val displaySynopsis = when {
-        hasDistinctSpanishSeasonSynopsis -> seasonSynopsis
-        !imdbSpanishMeta?.description.isNullOrBlank() -> imdbSpanishMeta!!.description!!
-        else -> seasonSynopsis ?: baseItem.synopsis
+    val displaySynopsis = seasonSynopsis ?: item.synopsis
+    val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: item.posterUrl
+    val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: item.backdropUrl
+    val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: item.landscapeUrl
+    val catalogCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: item.country
+    val imdbCountry = imdbFacts?.country?.takeIf {
+        it.isNotBlank() && M3uAndCatalogParser.countryIsoCodesFromText(it).isNotEmpty()
     }
-    val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: baseItem.posterUrl
-    val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: baseItem.backdropUrl
-    val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: baseItem.landscapeUrl
-    val displayCountry = currentSeason?.country?.takeIf { it.isNotBlank() } ?: baseItem.country
+    val displayCountry = imdbCountry ?: catalogCountry
     val displayMediaItem = remember(
-        baseItem,
+        item,
         displayTitle,
         displayYear,
         displayRating,
@@ -391,7 +366,7 @@ fun VodDetailScreen(
         displayLandscapeUrl,
         displayCountry
     ) {
-        baseItem.copy(
+        item.copy(
             title = displayTitle,
             year = displayYear,
             rating = displayRating,

@@ -77,7 +77,6 @@ import coil.size.Scale
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.MediaItem
-import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
 import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
@@ -665,16 +664,6 @@ fun XuperPosterCard(
     val isTv = !BuildConfig.IS_MOBILE
     val shouldLoadArtwork = isVisibleInViewport || hasLoadedPoster
     val focusStrokeColor = if (useGoldBorderOnFocus) XuperGold else FocusRingWhite
-
-    LaunchedEffect(isFocused, item.id) {
-        if (isFocused) {
-            delay(220L)
-            PosterRescueResolver.prefetchImdbSpanishMetadata(
-                client = DnsXResolver.portalOkHttpClient(),
-                item = item
-            )
-        }
-    }
 
     Surface(
         modifier = modifier

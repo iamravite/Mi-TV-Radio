@@ -250,16 +250,9 @@ jobs:
           BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
           BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          rm -f my-upload-key.jks .env
-          trap 'rm -f my-upload-key.jks .env' EXIT
-          if [ -n "${GEMINI_API_KEY:-}" ]; then
-            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
-            echo "OK: GEMINI_API_KEY configurada en .env para traducción automática en Mi TV +."
-          else
-            echo "::warning::Falta el secreto GEMINI_API_KEY en GitHub; la traducción automática en Mi TV + quedará desactivada hasta configurarlo."
-          fi
+          rm -f my-upload-key.jks
+          trap 'rm -f my-upload-key.jks' EXIT
           keytool -genkeypair -noprompt \
             -keystore my-upload-key.jks \
             -alias upload \
