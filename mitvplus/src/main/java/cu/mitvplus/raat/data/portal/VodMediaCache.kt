@@ -29,10 +29,13 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Provides:
@@ -168,6 +171,10 @@ object VodMediaCache {
         }
     }
 
+    private class VodResolveGuard(val keys: Set<String>) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<VodResolveGuard>
+    }
+
     suspend fun awaitOrExecuteVodResolve(
         mediaId: String,
         episodeId: String?,
@@ -175,23 +182,34 @@ object VodMediaCache {
         block: suspend () -> Result<ResolvedStream>
     ): Result<ResolvedStream> {
         val baseKey = baseVodKey(mediaId, episodeId)
+        val guard = currentCoroutineContext()[VodResolveGuard]
+        if (guard != null && baseKey in guard.keys) {
+            return block()
+        }
         val existing = inFlightVodResolves[baseKey]
         if (existing != null) {
-            val shared = runCatching { existing.await() }.getOrNull()
+            val shared = runCatching { withTimeoutOrNull(12_000L) { existing.await() } }.getOrNull()
             if (shared != null && shared.isSuccess) {
                 return shared.map { adaptStreamForPreferredHeight(it, preferredHeight) }
+            }
+            if (shared == null && inFlightVodResolves[baseKey] === existing) {
+                return block()
             }
         }
         val own = CompletableDeferred<Result<ResolvedStream>>()
         val racer = inFlightVodResolves.putIfAbsent(baseKey, own)
         if (racer != null) {
-            val shared = runCatching { racer.await() }.getOrNull()
+            val shared = runCatching { withTimeoutOrNull(12_000L) { racer.await() } }.getOrNull()
             if (shared != null && shared.isSuccess) {
                 return shared.map { adaptStreamForPreferredHeight(it, preferredHeight) }
             }
+            if (shared == null && inFlightVodResolves[baseKey] === racer) {
+                return block()
+            }
         }
+        val nextGuard = VodResolveGuard((guard?.keys ?: emptySet()) + baseKey)
         return try {
-            val res = block()
+            val res = withContext(nextGuard) { block() }
             own.complete(res)
             res
         } catch (ce: CancellationException) {
@@ -503,14 +521,16 @@ object VodMediaCache {
         val appCtx = context.applicationContext
         activePrewarmJob = prewarmScope.launch {
             try {
-                prewarmSingleVod(
-                    context = appCtx,
-                    mediaId = mediaId,
-                    episodeId = episodeId,
-                    preferredHeight = preferredHeight,
-                    preferredAudioLanguage = preferredAudioLanguage,
-                    resolveBlock = resolveBlock
-                )
+                withTimeoutOrNull(15_000L) {
+                    prewarmSingleVod(
+                        context = appCtx,
+                        mediaId = mediaId,
+                        episodeId = episodeId,
+                        preferredHeight = preferredHeight,
+                        preferredAudioLanguage = preferredAudioLanguage,
+                        resolveBlock = resolveBlock
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
