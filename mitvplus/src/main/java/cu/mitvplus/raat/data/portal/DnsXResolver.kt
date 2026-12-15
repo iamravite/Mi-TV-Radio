@@ -154,6 +154,20 @@ object DnsXResolver : Dns {
         }
     }
 
+    /**
+     * Flushes dead half-open sockets and resets provider health/DNS entries on network handover
+     * (Wi-Fi <-> 4G/5G <-> Ethernet) so playback and catalog never hang on stale connections.
+     */
+    fun onNetworkChanged(prewarmHosts: Collection<String> = emptyList()) {
+        cache.clear()
+        providerDownUntil.clear()
+        providerLatencyMs.clear()
+        evictIdleConnections()
+        if (prewarmHosts.isNotEmpty()) {
+            prewarmHostsAsync(prewarmHosts)
+        }
+    }
+
     private fun isUsablePublicAddress(addr: InetAddress): Boolean {
         return !addr.isLoopbackAddress &&
             !addr.isAnyLocalAddress &&
@@ -547,9 +561,9 @@ object DnsXResolver : Dns {
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
@@ -563,17 +577,17 @@ object DnsXResolver : Dns {
         rawPlayerClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 18 else 12, maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 8 else 6, 120, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 20 else 14, maxPerHost = if (BuildConfig.IS_MOBILE) 10 else 8))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 10 else 8, 120, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(16, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(14, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
@@ -616,21 +630,22 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * Dedicated lightweight client for poster/logo thumbnails on low-RAM Fire TVs.
+     * Dedicated high-throughput client for poster/logo thumbnails so grids and carousels stay instant.
      */
     private val imageClient: OkHttpClient by lazy {
         imageClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 6 else 3, maxPerHost = 2))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 3 else 2, 15, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 12 else 6, maxPerHost = if (BuildConfig.IS_MOBILE) 5 else 4))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 30, TimeUnit.SECONDS))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
     }

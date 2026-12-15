@@ -159,6 +159,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -530,7 +531,13 @@ fun Media3PlayerHost(
             setEnableDecoderFallback(true)
             setAllowedVideoJoiningTimeMs(2_500L)
         }
-        val trackSelector = DefaultTrackSelector(context).apply {
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            4_000, // minDurationForQualityIncreaseMs
+            8_000, // maxDurationForQualityDecreaseMs
+            14_000, // minDurationToRetainAfterDiscardMs
+            0.72f // bandwidthFraction
+        )
+        val trackSelector = DefaultTrackSelector(context, adaptiveFactory).apply {
             setParameters(
                 buildUponParameters()
                     .setAllowAudioMixedMimeTypeAdaptiveness(true)
@@ -1746,7 +1753,7 @@ fun Media3PlayerHost(
                 videoFreezeSeconds = 0
             }
 
-            if (videoFreezeSeconds >= 6) {
+            if (videoFreezeSeconds >= 3) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 LiveHlsBufferInterceptor.resetSession()
@@ -1783,8 +1790,8 @@ fun Media3PlayerHost(
             } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
                 stalledSeconds += 1
                 steadyAdvanceMs = 0L
-                val snapThreshold = if (activeTarget is PlayerTarget.Live) 7 else 14
-                val switchThreshold = if (activeTarget is PlayerTarget.Live) 13 else 26
+                val snapThreshold = if (activeTarget is PlayerTarget.Live) 3 else 6
+                val switchThreshold = if (activeTarget is PlayerTarget.Live) 6 else 11
 
                 if (stalledSeconds == snapThreshold && liveEdgeSnapCount == 0 && activeTarget is PlayerTarget.Live) {
                     liveEdgeSnapCount = 1
@@ -1798,8 +1805,35 @@ fun Media3PlayerHost(
                     if (activeTarget is PlayerTarget.Live) {
                         DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
                     }
+                    val canStepDownLiveQuality = activeTarget is PlayerTarget.Live &&
+                        !userExplicitVideoOverride &&
+                        selectedLiveVariantTrackIndex == null &&
+                        !manualAutoSelected &&
+                        qualityVariants.size > 1 &&
+                        liveAutoRecoveryCount >= 1
+                    val lowerVariantEntry = if (canStepDownLiveQuality) {
+                        val curIdx = selectedVariantIndex?.takeIf { it in qualityVariants.indices }
+                            ?: resolvedStream?.selectedTrackIndex?.takeIf { it in qualityVariants.indices }
+                            ?: -1
+                        val currentH = qualityVariants.getOrNull(curIdx)?.heightPx
+                            ?: effectivePrefNow.takeIf { it > 0 }
+                            ?: 1080
+                        qualityVariants.withIndex()
+                            .filter { (_, v) -> v.heightPx in 1 until currentH && v.streamUrl.isNotBlank() }
+                            .maxByOrNull { (_, v) -> v.heightPx }
+                    } else {
+                        null
+                    }
                     val backups = resolvedStream?.backupUrls.orEmpty()
-                    if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                    if (lowerVariantEntry != null) {
+                        liveAutoRecoveryCount += 1
+                        pendingExplicitPrefHeight = lowerVariantEntry.value.heightPx
+                        activeVariantLabel = lowerVariantEntry.value.label
+                        selectedVariantIndex = lowerVariantEntry.index
+                        activeVariantHeaders = lowerVariantEntry.value.headers.takeIf { it.isNotEmpty() }
+                        activeStreamOverrideUrl = lowerVariantEntry.value.streamUrl
+                        variantSelectionNonce += 1
+                    } else if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                         if (activeTarget is PlayerTarget.Vod && nowPos > 1000L) {
                             resumeSeekTargetMs = nowPos
                         }

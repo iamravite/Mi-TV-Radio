@@ -151,7 +151,8 @@ fun VodCategoryHomeContent(
     onRetryCatalog: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
     onPlayImmediate: (MediaItem) -> Unit,
-    onExploreSection: (HomeTab, String?) -> Unit
+    onExploreSection: (HomeTab, String?) -> Unit,
+    onFocusVodItem: (MediaItem) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val coroutineScope = rememberCoroutineScope()
@@ -401,6 +402,37 @@ fun VodCategoryHomeContent(
         derivedStateOf { !listState.isScrollInProgress }
     }
 
+    val prefetchContext = LocalContext.current
+    LaunchedEffect(tab, rails, listState.firstVisibleItemIndex, isOuterScrollSettled) {
+        if (!isOuterScrollSettled || rails.isEmpty()) return@LaunchedEffect
+        delay(120L)
+        val loader = coil.Coil.imageLoader(prefetchContext)
+        val isTv = !BuildConfig.IS_MOBILE
+        val reqW = if (isTv) 210 else 280
+        val reqH = if (isTv) 310 else 412
+        val startRailIdx = (listState.firstVisibleItemIndex - historyOffset - bannerCount).coerceAtLeast(0)
+        val upcomingUrls = buildList {
+            for (rIdx in startRailIdx..(startRailIdx + 2).coerceAtMost(rails.lastIndex)) {
+                for (item in rails[rIdx].items.take(8)) {
+                    val u = item.posterUrl.ifBlank { item.backdropUrl }
+                    if (u.startsWith("http", ignoreCase = true)) add(u)
+                }
+            }
+        }.distinct().take(18)
+        for (url in upcomingUrls) {
+            loader.enqueue(
+                coil.request.ImageRequest.Builder(prefetchContext)
+                    .data(url)
+                    .size(reqW, reqH)
+                    .scale(coil.size.Scale.FILL)
+                    .precision(coil.size.Precision.INEXACT)
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .allowHardware(true)
+                    .build()
+            )
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -522,7 +554,12 @@ fun VodCategoryHomeContent(
                                 testTag = "history_card_${item.id}",
                                 modifier = Modifier
                                     .focusRequester(requesterFor(focusKey))
-                                    .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onRememberFocus(focusKey)
+                                            onFocusVodItem(item)
+                                        }
+                                    }
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                             when (keyEvent.nativeKeyEvent.keyCode) {
@@ -662,7 +699,12 @@ fun VodCategoryHomeContent(
                             testTag = "rail_card_${item.id}",
                             modifier = Modifier
                                 .focusRequester(requesterFor(focusKey))
-                                .onFocusChanged { if (it.isFocused) onRememberFocus(focusKey) }
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        onRememberFocus(focusKey)
+                                        onFocusVodItem(item)
+                                    }
+                                }
                                 .onPreviewKeyEvent { keyEvent ->
                                     if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                         when (keyEvent.nativeKeyEvent.keyCode) {
@@ -1354,6 +1396,29 @@ fun LiveTvHomeContent(
                     }
                     val isGridSettled by remember(gridState) {
                         derivedStateOf { !gridState.isScrollInProgress }
+                    }
+                    val livePrefetchCtx = LocalContext.current
+                    LaunchedEffect(channels, gridState.firstVisibleItemIndex, isGridSettled, suppressImageLoads) {
+                        if (suppressImageLoads || !isGridSettled || channels.isEmpty()) return@LaunchedEffect
+                        delay(100L)
+                        val loader = coil.Coil.imageLoader(livePrefetchCtx)
+                        val logoSizePx = if (!BuildConfig.IS_MOBILE) 78 else 104
+                        val startIdx = (gridState.firstVisibleItemIndex + 6).coerceAtMost(channels.lastIndex)
+                        val endIdx = (startIdx + 14).coerceAtMost(channels.lastIndex)
+                        for (i in startIdx..endIdx) {
+                            val logo = channels[i].logoUrl
+                            if (logo.startsWith("http", ignoreCase = true)) {
+                                loader.enqueue(
+                                    coil.request.ImageRequest.Builder(livePrefetchCtx)
+                                        .data(logo)
+                                        .size(logoSizePx, logoSizePx)
+                                        .precision(coil.size.Precision.INEXACT)
+                                        .bitmapConfig(Bitmap.Config.RGB_565)
+                                        .allowHardware(true)
+                                        .build()
+                                )
+                            }
+                        }
                     }
                     LazyVerticalGrid(
                         state = gridState,

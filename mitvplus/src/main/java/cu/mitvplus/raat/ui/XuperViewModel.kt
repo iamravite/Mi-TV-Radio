@@ -216,6 +216,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var liveAdjacentPrewarmJob: Job? = null
+    private var focusedVodPrewarmJob: Job? = null
     private var lastUpdateCheckMs: Long = 0L
     private var lastInstallerLaunchMs: Long = 0L
     private val isPlaybackActiveFlow = MutableStateFlow(false)
@@ -271,6 +272,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         liveProjectionJob = null
         liveAdjacentPrewarmJob?.cancel()
         liveAdjacentPrewarmJob = null
+        focusedVodPrewarmJob?.cancel()
+        focusedVodPrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
@@ -1425,7 +1428,40 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun prewarmFocusedVodItem(item: MediaItem) {
+        if (isPlaybackActiveFlow.value) return
+        focusedVodPrewarmJob?.cancel()
+        focusedVodPrewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(220L)
+            if (isPlaybackActiveFlow.value) return@launch
+            cacheVodItem(item)
+            val candidate = detailCache[item.id] ?: item
+            val needsDetail = (candidate.isPortal || candidate.isMovieZone) && (
+                (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
+                    candidate.posterUrl.isBlank() ||
+                    candidate.synopsis.isBlank() ||
+                    candidate.synopsis.startsWith("Disponible en Mi TV +") ||
+                    candidate.synopsis.startsWith("Disponible en MultiVision")
+                )
+            val enriched = if (needsDetail) {
+                runCatching { networkRepo.fetchMediaDetail(candidate) }
+                    .getOrNull()
+                    ?.also {
+                        detailCache[item.id] = it
+                        replaceItemInState(it)
+                    } ?: candidate
+            } else {
+                candidate
+            }
+            if (isPlaybackActiveFlow.value) return@launch
+            val history = preferences.value.watchHistory[enriched.id]
+            val resumeEp = WatchHistoryHelper.resolveResumeEpisode(enriched, history)
+            prewarmVodDetail(enriched, resumeEp)
+        }
+    }
+
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
+        focusedVodPrewarmJob?.cancel()
         cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
             cancelActivePlaybackConnections()
@@ -1461,6 +1497,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLivePlayback(channel: LiveChannel) {
+        focusedVodPrewarmJob?.cancel()
         liveAdjacentPrewarmJob?.cancel()
         VodMediaCache.cancelPrewarm(keepLiveChannelId = channel.id)
         cancelBackgroundCatalogSyncForPlayback()
