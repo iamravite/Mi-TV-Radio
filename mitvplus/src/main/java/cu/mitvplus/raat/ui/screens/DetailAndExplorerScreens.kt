@@ -368,7 +368,6 @@ fun VodDetailScreen(
         !imdbSpanishMeta?.description.isNullOrBlank() -> imdbSpanishMeta!!.description!!
         else -> seasonSynopsis ?: baseItem.synopsis
     }
-    val translationError = imdbSpanishMeta?.translationError?.takeIf { it.isNotBlank() }
     val displayPosterUrl = currentSeason?.posterUrl?.takeIf { it.isNotBlank() } ?: baseItem.posterUrl
     val displayBackdropUrl = currentSeason?.backdropUrl?.takeIf { it.isNotBlank() } ?: baseItem.backdropUrl
     val displayLandscapeUrl = currentSeason?.landscapeUrl?.takeIf { it.isNotBlank() } ?: baseItem.landscapeUrl
@@ -663,15 +662,6 @@ fun VodDetailScreen(
                             )
                         }
 
-                        if (translationError != null) {
-                            Text(
-                                text = "Traducción automática no disponible: $translationError",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = XuperGold.copy(alpha = 0.85f),
-                                modifier = Modifier.testTag("detail_translation_error")
-                            )
-                        }
-
                         if (displayCast.isNotEmpty()) {
                             Text(
                                 text = "Reparto: ${displayCast.joinToString(", ")}",
@@ -825,16 +815,6 @@ fun VodDetailScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextPrimary,
                                     modifier = Modifier.testTag("detail_synopsis_text")
-                                )
-                            }
-
-                            if (translationError != null) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Traducción automática no disponible: $translationError",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = XuperGold.copy(alpha = 0.85f),
-                                    modifier = Modifier.testTag("detail_translation_error")
                                 )
                             }
 
