@@ -62,12 +62,14 @@ class NetworkRepository(
             currentCoroutineContext().ensureActive()
             val sessionReady = portalClient.ensureSession()
             if (sessionReady) {
-                val sem = Semaphore(3)
+                val sem = Semaphore(2)
                 val batches = coroutineScope {
                     roots.map { root ->
                         async {
                             sem.withPermit {
-                                portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
+                                val res = portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
+                                if (roots.size > 1) delay(60L)
+                                res
                             }
                         }
                     }.awaitAll()
@@ -127,12 +129,14 @@ class NetworkRepository(
             val sessionReady = portalClient.ensureSession()
             if (sessionReady) {
                 val roots = listOf("featured", "movies", "series", "anime", "kids", "free")
-                val sem = Semaphore(3)
+                val sem = Semaphore(2)
                 val batches = coroutineScope {
                     roots.map { root ->
                         async {
                             sem.withPermit {
-                                portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
+                                val res = portalClient.fetchHomeAllPages(rootKey = root).getOrDefault(emptyList())
+                                delay(60L)
+                                res
                             }
                         }
                     }.awaitAll()
@@ -370,14 +374,14 @@ class NetworkRepository(
 
     fun portalStatus(): MagisPortalClient.PortalStatus = portalClient.status()
 
-    suspend fun fetchLiveCategories(forceRefresh: Boolean = false): List<LiveCategoryInfo> = withContext(Dispatchers.IO) {
-        val portalCats = portalClient.getLiveCategories(forceRefresh = forceRefresh).getOrDefault(emptyList())
+    suspend fun fetchLiveCategories(): List<LiveCategoryInfo> = withContext(Dispatchers.IO) {
+        val portalCats = portalClient.getLiveCategories().getOrDefault(emptyList())
         if (portalCats.isNotEmpty()) portalCats else SampleCatalogProvider.defaultLiveCategories
     }
 
     suspend fun fetchLiveChannelsForCategory(
         category: LiveCategoryInfo,
-        maxPages: Int = 150,
+        maxPages: Int = 60,
         pageSize: Int = 100,
         shouldPause: () -> Boolean = { false },
         onPageLoaded: suspend (List<LiveChannel>) -> Unit = {}
@@ -436,7 +440,7 @@ class NetworkRepository(
                 if (!page.hasMore) break
                 if (page.totalCount > 0 && collected.size >= page.totalCount) break
                 pageNum++
-                currentCoroutineContext().ensureActive()
+                delay(70L)
             }
             collected.toList()
         }.also {

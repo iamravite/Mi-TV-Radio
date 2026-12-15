@@ -132,7 +132,8 @@ object CatalogDiskCache {
                 return@runCatching
             }
             val current = readVodTabCatalogs(filesDir).toMutableMap()
-            current[tab] = items.filter { it.isPortal || it.isMovieZone }.ifEmpty { items }
+            val perTabCap = if (BuildConfig.IS_MOBILE) 650 else 320
+            current[tab] = items.filter { it.isPortal || it.isMovieZone }.ifEmpty { items }.take(perTabCap)
             val root = JSONObject()
             for ((k, list) in current) {
                 root.put(k.name, JSONArray(M3uAndCatalogParser.serializeCatalogCacheJson(list)))
@@ -226,7 +227,17 @@ object CatalogDiskCache {
             }
             val current = readLivePortalCache(filesDir)
             val updatedMap = current.channelsByCatId.toMutableMap()
-            updatedMap[catId] = LiveCategoryCacheEntry(savedAtMs = nowMs, channels = channels)
+            val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels
+            updatedMap[catId] = LiveCategoryCacheEntry(savedAtMs = nowMs, channels = capped)
+            // On Fire TV, keep only the 4 most recent categories on disk to keep storage tiny
+            if (!BuildConfig.IS_MOBILE && updatedMap.size > 4) {
+                val toEvict = updatedMap.entries
+                    .filter { it.key != "76182" && it.key != catId }
+                    .sortedBy { it.value.savedAtMs }
+                    .take((updatedMap.size - 4).coerceAtLeast(0))
+                    .map { it.key }
+                toEvict.forEach { updatedMap.remove(it) }
+            }
             val updated = current.copy(channelsByCatId = updatedMap)
             file.writeText(serializeLivePortalCacheJson(updated))
         }
@@ -337,10 +348,11 @@ object CatalogDiskCache {
                 return@runCatching
             }
             if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val capped = if (!BuildConfig.IS_MOBILE) channels.take(900) else channels.take(1500)
             val root = JSONObject()
             root.put("savedAtMs", nowMs)
             root.put("sourceSignature", sig)
-            root.put("channels", serializeChannelsArray(channels))
+            root.put("channels", serializeChannelsArray(capped))
             file.writeText(root.toString())
         }
     }

@@ -324,11 +324,8 @@ class MagisPortalClient(
     private val playCache = ConcurrentHashMap<String, CachedValue<JSONObject>>()
     private val liveResolveCache = ConcurrentHashMap<String, CachedValue<ResolvedStream>>()
     private val liveChannelNameCache = ConcurrentHashMap<String, String>()
-    private val preferredSchemeByHost = ConcurrentHashMap<String, String>()
     @Volatile
     private var liveCategoriesCache: List<LiveCategoryInfo>? = null
-    @Volatile
-    private var liveCategoriesAtMs: Long = 0L
     private val lastAutoResetAtMs = AtomicLong(0L)
     private val searchClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -340,7 +337,6 @@ class MagisPortalClient(
 
     init {
         loadLocalState()
-        DnsXResolver.prewarmHostsAsync(INITIAL_HOSTS)
     }
 
     fun status(): PortalStatus = PortalStatus(
@@ -718,11 +714,7 @@ class MagisPortalClient(
         var lastException: Exception? = null
 
         for (host in orderedHosts.take(hostLimit)) {
-            val schemes = when (preferredSchemeByHost[host]) {
-                "http" -> listOf("http", "https")
-                else -> listOf("https", "http")
-            }
-            for (scheme in schemes) {
+            for (scheme in listOf("https", "http")) {
                 currentCoroutineContext().ensureActive()
                 val traceId = UUID.randomUUID().toString().lowercase()
                 val clientMeta = md5Hex(traceId + CLIENT_META_SALT)
@@ -741,7 +733,6 @@ class MagisPortalClient(
                     DnsXResolver.executeCancellable(targetHttpClient, req).use { resp ->
                         val raw = resp.body?.string().orEmpty()
                         val root = JSONObject(raw)
-                        preferredSchemeByHost[host] = scheme
                         promoteHost(host)
 
                         val returnCode = if (root.isNull("returnCode")) "" else root.optString("returnCode", "")
@@ -762,7 +753,6 @@ class MagisPortalClient(
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
                 } catch (pe: PortalException) {
-                    preferredSchemeByHost[host] = scheme
                     throw pe
                 } catch (ex: Exception) {
                     currentCoroutineContext().ensureActive()
@@ -1074,7 +1064,7 @@ class MagisPortalClient(
             }
         }
 
-    suspend fun fetchHomeAllPages(rootKey: String = "featured", maxPages: Int = 40): Result<List<MediaItem>> =
+    suspend fun fetchHomeAllPages(rootKey: String = "featured", maxPages: Int = 5): Result<List<MediaItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val key = if (ROOT_CODES.containsKey(rootKey)) rootKey else "movies"
@@ -1103,9 +1093,11 @@ class MagisPortalClient(
                             added++
                         }
                     }
-                    if (page.items.isEmpty() || added == 0 || page.columnCount <= 0) break
+                    if (page.items.isEmpty() || added == 0) break
 
-                    if (page.totalCount > 0 && (pageNum * page.columnCount) >= page.totalCount) break
+                    val moreColumnsByTotal = page.totalCount > 0 && (pageNum * page.columnCount) < page.totalCount
+                    val serverPageLikelyFull = page.columnCount >= 20
+                    if (!moreColumnsByTotal && !serverPageLikelyFull) break
                     pageNum++
                 }
                 val result = collected.toList()
@@ -1304,7 +1296,7 @@ class MagisPortalClient(
                 }
 
                 if (shouldTreatAsSeries && sameSeasons != null && sameSeasons.length() > 1) {
-                    for (idx in 0 until sameSeasons.length()) {
+                    for (idx in 0 until sameSeasons.length().coerceAtMost(12)) {
                         val sObj = sameSeasons.optJSONObject(idx) ?: continue
                         val sId = sObj.optString("contentId", "").trim()
                         val sNum = sObj.optInt("seasonNumber", idx + 1).coerceAtLeast(1)
@@ -1517,12 +1509,9 @@ class MagisPortalClient(
     // Live TV Categories, Channels & sign_o3 Stream Resolution
     // ─────────────────────────────────────────────────────────────────────────────
 
-    suspend fun getLiveCategories(forceRefresh: Boolean = false): Result<List<LiveCategoryInfo>> = withContext(Dispatchers.IO) {
+    suspend fun getLiveCategories(): Result<List<LiveCategoryInfo>> = withContext(Dispatchers.IO) {
         runCatching {
-            val now = System.currentTimeMillis()
-            if (!forceRefresh && (now - liveCategoriesAtMs) < TREE_TTL_MS) {
-                liveCategoriesCache?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
-            }
+            liveCategoriesCache?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
             val res = callWithSession(
                 "getNextColumns",
                 JSONObject().apply {
@@ -1568,7 +1557,6 @@ class MagisPortalClient(
                 }
                 out += LiveCategoryInfo(id = "addons", name = "Addons M3U", isAddon = true)
                 liveCategoriesCache = out
-                liveCategoriesAtMs = System.currentTimeMillis()
             }
             out
         }.also {
@@ -1792,10 +1780,9 @@ class MagisPortalClient(
                 val firstLicense = firstAddr?.optString("license", "")?.trim().orEmpty()
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
-                val slb = getSlbInfo(forceRefresh = force)
+                val slb = getSlbInfo(forceRefresh = true)
                 val liveCdns = extractLiveCdns(slb)
                 if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
-                DnsXResolver.prewarmHostsAsync(liveCdns.map { it.cflHost })
 
                 val primary = liveCdns.first()
                 val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)
@@ -1962,16 +1949,6 @@ class MagisPortalClient(
                 .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
                 .getOrElse { callWithSession("v14/getSlbInfo", bean) }
             slbCache = CachedValue(now, res)
-            val cdnHosts = buildList {
-                extractLiveCdns(res).forEach { add(it.cflHost) }
-                extractVodCdns(res).forEach { vodCdn ->
-                    vodCdn.bases.forEach { base ->
-                        val cleanHost = base.removePrefix("https://").removePrefix("http://").substringBefore('/').substringBefore(':')
-                        if (cleanHost.isNotBlank()) add(cleanHost)
-                    }
-                }
-            }
-            DnsXResolver.prewarmHostsAsync(cdnHosts)
             res
         }
     }
@@ -2166,7 +2143,7 @@ class MagisPortalClient(
         }
 
         for (subs in candidateArrays) {
-            for (i in 0 until subs.length()) {
+            for (i in 0 until subs.length().coerceAtMost(30)) {
                 val s = subs.optJSONObject(i) ?: continue
                 val fileArr = s.optJSONArray("file")
                 val fileObj = fileArr?.optJSONObject(0) ?: s.optJSONObject("file")

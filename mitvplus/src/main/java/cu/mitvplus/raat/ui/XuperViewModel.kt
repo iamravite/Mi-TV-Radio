@@ -200,23 +200,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var initialCatalogSyncJob: Job? = null
     private var backgroundVodSyncJob: Job? = null
     private val loadedRemoteVodTabs = java.util.concurrent.ConcurrentHashMap.newKeySet<HomeTab>()
-    private val vodTabSessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<HomeTab, Long>()
-    private val liveCategorySessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    @Volatile
-    private var liveCategoriesSessionSyncedAtMs: Long = 0L
     private val vodTabLoadJobs = java.util.concurrent.ConcurrentHashMap<HomeTab, Job>()
     private var hasBootstrappedLivePortal = false
     private var hasRefreshedInitialM3u = false
     private val liveDiskCachePreloadMutex = Mutex()
     @Volatile
     private var hasPreloadedLiveDiskCache = false
-    companion object {
-        private const val SESSION_REFRESH_COOLDOWN_MS = 3L * 60_000L
-    }
-
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private var liveAdjacentPrewarmJob: Job? = null
-    private var focusedVodPrewarmJob: Job? = null
     private var lastUpdateCheckMs: Long = 0L
     private var lastInstallerLaunchMs: Long = 0L
     private val isPlaybackActiveFlow = MutableStateFlow(false)
@@ -270,10 +260,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         searchableChannelsJob = null
         liveProjectionJob?.cancel()
         liveProjectionJob = null
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = null
-        focusedVodPrewarmJob?.cancel()
-        focusedVodPrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
@@ -349,10 +335,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            // Pre-warm MediaCodecList, DNS, & OkHttp pool off the main thread so first TV launch & first zap are instant
-            runCatching {
-                DnsXResolver.prewarmHostsAsync(cu.mitvplus.raat.data.portal.MagisPortalClient.INITIAL_HOSTS)
-            }
+            // Pre-warm MediaCodecList & OkHttp pool off the main thread so first TV launch never stutters
             runCatching {
                 android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
             }
@@ -360,6 +343,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 DnsXResolver.playerStreamOkHttpClient()
                 DnsXResolver.playerVodStreamOkHttpClient()
             }
+            delay(650L)
+            awaitInitialStreamSettled()
             if (!hasPreloadedLiveDiskCache) {
                 preloadLiveDiskCachesIfNeeded(publishToUi = true)
             }
@@ -524,23 +509,23 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun bootstrapLivePortal(forceRefresh: Boolean = false) {
         liveBootstrapJob?.cancel()
         liveBootstrapJob = viewModelScope.launch {
-            val (diskSnap, _) = preloadLiveDiskCachesIfNeeded(publishToUi = true)
             if (!forceRefresh) {
                 awaitInitialStreamSettled()
             }
-            val nowMs = System.currentTimeMillis()
-            val needsSessionCatRefresh = forceRefresh ||
-                liveCategoriesSessionSyncedAtMs == 0L ||
-                (nowMs - liveCategoriesSessionSyncedAtMs) >= SESSION_REFRESH_COOLDOWN_MS ||
-                diskSnap.categories.isEmpty() ||
-                !CatalogDiskCache.isFresh(diskSnap.categoriesSavedAtMs, nowMs)
+            val (diskSnap, _) = preloadLiveDiskCachesIfNeeded(publishToUi = true)
 
-            val cats = if (!needsSessionCatRefresh && diskSnap.categories.isNotEmpty()) {
+            val categoriesAreFresh = !forceRefresh &&
+                diskSnap.categories.isNotEmpty() &&
+                CatalogDiskCache.isFresh(diskSnap.categoriesSavedAtMs)
+            if (!categoriesAreFresh) {
+                // Prioritize the very first Live channel playback/loader animation before remote portal sync
+                awaitInitialStreamSettled()
+            }
+            val cats = if (categoriesAreFresh) {
                 diskSnap.categories
             } else {
-                val remoteCats = networkRepo.fetchLiveCategories(forceRefresh = true)
+                val remoteCats = networkRepo.fetchLiveCategories()
                 if (remoteCats.isNotEmpty()) {
-                    liveCategoriesSessionSyncedAtMs = System.currentTimeMillis()
                     withContext(Dispatchers.IO) {
                         CatalogDiskCache.writeLivePortalCategories(appContext.filesDir, remoteCats)
                     }
@@ -564,27 +549,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     ?: cats.firstOrNull { it.name == "Todos" }
                     ?: cats.firstOrNull()
             }
-            val hasCachedChannels = defaultCat != null && !portalChannelsByCatId[defaultCat.id].isNullOrEmpty()
-            val lastCatSessionSync = defaultCat?.let { liveCategorySessionSyncedAtMs[it.id] ?: 0L } ?: 0L
-            val needsSessionChannelRefresh = defaultCat != null && (
-                forceRefresh ||
-                    !hasCachedChannels ||
-                    lastCatSessionSync == 0L ||
-                    (System.currentTimeMillis() - lastCatSessionSync) >= SESSION_REFRESH_COOLDOWN_MS ||
-                    !CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[defaultCat.id] ?: 0L)
-                )
+            val cachedChannelsFresh = defaultCat != null &&
+                !portalChannelsByCatId[defaultCat.id].isNullOrEmpty() &&
+                CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[defaultCat.id] ?: 0L)
             if (defaultCat != null &&
                 !defaultCat.isAddon &&
                 !defaultCat.isDirectvEspn &&
-                needsSessionChannelRefresh
+                (forceRefresh || !cachedChannelsFresh)
             ) {
-                if (!forceRefresh) {
-                    awaitInitialStreamSettled()
-                }
-                startLiveCategoryLoad(
-                    catInfo = defaultCat,
-                    silent = hasCachedChannels || _uiState.value.activePlayback != null
-                )
+                awaitInitialStreamSettled()
+                startLiveCategoryLoad(defaultCat, silent = _uiState.value.activePlayback != null)
             }
         }
     }
@@ -1079,28 +1053,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         vodTabProjections.clear()
         vodTabProjections[activeTab] = initialProjection
 
-        val hydratedBase = if (detailCache.isEmpty()) {
-            initialBase
-        } else {
-            initialBase.map { item -> detailCache[item.id] ?: item }
-        }
-        if (hydratedBase !== initialBase) {
-            projectedVodSource = hydratedBase
-        }
-
-        // Instant UI reveal from local cache/snapshot; remote refresh and prewarming run asynchronously
-        _uiState.update {
-            it.copy(
-                vodItems = hydratedBase,
-                popularVodItems = initialPopular,
-                catalogState = CatalogLoadState.Ready("Mi TV + · ${hydratedBase.size} títulos")
-            )
-        }
-
-        val activeSyncedThisSession = (vodTabSessionSyncedAtMs[activeTab] ?: 0L).let {
-            it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
-        }
-        val remoteJob = if (allowLiveReplacement || !isActiveTabCacheFresh || !activeSyncedThisSession) {
+        val remoteJob = if (allowLiveReplacement || !isActiveTabCacheFresh) {
             viewModelScope.launch {
                 fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = true)
             }.also {
@@ -1111,12 +1064,33 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
-        viewModelScope.launch {
-            continueWatchingPrewarmJob?.join()
-            lastLivePrewarmJob?.join()
-            remoteJob?.join()
-            scheduleBackgroundVodTabSync()
+        if (continueWatchingPrewarmJob != null || lastLivePrewarmJob != null) {
+            val cwBudgetMs = (5_500L + prefsForPrewarm.watchHistory.size * 850L).coerceIn(5_500L, 14_000L)
+            withTimeoutOrNull(cwBudgetMs) {
+                continueWatchingPrewarmJob?.join()
+                lastLivePrewarmJob?.join()
+            }
         }
+
+        val hydratedBase = if (detailCache.isEmpty()) {
+            initialBase
+        } else {
+            initialBase.map { item -> detailCache[item.id] ?: item }
+        }
+        if (hydratedBase !== initialBase) {
+            projectedVodSource = hydratedBase
+        }
+
+        _uiState.update {
+            it.copy(
+                vodItems = hydratedBase,
+                popularVodItems = initialPopular,
+                catalogState = CatalogLoadState.Ready("Mi TV + · ${hydratedBase.size} títulos")
+            )
+        }
+
+        remoteJob?.join()
+        scheduleBackgroundVodTabSync()
     }
 
     private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
@@ -1133,9 +1107,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 HomeTab.FEATURED
             )
             for (tab in syncOrder) {
-                val lastSynced = vodTabSessionSyncedAtMs[tab] ?: 0L
-                val isFreshInSession = lastSynced > 0L && (System.currentTimeMillis() - lastSynced) < SESSION_REFRESH_COOLDOWN_MS
-                if (isFreshInSession) continue
+                if (tab in loadedRemoteVodTabs) continue
                 awaitPlaybackYield()
                 val existingJob = vodTabLoadJobs[tab]
                 if (existingJob?.isActive == true) {
@@ -1143,19 +1115,31 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
                 fetchAndMergeRemoteVodTab(tab, forceUpdateProjection = false)
+                delay(180L)
             }
         }
     }
 
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
         if (tab == HomeTab.LIVE) return
-        val lastSynced = vodTabSessionSyncedAtMs[tab] ?: 0L
-        val syncedRecently = lastSynced > 0L && (System.currentTimeMillis() - lastSynced) < SESSION_REFRESH_COOLDOWN_MS
-        if (!forceReload && syncedRecently && tab in loadedRemoteVodTabs) return
+        if (!forceReload && tab in loadedRemoteVodTabs) return
         if (!forceReload && vodTabLoadJobs[tab]?.isActive == true) return
         vodTabLoadJobs[tab]?.cancel()
         vodTabLoadJobs[tab] = viewModelScope.launch {
-            fetchAndMergeRemoteVodTab(tab, forceUpdateProjection = true)
+            if (!forceReload) {
+                val (cachedCount, isFresh) = withContext(Dispatchers.IO) {
+                    val count = vodByTab[tab]?.size
+                        ?: CatalogDiskCache.readVodTabCatalogs(appContext.filesDir)[tab]?.size
+                        ?: 0
+                    val fresh = count >= 5 && CatalogDiskCache.isVodTabFresh(appContext.filesDir, tab)
+                    count to fresh
+                }
+                if (isFresh && cachedCount >= 5) {
+                    loadedRemoteVodTabs += tab
+                    return@launch
+                }
+            }
+            fetchAndMergeRemoteVodTab(tab, forceUpdateProjection = forceReload)
         }
     }
 
@@ -1170,10 +1154,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (fetched.isEmpty()) return
 
-        val nowMs = System.currentTimeMillis()
         loadedRemoteVodTabs += tab
-        vodTabSessionSyncedAtMs[tab] = nowMs
-        fetched.forEach { cacheVodItem(it) }
+        val nowMs = System.currentTimeMillis()
+        fetched.take(80).forEach { cacheVodItem(it) }
 
         val prevTabItems = vodByTab[tab].orEmpty()
         vodByTab[tab] = fetched
@@ -1231,7 +1214,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val current = detailCache[item.id]
         if (current == null || (current.seasons.isEmpty() && item.seasons.isNotEmpty())) {
             detailCache[item.id] = item
-            if (detailCache.size > 2500) {
+            if (detailCache.size > 100) {
                 val protectedIds = buildSet {
                     addAll(preferences.value.watchHistory.keys)
                     _uiState.value.backStack.forEach { screen ->
@@ -1370,6 +1353,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private fun computePopularVodItemsFromPool(pool: List<MediaItem>): List<MediaItem> =
         M3uAndCatalogParser.rankNewestAndPopular(pool, HomeTab.FEATURED)
             .distinctBy { it.id }
+            .take(12)
 
     fun popularVodItems(): List<MediaItem> {
         val precomputed = _uiState.value.popularVodItems
@@ -1408,60 +1392,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun prewarmNextVodEpisode(item: MediaItem, episode: EpisodeItem) {
-        val prefHeight = preferences.value.preferredResolutionHeight
-        val prefAudio = preferences.value.effectivePreferencesForVod(item.id).audioLanguage
-        VodMediaCache.prewarmNextEpisodeAsync(
-            context = appContext,
-            mediaId = item.id,
-            episodeId = episode.id,
-            preferredHeight = prefHeight,
-            preferredAudioLanguage = prefAudio
-        ) {
-            networkRepo.resolveVodStream(
-                item = item,
-                episode = episode,
-                preferredHeight = prefHeight,
-                trackIndex = null,
-                force = false
-            )
-        }
-    }
-
-    fun prewarmFocusedVodItem(item: MediaItem) {
-        if (isPlaybackActiveFlow.value) return
-        focusedVodPrewarmJob?.cancel()
-        focusedVodPrewarmJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(220L)
-            if (isPlaybackActiveFlow.value) return@launch
-            cacheVodItem(item)
-            val candidate = detailCache[item.id] ?: item
-            val needsDetail = (candidate.isPortal || candidate.isMovieZone) && (
-                (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
-                    candidate.posterUrl.isBlank() ||
-                    candidate.synopsis.isBlank() ||
-                    candidate.synopsis.startsWith("Disponible en Mi TV +") ||
-                    candidate.synopsis.startsWith("Disponible en MultiVision")
-                )
-            val enriched = if (needsDetail) {
-                runCatching { networkRepo.fetchMediaDetail(candidate) }
-                    .getOrNull()
-                    ?.also {
-                        detailCache[item.id] = it
-                        replaceItemInState(it)
-                    } ?: candidate
-            } else {
-                candidate
-            }
-            if (isPlaybackActiveFlow.value) return@launch
-            val history = preferences.value.watchHistory[enriched.id]
-            val resumeEp = WatchHistoryHelper.resolveResumeEpisode(enriched, history)
-            prewarmVodDetail(enriched, resumeEp)
-        }
-    }
-
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
-        focusedVodPrewarmJob?.cancel()
         cancelBackgroundCatalogSyncForPlayback()
         if (_uiState.value.activePlayback != null) {
             cancelActivePlaybackConnections()
@@ -1497,8 +1428,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLivePlayback(channel: LiveChannel) {
-        focusedVodPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob?.cancel()
         VodMediaCache.cancelPrewarm(keepLiveChannelId = channel.id)
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
@@ -1530,7 +1459,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateActivePlaybackTarget(target: PlayerTarget) {
         if (_uiState.value.activePlayback != target) {
-            liveAdjacentPrewarmJob?.cancel()
             cancelActivePlaybackConnections()
             isPlayerBufferingFlow.value = true
         }
@@ -1565,8 +1493,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun closePlayer() {
         val closingTarget = _uiState.value.activePlayback
         val closingLiveChannel = (closingTarget as? PlayerTarget.Live)?.channel
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         cancelActivePlaybackConnections()
@@ -1619,35 +1545,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 force = force,
                 autoResetOnBlock = autoResetOnBlock
             )
-        }
-    }
-
-    fun prewarmAdjacentLiveChannels(currentChannelId: String) {
-        val visible = _uiState.value.visibleLiveChannels.ifEmpty { visibleLiveChannels() }
-        if (visible.size <= 1) return
-        val idx = visible.indexOfFirst { it.id == currentChannelId }
-        if (idx < 0) return
-        val nextChannel = visible[(idx + 1) % visible.size]
-        val prevChannel = visible[(idx - 1 + visible.size) % visible.size]
-        val candidates = listOf(nextChannel, prevChannel).distinctBy { it.id }
-            .filter { it.id != currentChannelId }
-        if (candidates.isEmpty()) return
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(450L)
-            for (ch in candidates) {
-                if (!isPlaybackActiveFlow.value || isPlayerBufferingFlow.value) break
-                val prefH = preferences.value.perChannelResolutionHeight[ch.id]
-                    ?: preferences.value.preferredResolutionHeight
-                runCatching {
-                    networkRepo.resolveLiveStream(
-                        channel = ch,
-                        preferredHeight = prefH,
-                        trackIndex = null,
-                        force = false
-                    )
-                }
-            }
         }
     }
 
@@ -1826,12 +1723,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             it.name.equals(category, ignoreCase = true)
         }
         val cached = if (catInfo != null) portalChannelsByCatId[catInfo.id] else null
-        val hasCached = !cached.isNullOrEmpty()
-        val lastSessionSync = catInfo?.let { liveCategorySessionSyncedAtMs[it.id] ?: 0L } ?: 0L
-        val syncedRecently = lastSessionSync > 0L && (System.currentTimeMillis() - lastSessionSync) < SESSION_REFRESH_COOLDOWN_MS
         val isFresh = catInfo != null &&
-            hasCached &&
-            syncedRecently &&
+            !cached.isNullOrEmpty() &&
             CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[catInfo.id] ?: 0L)
         if (catInfo != null &&
             !catInfo.isAddon &&
@@ -1839,7 +1732,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             !isFresh
         ) {
             scheduleLiveProjectionRecompute()
-            startLiveCategoryLoad(catInfo, silent = hasCached)
+            startLiveCategoryLoad(catInfo, silent = false)
         } else {
             ensureSelectedLiveChannelInVisibleList()
         }
@@ -1906,7 +1799,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     val nowMs = System.currentTimeMillis()
                     portalChannelsByCatId[catInfo.id] = list
                     portalCategoryFetchedAtMs[catInfo.id] = nowMs
-                    liveCategorySessionSyncedAtMs[catInfo.id] = nowMs
                     registerChannels(list)
                     seedDefaultFavoritesIfNeeded(list)
                     withContext(Dispatchers.IO) {
@@ -1977,19 +1869,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             val activeCat = _uiState.value.portalLiveCategories.firstOrNull {
                 it.name.equals(_uiState.value.liveCategoryFilter, ignoreCase = true)
             }
-            val hasCached = activeCat != null && !portalChannelsByCatId[activeCat.id].isNullOrEmpty()
-            val lastSessionSync = activeCat?.let { liveCategorySessionSyncedAtMs[it.id] ?: 0L } ?: 0L
-            val syncedRecently = lastSessionSync > 0L && (System.currentTimeMillis() - lastSessionSync) < SESSION_REFRESH_COOLDOWN_MS
             val isFresh = activeCat != null &&
-                hasCached &&
-                syncedRecently &&
+                !portalChannelsByCatId[activeCat.id].isNullOrEmpty() &&
                 CatalogDiskCache.isFresh(portalCategoryFetchedAtMs[activeCat.id] ?: 0L)
             if (activeCat != null &&
                 !activeCat.isAddon &&
                 !activeCat.isDirectvEspn &&
                 !isFresh
             ) {
-                startLiveCategoryLoad(activeCat, silent = hasCached)
+                startLiveCategoryLoad(activeCat, silent = false)
                 return
             }
         }
@@ -2288,7 +2176,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             !ch.isAdult &&
                 !M3uAndCatalogParser.isProhibitedAdultEntry(ch.name, ch.category)
         }
-        if (q.isEmpty()) return pool
+        if (q.isEmpty()) return pool.take(24)
         return pool.filter { ch ->
             ch.name.contains(q, ignoreCase = true) ||
                 ch.category.contains(q, ignoreCase = true) ||
@@ -2397,7 +2285,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             val res = networkRepo.fetchM3uChannels(src, nextNumber)
             res.fold(
                 onSuccess = { list ->
-                    val limited = list
+                    val limited = list.take(1200)
                     m3uChannels += limited
                     registerChannels(limited)
                     seedDefaultFavoritesIfNeeded(limited)
