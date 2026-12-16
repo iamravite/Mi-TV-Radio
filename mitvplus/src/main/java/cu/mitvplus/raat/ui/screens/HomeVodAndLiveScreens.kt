@@ -1717,10 +1717,7 @@ private fun LiveCategoriesModal(
         if (!isMobile) {
             val preferred = categoryRequesters[activeCategory]
                 ?: categories.firstOrNull()?.let { categoryRequesters[it] }
-                ?: closeFocusRequester
-            if (!preferred.requestFocusReliable()) {
-                closeFocusRequester.requestFocusReliable()
-            }
+            preferred?.requestFocusReliable()
         }
     }
     Dialog(
@@ -1759,32 +1756,34 @@ private fun LiveCategoriesModal(
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextPrimary
                 )
-                XuperTvPillButton(
-                    text = "Cerrar",
-                    icon = Icons.Filled.Close,
-                    onClick = onClose,
-                    testTag = "live_categories_close_button",
-                    modifier = Modifier
-                        .focusRequester(closeFocusRequester)
-                        .tvSafeDirectionalFocus(
-                            enabled = !isMobile,
-                            onUp = { true },
-                            onLeft = { true },
-                            onRight = { true },
-                            onDown = {
-                                val target = categoryRequesters[activeCategory]
-                                    ?: categories.firstOrNull()?.let { categoryRequesters[it] }
-                                if (target != null) {
-                                    runCatching {
-                                        target.requestFocus()
-                                        true
-                                    }.getOrDefault(false)
-                                } else {
-                                    false
+                if (isMobile) {
+                    XuperTvPillButton(
+                        text = "Cerrar",
+                        icon = Icons.Filled.Close,
+                        onClick = onClose,
+                        testTag = "live_categories_close_button",
+                        modifier = Modifier
+                            .focusRequester(closeFocusRequester)
+                            .tvSafeDirectionalFocus(
+                                enabled = !isMobile,
+                                onUp = { true },
+                                onLeft = { true },
+                                onRight = { true },
+                                onDown = {
+                                    val target = categoryRequesters[activeCategory]
+                                        ?: categories.firstOrNull()?.let { categoryRequesters[it] }
+                                    if (target != null) {
+                                        runCatching {
+                                            target.requestFocus()
+                                            true
+                                        }.getOrDefault(false)
+                                    } else {
+                                        false
+                                    }
                                 }
-                            }
-                        )
-                )
+                            )
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -1819,7 +1818,6 @@ private fun LiveCategoriesModal(
                                     keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
                                     index == 0
                                 ) {
-                                    runCatching { closeFocusRequester.requestFocus() }
                                     return@onPreviewKeyEvent true
                                 }
                                 false
@@ -1853,9 +1851,7 @@ private fun M3uAddonsModal(
     var prevKeyboardOpen by remember { mutableStateOf(isUrlKeyboardOpen) }
     LaunchedEffect(Unit) {
         if (!isMobile) {
-            if (!keyboardFocusRequester.requestFocusReliable()) {
-                closeFocusRequester.requestFocusReliable()
-            }
+            keyboardFocusRequester.requestFocusReliable()
         }
     }
     LaunchedEffect(isUrlKeyboardOpen) {
@@ -1911,18 +1907,20 @@ private fun M3uAddonsModal(
                         )
                     }
                 }
-                XuperTvPillButton(
-                    text = "Cerrar",
-                    icon = Icons.Filled.Close,
-                    onClick = onClose,
-                    testTag = "m3u_modal_close_button",
-                    modifier = Modifier
-                        .focusRequester(closeFocusRequester)
-                        .focusProperties {
-                            up = closeFocusRequester
-                            down = if (isMobile) closeFocusRequester else addFocusRequester
-                        }
-                )
+                if (isMobile) {
+                    XuperTvPillButton(
+                        text = "Cerrar",
+                        icon = Icons.Filled.Close,
+                        onClick = onClose,
+                        testTag = "m3u_modal_close_button",
+                        modifier = Modifier
+                            .focusRequester(closeFocusRequester)
+                            .focusProperties {
+                                up = closeFocusRequester
+                                down = if (isMobile) closeFocusRequester else addFocusRequester
+                            }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1992,7 +1990,7 @@ private fun M3uAddonsModal(
                             .focusProperties {
                                 left = keyboardFocusRequester
                                 right = addFocusRequester
-                                up = closeFocusRequester
+                                up = keyboardFocusRequester
                             }
                     )
                     XuperTvPillButton(
@@ -2006,7 +2004,7 @@ private fun M3uAddonsModal(
                             .focusProperties {
                                 left = keyboardFocusRequester
                                 right = addFocusRequester
-                                up = closeFocusRequester
+                                up = addFocusRequester
                             }
                     )
                 }

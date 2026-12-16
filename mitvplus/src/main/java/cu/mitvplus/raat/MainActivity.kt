@@ -809,6 +809,8 @@ fun XuperTVApp(
                                 onBack = { viewModel.navigateBack() },
                                 onPlay = { media, episode -> viewModel.openVodPlayback(media, episode) },
                                 onOpenDownload = { media, episode -> triggerDirectDownload(media, episode) },
+                                onCancelDownload = { media, episode -> viewModel.cancelDirectVodDownload(media, episode) },
+                                onReloadDetail = { viewModel.loadDetailIfNeeded(screen.mediaId, force = true) },
                                 onToggleMyList = { viewModel.toggleMyList(it) },
                                 onUpdateAudioAndSubtitles = { audio, subEnabled, subLang, subSize, subColor, subBg ->
                                     viewModel.setPerTitleAudioAndSubtitles(

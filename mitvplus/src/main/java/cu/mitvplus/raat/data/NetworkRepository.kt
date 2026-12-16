@@ -265,10 +265,11 @@ class NetworkRepository(
         }
 
         val resolveNetworkBlock: suspend () -> Result<ResolvedStream> = {
+            val shouldForceFresh = force || autoResetOnBlock
             if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
                 val targetId = episode?.id ?: item.id
                 val seriesId = if (episode != null) item.id else null
-                val mzResult = movieZoneClient.resolve(targetId, seriesId)
+                val mzResult = movieZoneClient.resolve(targetId, seriesId, force = shouldForceFresh)
                 mzResult.getOrNull()?.let { resolved ->
                     VodMediaCache.putCachedResolvedStream(
                         mediaId = item.id,
@@ -289,7 +290,8 @@ class NetworkRepository(
                     contentId = targetId,
                     seriesContentId = seriesId,
                     preferredHeight = preferredHeight,
-                    trackIndex = trackIndex
+                    trackIndex = trackIndex,
+                    force = shouldForceFresh
                 )
                 if (portalResult.isFailure &&
                     !autoResetOnBlock &&
@@ -301,7 +303,8 @@ class NetworkRepository(
                         contentId = targetId,
                         seriesContentId = seriesId,
                         preferredHeight = preferredHeight,
-                        trackIndex = trackIndex
+                        trackIndex = trackIndex,
+                        force = true
                     )
                 }
                 if (portalResult.isSuccess) {

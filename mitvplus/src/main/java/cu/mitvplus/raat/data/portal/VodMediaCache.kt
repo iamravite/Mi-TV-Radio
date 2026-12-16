@@ -224,6 +224,11 @@ object VodMediaCache {
         }
     }
 
+    fun invalidateResolvedStream(mediaId: String, episodeId: String? = null) {
+        val prefix = "${baseVodKey(mediaId, episodeId)}|"
+        resolutionCache.keys.removeIf { it.startsWith(prefix) }
+    }
+
     fun clearResolvedStreamCache() {
         resolutionCache.clear()
     }

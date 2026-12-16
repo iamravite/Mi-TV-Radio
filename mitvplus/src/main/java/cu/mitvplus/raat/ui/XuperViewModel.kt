@@ -202,6 +202,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var backgroundVodSyncJob: Job? = null
     private val loadedRemoteVodTabs = java.util.concurrent.ConcurrentHashMap.newKeySet<HomeTab>()
     private val attemptedDetailCountryIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val attemptedDetailDiscoveryIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val vodTabSessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<HomeTab, Long>()
     private val liveCategorySessionSyncedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile
@@ -640,13 +641,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         _uiState.update { state ->
+            val prefs = preferences.value
+            val hasNeverOpenedChannel = prefs.lastWatchedChannelId.isBlank() && prefs.recentLiveChannels.isEmpty()
             val shouldAutoFocusFavorites =
                 tab == HomeTab.LIVE &&
-                    state.activeTab != HomeTab.LIVE &&
-                    !userToggledLiveFavorites &&
-                    preferences.value.favoriteChannelIds.isNotEmpty()
+                    ((state.activeTab != HomeTab.LIVE && !userToggledLiveFavorites && prefs.favoriteChannelIds.isNotEmpty()) ||
+                        hasNeverOpenedChannel)
             val updatedFavMode = if (shouldAutoFocusFavorites) true else state.liveFavoritesOnly
-            val lastId = preferences.value.lastWatchedChannelId
+            val lastId = prefs.lastWatchedChannelId
             val updatedChannelId = if (tab == HomeTab.LIVE && lastId.isNotBlank()) lastId else state.selectedLiveChannelId
             state.copy(
                 activeTab = tab,
@@ -658,6 +660,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             cancelBackgroundCatalogSyncForPlayback()
             val prefs = preferences.value
             val lastId = prefs.lastWatchedChannelId
+            val hasNeverOpenedChannel = lastId.isBlank() && prefs.recentLiveChannels.isEmpty()
             val lastChannel = if (lastId.isNotBlank()) {
                 knownChannelsById[lastId]
                     ?: prefs.recentLiveChannels.firstOrNull { it.id == lastId }
@@ -665,11 +668,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 null
             }
-            val targetChannel = lastChannel
-                ?: prefs.recentLiveChannels.firstOrNull()
-                ?: knownChannelsById[_uiState.value.selectedLiveChannelId]
-                ?: visibleLiveChannels().firstOrNull()
-                ?: allKnownLiveChannels().firstOrNull()
+            val targetChannel = if (hasNeverOpenedChannel) {
+                null
+            } else {
+                lastChannel
+                    ?: prefs.recentLiveChannels.firstOrNull()
+                    ?: knownChannelsById[_uiState.value.selectedLiveChannelId]
+                    ?: visibleLiveChannels().firstOrNull()
+                    ?: allKnownLiveChannels().firstOrNull()
+            }
             if (targetChannel != null) {
                 homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${targetChannel.id}"
                 openLivePlayback(targetChannel)
@@ -914,7 +921,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startLastLiveChannelPrewarm(prefs: UserPreferencesState): Job? {
-        if (isPlaybackActiveFlow.value) return null
+        if (isPlaybackActiveFlow.value || (prefs.lastWatchedChannelId.isBlank() && prefs.recentLiveChannels.isEmpty())) return null
         return viewModelScope.launch(Dispatchers.IO) {
             if (isPlaybackActiveFlow.value) return@launch
             val lastId = prefs.lastWatchedChannelId
@@ -1272,7 +1279,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadDetailIfNeeded(mediaId: String) {
+    fun loadDetailIfNeeded(mediaId: String, force: Boolean = false) {
         val existing = findMediaById(mediaId) ?: return
         val candidate = detailCache[mediaId] ?: existing
         if (candidate != existing) {
@@ -1286,14 +1293,19 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             candidate.synopsis.startsWith("Disponible en Mi TV +") ||
             candidate.synopsis.startsWith("Disponible en MultiVision") ||
             candidate.synopsis.startsWith("Continuar reproducción")
+        val needsSeriesDiscovery = !needsCoreMeta &&
+            candidate.seasons.isEmpty() &&
+            (force || attemptedDetailDiscoveryIds.add(mediaId))
         val needsCountryOnly = !needsCoreMeta &&
+            !needsSeriesDiscovery &&
             candidate.isPortal &&
             candidate.country.isBlank() &&
             attemptedDetailCountryIds.add(mediaId)
-        if (!needsCoreMeta && !needsCountryOnly) return
+        if (!force && !needsCoreMeta && !needsSeriesDiscovery && !needsCountryOnly) return
 
+        val showLoader = needsCoreMeta || needsSeriesDiscovery || force
         viewModelScope.launch {
-            if (needsCoreMeta) {
+            if (showLoader) {
                 _uiState.update { it.copy(isLoadingDetail = true) }
             }
             try {
@@ -1305,7 +1317,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Throwable) {
                 // Keep cached/partial candidate on network error without crashing or hanging loader
             } finally {
-                if (needsCoreMeta) {
+                if (showLoader) {
                     _uiState.update { it.copy(isLoadingDetail = false) }
                 }
             }
@@ -2962,6 +2974,32 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         vodDownloadResolveJobs[targetKey] = job
+    }
+
+    fun cancelDirectVodDownload(item: MediaItem, episode: EpisodeItem? = null) {
+        if (!BuildConfig.IS_MOBILE) return
+        val targetKey = downloadTargetKey(item.id, episode?.id)
+        vodDownloadResolveJobs.remove(targetKey)?.cancel()
+        val matchingActiveTasks = downloadQueue.tasksFlow.value.filter {
+            it.mediaId == item.id && it.episodeId == episode?.id && it.isActive
+        }
+        matchingActiveTasks.forEach { task ->
+            downloadQueue.cancel(task.id)
+        }
+        val epLabel = if (episode != null) {
+            "Descarga cancelada (T${episode.seasonNumber}·E${episode.episodeNumber})"
+        } else {
+            "Descarga cancelada"
+        }
+        _uiState.update { state ->
+            state.copy(
+                vodDownloadState = state.vodDownloadState.copy(
+                    resolvingKeys = state.vodDownloadState.resolvingKeys - targetKey,
+                    feedbackMessage = epLabel,
+                    isErrorFeedback = false
+                )
+            )
+        }
     }
 
     fun clearVodDownloadFeedback() {

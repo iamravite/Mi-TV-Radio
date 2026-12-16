@@ -203,7 +203,7 @@ data class MediaItem(
         private val SERIES_PORTAL_TYPES = setOf(
             "teleplay", "series", "serie", "tvshows", "tvshow", "tv",
             "serial", "novels", "novela", "collections", "miniseries", "mini-series",
-            "ep", "episode"
+            "animes", "ep", "episode"
         )
     }
 }

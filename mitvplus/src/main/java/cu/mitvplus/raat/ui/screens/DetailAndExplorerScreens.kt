@@ -179,6 +179,8 @@ fun VodDetailScreen(
     onBack: () -> Unit,
     onPlay: (MediaItem, EpisodeItem?) -> Unit,
     onOpenDownload: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
+    onCancelDownload: (MediaItem, EpisodeItem?) -> Unit = { _, _ -> },
+    onReloadDetail: () -> Unit = {},
     onToggleMyList: (String) -> Unit = {},
     onUpdateAudioAndSubtitles: (
         audioLang: String?,
@@ -197,6 +199,7 @@ fun VodDetailScreen(
     val isMobile = BuildConfig.IS_MOBILE
     var showAudioSubsModal by remember(item.id) { mutableStateOf(false) }
     var showSeasonEpisodePicker by remember(item.id) { mutableStateOf(false) }
+    var pickerReturnFocusKey by remember(item.id) { mutableStateOf("detail_play_button") }
     var resolvedModalStream by remember(item.id) { mutableStateOf<ResolvedStream?>(null) }
     var resolvedModalStreamKey by remember(item.id) { mutableStateOf<String?>(null) }
     var isResolvingModalTracks by remember(item.id) { mutableStateOf(false) }
@@ -214,8 +217,7 @@ fun VodDetailScreen(
     val resumeEpisode = remember(item, historyEntry) {
         WatchHistoryHelper.resolveResumeEpisode(item, historyEntry)
     }
-    val hasResumeProgress = historyEntry != null &&
-        (historyEntry.positionMs >= 3000L || !historyEntry.episodeId.isNullOrBlank())
+    val hasResumeProgress = historyEntry != null && historyEntry.positionMs >= 3000L
     val hasResumeBanner = hasResumeProgress && (
         resumeEpisode != null ||
             !historyEntry.episodeId.isNullOrBlank() ||
@@ -311,7 +313,11 @@ fun VodDetailScreen(
     var prevSeasonEpisodePicker by remember(item.id) { mutableStateOf(showSeasonEpisodePicker) }
     LaunchedEffect(item.id, showSeasonEpisodePicker) {
         if (!isMobile && prevSeasonEpisodePicker && !showSeasonEpisodePicker) {
-            focusDetailTarget("detail_play_button", actionRowListIndex)
+            if (pickerReturnFocusKey == "detail_preview_box") {
+                focusPreviewOrScrollTop()
+            } else {
+                focusDetailTarget("detail_play_button", actionRowListIndex)
+            }
         }
         prevSeasonEpisodePicker = showSeasonEpisodePicker
     }
@@ -475,6 +481,17 @@ fun VodDetailScreen(
         }
     }
 
+    val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
+    val shouldOpenSeriesPicker = isSeriesContent
+    val onPreviewBoxClick: () -> Unit = {
+        if (shouldOpenSeriesPicker && !hasResumeProgress) {
+            pickerReturnFocusKey = "detail_preview_box"
+            showSeasonEpisodePicker = true
+        } else {
+            onPlay(item, previewEpisode)
+        }
+    }
+
     val handleDetailBack: () -> Unit = {
         when {
             showAudioSubsModal -> showAudioSubsModal = false
@@ -574,7 +591,7 @@ fun VodDetailScreen(
                                 .focusRequester(requesterFor("detail_preview_box"))
                                 .onFocusChanged { if (it.isFocused) onRememberFocus("detail_preview_box") },
                             onResolvePreview = onResolvePreview,
-                            onPlayFullscreen = { onPlay(item, previewEpisode) }
+                            onPlayFullscreen = onPreviewBoxClick
                         )
 
                         AnimatedContent(
@@ -871,7 +888,7 @@ fun VodDetailScreen(
                                 )
                                 .onFocusChanged { if (it.isFocused) onRememberFocus("detail_preview_box") },
                             onResolvePreview = onResolvePreview,
-                            onPlayFullscreen = { onPlay(item, previewEpisode) }
+                            onPlayFullscreen = onPreviewBoxClick
                         )
                     }
                 }
@@ -924,8 +941,6 @@ fun VodDetailScreen(
 
             // Primary Action Row (Play -> opens Seasons/Episodes popup for series + Audio/Subs)
             item(key = "detail_actions_and_dropdowns") {
-                val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
-                val shouldOpenSeriesPicker = item.seasons.isNotEmpty() || (item.isSeriesLike && isLoadingDetail)
                 val playButtonText = when {
                     shouldOpenSeriesPicker -> stringResource(R.string.action_play)
                     hasResumeProgress && resumeLabel.isNotEmpty() ->
@@ -943,6 +958,7 @@ fun VodDetailScreen(
                         isSelected = true,
                         onClick = {
                             if (shouldOpenSeriesPicker) {
+                                pickerReturnFocusKey = "detail_play_button"
                                 showSeasonEpisodePicker = true
                             } else {
                                 onPlay(item, resumeEpisode)
@@ -1093,6 +1109,10 @@ fun VodDetailScreen(
                 onDownloadEpisode = { episode ->
                     onOpenDownload(item, episode)
                 },
+                onCancelEpisodeDownload = { episode ->
+                    onCancelDownload(item, episode)
+                },
+                onRetryLoadSeasons = onReloadDetail,
                 onClose = { showSeasonEpisodePicker = false }
             )
         }
@@ -1157,6 +1177,8 @@ private fun SeasonEpisodePickerDialog(
     completedDownloadKeys: Set<String>,
     onSelectEpisode: (EpisodeItem) -> Unit,
     onDownloadEpisode: (EpisodeItem) -> Unit,
+    onCancelEpisodeDownload: (EpisodeItem) -> Unit = {},
+    onRetryLoadSeasons: () -> Unit = {},
     onClose: () -> Unit
 ) {
     Dialog(
@@ -1215,6 +1237,14 @@ private fun SeasonEpisodePickerDialog(
             }
         }
 
+        val retrySeasonsRequester = remember { FocusRequester() }
+
+        LaunchedEffect(item.id) {
+            if (seasons.isEmpty() && !isLoadingSeasons) {
+                onRetryLoadSeasons()
+            }
+        }
+
         LaunchedEffect(chosenSeasonIndex, seasons.size, isLoadingSeasons) {
             if (!isMobile) {
                 if (chosenSeasonIndex == null) {
@@ -1222,11 +1252,9 @@ private fun SeasonEpisodePickerDialog(
                         val targetIdx = lastFocusedSeasonIdx.coerceIn(0, seasons.lastIndex)
                         runCatching { seasonListState.scrollToItem(targetIdx) }
                         withFrameNanos { }
-                        if (!seasonRequester(targetIdx).requestFocusReliable(maxAttempts = 6)) {
-                            closeRequester.requestFocusReliable(maxAttempts = 4)
-                        }
-                    } else {
-                        closeRequester.requestFocusReliable(maxAttempts = 4)
+                        seasonRequester(targetIdx).requestFocusReliable(maxAttempts = 6)
+                    } else if (!isLoadingSeasons) {
+                        retrySeasonsRequester.requestFocusReliable(maxAttempts = 4)
                     }
                 } else {
                     val eps = currentChosenSeason?.episodes.orEmpty()
@@ -1382,10 +1410,14 @@ private fun SeasonEpisodePickerDialog(
                                         onUp = { true },
                                         onLeft = { true },
                                         onRight = {
-                                            runCatching {
-                                                closeRequester.requestFocus()
+                                            if (isMobile) {
+                                                runCatching {
+                                                    closeRequester.requestFocus()
+                                                    true
+                                                }.getOrDefault(false)
+                                            } else {
                                                 true
-                                            }.getOrDefault(false)
+                                            }
                                         },
                                         onDown = {
                                             val eps = currentChosenSeason.episodes
@@ -1401,46 +1433,48 @@ private fun SeasonEpisodePickerDialog(
                                     )
                             )
                         }
-                        XuperTvPillButton(
-                            text = "Cerrar",
-                            icon = Icons.Filled.Close,
-                            onClick = onClose,
-                            testTag = "picker_close_button",
-                            fontSize = 12.5.sp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .focusRequester(closeRequester)
-                                .tvSafeDirectionalFocus(
-                                    enabled = !isMobile,
-                                    onUp = { true },
-                                    onRight = { true },
-                                    onLeft = {
-                                        if (currentChosenSeason != null) {
-                                            runCatching {
-                                                backSeasonsRequester.requestFocus()
+                        if (isMobile) {
+                            XuperTvPillButton(
+                                text = "Cerrar",
+                                icon = Icons.Filled.Close,
+                                onClick = onClose,
+                                testTag = "picker_close_button",
+                                fontSize = 12.5.sp,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .focusRequester(closeRequester)
+                                    .tvSafeDirectionalFocus(
+                                        enabled = !isMobile,
+                                        onUp = { true },
+                                        onRight = { true },
+                                        onLeft = {
+                                            if (currentChosenSeason != null) {
+                                                runCatching {
+                                                    backSeasonsRequester.requestFocus()
+                                                    true
+                                                }.getOrDefault(false)
+                                            } else {
                                                 true
-                                            }.getOrDefault(false)
-                                        } else {
-                                            true
+                                            }
+                                        },
+                                        onDown = {
+                                            if (currentChosenSeason == null && seasons.isNotEmpty()) {
+                                                val firstVis = seasonListState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.index
+                                                    ?: 0
+                                                val targetIdx = firstVis.coerceIn(0, seasons.lastIndex)
+                                                focusPickerRow(seasonListState, targetIdx, seasonRequester(targetIdx))
+                                            } else if (currentChosenSeason != null && currentChosenSeason.episodes.isNotEmpty()) {
+                                                val firstVis = episodeListState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.index
+                                                    ?: 0
+                                                val targetIdx = firstVis.coerceIn(0, currentChosenSeason.episodes.lastIndex)
+                                                focusPickerRow(episodeListState, targetIdx, episodeRequester(targetIdx))
+                                            } else {
+                                                true
+                                            }
                                         }
-                                    },
-                                    onDown = {
-                                        if (currentChosenSeason == null && seasons.isNotEmpty()) {
-                                            val firstVis = seasonListState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.index
-                                                ?: 0
-                                            val targetIdx = firstVis.coerceIn(0, seasons.lastIndex)
-                                            focusPickerRow(seasonListState, targetIdx, seasonRequester(targetIdx))
-                                        } else if (currentChosenSeason != null && currentChosenSeason.episodes.isNotEmpty()) {
-                                            val firstVis = episodeListState.layoutInfo.visibleItemsInfo.minByOrNull { it.index }?.index
-                                                ?: 0
-                                            val targetIdx = firstVis.coerceIn(0, currentChosenSeason.episodes.lastIndex)
-                                            focusPickerRow(episodeListState, targetIdx, episodeRequester(targetIdx))
-                                        } else {
-                                            true
-                                        }
-                                    }
-                                )
-                        )
+                                    )
+                            )
+                        }
                     }
                 }
 
@@ -1508,11 +1542,24 @@ private fun SeasonEpisodePickerDialog(
                                         .height(140.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "No hay temporadas disponibles en este momento.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextSecondary
-                                    )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "No hay temporadas disponibles en este momento.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextSecondary
+                                        )
+                                        XuperTvPillButton(
+                                            text = stringResource(R.string.action_retry),
+                                            onClick = onRetryLoadSeasons,
+                                            testTag = "picker_retry_seasons_button",
+                                            fontSize = 12.5.sp,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier.focusRequester(retrySeasonsRequester)
+                                        )
+                                    }
                                 }
                             }
                             else -> {
@@ -1544,11 +1591,13 @@ private fun SeasonEpisodePickerDialog(
                                                     onUp = {
                                                         if (idx > 0) {
                                                             focusPickerRow(seasonListState, idx - 1, seasonRequester(idx - 1))
-                                                        } else {
+                                                        } else if (isMobile) {
                                                             runCatching {
                                                                 closeRequester.requestFocus()
                                                                 true
                                                             }.getOrDefault(false)
+                                                        } else {
+                                                            true
                                                         }
                                                     },
                                                     onDown = {
@@ -1632,7 +1681,13 @@ private fun SeasonEpisodePickerDialog(
                                                 onRight = { true }
                                             ),
                                         onClick = { onSelectEpisode(ep) },
-                                        onDownloadClick = { onDownloadEpisode(ep) }
+                                        onDownloadClick = {
+                                            if (epDlKey in activeDownloadKeys) {
+                                                onCancelEpisodeDownload(ep)
+                                            } else {
+                                                onDownloadEpisode(ep)
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -1898,11 +1953,22 @@ private fun DropdownEpisodeItemRow(
                         .testTag("episode_download_${episode.id}")
                 ) {
                     when {
-                        isDownloading -> CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = XuperGold,
-                            strokeWidth = 2.5.dp
-                        )
+                        isDownloading -> Box(
+                            modifier = Modifier.size(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                color = XuperGold,
+                                strokeWidth = 2.4.dp
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cancelar descarga $displayTitle",
+                                tint = XuperGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         isDownloaded -> Icon(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = "Descargado $displayTitle",
@@ -2053,10 +2119,11 @@ fun AudioAndSubtitlesOverlay(
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val closeFocusRequester = remember { FocusRequester() }
+    val firstContentFocusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
     LaunchedEffect(Unit) {
         if (!isMobile) {
-            closeFocusRequester.requestFocusReliable()
+            firstContentFocusRequester.requestFocusReliable(maxAttempts = 4)
         }
     }
     LaunchedEffect(scrollState.isScrollInProgress) {
@@ -2120,18 +2187,20 @@ fun AudioAndSubtitlesOverlay(
                         .weight(1f)
                         .padding(end = 8.dp)
                 )
-                XuperTvPillButton(
-                    text = "Listo",
-                    icon = Icons.Filled.Close,
-                    onClick = onClose,
-                    testTag = "audio_subs_close_button",
-                    fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
-                    contentPadding = PaddingValues(
-                        horizontal = 12.dp,
-                        vertical = if (isLandscapeCompact) 6.dp else 8.dp
-                    ),
-                    modifier = Modifier.focusRequester(closeFocusRequester)
-                )
+                if (isMobile) {
+                    XuperTvPillButton(
+                        text = "Listo",
+                        icon = Icons.Filled.Close,
+                        onClick = onClose,
+                        testTag = "audio_subs_close_button",
+                        fontSize = if (isLandscapeCompact) 12.sp else 13.sp,
+                        contentPadding = PaddingValues(
+                            horizontal = 12.dp,
+                            vertical = if (isLandscapeCompact) 6.dp else 8.dp
+                        ),
+                        modifier = Modifier.focusRequester(closeFocusRequester)
+                    )
+                }
             }
 
             Column(
@@ -2152,6 +2221,7 @@ fun AudioAndSubtitlesOverlay(
                         label = "Audio",
                         options = item.audioTracks,
                         selected = selectedAudio,
+                        firstOptionFocusRequester = firstContentFocusRequester,
                         onSelect = { onUpdate(it, null, null, null, null, null) }
                     )
                 } else {
@@ -2239,7 +2309,8 @@ fun AudioAndSubtitlesOverlay(
                                 }
                                 onUpdate(null, nextEnabled, nextLang, null, null, null)
                             },
-                            testTag = "audio_subs_toggle"
+                            testTag = "audio_subs_toggle",
+                            modifier = if (item.audioTracks.isEmpty()) Modifier.focusRequester(firstContentFocusRequester) else Modifier
                         )
                     }
                     val selectedSubLangOption = if (!preferences.subtitleEnabled) {
@@ -2306,6 +2377,7 @@ private fun OptionRow(
     label: String,
     options: List<String>,
     selected: String,
+    firstOptionFocusRequester: FocusRequester? = null,
     onSelect: (String) -> Unit
 ) {
     if (BuildConfig.IS_MOBILE) {
@@ -2323,14 +2395,19 @@ private fun OptionRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                options.forEach { opt ->
+                options.forEachIndexed { idx, opt ->
                     XuperTvPillButton(
                         text = opt,
                         isSelected = opt == selected,
                         onClick = { onSelect(opt) },
                         testTag = "opt_${label.hashCode()}_${opt.hashCode()}",
                         fontSize = 12.5.sp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = if (idx == 0 && firstOptionFocusRequester != null) {
+                            Modifier.focusRequester(firstOptionFocusRequester)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }
@@ -2353,14 +2430,19 @@ private fun OptionRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                options.forEach { opt ->
+                options.forEachIndexed { idx, opt ->
                     XuperTvPillButton(
                         text = opt,
                         isSelected = opt == selected,
                         onClick = { onSelect(opt) },
                         testTag = "opt_${label.hashCode()}_${opt.hashCode()}",
                         fontSize = 12.5.sp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = if (idx == 0 && firstOptionFocusRequester != null) {
+                            Modifier.focusRequester(firstOptionFocusRequester)
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }

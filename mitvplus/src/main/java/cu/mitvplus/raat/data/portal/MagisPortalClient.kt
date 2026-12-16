@@ -1391,13 +1391,14 @@ class MagisPortalClient(
         contentId: String,
         seriesContentId: String? = null,
         preferredHeight: Int = 0,
-        trackIndex: Int? = null
+        trackIndex: Int? = null,
+        force: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
         runCatching {
             ensureSession()
             val (playData, slb) = coroutineScope {
-                val playDeferred = async { loadVodPlayData(contentId, seriesContentId.orEmpty()) }
-                val slbDeferred = async { getSlbInfo() }
+                val playDeferred = async { loadVodPlayData(contentId, seriesContentId.orEmpty(), forceRefresh = force) }
+                val slbDeferred = async { getSlbInfo(forceRefresh = force) }
                 playDeferred.await() to slbDeferred.await()
             }
             val episode = playData.optJSONObject("episode") ?: error("Sin episodio")
@@ -1481,10 +1482,16 @@ class MagisPortalClient(
         }
     }
 
-    private suspend fun loadVodPlayData(contentId: String, seriesContentId: String): JSONObject {
+    private suspend fun loadVodPlayData(
+        contentId: String,
+        seriesContentId: String,
+        forceRefresh: Boolean = false
+    ): JSONObject {
         val cacheKey = "$contentId:$seriesContentId"
         val now = System.currentTimeMillis()
-        playCache[cacheKey]?.takeIf { now - it.atMs < PLAY_TTL_MS }?.let { return it.value }
+        if (!forceRefresh) {
+            playCache[cacheKey]?.takeIf { now - it.atMs < PLAY_TTL_MS }?.let { return it.value }
+        }
 
         var lastErr: Exception? = null
         for (attempt in 0 until 3) {

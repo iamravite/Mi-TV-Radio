@@ -296,7 +296,11 @@ class MovieZoneClient(
         }
     }
 
-    suspend fun resolve(contentId: String, seriesContentId: String? = null): Result<ResolvedStream> =
+    suspend fun resolve(
+        contentId: String,
+        seriesContentId: String? = null,
+        force: Boolean = false
+    ): Result<ResolvedStream> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val targetId = if (!contentId.isBlank()) contentId else seriesContentId.orEmpty()
@@ -316,7 +320,9 @@ class MovieZoneClient(
 
                 val cacheKey = "$targetId:${seriesContentId.orEmpty()}"
                 val now = System.currentTimeMillis()
-                resolveCache[cacheKey]?.takeIf { now - it.atMs < 180_000L }?.let { return@runCatching it.value }
+                if (!force) {
+                    resolveCache[cacheKey]?.takeIf { now - it.atMs < 180_000L }?.let { return@runCatching it.value }
+                }
 
                 val playerJson = fetchJson("$BASE_API/player?postId=${URLEncoder.encode(actualPostId, "UTF-8")}&demo=0")
                 val embedsArr = playerJson.optJSONObject("data")?.optJSONArray("embeds")
