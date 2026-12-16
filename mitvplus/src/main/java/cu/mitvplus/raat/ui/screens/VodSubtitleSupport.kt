@@ -810,7 +810,9 @@ internal object VodSubtitleSupport {
         httpClient: OkHttpClient,
         dataSourceFactory: DataSource.Factory,
         loadErrorHandlingPolicy: LoadErrorHandlingPolicy,
-        subConfigs: List<Media3Item.SubtitleConfiguration>
+        subConfigs: List<Media3Item.SubtitleConfiguration>,
+        audioStreamUrl: String? = null,
+        audioHeaders: Map<String, String> = emptyMap()
     ): MediaSource {
         val subtitleParserFactory = DefaultSubtitleParserFactory()
         val mainSource: MediaSource = if (isHls) {
@@ -833,7 +835,29 @@ internal object VodSubtitleSupport {
                 .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 .createMediaSource(baseMediaItem)
         }
-        if (subConfigs.isEmpty()) return mainSource
+
+        val audioSource: MediaSource? = if (!isHls && !audioStreamUrl.isNullOrBlank()) {
+            val mergedAudioHeaders = if (audioHeaders.isNotEmpty()) audioHeaders else targetHeaders
+            val audioUa = mergedAudioHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value ?: userAgent
+            val audioHttpFactory = OkHttpDataSource.Factory(httpClient).apply {
+                setUserAgent(audioUa)
+                if (mergedAudioHeaders.isNotEmpty()) {
+                    setDefaultRequestProperties(mergedAudioHeaders)
+                }
+            }
+            val audioExtractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+            DefaultMediaSourceFactory(audioHttpFactory, audioExtractorsFactory)
+                .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                .createMediaSource(Media3Item.fromUri(audioStreamUrl))
+        } else {
+            null
+        }
+
+        if (subConfigs.isEmpty() && audioSource == null) return mainSource
 
         val subSources = subConfigs.map { subCfg ->
             val subMime = subCfg.mimeType ?: MimeTypes.APPLICATION_SUBRIP
@@ -866,7 +890,11 @@ internal object VodSubtitleSupport {
                     .createMediaSource(subCfg, C.TIME_UNSET)
             }
         }
-        return MergingMediaSource(mainSource, *subSources.toTypedArray())
+        val extraSources = buildList {
+            if (audioSource != null) add(audioSource)
+            addAll(subSources)
+        }
+        return MergingMediaSource(mainSource, *extraSources.toTypedArray())
     }
 
     private class ResilientSubtitleDataSourceFactory(

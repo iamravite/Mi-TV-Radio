@@ -40,7 +40,7 @@ class NetworkRepository(
 
     suspend fun fetchPortalCatalogForTab(tab: HomeTab): Result<List<MediaItem>> =
         withContext(Dispatchers.IO + DnsXResolver.CatalogSyncTag()) {
-        if (tab == HomeTab.LIVE) return@withContext Result.success(emptyList())
+        if (tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE) return@withContext Result.success(emptyList())
         val roots = when (tab) {
             HomeTab.FEATURED -> listOf("featured")
             HomeTab.MOVIES -> listOf("movies", "free")
@@ -48,7 +48,7 @@ class NetworkRepository(
             HomeTab.ANIME -> listOf("anime")
             HomeTab.KIDS -> listOf("kids", "free")
             HomeTab.NOVELAS -> listOf("series")
-            HomeTab.LIVE -> emptyList()
+            HomeTab.LIVE, HomeTab.YOUTUBE -> emptyList()
         }
         val mzRoot = when (tab) {
             HomeTab.FEATURED -> "featured"
@@ -56,7 +56,7 @@ class NetworkRepository(
             HomeTab.SERIES, HomeTab.NOVELAS -> "series"
             HomeTab.ANIME -> "anime"
             HomeTab.KIDS -> "kids"
-            HomeTab.LIVE -> "movies"
+            HomeTab.LIVE, HomeTab.YOUTUBE -> "movies"
         }
         runCatching {
             currentCoroutineContext().ensureActive()
@@ -96,7 +96,7 @@ class NetworkRepository(
                                 else item.copy(sections = item.sections + HomeTab.NOVELAS)
                             }
                         }
-                        HomeTab.LIVE -> emptyList()
+                        HomeTab.LIVE, HomeTab.YOUTUBE -> emptyList()
                     }
                     return@runCatching scoped
                 }

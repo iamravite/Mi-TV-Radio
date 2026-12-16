@@ -1,0 +1,1178 @@
+package cu.mitvplus.raat.data.youtube
+
+import android.util.Log
+import androidx.media3.common.MimeTypes
+import cu.mitvplus.raat.data.model.BackupStreamUrl
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.model.StreamQualityVariant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class YouTubeInnerTubeClient(
+    private val okHttp: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private data class InnerTubeClientProfile(
+        val name: String,
+        val clientName: String,
+        val clientVersion: String,
+        val userAgent: String,
+        val extraClientFields: Map<String, Any> = emptyMap(),
+        val clientNameHeaderId: String = "1"
+    )
+
+    private val webProfile = InnerTubeClientProfile(
+        name = "WEB",
+        clientName = "WEB",
+        clientVersion = "2.20250312.01.00",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        clientNameHeaderId = "1"
+    )
+
+    private val playerProfiles = listOf(
+        InnerTubeClientProfile(
+            name = "ANDROID_VR",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.60.19",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip",
+            extraClientFields = mapOf(
+                "androidSdkVersion" to 34,
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "14"
+            ),
+            clientNameHeaderId = "28"
+        ),
+        InnerTubeClientProfile(
+            name = "IOS",
+            clientName = "IOS",
+            clientVersion = "19.45.4",
+            userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+            extraClientFields = mapOf(
+                "deviceMake" to "Apple",
+                "deviceModel" to "iPhone16,2",
+                "osName" to "iPhone",
+                "osVersion" to "18.1.0.22B83"
+            ),
+            clientNameHeaderId = "5"
+        ),
+        InnerTubeClientProfile(
+            name = "ANDROID",
+            clientName = "ANDROID",
+            clientVersion = "19.44.38",
+            userAgent = "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US) gzip",
+            extraClientFields = mapOf(
+                "androidSdkVersion" to 34,
+                "osName" to "Android",
+                "osVersion" to "14"
+            ),
+            clientNameHeaderId = "3"
+        ),
+        InnerTubeClientProfile(
+            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion = "2.0",
+            userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 TV Safari/537.36",
+            clientNameHeaderId = "85"
+        )
+    )
+
+    suspend fun resolveChannel(subscription: YouTubeChannelSubscription): YouTubeChannelSubscription =
+        withContext(Dispatchers.IO) {
+            val existingId = subscription.channelId.trim()
+            val handle = subscription.normalizedHandle
+            var resolvedId = existingId
+            var resolvedName = subscription.name
+            var resolvedAvatar = subscription.avatarUrl
+
+            if (resolvedId.isBlank() && handle.isNotBlank()) {
+                val urlToResolve = "https://www.youtube.com/$handle"
+                val resolvedFromApi = resolveBrowseIdViaInnerTube(urlToResolve)
+                if (!resolvedFromApi.isNullOrBlank()) {
+                    resolvedId = resolvedFromApi
+                }
+            }
+
+            if ((resolvedId.isBlank() || resolvedAvatar.isBlank()) && handle.isNotBlank()) {
+                val htmlMeta = fetchChannelPageMeta("https://www.youtube.com/$handle")
+                if (htmlMeta != null) {
+                    if (resolvedId.isBlank()) resolvedId = htmlMeta.channelId
+                    if (resolvedAvatar.isBlank()) resolvedAvatar = htmlMeta.avatarUrl
+                    if (resolvedName.isBlank() || resolvedName.startsWith("@")) {
+                        resolvedName = htmlMeta.name.ifBlank { resolvedName }
+                    }
+                }
+            }
+
+            if (resolvedId.isNotBlank() && resolvedAvatar.isBlank()) {
+                val htmlMeta = fetchChannelPageMeta("https://www.youtube.com/channel/$resolvedId")
+                if (htmlMeta != null) {
+                    if (resolvedAvatar.isBlank()) resolvedAvatar = htmlMeta.avatarUrl
+                    if (resolvedName.isBlank()) resolvedName = htmlMeta.name
+                }
+            }
+
+            subscription.copy(
+                channelId = resolvedId,
+                handle = handle.ifBlank { subscription.handle },
+                name = resolvedName.ifBlank { subscription.name },
+                avatarUrl = resolvedAvatar
+            )
+        }
+
+    suspend fun fetchChannelVideos(
+        subscription: YouTubeChannelSubscription,
+        maxVideos: Int = 18
+    ): Pair<YouTubeChannelSubscription, List<YouTubeVideoItem>> = withContext(Dispatchers.IO) {
+        val resolvedSub = if (subscription.channelId.isBlank() || subscription.avatarUrl.isBlank()) {
+            resolveChannel(subscription)
+        } else {
+            subscription
+        }
+        val channelId = resolvedSub.channelId.trim()
+        if (channelId.isBlank()) {
+            return@withContext resolvedSub to emptyList()
+        }
+
+        // Fetch Normal Videos tab (params = EgZ2aWRlb3PyBgQKAjoA) and 16:9 Live tab (EgdzdHJlYW1z8gYECgJ6AA==) in parallel
+        val collected = linkedMapOf<String, YouTubeVideoItem>()
+        coroutineScope {
+            val videosDeferred = async {
+                browseChannelTab(
+                    channelId = channelId,
+                    params = "EgZ2aWRlb3PyBgQKAjoA", // Videos tab only (excludes Shorts tab!)
+                    fallbackChannelName = resolvedSub.name,
+                    fallbackHandle = resolvedSub.normalizedHandle,
+                    fallbackAvatar = resolvedSub.avatarUrl,
+                    forceLiveFlag = false
+                )
+            }
+            val liveDeferred = async {
+                browseChannelTab(
+                    channelId = channelId,
+                    params = "EgdzdHJlYW1z8gYECgJ6AA==", // Live tab (we filter strictly to 16:9 lives)
+                    fallbackChannelName = resolvedSub.name,
+                    fallbackHandle = resolvedSub.normalizedHandle,
+                    fallbackAvatar = resolvedSub.avatarUrl,
+                    forceLiveFlag = true
+                )
+            }
+            val liveList = liveDeferred.await()
+            val vodList = videosDeferred.await()
+            (liveList + vodList).forEach { v ->
+                if (!collected.containsKey(v.videoId)) {
+                    collected[v.videoId] = v
+                }
+            }
+        }
+
+        if (collected.isEmpty()) {
+            // Fallback to official YouTube Atom RSS feed for the channel
+            fetchChannelRssFallback(resolvedSub).forEach { v ->
+                if (!collected.containsKey(v.videoId)) {
+                    collected[v.videoId] = v
+                }
+            }
+        }
+
+        resolvedSub to collected.values.take(maxVideos)
+    }
+
+    suspend fun searchVideos(query: String, limit: Int = 18): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext emptyList()
+
+        val body = JSONObject().apply {
+            put("context", buildContextJson(webProfile))
+            put("query", cleanQuery)
+            // sp = EgIQAQ%3D%3D -> Filter: Type = Video only (eliminates channels, playlists & most shorts)
+            put("params", "EgIQAQ%3D%3D")
+        }
+
+        val json = postInnerTube("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body, webProfile)
+            ?: return@withContext emptyList()
+
+        val candidates = mutableListOf<YouTubeVideoItem>()
+        collectVideoRenderersFromSearch(json, candidates)
+        YouTubeFilter.filterMostRelevantSearchResults(candidates, cleanQuery, maxResults = limit)
+    }
+
+    suspend fun resolvePlaybackStream(
+        videoId: String,
+        preferredHeight: Int,
+        existingItem: MediaItem? = null
+    ): ResolvedStream? = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim().removePrefix("yt_")
+        if (cleanId.isBlank()) return@withContext null
+
+        coroutineScope {
+            val sponsorDeferred = async { fetchSponsorSegments(cleanId) }
+
+            var bestResolved: ResolvedStream? = null
+            for (profile in playerProfiles) {
+                val playerJson = fetchPlayerJson(cleanId, profile) ?: continue
+                YouTubeFilter.stripAdFields(playerJson)
+
+                val playability = playerJson.optJSONObject("playabilityStatus")
+                val status = playability?.optString("status", "").orEmpty()
+                if (!status.equals("OK", ignoreCase = true) && playerJson.optJSONObject("streamingData") == null) {
+                    continue
+                }
+
+                val parsed = parsePlayerJsonToResolvedStream(
+                    videoId = cleanId,
+                    playerJson = playerJson,
+                    profile = profile,
+                    preferredHeight = preferredHeight,
+                    existingItem = existingItem
+                )
+                if (parsed != null) {
+                    bestResolved = parsed
+                    break
+                }
+            }
+
+            val segments = sponsorDeferred.await()
+            bestResolved?.copy(sponsorSegments = segments)
+        }
+    }
+
+    suspend fun resolveDownloadFormats(videoId: String): List<YouTubeDownloadFormat> = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim().removePrefix("yt_")
+        if (cleanId.isBlank()) return@withContext emptyList()
+
+        for (profile in playerProfiles) {
+            val playerJson = fetchPlayerJson(cleanId, profile) ?: continue
+            YouTubeFilter.stripAdFields(playerJson)
+            val streaming = playerJson.optJSONObject("streamingData") ?: continue
+            val videoDetails = playerJson.optJSONObject("videoDetails")
+            if (videoDetails?.optBoolean("isLiveContent", false) == true &&
+                streaming.optJSONArray("adaptiveFormats") == null
+            ) {
+                continue
+            }
+
+            val headers = mapOf(
+                "User-Agent" to profile.userAgent,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/watch?v=$cleanId"
+            )
+
+            val adaptiveFormats = streaming.optJSONArray("adaptiveFormats")
+            val muxedFormats = streaming.optJSONArray("formats")
+
+            val bestAudio = selectBestAudioFormat(adaptiveFormats, preferM4a = true)
+            val bestAudioUrl = bestAudio?.optString("url", "")?.takeIf {
+                it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it)
+            }
+            val bestAudioSize = bestAudio?.optString("contentLength", "0")?.toLongOrNull() ?: 0L
+
+            val formatsByHeight = linkedMapOf<Int, YouTubeDownloadFormat>()
+
+            // Prefer H.264 (avc1) + AAC (mp4a) adaptive pairs so MediaMuxer muxes cleanly into MP4
+            if (adaptiveFormats != null && bestAudioUrl != null) {
+                val videoCandidates = mutableListOf<JSONObject>()
+                for (i in 0 until adaptiveFormats.length()) {
+                    val fmt = adaptiveFormats.optJSONObject(i) ?: continue
+                    val mime = fmt.optString("mimeType", "")
+                    if (!mime.startsWith("video/", ignoreCase = true)) continue
+                    val url = fmt.optString("url", "")
+                    if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                    val w = fmt.optInt("width", 0)
+                    val h = fmt.optInt("height", 0)
+                    if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
+                    videoCandidates += fmt
+                }
+                // Sort so H.264/mp4 comes before VP9/AV1 for each height
+                val sorted = videoCandidates.sortedWith(
+                    compareByDescending<JSONObject> {
+                        val mime = it.optString("mimeType", "").lowercase()
+                        when {
+                            mime.contains("avc1") -> 3
+                            mime.contains("mp4") -> 2
+                            else -> 1
+                        }
+                    }.thenByDescending { it.optInt("bitrate", 0) }
+                )
+                for (fmt in sorted) {
+                    val h = fmt.optInt("height", 0)
+                    if (h <= 0 || formatsByHeight.containsKey(h)) continue
+                    val mime = fmt.optString("mimeType", "").lowercase()
+                    if (!mime.contains("mp4") && !mime.contains("avc1")) {
+                        // Skip webm-only unless no mp4 exists; MediaMuxer requires MP4/H264+AAC
+                        continue
+                    }
+                    val url = fmt.optString("url", "")
+                    val videoSize = fmt.optString("contentLength", "0").toLongOrNull() ?: 0L
+                    val qLabel = fmt.optString("qualityLabel", "${h}p").ifBlank { "${h}p" }
+                    formatsByHeight[h] = YouTubeDownloadFormat(
+                        id = "yt_dl_${cleanId}_${h}p",
+                        label = "Video ${h}p MP4",
+                        qualityLabel = qLabel,
+                        heightPx = h,
+                        streamUrl = url,
+                        audioStreamUrl = bestAudioUrl,
+                        headers = headers,
+                        isAudioMp3 = false,
+                        estimatedSizeBytes = if (videoSize > 0L && bestAudioSize > 0L) videoSize + bestAudioSize else videoSize
+                    )
+                }
+            }
+
+            // Include muxed formats for missing heights (like 360p)
+            if (muxedFormats != null) {
+                for (i in 0 until muxedFormats.length()) {
+                    val fmt = muxedFormats.optJSONObject(i) ?: continue
+                    val url = fmt.optString("url", "")
+                    if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                    val w = fmt.optInt("width", 0)
+                    val h = fmt.optInt("height", 0)
+                    if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
+                    if (!formatsByHeight.containsKey(h)) {
+                        val videoSize = fmt.optString("contentLength", "0").toLongOrNull() ?: 0L
+                        formatsByHeight[h] = YouTubeDownloadFormat(
+                            id = "yt_dl_${cleanId}_${h}p",
+                            label = "Video ${h}p MP4",
+                            qualityLabel = fmt.optString("qualityLabel", "${h}p"),
+                            heightPx = h,
+                            streamUrl = url,
+                            audioStreamUrl = null,
+                            headers = headers,
+                            isAudioMp3 = false,
+                            estimatedSizeBytes = videoSize
+                        )
+                    }
+                }
+            }
+
+            if (formatsByHeight.isNotEmpty() || bestAudioUrl != null) {
+                val ordered = formatsByHeight.values.sortedByDescending { it.heightPx }.toMutableList()
+                val mp3SourceUrl = bestAudioUrl ?: ordered.lastOrNull()?.streamUrl
+                if (!mp3SourceUrl.isNullOrBlank()) {
+                    ordered += YouTubeDownloadFormat(
+                        id = "yt_dl_${cleanId}_mp3",
+                        label = "Audio MP3 (192 kbps)",
+                        qualityLabel = "MP3 192k",
+                        heightPx = 0,
+                        streamUrl = mp3SourceUrl,
+                        audioStreamUrl = null,
+                        headers = headers,
+                        isAudioMp3 = true,
+                        estimatedSizeBytes = bestAudioSize
+                    )
+                }
+                return@withContext ordered
+            }
+        }
+        emptyList()
+    }
+
+    suspend fun fetchSponsorSegments(videoId: String): List<SponsorSegment> = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim().removePrefix("yt_")
+        if (cleanId.isBlank()) return@withContext emptyList()
+        val categories = URLEncoder.encode(
+            """["sponsor","selfpromo","interaction","intro","outro","preview"]""",
+            "UTF-8"
+        )
+        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$cleanId&categories=$categories"
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "MiTVPlus-AdBlock/1.0")
+                .build()
+            okHttp.newBuilder()
+                .connectTimeout(3500, TimeUnit.MILLISECONDS)
+                .readTimeout(3500, TimeUnit.MILLISECONDS)
+                .build()
+                .newCall(req)
+                .execute()
+                .use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val body = resp.body?.string().orEmpty()
+                    YouTubeFilter.parseSponsorSegmentsJson(body)
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parsePlayerJsonToResolvedStream(
+        videoId: String,
+        playerJson: JSONObject,
+        profile: InnerTubeClientProfile,
+        preferredHeight: Int,
+        existingItem: MediaItem?
+    ): ResolvedStream? {
+        val streaming = playerJson.optJSONObject("streamingData") ?: return null
+        val videoDetails = playerJson.optJSONObject("videoDetails")
+        val isLive = videoDetails?.optBoolean("isLiveContent", false) == true ||
+            videoDetails?.optBoolean("isLive", false) == true ||
+            existingItem?.isYouTubeLive == true
+
+        val headers = mapOf(
+            "User-Agent" to profile.userAgent,
+            "Origin" to "https://www.youtube.com",
+            "Referer" to "https://www.youtube.com/watch?v=$videoId"
+        )
+
+        val hlsManifestUrl = streaming.optString("hlsManifestUrl", "").trim()
+            .takeIf { it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it) }
+
+        val adaptiveFormats = streaming.optJSONArray("adaptiveFormats")
+        val muxedFormats = streaming.optJSONArray("formats")
+
+        // Verify 16:9 / horizontal dimensions if present in video formats
+        var sawAnyDimension = false
+        var sawHorizontal = false
+        fun checkFormatDimensions(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val fmt = arr.optJSONObject(i) ?: continue
+                val mime = fmt.optString("mimeType", "")
+                if (!mime.startsWith("video/", ignoreCase = true)) continue
+                val w = fmt.optInt("width", 0)
+                val h = fmt.optInt("height", 0)
+                if (w > 0 && h > 0) {
+                    sawAnyDimension = true
+                    if (!YouTubeFilter.isVerticalDimensions(w, h)) {
+                        sawHorizontal = true
+                    }
+                }
+            }
+        }
+        checkFormatDimensions(adaptiveFormats)
+        checkFormatDimensions(muxedFormats)
+        if (sawAnyDimension && !sawHorizontal) {
+            // Reject vertical Short/Reel or vertical Live stream!
+            Log.w(TAG, "Rejecting vertical non-16:9 YouTube video $videoId")
+            return null
+        }
+
+        val bestAudio = selectBestAudioFormat(adaptiveFormats, preferM4a = true)
+        val bestAudioUrl = bestAudio?.optString("url", "")?.takeIf {
+            it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it)
+        }.orEmpty()
+        val bestAudioMime = bestAudio?.optString("mimeType", "").orEmpty()
+        val audioCodecLabel = if (bestAudioMime.contains("mp4a", ignoreCase = true)) "AAC" else "Opus"
+
+        val variantByHeight = linkedMapOf<Int, StreamQualityVariant>()
+
+        // 1. Adaptive video + audio pairs (gives 1080p, 720p, 480p, 360p, 240p, 144p natively in ExoPlayer)
+        if (adaptiveFormats != null && bestAudioUrl.isNotBlank()) {
+            val videoCandidates = mutableListOf<JSONObject>()
+            for (i in 0 until adaptiveFormats.length()) {
+                val fmt = adaptiveFormats.optJSONObject(i) ?: continue
+                val mime = fmt.optString("mimeType", "")
+                if (!mime.startsWith("video/", ignoreCase = true)) continue
+                val url = fmt.optString("url", "")
+                if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                val w = fmt.optInt("width", 0)
+                val h = fmt.optInt("height", 0)
+                if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
+                videoCandidates += fmt
+            }
+            val sortedVideos = videoCandidates.sortedWith(
+                compareByDescending<JSONObject> {
+                    val mime = it.optString("mimeType", "").lowercase()
+                    when {
+                        mime.contains("avc1") -> 3
+                        mime.contains("vp9") -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.optInt("bitrate", 0) }
+            )
+            for (fmt in sortedVideos) {
+                val h = fmt.optInt("height", 0)
+                if (h <= 0 || variantByHeight.containsKey(h)) continue
+                val url = fmt.optString("url", "")
+                val mime = fmt.optString("mimeType", "")
+                val codec = when {
+                    mime.contains("avc1", true) -> "H.264"
+                    mime.contains("vp9", true) -> "VP9"
+                    mime.contains("av01", true) -> "AV1"
+                    else -> "MP4"
+                }
+                val fps = fmt.optInt("fps", 30)
+                val label = if (fps > 45) "${h}p${fps}" else "${h}p"
+                variantByHeight[h] = StreamQualityVariant(
+                    label = label,
+                    heightPx = h,
+                    streamUrl = url,
+                    headers = headers,
+                    trackIndex = variantByHeight.size,
+                    audioInfo = audioCodecLabel,
+                    codec = codec,
+                    audioStreamUrl = bestAudioUrl,
+                    audioHeaders = headers,
+                    isHls = false
+                )
+            }
+        }
+
+        // 2. Muxed fallback formats (e.g. 360p/720p single stream)
+        val muxedBackups = mutableListOf<BackupStreamUrl>()
+        if (muxedFormats != null) {
+            for (i in 0 until muxedFormats.length()) {
+                val fmt = muxedFormats.optJSONObject(i) ?: continue
+                val url = fmt.optString("url", "")
+                if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                val w = fmt.optInt("width", 0)
+                val h = fmt.optInt("height", 0)
+                if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
+                muxedBackups += BackupStreamUrl(url = url, headers = headers)
+                if (!variantByHeight.containsKey(h)) {
+                    variantByHeight[h] = StreamQualityVariant(
+                        label = "${h}p",
+                        heightPx = h,
+                        streamUrl = url,
+                        headers = headers,
+                        trackIndex = variantByHeight.size,
+                        audioInfo = "AAC",
+                        codec = "MP4",
+                        isHls = false
+                    )
+                }
+            }
+        }
+
+        val orderedVariants = variantByHeight.values
+            .sortedByDescending { it.heightPx }
+            .mapIndexed { idx, v -> v.copy(trackIndex = idx) }
+
+        val channelId = videoDetails?.optString("channelId", "").orEmpty()
+            .ifBlank { existingItem?.youtubeChannelId.orEmpty() }
+        val channelName = videoDetails?.optString("author", "").orEmpty()
+            .ifBlank { existingItem?.youtubeChannelName.orEmpty() }
+
+        // For Live 16:9 streams or when only HLS manifest is available, use HLS
+        if ((isLive || orderedVariants.isEmpty()) && !hlsManifestUrl.isNullOrBlank()) {
+            val hlsVariantList = if (orderedVariants.isNotEmpty()) orderedVariants else listOf(
+                StreamQualityVariant(
+                    label = if (isLive) "En Vivo Auto" else "Auto HD",
+                    heightPx = preferredHeight.takeIf { it > 0 } ?: 720,
+                    streamUrl = hlsManifestUrl,
+                    headers = headers,
+                    trackIndex = 0,
+                    isHls = true
+                )
+            )
+            return ResolvedStream(
+                url = hlsManifestUrl,
+                headers = headers,
+                mimeType = MimeTypes.APPLICATION_M3U8,
+                qualityVariants = hlsVariantList,
+                selectedTrackIndex = 0,
+                backupUrls = muxedBackups,
+                sourceLabel = if (isLive) "YouTube Live 16:9" else "YouTube HD",
+                isYouTube = true,
+                youtubeVideoId = videoId,
+                youtubeChannelId = channelId,
+                youtubeChannelName = channelName,
+                youtubeChannelHandle = existingItem?.youtubeChannelHandle.orEmpty(),
+                youtubeChannelAvatarUrl = existingItem?.youtubeChannelAvatarUrl.orEmpty(),
+                isYouTubeLive = isLive
+            )
+        }
+
+        if (orderedVariants.isEmpty()) return null
+
+        val selectedIndex = pickBestVariantIndex(orderedVariants, preferredHeight)
+        val selectedVariant = orderedVariants[selectedIndex]
+        val backups = buildList {
+            if (!hlsManifestUrl.isNullOrBlank()) {
+                add(BackupStreamUrl(url = hlsManifestUrl, headers = headers))
+            }
+            addAll(muxedBackups)
+        }
+
+        return ResolvedStream(
+            url = selectedVariant.streamUrl,
+            headers = selectedVariant.headers,
+            mimeType = MimeTypes.VIDEO_MP4,
+            qualityVariants = orderedVariants,
+            selectedTrackIndex = selectedIndex,
+            backupUrls = backups,
+            sourceLabel = "YouTube ${selectedVariant.label}",
+            isYouTube = true,
+            youtubeVideoId = videoId,
+            youtubeChannelId = channelId,
+            youtubeChannelName = channelName,
+            youtubeChannelHandle = existingItem?.youtubeChannelHandle.orEmpty(),
+            youtubeChannelAvatarUrl = existingItem?.youtubeChannelAvatarUrl.orEmpty(),
+            isYouTubeLive = isLive
+        )
+    }
+
+    private fun pickBestVariantIndex(variants: List<StreamQualityVariant>, preferredHeight: Int): Int {
+        if (variants.isEmpty()) return 0
+        if (preferredHeight <= 0) return 0
+        val exact = variants.indexOfFirst { it.heightPx == preferredHeight }
+        if (exact >= 0) return exact
+        val atOrBelow = variants.withIndex()
+            .filter { it.value.heightPx in 1..preferredHeight }
+            .maxByOrNull { it.value.heightPx }
+        if (atOrBelow != null) return atOrBelow.index
+        return variants.withIndex().minByOrNull { kotlin.math.abs(it.value.heightPx - preferredHeight) }?.index ?: 0
+    }
+
+    private fun selectBestAudioFormat(adaptiveFormats: JSONArray?, preferM4a: Boolean): JSONObject? {
+        if (adaptiveFormats == null) return null
+        val audioFormats = mutableListOf<JSONObject>()
+        for (i in 0 until adaptiveFormats.length()) {
+            val fmt = adaptiveFormats.optJSONObject(i) ?: continue
+            val mime = fmt.optString("mimeType", "")
+            if (!mime.startsWith("audio/", ignoreCase = true)) continue
+            val url = fmt.optString("url", "")
+            if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+            audioFormats += fmt
+        }
+        return audioFormats.sortedWith(
+            compareByDescending<JSONObject> {
+                val mime = it.optString("mimeType", "").lowercase()
+                when {
+                    preferM4a && mime.contains("mp4a") -> 3
+                    mime.contains("mp4a") -> 2
+                    else -> 1
+                }
+            }.thenByDescending { it.optInt("bitrate", 0) }
+        ).firstOrNull()
+    }
+
+    private fun fetchPlayerJson(videoId: String, profile: InnerTubeClientProfile): JSONObject? {
+        val body = JSONObject().apply {
+            put("context", buildContextJson(profile))
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+            if (profile.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                put("playbackContext", JSONObject().apply {
+                    put("contentPlaybackContext", JSONObject().apply {
+                        put("html5Preference", "HTML5_PREF_WANTS")
+                    })
+                })
+            }
+        }
+        return postInnerTube(
+            url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            body = body,
+            profile = profile
+        )
+    }
+
+    private fun browseChannelTab(
+        channelId: String,
+        params: String,
+        fallbackChannelName: String,
+        fallbackHandle: String,
+        fallbackAvatar: String,
+        forceLiveFlag: Boolean
+    ): List<YouTubeVideoItem> {
+        val body = JSONObject().apply {
+            put("context", buildContextJson(webProfile))
+            put("browseId", channelId)
+            put("params", params)
+        }
+        val json = postInnerTube("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", body, webProfile)
+            ?: return emptyList()
+
+        val headerAvatar = extractChannelAvatar(json).ifBlank { fallbackAvatar }
+        val headerTitle = extractChannelTitle(json).ifBlank { fallbackChannelName }
+
+        val result = mutableListOf<YouTubeVideoItem>()
+        collectChannelGridVideos(
+            node = json,
+            out = result,
+            channelId = channelId,
+            channelName = headerTitle,
+            channelHandle = fallbackHandle,
+            channelAvatar = headerAvatar,
+            forceLiveFlag = forceLiveFlag
+        )
+        return result
+    }
+
+    private fun collectChannelGridVideos(
+        node: Any?,
+        out: MutableList<YouTubeVideoItem>,
+        channelId: String,
+        channelName: String,
+        channelHandle: String,
+        channelAvatar: String,
+        forceLiveFlag: Boolean
+    ) {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("reelItemRenderer") || node.has("shortsLockupViewModel") || node.has("reelShelfRenderer")) {
+                    return
+                }
+                node.optJSONObject("videoRenderer")?.let { vr ->
+                    parseVideoRenderer(
+                        vr = vr,
+                        fallbackChannelId = channelId,
+                        fallbackChannelName = channelName,
+                        fallbackHandle = channelHandle,
+                        fallbackAvatar = channelAvatar,
+                        forceLiveFlag = forceLiveFlag
+                    )?.let { out += it }
+                    return
+                }
+                node.optJSONObject("gridVideoRenderer")?.let { vr ->
+                    parseVideoRenderer(
+                        vr = vr,
+                        fallbackChannelId = channelId,
+                        fallbackChannelName = channelName,
+                        fallbackHandle = channelHandle,
+                        fallbackAvatar = channelAvatar,
+                        forceLiveFlag = forceLiveFlag
+                    )?.let { out += it }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key == "reelShelfRenderer" || key == "shortsLockupViewModel") continue
+                    collectChannelGridVideos(
+                        node.opt(key),
+                        out,
+                        channelId,
+                        channelName,
+                        channelHandle,
+                        channelAvatar,
+                        forceLiveFlag
+                    )
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectChannelGridVideos(
+                        node.opt(i),
+                        out,
+                        channelId,
+                        channelName,
+                        channelHandle,
+                        channelAvatar,
+                        forceLiveFlag
+                    )
+                }
+            }
+        }
+    }
+
+    private fun collectVideoRenderersFromSearch(node: Any?, out: MutableList<YouTubeVideoItem>) {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("reelShelfRenderer") ||
+                    node.has("reelItemRenderer") ||
+                    node.has("shortsLockupViewModel") ||
+                    node.has("adSlotRenderer") ||
+                    node.has("promotedSparklesWebRenderer") ||
+                    node.has("searchPyvRenderer")
+                ) {
+                    return
+                }
+                node.optJSONObject("videoRenderer")?.let { vr ->
+                    parseVideoRenderer(vr = vr)?.let { out += it }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    collectVideoRenderersFromSearch(node.opt(key), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectVideoRenderersFromSearch(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    internal fun parseVideoRenderer(
+        vr: JSONObject,
+        fallbackChannelId: String = "",
+        fallbackChannelName: String = "",
+        fallbackHandle: String = "",
+        fallbackAvatar: String = "",
+        forceLiveFlag: Boolean = false
+    ): YouTubeVideoItem? {
+        val videoId = vr.optString("videoId", "").trim()
+        if (videoId.isBlank()) return null
+
+        val title = readTextField(vr.optJSONObject("title"))
+        if (title.isBlank()) return null
+
+        val navEndpoint = vr.optJSONObject("navigationEndpoint")
+        if (navEndpoint?.has("reelWatchEndpoint") == true) return null
+        val navUrl = navEndpoint?.optJSONObject("commandMetadata")
+            ?.optJSONObject("webCommandMetadata")
+            ?.optString("url", "")
+            .orEmpty()
+
+        // Inspect overlays for SHORTS or LIVE
+        var overlayStyle = ""
+        var overlayText = ""
+        val overlays = vr.optJSONArray("thumbnailOverlays")
+        if (overlays != null) {
+            for (i in 0 until overlays.length()) {
+                val timeStatus = overlays.optJSONObject(i)?.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                    ?: continue
+                val style = timeStatus.optString("style", "")
+                val text = readTextField(timeStatus.optJSONObject("text"))
+                if (style.isNotBlank()) overlayStyle = style
+                if (text.isNotBlank()) overlayText = text
+            }
+        }
+
+        // Inspect badges for LIVE / UPCOMING
+        var isBadgeLive = false
+        var isUpcoming = false
+        val badges = vr.optJSONArray("badges")
+        if (badges != null) {
+            for (i in 0 until badges.length()) {
+                val badge = badges.optJSONObject(i)?.optJSONObject("metadataBadgeRenderer") ?: continue
+                val bStyle = badge.optString("style", "")
+                val bLabel = badge.optString("label", "")
+                if (bStyle.contains("LIVE", ignoreCase = true) || bLabel.equals("LIVE", ignoreCase = true) ||
+                    bLabel.equals("EN VIVO", ignoreCase = true)
+                ) {
+                    isBadgeLive = true
+                }
+            }
+        }
+        if (vr.has("upcomingEventData")) {
+            isUpcoming = true
+        }
+        val isLive = forceLiveFlag || isBadgeLive || overlayStyle.equals("LIVE", ignoreCase = true)
+        if (isUpcoming && !isLive) {
+            // Skip future unstarted premiere countdowns
+            return null
+        }
+
+        // Thumbnail & dimension check (reject vertical Shorts/vertical live)
+        val thumbs = vr.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        var bestThumb = ""
+        var thumbW = 0
+        var thumbH = 0
+        if (thumbs != null && thumbs.length() > 0) {
+            val lastThumb = thumbs.optJSONObject(thumbs.length() - 1)
+            bestThumb = lastThumb?.optString("url", "").orEmpty()
+            thumbW = lastThumb?.optInt("width", 0) ?: 0
+            thumbH = lastThumb?.optInt("height", 0) ?: 0
+        }
+        if (bestThumb.startsWith("//")) bestThumb = "https:$bestThumb"
+
+        if (!YouTubeFilter.isNormal16by9Video(
+                videoId = videoId,
+                title = title,
+                navigationUrl = navUrl,
+                overlayStyle = overlayStyle,
+                isShortEndpoint = navEndpoint?.has("reelWatchEndpoint") == true,
+                thumbnailWidth = thumbW,
+                thumbnailHeight = thumbH,
+                isLive = isLive
+            )
+        ) {
+            return null
+        }
+
+        val lengthText = readTextField(vr.optJSONObject("lengthText")).ifBlank {
+            if (overlayStyle.equals("DEFAULT", ignoreCase = true)) overlayText else ""
+        }
+        val durationSec = YouTubeFilter.parseDurationSeconds(lengthText)
+
+        val ownerTextObj = vr.optJSONObject("ownerText") ?: vr.optJSONObject("shortBylineText")
+        val parsedChannelName = readTextField(ownerTextObj).ifBlank { fallbackChannelName }
+        var parsedChannelId = fallbackChannelId
+        var parsedHandle = fallbackHandle
+        val ownerBrowse = ownerTextObj?.optJSONArray("runs")?.optJSONObject(0)
+            ?.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        if (ownerBrowse != null) {
+            val bId = ownerBrowse.optString("browseId", "")
+            if (bId.startsWith("UC")) parsedChannelId = bId
+            val canonical = ownerBrowse.optString("canonicalBaseUrl", "")
+            if (canonical.startsWith("/@")) parsedHandle = canonical.removePrefix("/")
+        }
+
+        var avatarUrl = fallbackAvatar
+        val avatarThumbs = vr.optJSONObject("channelThumbnailSupportedRenderers")
+            ?.optJSONObject("channelThumbnailWithLinkRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+        if (avatarThumbs != null && avatarThumbs.length() > 0) {
+            avatarUrl = avatarThumbs.optJSONObject(avatarThumbs.length() - 1)?.optString("url", "").orEmpty()
+            if (avatarUrl.startsWith("//")) avatarUrl = "https:$avatarUrl"
+        }
+
+        val publishedText = readTextField(vr.optJSONObject("publishedTimeText"))
+        val viewCountText = readTextField(vr.optJSONObject("shortViewCountText"))
+            .ifBlank { readTextField(vr.optJSONObject("viewCountText")) }
+        val descSnippet = readTextField(vr.optJSONObject("descriptionSnippet"))
+            .ifBlank {
+                val snippets = vr.optJSONArray("detailedMetadataSnippets")
+                readTextField(snippets?.optJSONObject(0)?.optJSONObject("snippetText"))
+            }
+
+        return YouTubeVideoItem(
+            videoId = videoId,
+            title = title,
+            channelId = parsedChannelId,
+            channelName = parsedChannelName,
+            channelHandle = parsedHandle,
+            channelAvatarUrl = avatarUrl,
+            thumbnailUrl = bestThumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+            durationSeconds = durationSec,
+            publishedText = publishedText,
+            viewCountText = viewCountText,
+            isLive = isLive,
+            description = descSnippet
+        )
+    }
+
+    private fun fetchChannelRssFallback(sub: YouTubeChannelSubscription): List<YouTubeVideoItem> {
+        val channelId = sub.channelId.trim()
+        if (channelId.isBlank()) return emptyList()
+        val url = "https://www.youtube.com/feeds/videos.xml?channel_id=$channelId"
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", webProfile.userAgent)
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val xml = resp.body?.string().orEmpty()
+                parseChannelRssXml(xml, sub)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseChannelRssXml(xml: String, sub: YouTubeChannelSubscription): List<YouTubeVideoItem> {
+        if (xml.isBlank()) return emptyList()
+        val items = mutableListOf<YouTubeVideoItem>()
+        runCatching {
+            val factory = XmlPullParserFactory.newInstance()
+            val parser = factory.newPullParser()
+            parser.setInput(StringReader(xml))
+            var eventType = parser.eventType
+            var inEntry = false
+            var videoId = ""
+            var title = ""
+            var linkHref = ""
+            var published = ""
+            var thumbUrl = ""
+            var currentTag = ""
+
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                when (eventType) {
+                    XmlPullParser.START_TAG -> {
+                        currentTag = parser.name.orEmpty()
+                        if (currentTag == "entry") {
+                            inEntry = true
+                            videoId = ""
+                            title = ""
+                            linkHref = ""
+                            published = ""
+                            thumbUrl = ""
+                        } else if (inEntry && currentTag == "link") {
+                            linkHref = parser.getAttributeValue(null, "href").orEmpty()
+                        } else if (inEntry && currentTag.endsWith("thumbnail")) {
+                            thumbUrl = parser.getAttributeValue(null, "url").orEmpty()
+                        }
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (inEntry) {
+                            val text = parser.text.orEmpty().trim()
+                            when {
+                                currentTag.endsWith("videoId") -> videoId += text
+                                currentTag == "title" -> title += text
+                                currentTag == "published" -> published += text
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        if (parser.name == "entry" && inEntry) {
+                            inEntry = false
+                            if (YouTubeFilter.isNormal16by9Video(
+                                    videoId = videoId.trim(),
+                                    title = title.trim(),
+                                    navigationUrl = linkHref
+                                )
+                            ) {
+                                val dateShort = published.take(10)
+                                items += YouTubeVideoItem(
+                                    videoId = videoId.trim(),
+                                    title = title.trim(),
+                                    channelId = sub.channelId,
+                                    channelName = sub.name,
+                                    channelHandle = sub.normalizedHandle,
+                                    channelAvatarUrl = sub.avatarUrl,
+                                    thumbnailUrl = thumbUrl.ifBlank { "https://i.ytimg.com/vi/${videoId.trim()}/hqdefault.jpg" },
+                                    publishedText = dateShort
+                                )
+                            }
+                        }
+                        currentTag = ""
+                    }
+                }
+                eventType = parser.next()
+            }
+        }
+        return items
+    }
+
+    private fun resolveBrowseIdViaInnerTube(youtubeUrl: String): String? {
+        val body = JSONObject().apply {
+            put("context", buildContextJson(webProfile))
+            put("url", youtubeUrl)
+        }
+        val json = postInnerTube("https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false", body, webProfile)
+            ?: return null
+        val browseId = json.optJSONObject("endpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId", "")
+            ?.trim()
+        return browseId?.takeIf { it.startsWith("UC") }
+    }
+
+    private data class HtmlChannelMeta(
+        val channelId: String,
+        val name: String,
+        val avatarUrl: String
+    )
+
+    private fun fetchChannelPageMeta(url: String): HtmlChannelMeta? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", webProfile.userAgent)
+                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val html = resp.body?.string().orEmpty()
+                val channelId = Regex("\"externalId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+                    .find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex("\"channelId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+                        .find(html)?.groupValues?.getOrNull(1)
+                    ?: ""
+                val ogTitle = Regex("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"")
+                    .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                val ogImage = Regex("<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"")
+                    .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                if (channelId.isBlank() && ogImage.isBlank()) return@use null
+                HtmlChannelMeta(
+                    channelId = channelId,
+                    name = ogTitle.replace("&amp;", "&").replace("&#39;", "'"),
+                    avatarUrl = ogImage
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun extractChannelAvatar(browseJson: JSONObject): String {
+        val header = browseJson.optJSONObject("header") ?: return ""
+        val c4Thumbs = header.optJSONObject("c4TabbedHeaderRenderer")
+            ?.optJSONObject("avatar")
+            ?.optJSONArray("thumbnails")
+        if (c4Thumbs != null && c4Thumbs.length() > 0) {
+            return c4Thumbs.optJSONObject(c4Thumbs.length() - 1)?.optString("url", "").orEmpty()
+        }
+        val pageAvatar = header.optJSONObject("pageHeaderRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("pageHeaderViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONObject("decoratedAvatarViewModel")
+            ?.optJSONObject("avatar")
+            ?.optJSONObject("avatarViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONArray("sources")
+        if (pageAvatar != null && pageAvatar.length() > 0) {
+            return pageAvatar.optJSONObject(pageAvatar.length() - 1)?.optString("url", "").orEmpty()
+        }
+        return ""
+    }
+
+    private fun extractChannelTitle(browseJson: JSONObject): String {
+        val header = browseJson.optJSONObject("header") ?: return ""
+        header.optJSONObject("c4TabbedHeaderRenderer")
+            ?.optString("title", "")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        header.optJSONObject("pageHeaderRenderer")
+            ?.optString("pageTitle", "")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        return ""
+    }
+
+    private fun postInnerTube(url: String, body: JSONObject, profile: InnerTubeClientProfile): JSONObject? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", profile.userAgent)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("X-YouTube-Client-Name", profile.clientNameHeaderId)
+                .header("X-YouTube-Client-Version", profile.clientVersion)
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string().orEmpty()
+                if (raw.isBlank()) null else JSONObject(raw)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "InnerTube request failed ($url): ${e.message}")
+        }.getOrNull()
+    }
+
+    private fun buildContextJson(profile: InnerTubeClientProfile): JSONObject {
+        val clientObj = JSONObject().apply {
+            put("clientName", profile.clientName)
+            put("clientVersion", profile.clientVersion)
+            put("hl", "es")
+            put("gl", "US")
+            profile.extraClientFields.forEach { (k, v) -> put(k, v) }
+        }
+        return JSONObject().apply {
+            put("client", clientObj)
+        }
+    }
+
+    private fun readTextField(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val simple = obj.optString("simpleText", "").trim()
+        if (simple.isNotEmpty()) return simple
+        val runs = obj.optJSONArray("runs") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text", "").orEmpty())
+        }
+        return sb.toString().trim()
+    }
+
+    companion object {
+        private const val TAG = "YouTubeInnerTube"
+    }
+}

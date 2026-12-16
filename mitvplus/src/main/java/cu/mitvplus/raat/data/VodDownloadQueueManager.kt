@@ -83,17 +83,22 @@ data class DownloadTaskRecord(
     val deviceUserAgent: String = "",
     val deviceMacAddress: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val audioStreamUrl: String? = null,
+    val isAudioMp3: Boolean = false
 ) {
     val isActive: Boolean
         get() = status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING
 
     val displaySubtitle: String
-        get() = if (!episodeId.isNullOrBlank()) {
-            val epName = episodeTitle.ifBlank { "Episodio $episodeNumber" }
-            "T$seasonNumber · E$episodeNumber · $epName"
-        } else {
-            "Película"
+        get() = when {
+            isAudioMp3 -> "YouTube · Audio MP3"
+            portalType.equals("youtube", ignoreCase = true) || mediaId.startsWith("yt_") -> "YouTube · Video"
+            !episodeId.isNullOrBlank() -> {
+                val epName = episodeTitle.ifBlank { "Episodio $episodeNumber" }
+                "T$seasonNumber · E$episodeNumber · $epName"
+            }
+            else -> "Película"
         }
 
     fun toVodDownloadOption(): VodDownloadOption = VodDownloadOption(
@@ -101,7 +106,10 @@ data class DownloadTaskRecord(
         heightPx = heightPx,
         url = streamUrl,
         headers = headers,
-        isHls = isHls
+        isHls = isHls,
+        audioUrl = audioStreamUrl,
+        audioHeaders = headers,
+        isAudioMp3 = isAudioMp3
     )
 
     fun resolveIdentity(): DownloadIdentity {
@@ -370,7 +378,9 @@ class VodDownloadQueueManager(private val context: Context) {
             deviceUserAgent = identity.userAgent,
             deviceMacAddress = identity.macAddress,
             createdAtMs = now,
-            updatedAtMs = now
+            updatedAtMs = now,
+            audioStreamUrl = option.audioUrl,
+            isAudioMp3 = option.isAudioMp3
         )
         _tasks.update { current ->
             listOf(record) + current.filterNot { it.id == taskId }
@@ -1039,6 +1049,8 @@ class VodDownloadQueueManager(private val context: Context) {
                         put("deviceMacAddress", t.deviceMacAddress)
                         put("createdAtMs", t.createdAtMs)
                         put("updatedAtMs", t.updatedAtMs)
+                        if (!t.audioStreamUrl.isNullOrBlank()) put("audioStreamUrl", t.audioStreamUrl)
+                        if (t.isAudioMp3) put("isAudioMp3", true)
                     }
                 )
             }
@@ -1102,7 +1114,9 @@ class VodDownloadQueueManager(private val context: Context) {
                     deviceUserAgent = obj.optString("deviceUserAgent", ""),
                     deviceMacAddress = obj.optString("deviceMacAddress", ""),
                     createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
-                    updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
+                    updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+                    audioStreamUrl = obj.optString("audioStreamUrl", "").takeIf { it.isNotBlank() },
+                    isAudioMp3 = obj.optBoolean("isAudioMp3", false)
                 )
             }
             list

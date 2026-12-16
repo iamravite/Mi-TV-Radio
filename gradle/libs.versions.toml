@@ -43,6 +43,7 @@ googleid = "1.1.1"
 media3 = "1.11.1"
 media3Ffmpeg = "1.5.0+1"
 webkit = "1.12.1"
+jump3r = "1.0.5"
 
 
 [libraries]
@@ -107,6 +108,7 @@ media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasourc
 media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 media3-ffmpeg-decoder = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version.ref = "media3Ffmpeg" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+jump3r = { group = "de.sciss", name = "jump3r", version.ref = "jump3r" }
 
 
 [plugins]

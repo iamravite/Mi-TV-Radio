@@ -9,6 +9,11 @@
     <string name="tab_kids">KIDS</string>
     <string name="tab_anime">ANIME</string>
     <string name="tab_novelas">NOVELAS</string>
+    <string name="tab_youtube">YOUTUBE</string>
+    <string name="youtube_all_channels">Todos los canales</string>
+    <string name="youtube_subscribe">Suscribirse</string>
+    <string name="youtube_subscribed">Suscrito</string>
+    <string name="youtube_download_mp3">Audio MP3 (192 kbps)</string>
     <string name="action_search">Buscar</string>
     <string name="action_search_tv">Buscar canal</string>
     <string name="action_mylist">Mi Lista</string>

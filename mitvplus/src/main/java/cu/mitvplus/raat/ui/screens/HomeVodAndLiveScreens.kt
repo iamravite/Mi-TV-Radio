@@ -207,10 +207,11 @@ fun VodCategoryHomeContent(
                 } else {
                     0.05f
                 }
-                val epBadge = if (entry.episodeId != null) {
-                    "T${entry.seasonNumber}·E${entry.episodeNumber}"
-                } else {
-                    null
+                val epBadge = when {
+                    item.isYouTubeLive -> "YT VIVO"
+                    item.isYouTube -> "YouTube"
+                    entry.episodeId != null -> "T${entry.seasonNumber}·E${entry.episodeNumber}"
+                    else -> null
                 }
                 Triple(item, progress, epBadge)
             }

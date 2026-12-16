@@ -1824,6 +1824,7 @@ object M3uAndCatalogParser {
                 HomeTab.ANIME -> "Todo Anime"
                 HomeTab.FEATURED -> "Todo el catálogo"
                 HomeTab.LIVE -> "Todos"
+                HomeTab.YOUTUBE -> "YouTube"
             }
             "free.movies" -> "Películas gratis"
             "free.tv series", "free.series" -> "Series gratis"

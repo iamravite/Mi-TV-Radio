@@ -1,0 +1,184 @@
+package cu.mitvplus.raat.data.youtube
+
+import cu.mitvplus.raat.data.PreferencesRepository
+import cu.mitvplus.raat.data.model.MediaItem
+import cu.mitvplus.raat.data.model.ResolvedStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+class YouTubeRepository(
+    private val client: YouTubeInnerTubeClient = YouTubeInnerTubeClient(),
+    private val preferencesRepository: PreferencesRepository? = null
+) {
+    private val channelFeedCache = ConcurrentHashMap<String, CachedChannelFeed>()
+    private val streamCache = ConcurrentHashMap<String, CachedResolvedStream>()
+    private val searchCache = ConcurrentHashMap<String, CachedSearchResult>()
+
+    private data class CachedChannelFeed(
+        val subscription: YouTubeChannelSubscription,
+        val videos: List<YouTubeVideoItem>,
+        val fetchedAtMs: Long
+    )
+
+    private data class CachedResolvedStream(
+        val stream: ResolvedStream,
+        val fetchedAtMs: Long
+    )
+
+    private data class CachedSearchResult(
+        val videos: List<YouTubeVideoItem>,
+        val fetchedAtMs: Long
+    )
+
+    suspend fun loadSubscribedFeed(
+        subscriptions: List<YouTubeChannelSubscription>,
+        forceRefresh: Boolean = false
+    ): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        if (subscriptions.isEmpty()) return@withContext emptyList()
+        val now = System.currentTimeMillis()
+        val gate = Semaphore(4)
+
+        val channelResults = coroutineScope {
+            subscriptions.map { sub ->
+                async {
+                    gate.withPermit {
+                        val key = sub.stableKey.lowercase()
+                        val cached = channelFeedCache[key]
+                        if (!forceRefresh && cached != null && (now - cached.fetchedAtMs) < FEED_TTL_MS) {
+                            return@withPermit cached.videos
+                        }
+                        val (updatedSub, videos) = client.fetchChannelVideos(sub, maxVideos = 14)
+                        if (updatedSub.channelId != sub.channelId ||
+                            updatedSub.avatarUrl != sub.avatarUrl ||
+                            updatedSub.name != sub.name
+                        ) {
+                            preferencesRepository?.updateYouTubeChannelMetadata(
+                                handleOrKey = sub.stableKey,
+                                resolvedChannelId = updatedSub.channelId,
+                                resolvedName = updatedSub.name,
+                                resolvedAvatarUrl = updatedSub.avatarUrl
+                            )
+                        }
+                        val normalizedVideos = videos.map { v ->
+                            v.copy(
+                                channelId = v.channelId.ifBlank { updatedSub.channelId },
+                                channelName = v.channelName.ifBlank { updatedSub.name },
+                                channelHandle = v.channelHandle.ifBlank { updatedSub.normalizedHandle },
+                                channelAvatarUrl = v.channelAvatarUrl.ifBlank { updatedSub.avatarUrl }
+                            )
+                        }
+                        if (normalizedVideos.isNotEmpty() || cached == null) {
+                            channelFeedCache[key] = CachedChannelFeed(
+                                subscription = updatedSub,
+                                videos = normalizedVideos,
+                                fetchedAtMs = now
+                            )
+                        }
+                        normalizedVideos
+                    }
+                }
+            }.awaitAll()
+        }
+
+        // Interleave recent videos across channels so the "Todos" feed is balanced and shows live streams first
+        val liveItems = mutableListOf<YouTubeVideoItem>()
+        val nonLiveQueues = channelResults.map { list ->
+            list.filter { !it.isLive }.toMutableList()
+        }.toMutableList()
+        channelResults.forEach { list ->
+            liveItems.addAll(list.filter { it.isLive })
+        }
+
+        val merged = linkedMapOf<String, YouTubeVideoItem>()
+        liveItems.forEach { merged[it.videoId] = it }
+
+        var progress = true
+        while (progress) {
+            progress = false
+            for (queue in nonLiveQueues) {
+                if (queue.isNotEmpty()) {
+                    val item = queue.removeAt(0)
+                    merged.putIfAbsent(item.videoId, item)
+                    progress = true
+                }
+            }
+        }
+        merged.values.toList()
+    }
+
+    suspend fun searchVideos(query: String, limit: Int = 18): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        val key = clean.lowercase()
+        val now = System.currentTimeMillis()
+        searchCache[key]?.takeIf { (now - it.fetchedAtMs) < SEARCH_TTL_MS }?.let {
+            return@withContext it.videos
+        }
+        val results = client.searchVideos(clean, limit = limit)
+        if (results.isNotEmpty()) {
+            searchCache[key] = CachedSearchResult(videos = results, fetchedAtMs = now)
+        }
+        results
+    }
+
+    suspend fun resolvePlayback(
+        item: MediaItem,
+        preferredHeight: Int
+    ): ResolvedStream? = withContext(Dispatchers.IO) {
+        val videoId = item.youtubeVideoId.ifBlank {
+            item.id.removePrefix("yt_")
+        }
+        if (videoId.isBlank()) return@withContext null
+        val now = System.currentTimeMillis()
+        val cached = streamCache[videoId]?.takeIf { (now - it.fetchedAtMs) < STREAM_TTL_MS }?.stream
+        if (cached != null) {
+            val idx = pickIndex(cached.qualityVariants, preferredHeight)
+            val chosen = cached.qualityVariants.getOrNull(idx)
+            return@withContext if (chosen != null) {
+                cached.copy(
+                    url = chosen.streamUrl,
+                    headers = chosen.headers,
+                    selectedTrackIndex = idx,
+                    sourceLabel = if (cached.isYouTubeLive) "YouTube Live 16:9" else "YouTube ${chosen.label}"
+                )
+            } else cached
+        }
+        val resolved = client.resolvePlaybackStream(videoId, preferredHeight, existingItem = item)
+        if (resolved != null) {
+            streamCache[videoId] = CachedResolvedStream(stream = resolved, fetchedAtMs = now)
+        }
+        resolved
+    }
+
+    suspend fun resolveDownloadFormats(item: MediaItem): List<YouTubeDownloadFormat> {
+        val videoId = item.youtubeVideoId.ifBlank { item.id.removePrefix("yt_") }
+        return client.resolveDownloadFormats(videoId)
+    }
+
+    fun invalidateChannelFeedCache(channelKey: String) {
+        channelFeedCache.remove(channelKey.trim().lowercase())
+    }
+
+    private fun pickIndex(variants: List<cu.mitvplus.raat.data.model.StreamQualityVariant>, preferredHeight: Int): Int {
+        if (variants.isEmpty() || preferredHeight <= 0) return 0
+        val exact = variants.indexOfFirst { it.heightPx == preferredHeight }
+        if (exact >= 0) return exact
+        return variants.withIndex()
+            .filter { it.value.heightPx in 1..preferredHeight }
+            .maxByOrNull { it.value.heightPx }?.index
+            ?: variants.withIndex().minByOrNull { kotlin.math.abs(it.value.heightPx - preferredHeight) }?.index
+            ?: 0
+    }
+
+    companion object {
+        private const val FEED_TTL_MS = 10 * 60_000L
+        private const val SEARCH_TTL_MS = 5 * 60_000L
+        private const val STREAM_TTL_MS = 30 * 60_000L
+    }
+}

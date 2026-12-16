@@ -117,6 +117,8 @@ import cu.mitvplus.raat.ui.screens.WelcomeScreen
 import cu.mitvplus.raat.ui.screens.XuperMobileBottomNavBar
 import cu.mitvplus.raat.ui.screens.XuperMobileTopBar
 import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import cu.mitvplus.raat.ui.screens.YouTubeDownloadFormatDialog
+import cu.mitvplus.raat.ui.screens.YouTubeHomeContent
 import androidx.compose.ui.graphics.Color
 import cu.mitvplus.raat.ui.components.SeasonalAtmosphereLayer
 import cu.mitvplus.raat.ui.theme.CinemaBackground
@@ -674,6 +676,36 @@ fun XuperTVApp(
                                     onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
                                     onRemoveM3uSource = { viewModel.removeM3uSource(it) }
                                 )
+                            } else if (uiState.activeTab == HomeTab.YOUTUBE) {
+                                YouTubeHomeContent(
+                                    videos = uiState.youtubeVideos,
+                                    subscriptions = preferences.youtubeSubscriptions,
+                                    selectedChannelKey = uiState.selectedYouTubeChannelKey,
+                                    watchHistory = preferences.watchHistory,
+                                    isLoading = uiState.isLoadingYouTube,
+                                    errorMessage = uiState.youtubeError,
+                                    youtubeDownloadFormats = uiState.youtubeDownloadFormats,
+                                    isLoadingDownloadFormats = uiState.isLoadingYouTubeDownloadFormats,
+                                    downloadFormatsError = uiState.youtubeDownloadFormatsError,
+                                    isCompactScale = isCompactScale,
+                                    focusBridge = homeFocusBridge,
+                                    lastFocusedKey = viewModel.currentHomeFocusKey(HomeTab.YOUTUBE),
+                                    focusRestoreNonce = pendingHomeRestoreNonce,
+                                    onRememberFocus = { viewModel.rememberHomeFocus(HomeTab.YOUTUBE, it) },
+                                    onConsumeRestoreNonce = { nonce ->
+                                        if (nonce > handledHomeRestoreNonce) {
+                                            handledHomeRestoreNonce = nonce
+                                        }
+                                    },
+                                    onSelectChannelFilter = { viewModel.selectYouTubeChannelFilter(it) },
+                                    onRefreshFeed = { viewModel.loadYouTubeFeedIfNeeded(forceRefresh = true) },
+                                    onToggleSubscription = { chId, handle, name, avatar ->
+                                        viewModel.toggleYouTubeSubscription(chId, handle, name, avatar)
+                                    },
+                                    onPlayVideo = { media -> viewModel.openVodPlayback(media) },
+                                    onLoadDownloadFormats = { media -> viewModel.loadYouTubeDownloadFormats(media) },
+                                    onStartDownload = { media, fmt -> viewModel.startYouTubeDownload(media, fmt) }
+                                )
                             } else {
                                 val tab = uiState.activeTab
                                 val vodSnapshot = uiState.vodItems
@@ -887,6 +919,7 @@ fun XuperTVApp(
                     val popularItems = uiState.popularVodItems.ifEmpty {
                         remember(uiState.vodItems) { viewModel.popularVodItems() }
                     }
+                    var searchYouTubeDownloadTarget by remember { mutableStateOf<MediaItem?>(null) }
                     SearchScreen(
                         query = uiState.searchQuery,
                         submittedQuery = uiState.submittedSearchQuery,
@@ -917,8 +950,32 @@ fun XuperTVApp(
                             viewModel.navigateTo(AppScreen.Detail(item.id))
                         },
                         onPlayChannel = { ch -> viewModel.openLivePlayback(ch) },
-                        onBack = { viewModel.navigateBack() }
+                        onBack = { viewModel.navigateBack() },
+                        youtubeSubscriptions = preferences.youtubeSubscriptions,
+                        onPlayYouTubeVideo = { ytMedia -> viewModel.openVodPlayback(ytMedia) },
+                        onToggleYouTubeSubscription = { chId, handle, name, avatar ->
+                            viewModel.toggleYouTubeSubscription(chId, handle, name, avatar)
+                        },
+                        onDownloadYouTubeVideo = if (isMobile) { ytMedia ->
+                            searchYouTubeDownloadTarget = ytMedia
+                            viewModel.loadYouTubeDownloadFormats(ytMedia)
+                        } else null
                     )
+                    val dlMedia = searchYouTubeDownloadTarget
+                    if (isMobile && dlMedia != null) {
+                        YouTubeDownloadFormatDialog(
+                            media = dlMedia,
+                            formats = uiState.youtubeDownloadFormats,
+                            isLoading = uiState.isLoadingYouTubeDownloadFormats,
+                            errorMessage = uiState.youtubeDownloadFormatsError,
+                            onRetryLoad = { viewModel.loadYouTubeDownloadFormats(dlMedia) },
+                            onSelectFormat = { fmt ->
+                                viewModel.startYouTubeDownload(dlMedia, fmt)
+                                searchYouTubeDownloadTarget = null
+                            },
+                            onDismiss = { searchYouTubeDownloadTarget = null }
+                        )
+                    }
                 }
 
                 is AppScreen.Settings -> {
@@ -986,9 +1043,21 @@ fun XuperTVApp(
             val hydratedVodItem = (target as? PlayerTarget.Vod)?.let { vod ->
                 viewModel.findMediaById(vod.item.id)
             }
-            val effectiveResHeight = (target as? PlayerTarget.Live)?.let {
-                viewModel.effectiveResolutionForChannel(it.channel.id)
-            } ?: preferences.preferredResolutionHeight
+            val effectiveResHeight = when (target) {
+                is PlayerTarget.Live -> viewModel.effectiveResolutionForChannel(target.channel.id)
+                is PlayerTarget.Vod -> if (target.item.isYouTube) {
+                    viewModel.effectiveResolutionForYouTubeVideo(target.item.id)
+                } else {
+                    preferences.preferredResolutionHeight
+                }
+            }
+            val isYouTubeSub = (target as? PlayerTarget.Vod)?.item?.let { vodItem ->
+                vodItem.isYouTube && viewModel.isYouTubeChannelSubscribed(
+                    channelId = vodItem.youtubeChannelId,
+                    handle = vodItem.youtubeChannelHandle,
+                    name = vodItem.youtubeChannelName
+                )
+            } ?: false
             val playerLiveChannels = uiState.visibleLiveChannels
             Media3PlayerHost(
                 externalTarget = target,
@@ -1089,6 +1158,22 @@ fun XuperTVApp(
                 },
                 onPrewarmAdjacentLiveChannels = { channelId ->
                     viewModel.prewarmAdjacentLiveChannels(channelId)
+                },
+                isYouTubeSubscribed = isYouTubeSub,
+                onToggleYouTubeSubscribe = { chId, handle, name, avatar ->
+                    viewModel.toggleYouTubeSubscription(chId, handle, name, avatar)
+                },
+                onUpdateYouTubeVideoResolution = { mediaId, height ->
+                    viewModel.setYouTubeVideoResolution(mediaId, height)
+                },
+                youtubeDownloadFormats = uiState.youtubeDownloadFormats,
+                isLoadingYouTubeDownloadFormats = uiState.isLoadingYouTubeDownloadFormats,
+                youtubeDownloadFormatsError = uiState.youtubeDownloadFormatsError,
+                onOpenYouTubeDownloadFormats = { media ->
+                    viewModel.loadYouTubeDownloadFormats(media)
+                },
+                onStartYouTubeDownload = { media, fmt ->
+                    viewModel.startYouTubeDownload(media, fmt)
                 }
             )
         }

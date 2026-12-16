@@ -7,7 +7,8 @@ enum class HomeTab(val label: String) {
     SERIES("SERIES"),
     KIDS("KIDS"),
     ANIME("ANIME"),
-    NOVELAS("NOVELAS")
+    NOVELAS("NOVELAS"),
+    YOUTUBE("YOUTUBE")
 }
 
 enum class MediaKind {
@@ -74,7 +75,10 @@ data class StreamQualityVariant(
     val headers: Map<String, String> = emptyMap(),
     val trackIndex: Int = -1,
     val audioInfo: String = "",
-    val codec: String = ""
+    val codec: String = "",
+    val audioStreamUrl: String = "",
+    val audioHeaders: Map<String, String> = emptyMap(),
+    val isHls: Boolean = false
 )
 
 data class SubtitleTrackInfo(
@@ -96,7 +100,15 @@ data class ResolvedStream(
     val selectedTrackIndex: Int = 0,
     val subtitles: List<SubtitleTrackInfo> = emptyList(),
     val backupUrls: List<BackupStreamUrl> = emptyList(),
-    val sourceLabel: String = "HD"
+    val sourceLabel: String = "HD",
+    val sponsorSegments: List<cu.mitvplus.raat.data.youtube.SponsorSegment> = emptyList(),
+    val isYouTube: Boolean = false,
+    val youtubeVideoId: String = "",
+    val youtubeChannelId: String = "",
+    val youtubeChannelName: String = "",
+    val youtubeChannelHandle: String = "",
+    val youtubeChannelAvatarUrl: String = "",
+    val isYouTubeLive: Boolean = false
 )
 
 data class LiveCategoryInfo(
@@ -186,18 +198,34 @@ data class MediaItem(
     val alias: String = "",
     val country: String = "",
     val railNames: List<String> = emptyList(),
-    val landscapeUrl: String = ""
+    val landscapeUrl: String = "",
+    val youtubeChannelId: String = "",
+    val youtubeChannelName: String = "",
+    val youtubeChannelHandle: String = "",
+    val youtubeChannelAvatarUrl: String = "",
+    val isYouTubeLive: Boolean = false,
+    val publishedText: String = "",
+    val viewCountText: String = "",
+    val youtubeDurationSeconds: Int = 0
 ) {
     val effectiveRailNames: List<String>
         get() = railNames.ifEmpty { listOfNotNull(railName.takeIf { it.isNotBlank() }) }
 
+    val isYouTube: Boolean
+        get() = portalType.equals("youtube", ignoreCase = true) || id.startsWith("yt_", ignoreCase = true)
+
+    val youtubeVideoId: String
+        get() = if (id.startsWith("yt_", ignoreCase = true)) id.removePrefix("yt_") else ""
+
     val isSeriesLike: Boolean
-        get() = seasons.isNotEmpty() ||
-            portalType.trim().lowercase() in SERIES_PORTAL_TYPES ||
-            kind == MediaKind.SERIES ||
-            kind == MediaKind.NOVELA ||
-            HomeTab.SERIES in sections ||
-            HomeTab.NOVELAS in sections
+        get() = !isYouTube && (
+            seasons.isNotEmpty() ||
+                portalType.trim().lowercase() in SERIES_PORTAL_TYPES ||
+                kind == MediaKind.SERIES ||
+                kind == MediaKind.NOVELA ||
+                HomeTab.SERIES in sections ||
+                HomeTab.NOVELAS in sections
+            )
 
     companion object {
         private val SERIES_PORTAL_TYPES = setOf(
@@ -259,7 +287,12 @@ data class WatchHistoryEntry(
     val episodeTitle: String = "",
     val seasonNumber: Int = 1,
     val episodeNumber: Int = 1,
-    val episodeSeriesId: String = ""
+    val episodeSeriesId: String = "",
+    val youtubeChannelId: String = "",
+    val youtubeChannelName: String = "",
+    val youtubeChannelHandle: String = "",
+    val youtubeChannelAvatarUrl: String = "",
+    val isYouTubeLive: Boolean = false
 )
 
 data class NetworkCheckResult(
@@ -303,7 +336,8 @@ data class UserPreferencesState(
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val dnsSystemMode: DnsSystemMode = DnsSystemMode.DIRECT,
     val seasonalThemeMode: SeasonalThemeMode = SeasonalThemeMode.AUTO,
-    val installedM3uSources: List<M3uAddonSource> = emptyList()
+    val installedM3uSources: List<M3uAddonSource> = emptyList(),
+    val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList()
 ) {
     fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {
         val ov = perTitleAudioSubOverrides[mediaId] ?: return this

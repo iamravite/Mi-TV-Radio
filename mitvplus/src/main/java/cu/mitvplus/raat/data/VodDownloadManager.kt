@@ -38,7 +38,10 @@ data class VodDownloadOption(
     val heightPx: Int,
     val url: String,
     val headers: Map<String, String> = emptyMap(),
-    val isHls: Boolean = false
+    val isHls: Boolean = false,
+    val audioUrl: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
+    val isAudioMp3: Boolean = false
 )
 
 data class VodDownloadProgress(
@@ -402,7 +405,11 @@ object VodDownloadManager {
                 seasonNumber = seasonNumber
             )
             val ext = inferFileExtension(option)
-            val mimeType = if (ext == "ts") "video/mp2t" else "video/mp4"
+            val mimeType = when (ext) {
+                "mp3" -> "audio/mpeg"
+                "ts" -> "video/mp2t"
+                else -> "video/mp4"
+            }
             val fileName = buildDownloadFileName(
                 mediaTitle = item.title,
                 episode = episode,
@@ -414,28 +421,110 @@ object VodDownloadManager {
                 ?: "${item.id}_${episode?.id ?: "movie"}_${option.heightPx}_${option.label.hashCode()}"
             val stagingDir = stagingDirForTask(context, stagingKey).apply { mkdirs() }
 
-            val stagedParts = if (option.isHls) {
-                downloadHlsPlaylistStaged(
-                    stagingDir = stagingDir,
-                    client = client,
-                    playlistUrl = option.url,
-                    headers = option.headers,
-                    identity = identity,
-                    taskTag = taskTag,
-                    isCancelled = isCancelled,
-                    onProgress = onProgress
-                )
-            } else {
-                downloadDirectStaged(
-                    stagingDir = stagingDir,
-                    client = client,
-                    url = option.url,
-                    headers = option.headers,
-                    identity = identity,
-                    taskTag = taskTag,
-                    isCancelled = isCancelled,
-                    onProgress = onProgress
-                )
+            val stagedParts: List<File> = when {
+                option.isAudioMp3 -> {
+                    val audioRawDir = File(stagingDir, "audio_raw").apply { mkdirs() }
+                    val rawAudioParts = downloadDirectStaged(
+                        stagingDir = audioRawDir,
+                        client = client,
+                        url = option.url,
+                        headers = option.headers,
+                        identity = identity,
+                        taskTag = taskTag,
+                        isCancelled = isCancelled,
+                        onProgress = { prog ->
+                            onProgress(
+                                prog.copy(
+                                    fraction = (prog.fraction * 0.85f).coerceIn(0f, 0.85f)
+                                )
+                            )
+                        }
+                    )
+                    val mergedAudioInput = File(stagingDir, "audio_input.m4a")
+                    concatFiles(rawAudioParts, mergedAudioInput, isCancelled)
+                    val mp3OutFile = File(stagingDir, "output_audio.mp3")
+                    cu.mitvplus.raat.data.youtube.YouTubeMediaProcessor.convertAudioFileToMp3(
+                        inputAudioFile = mergedAudioInput,
+                        outputMp3File = mp3OutFile,
+                        bitrateKbps = 192,
+                        isCancelled = isCancelled,
+                        onProgress = { encFrac ->
+                            onProgress(
+                                VodDownloadProgress(
+                                    downloadedBytes = mp3OutFile.length(),
+                                    totalBytes = mp3OutFile.length().coerceAtLeast(1L),
+                                    fraction = 0.85f + (encFrac * 0.14f)
+                                )
+                            )
+                        }
+                    )
+                    listOf(mp3OutFile)
+                }
+                !option.audioUrl.isNullOrBlank() && !option.isHls -> {
+                    val videoDir = File(stagingDir, "video_track").apply { mkdirs() }
+                    val audioDir = File(stagingDir, "audio_track").apply { mkdirs() }
+                    val videoParts = downloadDirectStaged(
+                        stagingDir = videoDir,
+                        client = client,
+                        url = option.url,
+                        headers = option.headers,
+                        identity = identity,
+                        taskTag = taskTag,
+                        isCancelled = isCancelled,
+                        onProgress = { prog ->
+                            onProgress(prog.copy(fraction = (prog.fraction * 0.82f).coerceIn(0f, 0.82f)))
+                        }
+                    )
+                    val audioHdrs = option.audioHeaders.ifEmpty { option.headers }
+                    val audioParts = downloadDirectStaged(
+                        stagingDir = audioDir,
+                        client = client,
+                        url = option.audioUrl,
+                        headers = audioHdrs,
+                        identity = identity,
+                        taskTag = taskTag,
+                        isCancelled = isCancelled,
+                        onProgress = { prog ->
+                            onProgress(prog.copy(fraction = 0.82f + (prog.fraction * 0.13f)))
+                        }
+                    )
+                    val videoCombined = File(stagingDir, "video_track.mp4")
+                    val audioCombined = File(stagingDir, "audio_track.m4a")
+                    concatFiles(videoParts, videoCombined, isCancelled)
+                    concatFiles(audioParts, audioCombined, isCancelled)
+                    val muxedOut = File(stagingDir, "muxed_output.mp4")
+                    cu.mitvplus.raat.data.youtube.YouTubeMediaProcessor.muxMp4Tracks(
+                        videoFile = videoCombined,
+                        audioFile = audioCombined,
+                        outputMp4 = muxedOut,
+                        isCancelled = isCancelled
+                    )
+                    listOf(muxedOut)
+                }
+                option.isHls -> {
+                    downloadHlsPlaylistStaged(
+                        stagingDir = stagingDir,
+                        client = client,
+                        playlistUrl = option.url,
+                        headers = option.headers,
+                        identity = identity,
+                        taskTag = taskTag,
+                        isCancelled = isCancelled,
+                        onProgress = onProgress
+                    )
+                }
+                else -> {
+                    downloadDirectStaged(
+                        stagingDir = stagingDir,
+                        client = client,
+                        url = option.url,
+                        headers = option.headers,
+                        identity = identity,
+                        taskTag = taskTag,
+                        isCancelled = isCancelled,
+                        onProgress = onProgress
+                    )
+                }
             }
 
             val sink = createDownloadSink(
@@ -472,6 +561,28 @@ object VodDownloadManager {
                 sink.abortCleanup(context)
                 throw t
             }
+        }
+    }
+
+    private fun concatFiles(parts: List<File>, output: File, isCancelled: () -> Boolean) {
+        if (parts.size == 1 && parts[0].exists()) {
+            parts[0].copyTo(output, overwrite = true)
+            return
+        }
+        val buf = ByteArray(128 * 1024)
+        FileOutputStream(output, false).use { out ->
+            for (part in parts) {
+                if (!part.exists()) continue
+                part.inputStream().use { input ->
+                    while (true) {
+                        if (isCancelled()) throw InterruptedException("Descarga cancelada")
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            out.flush()
         }
     }
 
@@ -1650,6 +1761,25 @@ object VodDownloadManager {
                     file = null
                 )
             }
+            if (mimeType.startsWith("audio/", ignoreCase = true)) {
+                val audioValues = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$subfolder")
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val uriFromMusic = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, audioValues)
+                    ?: throw (insertedDownload.exceptionOrNull()
+                        ?: IllegalStateException("No se pudo crear archivo de audio en Descargas"))
+                val stream = resolver.openOutputStream(uriFromMusic)
+                    ?: throw IllegalStateException("No se pudo abrir flujo de escritura en Música")
+                return DownloadSink(
+                    outputStream = stream,
+                    displayBase = "Música",
+                    mediaUri = uriFromMusic,
+                    file = null
+                )
+            }
             val videoValues = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, mimeType)
@@ -1692,11 +1822,12 @@ object VodDownloadManager {
     }
 
     private fun inferFileExtension(option: VodDownloadOption): String {
+        if (option.isAudioMp3) return "mp3"
         val cleanPath = option.url.substringBefore('?').substringBefore('#').lowercase()
         return when {
             option.isHls || cleanPath.endsWith(".m3u8") -> "ts"
             cleanPath.endsWith(".mkv") -> "mkv"
-            cleanPath.endsWith(".webm") -> "webm"
+            cleanPath.endsWith(".webm") && option.audioUrl.isNullOrBlank() -> "webm"
             else -> "mp4"
         }
     }

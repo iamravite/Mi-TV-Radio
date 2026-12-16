@@ -20,6 +20,8 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.VodTitleAudioSubOverride
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
+import cu.mitvplus.raat.data.youtube.YouTubeDefaultChannels
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -67,11 +69,19 @@ class PreferencesRepository(private val context: Context) {
         val PER_CHANNEL_RESOLUTION_JSON = stringPreferencesKey("per_channel_resolution_json")
         val DNS_SYSTEM_MODE = stringPreferencesKey("dns_system_mode")
         val SEASONAL_THEME_MODE = stringPreferencesKey("seasonal_theme_mode")
+        val YOUTUBE_SUBSCRIPTIONS_JSON = stringPreferencesKey("youtube_subscriptions_json")
+        val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
         val storedM3u = parseM3uSources(prefs[Keys.M3U_SOURCES_JSON])
         val m3uSources = mergePresetM3uSources(storedM3u)
+        val ytSeeded = prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] == true
+        val ytSubs = if (!ytSeeded && prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()) {
+            YouTubeDefaultChannels.defaults
+        } else {
+            parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON])
+        }
         UserPreferencesState(
             favoriteChannelIds = prefs[Keys.FAVORITE_CHANNELS] ?: emptySet(),
             seededDefaultFavoriteKeys = prefs[Keys.SEEDED_DEFAULT_FAVORITE_KEYS] ?: emptySet(),
@@ -93,7 +103,8 @@ class PreferencesRepository(private val context: Context) {
             subtitleBackground = enumOrDefault(prefs[Keys.SUBTITLE_BG], SubtitleBackground.OUTLINE),
             dnsSystemMode = enumOrDefault(prefs[Keys.DNS_SYSTEM_MODE], DnsSystemMode.DIRECT),
             seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
-            installedM3uSources = m3uSources
+            installedM3uSources = m3uSources,
+            youtubeSubscriptions = ytSubs
         )
     }
 
@@ -156,11 +167,17 @@ class PreferencesRepository(private val context: Context) {
                 },
                 isPortal = entry.isPortal || (prev?.isPortal == true),
                 isMovieZone = entry.isMovieZone || (prev?.isMovieZone == true),
-                portalType = if (entry.episodeId != null) {
-                    "teleplay"
-                } else {
-                    entry.portalType.ifBlank { prev?.portalType ?: "movie" }
-                }
+                portalType = when {
+                    entry.portalType.equals("youtube", ignoreCase = true) ||
+                        prev?.portalType.equals("youtube", ignoreCase = true) -> "youtube"
+                    entry.episodeId != null -> "teleplay"
+                    else -> entry.portalType.ifBlank { prev?.portalType ?: "movie" }
+                },
+                youtubeChannelId = entry.youtubeChannelId.ifBlank { prev?.youtubeChannelId.orEmpty() },
+                youtubeChannelName = entry.youtubeChannelName.ifBlank { prev?.youtubeChannelName.orEmpty() },
+                youtubeChannelHandle = entry.youtubeChannelHandle.ifBlank { prev?.youtubeChannelHandle.orEmpty() },
+                youtubeChannelAvatarUrl = entry.youtubeChannelAvatarUrl.ifBlank { prev?.youtubeChannelAvatarUrl.orEmpty() },
+                isYouTubeLive = entry.isYouTubeLive || (prev?.isYouTubeLive == true)
             )
             map[entry.mediaId] = merged
             prefs[Keys.WATCH_HISTORY_JSON] = serializeWatchHistory(map.values)
@@ -347,6 +364,11 @@ class PreferencesRepository(private val context: Context) {
                     put("seasonNumber", item.seasonNumber)
                     put("episodeNumber", item.episodeNumber)
                     put("episodeSeriesId", item.episodeSeriesId)
+                    if (item.youtubeChannelId.isNotBlank()) put("youtubeChannelId", item.youtubeChannelId)
+                    if (item.youtubeChannelName.isNotBlank()) put("youtubeChannelName", item.youtubeChannelName)
+                    if (item.youtubeChannelHandle.isNotBlank()) put("youtubeChannelHandle", item.youtubeChannelHandle)
+                    if (item.youtubeChannelAvatarUrl.isNotBlank()) put("youtubeChannelAvatarUrl", item.youtubeChannelAvatarUrl)
+                    if (item.isYouTubeLive) put("isYouTubeLive", true)
                 }
             )
         }
@@ -461,7 +483,12 @@ class PreferencesRepository(private val context: Context) {
                     episodeTitle = episodeTitle,
                     seasonNumber = obj.optInt("seasonNumber", 1),
                     episodeNumber = obj.optInt("episodeNumber", 1),
-                    episodeSeriesId = obj.optString("episodeSeriesId", "")
+                    episodeSeriesId = obj.optString("episodeSeriesId", ""),
+                    youtubeChannelId = obj.optString("youtubeChannelId", ""),
+                    youtubeChannelName = obj.optString("youtubeChannelName", ""),
+                    youtubeChannelHandle = obj.optString("youtubeChannelHandle", ""),
+                    youtubeChannelAvatarUrl = obj.optString("youtubeChannelAvatarUrl", ""),
+                    isYouTubeLive = obj.optBoolean("isYouTubeLive", false)
                 )
             }
             result
@@ -605,6 +632,146 @@ class PreferencesRepository(private val context: Context) {
         val presetIds = SampleCatalogProvider.presetM3uSources.map { it.id }.toSet()
         val customs = stored.filterNot { it.id in presetIds }
         return presets + customs
+    }
+
+    suspend fun ensureDefaultYouTubeSubscriptionsSeeded() {
+        context.xuperDataStore.edit { prefs ->
+            if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] == true) return@edit
+            val current = parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON])
+            if (current.isEmpty()) {
+                prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON] = serializeYouTubeSubscriptions(YouTubeDefaultChannels.defaults)
+            }
+            prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] = true
+        }
+    }
+
+    suspend fun subscribeYouTubeChannel(subscription: YouTubeChannelSubscription) {
+        val cleanName = subscription.name.trim()
+        val cleanId = subscription.channelId.trim()
+        val cleanHandle = subscription.normalizedHandle
+        if (cleanName.isBlank() && cleanId.isBlank() && cleanHandle.isBlank()) return
+        context.xuperDataStore.edit { prefs ->
+            val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
+                prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
+            ) {
+                YouTubeDefaultChannels.defaults.toMutableList()
+            } else {
+                parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON]).toMutableList()
+            }
+            val existingIdx = current.indexOfFirst {
+                it.matches(cleanId, cleanHandle, cleanName)
+            }
+            val entry = subscription.copy(
+                channelId = cleanId.ifBlank { current.getOrNull(existingIdx)?.channelId.orEmpty() },
+                handle = cleanHandle.ifBlank { current.getOrNull(existingIdx)?.normalizedHandle.orEmpty() },
+                name = cleanName.ifBlank { current.getOrNull(existingIdx)?.name ?: cleanHandle.ifBlank { cleanId } },
+                avatarUrl = subscription.avatarUrl.ifBlank { current.getOrNull(existingIdx)?.avatarUrl.orEmpty() },
+                addedAtMs = if (existingIdx >= 0) current[existingIdx].addedAtMs else System.currentTimeMillis()
+            )
+            if (existingIdx >= 0) {
+                current[existingIdx] = entry
+            } else {
+                current.add(entry)
+            }
+            prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] = true
+            prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON] = serializeYouTubeSubscriptions(current)
+        }
+    }
+
+    suspend fun unsubscribeYouTubeChannel(channelId: String, handle: String = "", name: String = "") {
+        context.xuperDataStore.edit { prefs ->
+            val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
+                prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
+            ) {
+                YouTubeDefaultChannels.defaults.toMutableList()
+            } else {
+                parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON]).toMutableList()
+            }
+            val updated = current.filterNot { it.matches(channelId, handle, name) }
+            prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] = true
+            prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON] = serializeYouTubeSubscriptions(updated)
+        }
+    }
+
+    suspend fun updateYouTubeChannelMetadata(
+        handleOrKey: String,
+        resolvedChannelId: String,
+        resolvedName: String,
+        resolvedAvatarUrl: String
+    ) {
+        if (resolvedChannelId.isBlank() && resolvedAvatarUrl.isBlank()) return
+        context.xuperDataStore.edit { prefs ->
+            val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
+                prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
+            ) {
+                YouTubeDefaultChannels.defaults.toMutableList()
+            } else {
+                parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON]).toMutableList()
+            }
+            var changed = false
+            val updated = current.map { sub ->
+                val matches = sub.stableKey.equals(handleOrKey, ignoreCase = true) ||
+                    sub.matches(resolvedChannelId, handleOrKey, resolvedName)
+                if (!matches) {
+                    sub
+                } else {
+                    val newId = resolvedChannelId.ifBlank { sub.channelId }
+                    val newName = resolvedName.ifBlank { sub.name }
+                    val newAvatar = resolvedAvatarUrl.ifBlank { sub.avatarUrl }
+                    if (newId != sub.channelId || newName != sub.name || newAvatar != sub.avatarUrl) {
+                        changed = true
+                        sub.copy(channelId = newId, name = newName, avatarUrl = newAvatar)
+                    } else {
+                        sub
+                    }
+                }
+            }
+            if (changed) {
+                prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] = true
+                prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON] = serializeYouTubeSubscriptions(updated)
+            }
+        }
+    }
+
+    private fun serializeYouTubeSubscriptions(items: List<YouTubeChannelSubscription>): String {
+        val arr = JSONArray()
+        items.forEach { sub ->
+            arr.put(
+                JSONObject().apply {
+                    put("channelId", sub.channelId)
+                    put("handle", sub.handle)
+                    put("name", sub.name)
+                    put("avatarUrl", sub.avatarUrl)
+                    put("subscriberCountText", sub.subscriberCountText)
+                    put("addedAtMs", sub.addedAtMs)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseYouTubeSubscriptions(raw: String?): List<YouTubeChannelSubscription> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<YouTubeChannelSubscription>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                val channelId = obj.optString("channelId", "").trim()
+                val handle = obj.optString("handle", "").trim()
+                if (name.isBlank() && channelId.isBlank() && handle.isBlank()) continue
+                list += YouTubeChannelSubscription(
+                    channelId = channelId,
+                    handle = handle,
+                    name = name.ifBlank { handle.ifBlank { channelId } },
+                    avatarUrl = obj.optString("avatarUrl", "").trim(),
+                    subscriberCountText = obj.optString("subscriberCountText", "").trim(),
+                    addedAtMs = obj.optLong("addedAtMs", 0L)
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {

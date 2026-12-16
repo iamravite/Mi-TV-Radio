@@ -164,6 +164,7 @@ dependencies {
   implementation(libs.media3.datasource.okhttp)
   implementation(libs.media3.ui)
   implementation(libs.media3.ffmpeg.decoder)
+  implementation(libs.jump3r)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

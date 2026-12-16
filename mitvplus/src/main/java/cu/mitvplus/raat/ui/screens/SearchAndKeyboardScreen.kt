@@ -34,6 +34,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,18 +43,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SpaceBar
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -71,10 +81,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.Coil
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
@@ -91,6 +104,8 @@ import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
+import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
+import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import cu.mitvplus.raat.ui.PrecomputedSearchResults
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperPosterCard
@@ -111,6 +126,7 @@ import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.XuperCrimson
 import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -149,7 +165,11 @@ fun SearchScreen(
     onToggleKeyboardMode: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
     onPlayChannel: (LiveChannel) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    youtubeSubscriptions: List<YouTubeChannelSubscription> = emptyList(),
+    onPlayYouTubeVideo: (MediaItem) -> Unit = onOpenDetail,
+    onToggleYouTubeSubscription: (channelId: String, handle: String, name: String, avatarUrl: String) -> Unit = { _, _, _, _ -> },
+    onDownloadYouTubeVideo: ((MediaItem) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -242,17 +262,26 @@ fun SearchScreen(
             fallbackRankedVod.filter { !it.isExact && (it.item.isSeriesLike || it.item.seasons.isNotEmpty()) }
         }
     }
+    val youtubeResults = remember(precomputedResults, trimmedSubmittedQuery) {
+        if (precomputedResults != null && trimmedSubmittedQuery.isNotBlank() && precomputedResults.query == trimmedSubmittedQuery) {
+            precomputedResults.youtubeResults
+        } else {
+            emptyList()
+        }
+    }
     val totalChannelCount = exactChannels.size + partialChannels.size
     val totalVodCount = exactVod.size + moviesList.size + seriesList.size
+    val totalYouTubeCount = youtubeResults.size
 
     // Stable key of the very first result (exact match first!) so D-pad auto-focuses it on search submit
-    val firstResultFocusKey: String? = remember(exactChannels, exactVod, partialChannels, moviesList, seriesList) {
+    val firstResultFocusKey: String? = remember(exactChannels, exactVod, partialChannels, moviesList, seriesList, youtubeResults) {
         when {
             exactChannels.isNotEmpty() -> "search_exact_ch_${exactChannels.first().channel.id}"
             exactVod.isNotEmpty() -> "search_exact_vod_${exactVod.first().item.id}"
             partialChannels.isNotEmpty() -> "search_ch_${partialChannels.first().channel.id}"
             moviesList.isNotEmpty() -> "search_vod_${moviesList.first().item.id}"
             seriesList.isNotEmpty() -> "search_vod_${seriesList.first().item.id}"
+            youtubeResults.isNotEmpty() -> "search_yt_${youtubeResults.first().videoId}"
             else -> null
         }
     }
@@ -326,6 +355,7 @@ fun SearchScreen(
             s.startsWith("mobile_ch_") -> "search_ch_${s.removePrefix("mobile_ch_")}"
             s.startsWith("mobile_movie_vod_") -> "search_vod_${s.removePrefix("mobile_movie_vod_")}"
             s.startsWith("mobile_series_vod_") -> "search_vod_${s.removePrefix("mobile_series_vod_")}"
+            s.startsWith("yt_res_") -> "search_yt_${s.removePrefix("yt_res_")}"
             s.startsWith("pop_") -> "search_pop_${s.removePrefix("pop_")}"
             else -> null
         }
@@ -343,6 +373,7 @@ fun SearchScreen(
                         allMatchedChannels.isNotEmpty() -> "search_ch_${allMatchedChannels.first().channel.id}"
                         allMovies.isNotEmpty() -> "search_vod_${allMovies.first().item.id}"
                         allSeries.isNotEmpty() -> "search_vod_${allSeries.first().item.id}"
+                        youtubeResults.isNotEmpty() -> "search_yt_${youtubeResults.first().videoId}"
                         else -> null
                     }
                 } else {
@@ -704,7 +735,7 @@ fun SearchScreen(
                         )
                     }
                 }
-            } else if (totalVodCount == 0 && totalChannelCount == 0) {
+            } else if (totalVodCount == 0 && totalChannelCount == 0 && totalYouTubeCount == 0) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -736,7 +767,7 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Resultados (${totalChannelCount + totalVodCount})",
+                        text = "Resultados (${totalChannelCount + totalVodCount + totalYouTubeCount})",
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary
                     )
@@ -768,6 +799,7 @@ fun SearchScreen(
                         partialChannels,
                         moviesList,
                         seriesList,
+                        youtubeResults,
                         allMatchedChannels,
                         allMobileMovies,
                         allMobileSeries
@@ -781,6 +813,21 @@ fun SearchScreen(
                             val target = SearchGridFocusTarget(focusKey = focusKey, gridIndex = gridIdx++)
                             rows.add(listOf(target))
                             coords[focusKey] = r to 0
+                        }
+
+                        fun addYouTubeRow(videoId: String) {
+                            val r = rows.size
+                            val gIdx = gridIdx++
+                            val playKey = "search_yt_$videoId"
+                            val subKey = "search_yt_sub_$videoId"
+                            coords[playKey] = r to 0
+                            coords[subKey] = r to 1
+                            rows.add(
+                                listOf(
+                                    SearchGridFocusTarget(focusKey = playKey, gridIndex = gIdx),
+                                    SearchGridFocusTarget(focusKey = subKey, gridIndex = gIdx)
+                                )
+                            )
                         }
 
                         fun addChunkedRows(keys: List<String>) {
@@ -807,6 +854,10 @@ fun SearchScreen(
                                 gridIdx++ // hdr_mobile_series_sec
                                 addChunkedRows(allMobileSeries.map { "search_vod_${it.item.id}" })
                             }
+                            if (youtubeResults.isNotEmpty()) {
+                                gridIdx++ // hdr_yt_sec
+                                youtubeResults.forEach { addYouTubeRow(it.videoId) }
+                            }
                         } else {
                             if (exactChannels.isNotEmpty() || exactVod.isNotEmpty()) {
                                 gridIdx++ // hdr_exact
@@ -824,6 +875,10 @@ fun SearchScreen(
                             if (seriesList.isNotEmpty()) {
                                 gridIdx++ // hdr_series_sec
                                 addChunkedRows(seriesList.map { "search_vod_${it.item.id}" })
+                            }
+                            if (youtubeResults.isNotEmpty()) {
+                                gridIdx++ // hdr_yt_sec
+                                youtubeResults.forEach { addYouTubeRow(it.videoId) }
                             }
                         }
                         rows to coords
@@ -952,6 +1007,58 @@ fun SearchScreen(
                                                     onFocusVodItem(item)
                                                 }
                                             }
+                                    )
+                                }
+                            }
+
+                            if (youtubeResults.isNotEmpty()) {
+                                item(key = "hdr_yt_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "YouTube 16:9 (${youtubeResults.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = XuperGold,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                gridItems(
+                                    items = youtubeResults,
+                                    key = { "yt_res_${it.videoId}" },
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) { yt ->
+                                    val playKey = "search_yt_${yt.videoId}"
+                                    val subKey = "search_yt_sub_${yt.videoId}"
+                                    val (r, _) = coordByFocusKey[playKey] ?: (0 to 0)
+                                    val isSubscribed = youtubeSubscriptions.any { sub ->
+                                        (yt.channelId.isNotBlank() && sub.channelId.equals(yt.channelId, ignoreCase = true)) ||
+                                            (yt.channelHandle.isNotBlank() && sub.handle.equals(yt.channelHandle, ignoreCase = true)) ||
+                                            sub.name.equals(yt.channelName, ignoreCase = true)
+                                    }
+                                    val ytMedia = remember(yt) { yt.toMediaItem() }
+                                    SearchYouTubeResultCard(
+                                        video = yt,
+                                        isSubscribed = isSubscribed,
+                                        isMobile = isMobile,
+                                        onPlay = {
+                                            onRememberFocus(playKey)
+                                            onPlayYouTubeVideo(ytMedia)
+                                        },
+                                        onToggleSubscribe = {
+                                            onToggleYouTubeSubscription(
+                                                yt.channelId,
+                                                yt.channelHandle,
+                                                yt.channelName,
+                                                yt.channelAvatarUrl
+                                            )
+                                        },
+                                        onDownload = onDownloadYouTubeVideo?.let { dl -> { dl(ytMedia) } },
+                                        playModifier = Modifier
+                                            .focusRequester(requesterFor(playKey))
+                                            .searchGridDpad(r, 0, focusRows)
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(playKey) },
+                                        subModifier = Modifier
+                                            .focusRequester(requesterFor(subKey))
+                                            .searchGridDpad(r, 1, focusRows)
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(subKey) }
                                     )
                                 }
                             }
@@ -1149,6 +1256,58 @@ fun SearchScreen(
                                                 }
                                         )
                                     }
+                                }
+                            }
+
+                            if (youtubeResults.isNotEmpty()) {
+                                item(key = "hdr_yt_sec", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "YouTube 16:9 (${youtubeResults.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = XuperGold,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    )
+                                }
+                                gridItems(
+                                    items = youtubeResults,
+                                    key = { "yt_res_${it.videoId}" },
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) { yt ->
+                                    val playKey = "search_yt_${yt.videoId}"
+                                    val subKey = "search_yt_sub_${yt.videoId}"
+                                    val (r, _) = coordByFocusKey[playKey] ?: (0 to 0)
+                                    val isSubscribed = youtubeSubscriptions.any { sub ->
+                                        (yt.channelId.isNotBlank() && sub.channelId.equals(yt.channelId, ignoreCase = true)) ||
+                                            (yt.channelHandle.isNotBlank() && sub.handle.equals(yt.channelHandle, ignoreCase = true)) ||
+                                            sub.name.equals(yt.channelName, ignoreCase = true)
+                                    }
+                                    val ytMedia = remember(yt) { yt.toMediaItem() }
+                                    SearchYouTubeResultCard(
+                                        video = yt,
+                                        isSubscribed = isSubscribed,
+                                        isMobile = isMobile,
+                                        onPlay = {
+                                            onRememberFocus(playKey)
+                                            onPlayYouTubeVideo(ytMedia)
+                                        },
+                                        onToggleSubscribe = {
+                                            onToggleYouTubeSubscription(
+                                                yt.channelId,
+                                                yt.channelHandle,
+                                                yt.channelName,
+                                                yt.channelAvatarUrl
+                                            )
+                                        },
+                                        onDownload = onDownloadYouTubeVideo?.let { dl -> { dl(ytMedia) } },
+                                        playModifier = Modifier
+                                            .focusRequester(requesterFor(playKey))
+                                            .searchGridDpad(r, 0, focusRows)
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(playKey) },
+                                        subModifier = Modifier
+                                            .focusRequester(requesterFor(subKey))
+                                            .searchGridDpad(r, 1, focusRows)
+                                            .onFocusChanged { if (it.isFocused) onRememberFocus(subKey) }
+                                    )
                                 }
                             }
                         }
@@ -1613,3 +1772,166 @@ fun TvOnScreenUrlKeyboardDialog(
         }
     }
 }
+
+@Composable
+private fun SearchYouTubeResultCard(
+    video: YouTubeVideoItem,
+    isSubscribed: Boolean,
+    isMobile: Boolean,
+    onPlay: () -> Unit,
+    onToggleSubscribe: () -> Unit,
+    onDownload: (() -> Unit)?,
+    playModifier: Modifier = Modifier,
+    subModifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var isPlayFocused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            onClick = onPlay,
+            shape = RoundedCornerShape(12.dp),
+            color = if (isPlayFocused) CinemaSurfaceElevated else CinemaSurface,
+            border = BorderStroke(
+                width = if (isPlayFocused) 2.dp else 1.dp,
+                color = if (isPlayFocused) FocusRingWhite else CinemaBorder
+            ),
+            modifier = playModifier
+                .weight(1f)
+                .onFocusChanged { isPlayFocused = it.isFocused }
+                .testTag("search_yt_${video.videoId}")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(if (isMobile) 124.dp else 136.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(CinemaVoid),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (video.thumbnailUrl.isNotBlank()) {
+                        val req = remember(video.thumbnailUrl) {
+                            ImageRequest.Builder(context)
+                                .data(video.thumbnailUrl)
+                                .size(320, 180)
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = req,
+                            contentDescription = video.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.OndemandVideo,
+                            contentDescription = null,
+                            tint = XuperGold,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+
+                    val badgeText = if (video.isLiveStream) "EN VIVO" else video.durationLabel
+                    if (badgeText.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (video.isLiveStream) XuperCrimsonBright else CinemaScrimDeep.copy(alpha = 0.88f)
+                                )
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = video.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val channelMeta = listOf(
+                        video.channelName,
+                        video.publishedText.ifBlank { video.viewCountText }
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    Text(
+                        text = channelMeta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            XuperTvPillButton(
+                text = if (isSubscribed) "Suscrito" else "Suscribirse",
+                icon = if (isSubscribed) Icons.Filled.Check else Icons.Filled.Add,
+                isSelected = isSubscribed,
+                isGoldAccent = isSubscribed,
+                onClick = onToggleSubscribe,
+                testTag = "search_yt_sub_${video.videoId}",
+                fontSize = 11.5.sp,
+                minHeight = if (isMobile) 48.dp else 36.dp,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = subModifier
+            )
+            if (isMobile && !video.isLiveStream && onDownload != null) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CinemaSurfaceElevated)
+                        .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onDownload)
+                        .testTag("search_yt_dl_${video.videoId}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = "Descargar video o MP3",
+                        tint = XuperGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+

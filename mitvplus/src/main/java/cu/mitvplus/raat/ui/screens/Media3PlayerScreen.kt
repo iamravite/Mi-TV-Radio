@@ -64,10 +64,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -79,6 +81,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Star
@@ -193,6 +196,7 @@ import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.VodMediaCache
+import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.components.SeasonalPlayerBottomBarEffect
 import cu.mitvplus.raat.ui.components.TvKeyBackGuard
@@ -280,7 +284,15 @@ fun Media3PlayerHost(
     onToggleChannelFavorite: (String) -> Unit,
     onToggleMyList: (String) -> Unit = {},
     onPrewarmNextVodEpisode: (MediaItem, EpisodeItem) -> Unit = { _, _ -> },
-    onPrewarmAdjacentLiveChannels: (String) -> Unit = {}
+    onPrewarmAdjacentLiveChannels: (String) -> Unit = {},
+    isYouTubeSubscribed: Boolean = false,
+    onToggleYouTubeSubscribe: (channelId: String, handle: String, name: String, avatarUrl: String) -> Unit = { _, _, _, _ -> },
+    onUpdateYouTubeVideoResolution: (mediaId: String, heightPx: Int) -> Unit = { _, _ -> },
+    youtubeDownloadFormats: List<YouTubeDownloadFormat> = emptyList(),
+    isLoadingYouTubeDownloadFormats: Boolean = false,
+    youtubeDownloadFormatsError: String? = null,
+    onOpenYouTubeDownloadFormats: (MediaItem) -> Unit = {},
+    onStartYouTubeDownload: (MediaItem, YouTubeDownloadFormat) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val isMobile = BuildConfig.IS_MOBILE
@@ -289,7 +301,11 @@ fun Media3PlayerHost(
     val currentEffectivePref = when (val t = activeTarget) {
         is PlayerTarget.Live -> preferences.perChannelResolutionHeight[t.channel.id]
             ?: preferences.preferredResolutionHeight
-        is PlayerTarget.Vod -> preferences.preferredResolutionHeight
+        is PlayerTarget.Vod -> if (t.item.isYouTube) {
+            effectiveResolutionHeight
+        } else {
+            preferences.preferredResolutionHeight
+        }
     }
     var pendingExplicitPrefHeight by remember(activeTarget) { mutableStateOf<Int?>(null) }
     LaunchedEffect(currentEffectivePref) {
@@ -297,6 +313,8 @@ fun Media3PlayerHost(
     }
     val effectivePrefNow = pendingExplicitPrefHeight ?: currentEffectivePref
     var activeStreamOverrideUrl by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var activeAudioOverrideUrl by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var activeAudioOverrideHeaders by remember(activeTarget) { mutableStateOf<Map<String, String>?>(null) }
     var activeVariantHeaders by remember(activeTarget) { mutableStateOf<Map<String, String>?>(null) }
     var activeVariantLabel by remember(activeTarget) { mutableStateOf<String?>(null) }
     var selectedVariantIndex by remember(activeTarget) { mutableStateOf<Int?>(null) }
@@ -309,6 +327,10 @@ fun Media3PlayerHost(
     var retryCounter by remember(activeTarget) { mutableIntStateOf(0) }
     var autoResetNextRetry by remember(activeTarget) { mutableStateOf(false) }
     var isResolvingStream by remember(activeTarget) { mutableStateOf(true) }
+    var sponsorSkipEnabled by remember(activeTarget) { mutableStateOf(true) }
+    var sponsorSkipBanner by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var lastSkippedSponsorUuid by remember(activeTarget) { mutableStateOf<String?>(null) }
+    var showYouTubeDownloadModal by remember(activeTarget) { mutableStateOf(false) }
     var resumeSeekTargetMs by remember(activeTarget) {
         mutableLongStateOf((activeTarget as? PlayerTarget.Vod)?.startPositionMs ?: 0L)
     }
@@ -695,6 +717,7 @@ fun Media3PlayerHost(
         forceOnSeek: Boolean = false
     ) {
         val vod = activeTarget as? PlayerTarget.Vod ?: return
+        if (vod.item.isYouTubeLive) return
         if (!forceOnSeek && shouldSkipClobberingSavedVodBookmark(targetPosMs)) return
         if ((forceOnSeek || resumeSeekTargetMs <= 1000L) && targetPosMs > 2000L) {
             onSaveVodProgress(
@@ -781,6 +804,8 @@ fun Media3PlayerHost(
             saveVodProgressSnapshot()
             hardStopCurrentStream()
             activeStreamOverrideUrl = null
+            activeAudioOverrideUrl = null
+            activeAudioOverrideHeaders = null
             activeVariantHeaders = null
             activeVariantLabel = null
             selectedVariantIndex = null
@@ -1039,6 +1064,8 @@ fun Media3PlayerHost(
                             val prefVar = stream.qualityVariants[preferredVarIdx]
                             chosenIdx = preferredVarIdx
                             activeStreamOverrideUrl = prefVar.streamUrl
+                            activeAudioOverrideUrl = prefVar.audioStreamUrl
+                            activeAudioOverrideHeaders = prefVar.audioHeaders.takeIf { it.isNotEmpty() }
                             activeVariantHeaders = prefVar.headers.takeIf { it.isNotEmpty() }
                             activeVariantLabel = prefVar.label
                             selectedVariantIndex = preferredVarIdx
@@ -1051,6 +1078,11 @@ fun Media3PlayerHost(
                 if (stream.qualityVariants.isNotEmpty()) {
                     if (selectedVariantIndex == null || activeStreamOverrideUrl == null) {
                         selectedVariantIndex = chosenIdx
+                    }
+                    if (activeAudioOverrideUrl == null) {
+                        val chosenVar = stream.qualityVariants.getOrNull(selectedVariantIndex ?: chosenIdx)
+                        activeAudioOverrideUrl = chosenVar?.audioStreamUrl
+                        activeAudioOverrideHeaders = chosenVar?.audioHeaders?.takeIf { it.isNotEmpty() }
                     }
                     if (activeVariantLabel == null) {
                         activeVariantLabel = stream.qualityVariants[chosenIdx].label
@@ -1178,7 +1210,9 @@ fun Media3PlayerHost(
                 setDefaultRequestProperties(targetHeaders)
             }
         }
-        val looksLikeHls = stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+        val activeVariantForMedia = selectedVariantIndex?.let { stream.qualityVariants.getOrNull(it) }
+        val looksLikeHls = (activeVariantForMedia?.isHls == true) ||
+            stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
             targetUrl.contains(".m3u8", ignoreCase = true) ||
             Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
         val dataSourceFactory = if (activeTarget is PlayerTarget.Vod) {
@@ -1245,6 +1279,10 @@ fun Media3PlayerHost(
         val tsFlags = if (isLiveTarget) DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES else 0
         val builtMediaItem = mediaItemBuilder.build()
         val isHlsStream = looksLikeHls
+        val targetAudioUrl = activeAudioOverrideUrl ?: activeVariantForMedia?.audioStreamUrl
+        val targetAudioHeaders = activeAudioOverrideHeaders
+            ?: activeVariantForMedia?.audioHeaders?.takeIf { it.isNotEmpty() }
+            ?: targetHeaders
         val mediaSource = if (activeTarget is PlayerTarget.Vod) {
             VodSubtitleSupport.buildVodMediaSource(
                 baseMediaItem = builtMediaItem,
@@ -1256,7 +1294,9 @@ fun Media3PlayerHost(
                 httpClient = httpClient,
                 dataSourceFactory = dataSourceFactory,
                 loadErrorHandlingPolicy = resilientLoadErrorPolicy,
-                subConfigs = vodSubConfigs
+                subConfigs = vodSubConfigs,
+                audioStreamUrl = targetAudioUrl,
+                audioHeaders = targetAudioHeaders
             )
         } else if (isHlsStream) {
             val liveSubtitleParserFactory = DefaultSubtitleParserFactory()
@@ -2849,7 +2889,40 @@ fun Media3PlayerHost(
         }
     }
 
-    val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal
+    val anyModalOpenNow = showChannelDrawer || showEpisodesDrawer || showPlayerSettingsModal || showYouTubeDownloadModal
+
+    // SponsorBlock auto-skip loop for native YouTube ad/promo segments
+    LaunchedEffect(activeTarget, resolvedStream, sponsorSkipEnabled, isPlaying, isScrubbing, isResolvingStream) {
+        val segments = resolvedStream?.sponsorSegments.orEmpty()
+        if (!sponsorSkipEnabled || segments.isEmpty() || !isPlaying || isScrubbing || isResolvingStream) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            val nowPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val match = segments.firstOrNull { seg ->
+                nowPos in seg.startMs until seg.endMs &&
+                    (seg.endMs - seg.startMs) >= 1_000L &&
+                    seg.uuid != lastSkippedSponsorUuid
+            }
+            if (match != null) {
+                lastSkippedSponsorUuid = match.uuid
+                val skipTo = (match.endMs + 250L).let { target ->
+                    if (durationMs > 0L) target.coerceAtMost(durationMs) else target
+                }
+                exoPlayer.seekTo(skipTo)
+                currentPosMs = skipTo
+                sponsorSkipBanner = "AdBlock: ${match.categoryLabelEs} saltado"
+            }
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(sponsorSkipBanner) {
+        if (!sponsorSkipBanner.isNullOrBlank()) {
+            delay(2_800L)
+            sponsorSkipBanner = null
+        }
+    }
 
     LaunchedEffect(
         showSilentVodSeekOverlay,
@@ -2974,6 +3047,7 @@ fun Media3PlayerHost(
 
     fun selectHlsTrack(track: DetectedVideoTrack?) {
         val currentLive = activeTarget as? PlayerTarget.Live
+        val vodTarget = activeTarget as? PlayerTarget.Vod
         if (track == null) {
             manualAutoSelected = true
             userExplicitVideoOverride = false
@@ -2984,10 +3058,10 @@ fun Media3PlayerHost(
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .build()
             detectedVideoTracks = detectedVideoTracks.map { it.copy(isSelected = false) }
-            if (currentLive != null) {
-                onUpdateChannelResolution(currentLive.channel.id, 0)
-            } else {
-                onUpdatePreferredResolution(0)
+            when {
+                currentLive != null -> onUpdateChannelResolution(currentLive.channel.id, 0)
+                vodTarget?.item?.isYouTube == true -> onUpdateYouTubeVideoResolution(vodTarget.item.id, 0)
+                else -> onUpdatePreferredResolution(0)
             }
         } else {
             val currentTracks = exoPlayer.currentTracks
@@ -3017,10 +3091,10 @@ fun Media3PlayerHost(
                     cand.copy(isSelected = sameOriginal || sameResolved)
                 }
                 if (track.heightPx > 0) {
-                    if (currentLive != null) {
-                        onUpdateChannelResolution(currentLive.channel.id, track.heightPx)
-                    } else {
-                        onUpdatePreferredResolution(track.heightPx)
+                    when {
+                        currentLive != null -> onUpdateChannelResolution(currentLive.channel.id, track.heightPx)
+                        vodTarget?.item?.isYouTube == true -> onUpdateYouTubeVideoResolution(vodTarget.item.id, track.heightPx)
+                        else -> onUpdatePreferredResolution(track.heightPx)
                     }
                 }
             } else {
@@ -3040,10 +3114,10 @@ fun Media3PlayerHost(
                     it.copy(isSelected = it.groupIndex == track.groupIndex && it.trackIndex == track.trackIndex)
                 }
                 if (track.heightPx > 0) {
-                    if (currentLive != null) {
-                        onUpdateChannelResolution(currentLive.channel.id, track.heightPx)
-                    } else {
-                        onUpdatePreferredResolution(track.heightPx)
+                    when {
+                        currentLive != null -> onUpdateChannelResolution(currentLive.channel.id, track.heightPx)
+                        vodTarget?.item?.isYouTube == true -> onUpdateYouTubeVideoResolution(vodTarget.item.id, track.heightPx)
+                        else -> onUpdatePreferredResolution(track.heightPx)
                     }
                 }
             }
@@ -3108,7 +3182,7 @@ fun Media3PlayerHost(
     fun selectStreamVariant(variant: StreamQualityVariant, variantIdx: Int) {
         val currentLive = activeTarget as? PlayerTarget.Live
         val vodTarget = activeTarget as? PlayerTarget.Vod
-        resumeSeekTargetMs = if (vodTarget != null) {
+        resumeSeekTargetMs = if (vodTarget != null && !vodTarget.item.isYouTubeLive) {
             effectiveSeekBasePosMs().coerceAtLeast(0L)
         } else {
             0L
@@ -3148,23 +3222,29 @@ fun Media3PlayerHost(
             isInPlaceVodSwitch = true
             activeVariantHeaders = variant.headers.takeIf { it.isNotEmpty() }
             activeStreamOverrideUrl = variant.streamUrl
+            activeAudioOverrideUrl = variant.audioStreamUrl
+            activeAudioOverrideHeaders = variant.audioHeaders.takeIf { it.isNotEmpty() }
             variantSelectionNonce += 1
         } else if (activeTarget is PlayerTarget.Vod && variant.trackIndex >= 0) {
             isInPlaceVodSwitch = true
             activeStreamOverrideUrl = null
+            activeAudioOverrideUrl = null
+            activeAudioOverrideHeaders = null
             activeVariantHeaders = null
             selectedVodTrackIndex = variant.trackIndex
         } else {
             activeVariantHeaders = variant.headers.takeIf { it.isNotEmpty() }
             activeStreamOverrideUrl = variant.streamUrl
+            activeAudioOverrideUrl = variant.audioStreamUrl
+            activeAudioOverrideHeaders = variant.audioHeaders.takeIf { it.isNotEmpty() }
             selectedLiveVariantTrackIndex = variant.trackIndex.takeIf { it >= 0 }
             variantSelectionNonce += 1
         }
         if (variant.heightPx > 0) {
-            if (currentLive != null) {
-                onUpdateChannelResolution(currentLive.channel.id, variant.heightPx)
-            } else {
-                onUpdatePreferredResolution(variant.heightPx)
+            when {
+                currentLive != null -> onUpdateChannelResolution(currentLive.channel.id, variant.heightPx)
+                vodTarget?.item?.isYouTube == true -> onUpdateYouTubeVideoResolution(vodTarget.item.id, variant.heightPx)
+                else -> onUpdatePreferredResolution(variant.heightPx)
             }
         }
     }
@@ -3927,6 +4007,35 @@ fun Media3PlayerHost(
             }
         }
 
+        if (!sponsorSkipBanner.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isMobile) 56.dp else 72.dp)
+                    .zIndex(9f)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CinemaScrimDeep.copy(alpha = 0.92f))
+                    .border(1.dp, XuperGold, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .testTag("player_sponsorblock_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Shield,
+                    contentDescription = null,
+                    tint = XuperGold,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = sponsorSkipBanner ?: "",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary
+                )
+            }
+        }
+
         if (errorMessage != null) {
             Column(
                 modifier = Modifier
@@ -4318,6 +4427,47 @@ fun Media3PlayerHost(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         minHeight = bottomActionMinHeight
                                     )
+                                }
+                                if (vodInfoItem.isYouTube) {
+                                    XuperTvPillButton(
+                                        text = if (isYouTubeSubscribed) "Suscrito" else "Suscribirse",
+                                        icon = if (isYouTubeSubscribed) Icons.Filled.Check else Icons.Filled.Add,
+                                        isSelected = isYouTubeSubscribed,
+                                        isGoldAccent = isYouTubeSubscribed,
+                                        onClick = {
+                                            onToggleYouTubeSubscribe(
+                                                vodInfoItem.youtubeChannelId,
+                                                vodInfoItem.youtubeChannelHandle,
+                                                vodInfoItem.youtubeChannelName,
+                                                ""
+                                            )
+                                            bumpOsd()
+                                        },
+                                        testTag = "player_youtube_subscribe_btn",
+                                        modifier = Modifier.focusProperties {
+                                            up = bottomUpTarget
+                                            down = vodPlayPauseFocusRequester
+                                        },
+                                        fontSize = 12.5.sp,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        minHeight = bottomActionMinHeight
+                                    )
+                                    if (isMobile && !vodInfoItem.isYouTubeLive) {
+                                        XuperTvPillButton(
+                                            text = "Descargar",
+                                            icon = Icons.Filled.Download,
+                                            isGoldAccent = true,
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                showYouTubeDownloadModal = true
+                                                onOpenYouTubeDownloadFormats(vodInfoItem)
+                                            },
+                                            testTag = "player_youtube_download_btn",
+                                            fontSize = 12.5.sp,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            minHeight = bottomActionMinHeight
+                                        )
+                                    }
                                 }
                                 XuperTvPillButton(
                                     text = "Ajustes",
@@ -6036,10 +6186,53 @@ fun Media3PlayerHost(
                             }
                         }
 
+                        if ((activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true) {
+                            PlayerSettingsSectionCard(
+                                title = "Bloqueador de anuncios",
+                                summary = if (sponsorSkipEnabled) "Activo" else "Pausado",
+                                icon = Icons.Filled.Shield
+                            ) {
+                                XuperTvPillButton(
+                                    text = if (sponsorSkipEnabled) {
+                                        "SponsorBlock + AdBlock activado"
+                                    } else {
+                                        "Saltar patrocinios pausado"
+                                    },
+                                    icon = Icons.Filled.Shield,
+                                    isSelected = sponsorSkipEnabled,
+                                    isGoldAccent = sponsorSkipEnabled,
+                                    onClick = {
+                                        activePopupInteractionTick += 1L
+                                        sponsorSkipEnabled = !sponsorSkipEnabled
+                                    },
+                                    testTag = "player_sponsorblock_toggle",
+                                    fontSize = 12.5.sp,
+                                    minHeight = optionMinHeight,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
             }
+        }
+
+        val vodForDownload = (activeTarget as? PlayerTarget.Vod)?.let { effectiveVodItem ?: it.item }
+        if (isMobile && showYouTubeDownloadModal && vodForDownload != null && vodForDownload.isYouTube) {
+            YouTubeDownloadFormatDialog(
+                media = vodForDownload,
+                formats = youtubeDownloadFormats,
+                isLoading = isLoadingYouTubeDownloadFormats,
+                errorMessage = youtubeDownloadFormatsError,
+                onRetryLoad = { onOpenYouTubeDownloadFormats(vodForDownload) },
+                onSelectFormat = { fmt ->
+                    onStartYouTubeDownload(vodForDownload, fmt)
+                    showYouTubeDownloadModal = false
+                },
+                onDismiss = { showYouTubeDownloadModal = false }
+            )
         }
     }
 }

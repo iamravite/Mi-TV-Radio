@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -448,12 +449,12 @@ fun XuperSideNavigationRail(
             )
         }
 
-        // Non-lazy Vertical Category Column so all 7 tabs fit cleanly and never drop focus
+        // Non-lazy Vertical Category Column so all 8 tabs fit cleanly and never drop focus
         Column(
             modifier = Modifier
                 .weight(1f)
                 .focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             val entries = HomeTab.entries
             entries.forEachIndexed { idx, tab ->
@@ -465,6 +466,7 @@ fun XuperSideNavigationRail(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
+                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.OndemandVideo
                 }
                 val tabRequester = remember(focusBridge, tab) { focusBridge.requesterForTab(tab) }
                 val prevRequester = remember(focusBridge, idx) {
@@ -482,12 +484,12 @@ fun XuperSideNavigationRail(
                         onSelectTab(tab)
                     },
                     isSelected = activeTab == tab,
-                    isGoldAccent = tab == HomeTab.LIVE,
+                    isGoldAccent = tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE,
                     fontSize = 13.sp,
                     horizontalArrangement = Arrangement.Start,
                     testTag = "nav_tab_${tab.name.lowercase()}",
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                    minHeight = 32.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(tabRequester)
@@ -640,6 +642,7 @@ fun XuperMobileTopBar(
             HomeTab.KIDS,
             HomeTab.ANIME,
             HomeTab.NOVELAS,
+            HomeTab.YOUTUBE,
             HomeTab.LIVE
         )
         LazyRow(
@@ -655,13 +658,14 @@ fun XuperMobileTopBar(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
+                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.OndemandVideo
                 }
                 XuperTvPillButton(
                     text = label,
                     icon = icon,
                     onClick = { onSelectTab(tab) },
                     isSelected = activeTab == tab,
-                    isGoldAccent = tab == HomeTab.LIVE,
+                    isGoldAccent = tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE,
                     fontSize = 12.5.sp,
                     testTag = "nav_tab_${tab.name.lowercase()}",
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)

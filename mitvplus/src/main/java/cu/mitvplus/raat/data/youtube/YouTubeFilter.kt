@@ -1,0 +1,195 @@
+package cu.mitvplus.raat.data.youtube
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
+
+object YouTubeFilter {
+
+    private val AD_HOST_OR_PATH_PATTERNS = listOf(
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "googleads.g.doubleclick.net",
+        "adservice.google",
+        "/pagead/",
+        "/ptracking",
+        "ad_break",
+        "&oad=",
+        "?oad=",
+        "&ctier=l",
+        "&adformat="
+    )
+
+    private val SHORTS_TAG_REGEX = Regex("(^|\\s)#shorts?(\\b|$)|(^|\\s)#reels?(\\b|$)", RegexOption.IGNORE_CASE)
+
+    fun isShortOrReelUrl(url: String?): Boolean {
+        val clean = url?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.contains("/shorts/") ||
+            clean.contains("/shorts?") ||
+            clean.contains("/reel/") ||
+            clean.contains("reelwatchendpoint")
+    }
+
+    fun isVerticalDimensions(width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return false
+        // Normal 16:9 is ~1.77, 4:3 is 1.33. Reject portrait / square-vertical (< 1.2)
+        val ratio = width.toFloat() / height.toFloat()
+        return height > width || ratio < 1.2f
+    }
+
+    fun isNormal16by9Video(
+        videoId: String,
+        title: String,
+        navigationUrl: String = "",
+        overlayStyle: String = "",
+        isShortEndpoint: Boolean = false,
+        thumbnailWidth: Int = 0,
+        thumbnailHeight: Int = 0,
+        isLive: Boolean = false
+    ): Boolean {
+        if (videoId.isBlank() || title.isBlank()) return false
+        if (isShortEndpoint) return false
+        if (overlayStyle.equals("SHORTS", ignoreCase = true)) return false
+        if (overlayStyle.equals("REELS", ignoreCase = true)) return false
+        if (isShortOrReelUrl(navigationUrl)) return false
+        if (SHORTS_TAG_REGEX.containsMatchIn(title)) return false
+        // Note: Standard YouTube feed/browse thumbnails for normal 16:9 videos are 16:9 (e.g. 336x188, 1280x720).
+        // YouTube Shorts in feeds sometimes use 405x720 or 270x480 portrait thumbnails.
+        if (thumbnailWidth > 0 && thumbnailHeight > 0 && isVerticalDimensions(thumbnailWidth, thumbnailHeight)) {
+            return false
+        }
+        // Upcoming premieres/waiting rooms without duration when not live are skipped only if tagged Shorts;
+        // live streams are allowed ONLY when horizontal/16:9 (which passed vertical check above).
+        if (isLive && thumbnailWidth > 0 && thumbnailHeight > 0 && isVerticalDimensions(thumbnailWidth, thumbnailHeight)) {
+            return false
+        }
+        return true
+    }
+
+    fun isAdOrTrackingUrl(url: String?): Boolean {
+        val clean = url?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return true
+        return AD_HOST_OR_PATH_PATTERNS.any { clean.contains(it) }
+    }
+
+    fun stripAdFields(playerJson: JSONObject): JSONObject {
+        playerJson.remove("adPlacements")
+        playerJson.remove("playerAds")
+        playerJson.remove("adSlots")
+        playerJson.remove("adBreakHeartbeatParams")
+        return playerJson
+    }
+
+    fun parseSponsorSegmentsJson(rawJson: String): List<SponsorSegment> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            val segments = mutableListOf<SponsorSegment>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val segArr = obj.optJSONArray("segment") ?: continue
+                if (segArr.length() < 2) continue
+                val startSec = segArr.optDouble(0, -1.0)
+                val endSec = segArr.optDouble(1, -1.0)
+                if (startSec < 0.0 || endSec <= startSec) continue
+                val startMs = (startSec * 1000.0).toLong()
+                val endMs = (endSec * 1000.0).toLong()
+                if (endMs - startMs < 400L) continue
+                segments += SponsorSegment(
+                    startMs = startMs,
+                    endMs = endMs,
+                    category = obj.optString("category", "sponsor"),
+                    uuid = obj.optString("UUID", "")
+                )
+            }
+            segments.sortedBy { it.startMs }
+        }.getOrDefault(emptyList())
+    }
+
+    fun scoreSearchRelevance(
+        video: YouTubeVideoItem,
+        query: String,
+        innerTubeOrderIndex: Int
+    ): Int {
+        val normQuery = normalizeForSearch(query)
+        val tokens = normQuery.split(' ').filter { it.length >= 2 }
+        if (tokens.isEmpty()) return (1000 - innerTubeOrderIndex).coerceAtLeast(1)
+
+        val normTitle = normalizeForSearch(video.title)
+        val normChannel = normalizeForSearch(video.channelName)
+        var score = (200 - innerTubeOrderIndex * 6).coerceAtLeast(0)
+
+        if (normTitle.contains(normQuery)) {
+            score += 400
+        }
+        if (normChannel.contains(normQuery)) {
+            score += 220
+        }
+
+        var matchedTokens = 0
+        for (token in tokens) {
+            if (normTitle.contains(token)) {
+                score += 90
+                matchedTokens++
+            } else if (normChannel.contains(token)) {
+                score += 55
+                matchedTokens++
+            } else if (normalizeForSearch(video.description).contains(token)) {
+                score += 20
+                matchedTokens++
+            }
+        }
+
+        if (tokens.size >= 2 && matchedTokens == tokens.size) {
+            score += 180
+        }
+        // Slight preference for actual 16:9 VOD or active live with reasonable metadata
+        if (matchedTokens == 0 && innerTubeOrderIndex > 5) {
+            score -= 120
+        }
+        return score
+    }
+
+    fun filterMostRelevantSearchResults(
+        candidates: List<YouTubeVideoItem>,
+        query: String,
+        maxResults: Int = 18
+    ): List<YouTubeVideoItem> {
+        if (candidates.isEmpty()) return emptyList()
+        val deduped = linkedMapOf<String, YouTubeVideoItem>()
+        candidates.forEachIndexed { idx, video ->
+            if (deduped.containsKey(video.videoId)) return@forEachIndexed
+            val score = scoreSearchRelevance(video, query, idx)
+            if (score > 40 || idx < 6) {
+                deduped[video.videoId] = video.copy(relevanceScore = score)
+            }
+        }
+        return deduped.values
+            .sortedByDescending { it.relevanceScore }
+            .take(maxResults)
+    }
+
+    fun parseDurationSeconds(durationText: String): Int {
+        val clean = durationText.trim()
+        if (clean.isEmpty() || clean.equals("LIVE", ignoreCase = true) || clean.equals("EN VIVO", ignoreCase = true)) {
+            return 0
+        }
+        val parts = clean.split(':').mapNotNull { it.trim().toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
+
+    private fun normalizeForSearch(raw: String): String {
+        val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
+        return decomposed
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+}

@@ -40,9 +40,15 @@ import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
+import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
+import cu.mitvplus.raat.data.youtube.YouTubeRepository
+import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -104,10 +110,12 @@ data class PrecomputedSearchResults(
     val partialChannels: List<M3uAndCatalogParser.RankedChannelMatch> = emptyList(),
     val exactVod: List<M3uAndCatalogParser.RankedVodMatch> = emptyList(),
     val partialMovies: List<M3uAndCatalogParser.RankedVodMatch> = emptyList(),
-    val partialSeries: List<M3uAndCatalogParser.RankedVodMatch> = emptyList()
+    val partialSeries: List<M3uAndCatalogParser.RankedVodMatch> = emptyList(),
+    val youtubeResults: List<YouTubeVideoItem> = emptyList()
 ) {
     val totalCount: Int
-        get() = exactChannels.size + partialChannels.size + exactVod.size + partialMovies.size + partialSeries.size
+        get() = exactChannels.size + partialChannels.size + exactVod.size +
+            partialMovies.size + partialSeries.size + youtubeResults.size
 }
 
 data class XuperUiState(
@@ -149,7 +157,15 @@ data class XuperUiState(
     val hasAppliedInitialHomeFocus: Boolean = false,
     val updateState: AppUpdateUiState = AppUpdateUiState(),
     val vodDownloadState: VodDownloadUiState = VodDownloadUiState(),
-    val detailRevision: Int = 0
+    val detailRevision: Int = 0,
+    val youtubeVideos: List<YouTubeVideoItem> = emptyList(),
+    val isLoadingYouTube: Boolean = false,
+    val youtubeError: String? = null,
+    val selectedYouTubeChannelKey: String = "ALL",
+    val perYouTubeVideoResolutionHeight: Map<String, Int> = emptyMap(),
+    val youtubeDownloadFormats: List<YouTubeDownloadFormat> = emptyList(),
+    val isLoadingYouTubeDownloadFormats: Boolean = false,
+    val youtubeDownloadFormatsError: String? = null
 ) {
     val currentScreen: AppScreen
         get() = backStack.lastOrNull() ?: AppScreen.Home
@@ -160,6 +176,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
+    private val youtubeRepo = YouTubeRepository(preferencesRepository = prefsRepo)
     private val downloadQueue = VodDownloadQueueManager.getInstance(appContext)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
@@ -231,6 +248,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSearchFocusKey: String? = null
     @Volatile
     private var lastExplorerFocusKey: String? = null
+    private val youtubeVideoCache = java.util.concurrent.ConcurrentHashMap<String, MediaItem>()
+    private var youtubeFeedJob: Job? = null
+    @Volatile
+    private var youtubeFeedLoadedAtMs: Long = 0L
 
     private fun cancelActivePlaybackConnections() {
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
@@ -310,24 +331,44 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val repoForRefresh = networkRepo
+        val ytRepoForRefresh = youtubeRepo
         downloadQueue.urlRefresher = { task ->
             val media = detailCache[task.mediaId] ?: task.toMediaItem()
-            val ep = task.toEpisodeItem()
-            val resolved = repoForRefresh.resolveVodStream(
-                item = media,
-                episode = ep,
-                preferredHeight = task.heightPx.takeIf { it > 0 } ?: 720,
-                trackIndex = null
-            ).getOrNull()
-            if (resolved != null) {
-                val options = VodDownloadManager.resolveDownloadOptions(
-                    stream = resolved,
-                    client = DnsXResolver.playerStreamOkHttpClient()
-                )
-                options.firstOrNull { it.heightPx == task.heightPx && it.isHls == task.isHls }
-                    ?: VodDownloadManager.selectDefaultDownloadOption(options)
+            if (media.isYouTube) {
+                val formats = runCatching { ytRepoForRefresh.resolveDownloadFormats(media) }.getOrDefault(emptyList())
+                val matched = formats.firstOrNull { fmt ->
+                    if (task.isAudioMp3) fmt.isAudioMp3 else !fmt.isAudioMp3 && fmt.heightPx == task.heightPx
+                } ?: formats.firstOrNull { it.isAudioMp3 == task.isAudioMp3 }
+                matched?.let { fmt ->
+                    VodDownloadOption(
+                        label = fmt.qualityLabel,
+                        heightPx = fmt.heightPx,
+                        url = fmt.streamUrl,
+                        headers = fmt.headers,
+                        isHls = false,
+                        audioUrl = fmt.audioStreamUrl,
+                        audioHeaders = fmt.headers,
+                        isAudioMp3 = fmt.isAudioMp3
+                    )
+                }
             } else {
-                null
+                val ep = task.toEpisodeItem()
+                val resolved = repoForRefresh.resolveVodStream(
+                    item = media,
+                    episode = ep,
+                    preferredHeight = task.heightPx.takeIf { it > 0 } ?: 720,
+                    trackIndex = null
+                ).getOrNull()
+                if (resolved != null) {
+                    val options = VodDownloadManager.resolveDownloadOptions(
+                        stream = resolved,
+                        client = DnsXResolver.playerStreamOkHttpClient()
+                    )
+                    options.firstOrNull { it.heightPx == task.heightPx && it.isHls == task.isHls }
+                        ?: VodDownloadManager.selectDefaultDownloadOption(options)
+                } else {
+                    null
+                }
             }
         }
         registerChannels(SampleCatalogProvider.curatedExtraFeaturedChannels + SampleCatalogProvider.curatedDirectvEspnChannels)
@@ -432,6 +473,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadInitialData() {
         viewModelScope.launch {
+            prefsRepo.ensureDefaultYouTubeSubscriptionsSeeded()
             val prefs = prefsRepo.preferencesFlow.first()
             DnsXResolver.setDnsMode(prefs.dnsSystemMode)
             if (prefs.favoriteChannelIds.isNotEmpty()) {
@@ -684,6 +726,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 ensureSelectedLiveChannelInVisibleList()
             }
             ensureLiveMenuOpened()
+        } else if (tab == HomeTab.YOUTUBE) {
+            loadYouTubeFeedIfNeeded(forceRefresh = false)
         } else {
             ensureVodTabLoaded(tab)
         }
@@ -773,10 +817,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryCatalogLoad() {
         val currentTab = _uiState.value.activeTab
-        if (currentTab == HomeTab.LIVE) {
-            retryLivePortal()
-        } else {
-            ensureVodTabLoaded(currentTab, forceReload = true)
+        when (currentTab) {
+            HomeTab.LIVE -> retryLivePortal()
+            HomeTab.YOUTUBE -> loadYouTubeFeedIfNeeded(forceRefresh = true)
+            else -> ensureVodTabLoaded(currentTab, forceReload = true)
         }
     }
 
@@ -805,7 +849,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 ?: findMediaById(entry.mediaId)
                 ?: WatchHistoryHelper.toMediaItem(entry)
                 ?: return@mapNotNull null
-            if (!media.isPortal && !media.isMovieZone && !media.streamUrl.startsWith("http")) {
+            if (!media.isPortal && !media.isMovieZone && !media.isYouTube && !media.streamUrl.startsWith("http")) {
                 return@mapNotNull null
             }
             entry to media
@@ -865,10 +909,15 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 media.seasons.isEmpty() &&
                 (entry.episodeId.isNullOrBlank() || entry.episodeSeriesId.isBlank())
             val effectiveAudio = prefs.effectivePreferencesForVod(media.id).audioLanguage
+            val effectivePrefHeight = if (media.isYouTube) {
+                _uiState.value.perYouTubeVideoResolutionHeight[media.id] ?: prefs.preferredResolutionHeight
+            } else {
+                prefs.preferredResolutionHeight
+            }
             VodMediaCache.PrewarmCandidate(
                 mediaId = media.id,
                 episodeId = initialEpisode?.id,
-                preferredHeight = prefs.preferredResolutionHeight,
+                preferredHeight = effectivePrefHeight,
                 preferredAudioLanguage = effectiveAudio
             ) {
                 val itemForResolve = if (needsSeasonsBeforeResolve) {
@@ -881,26 +930,32 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     detailCache[media.id] ?: media
                 }
-                val episodeForResolve = WatchHistoryHelper.resolveResumeEpisode(itemForResolve, entry)
-                val res = networkRepo.resolveVodStream(
-                    item = itemForResolve,
-                    episode = episodeForResolve,
-                    preferredHeight = prefs.preferredResolutionHeight,
-                    trackIndex = null,
-                    force = false
-                )
-                // If detail hydration changed episodeId from initialEpisode, mirror under exact cache key
-                val resolvedStream = res.getOrNull()
-                if (resolvedStream != null && episodeForResolve?.id != initialEpisode?.id) {
-                    VodMediaCache.putCachedResolvedStream(
-                        mediaId = itemForResolve.id,
-                        episodeId = episodeForResolve?.id,
-                        preferredHeight = prefs.preferredResolutionHeight,
+                if (itemForResolve.isYouTube) {
+                    val ytStream = youtubeRepo.resolvePlayback(itemForResolve, effectivePrefHeight)
+                    if (ytStream != null) Result.success(ytStream)
+                    else Result.failure(Exception("YouTube stream unavailable"))
+                } else {
+                    val episodeForResolve = WatchHistoryHelper.resolveResumeEpisode(itemForResolve, entry)
+                    val res = networkRepo.resolveVodStream(
+                        item = itemForResolve,
+                        episode = episodeForResolve,
+                        preferredHeight = effectivePrefHeight,
                         trackIndex = null,
-                        stream = resolvedStream
+                        force = false
                     )
+                    // If detail hydration changed episodeId from initialEpisode, mirror under exact cache key
+                    val resolvedStream = res.getOrNull()
+                    if (resolvedStream != null && episodeForResolve?.id != initialEpisode?.id) {
+                        VodMediaCache.putCachedResolvedStream(
+                            mediaId = itemForResolve.id,
+                            episodeId = episodeForResolve?.id,
+                            preferredHeight = effectivePrefHeight,
+                            trackIndex = null,
+                            stream = resolvedStream
+                        )
+                    }
+                    res
                 }
-                res
             }
         }
 
@@ -977,7 +1032,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     ): MutableMap<HomeTab, List<MediaItem>> {
         val out = linkedMapOf<HomeTab, List<MediaItem>>()
         for (tab in HomeTab.entries) {
-            if (tab == HomeTab.LIVE) continue
+            if (tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE) continue
             val existing = cachedByTab[tab]
             if (!existing.isNullOrEmpty()) {
                 out[tab] = existing
@@ -991,7 +1046,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     HomeTab.NOVELAS -> snapshot.filter {
                         HomeTab.NOVELAS in it.sections || M3uAndCatalogParser.isNovelaCandidate(it)
                     }
-                    HomeTab.LIVE -> emptyList()
+                    HomeTab.LIVE, HomeTab.YOUTUBE -> emptyList()
                 }
             }
         }
@@ -1025,7 +1080,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         allowLiveReplacement: Boolean = false,
         initialPrefs: UserPreferencesState? = null
     ) {
-        val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE } ?: HomeTab.FEATURED
+        val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE && it != HomeTab.YOUTUBE } ?: HomeTab.FEATURED
         _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
 
         val identityResetJob = if (!allowLiveReplacement) {
@@ -1047,6 +1102,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val freshCachedVodTabs = HomeTab.entries
             .filter { tab ->
                 tab != HomeTab.LIVE &&
+                    tab != HomeTab.YOUTUBE &&
                     CatalogDiskCache.isFresh(vodTabTimestamps[tab.name] ?: 0L, nowMs) &&
                     (cachedByTab[tab]?.size ?: 0) >= 5
             }
@@ -1057,7 +1113,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val isActiveTabCacheFresh = activeTab in freshCachedVodTabs
 
         val (initialTabMap, initialBase, initialProjection, initialPopular) = withContext(Dispatchers.Default) {
-            val snapshot = if (freshCachedVodTabs.size < HomeTab.entries.count { it != HomeTab.LIVE }) {
+            val snapshot = if (freshCachedVodTabs.size < HomeTab.entries.count { it != HomeTab.LIVE && it != HomeTab.YOUTUBE }) {
                 SampleCatalogProvider.loadPortalSnapshot(appContext)
             } else {
                 emptyList()
@@ -1180,7 +1236,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
-        if (tab == HomeTab.LIVE) return
+        if (tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE) return
         val lastSynced = vodTabSessionSyncedAtMs[tab] ?: 0L
         val syncedRecently = lastSynced > 0L && (System.currentTimeMillis() - lastSynced) < SESSION_REFRESH_COOLDOWN_MS
         if (!forceReload && syncedRecently && tab in loadedRemoteVodTabs) return
@@ -1455,6 +1511,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun findMediaById(mediaId: String): MediaItem? {
         return detailCache[mediaId]
+            ?: youtubeVideoCache[mediaId]
+            ?: _uiState.value.youtubeVideos.firstOrNull { "yt_${it.videoId}" == mediaId }?.toMediaItem()
+            ?: _uiState.value.precomputedSearchResults.youtubeResults.firstOrNull { "yt_${it.videoId}" == mediaId }?.toMediaItem()
             ?: _uiState.value.vodItems.find { it.id == mediaId }
             ?: _uiState.value.remoteSearchResults.find { it.id == mediaId }
             ?: preferences.value.watchHistory[mediaId]?.let { WatchHistoryHelper.toMediaItem(it) }
@@ -1462,7 +1521,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prewarmVodDetail(item: MediaItem, episode: EpisodeItem? = null) {
         if (isPlaybackActiveFlow.value) return
-        val prefHeight = preferences.value.preferredResolutionHeight
+        val prefHeight = if (item.isYouTube) {
+            effectiveResolutionForYouTubeVideo(item.id)
+        } else {
+            preferences.value.preferredResolutionHeight
+        }
         val prefAudio = preferences.value.effectivePreferencesForVod(item.id).audioLanguage
         VodMediaCache.prewarmVodStreamAsync(
             context = appContext,
@@ -1471,13 +1534,19 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             preferredHeight = prefHeight,
             preferredAudioLanguage = prefAudio
         ) {
-            networkRepo.resolveVodStream(
-                item = item,
-                episode = episode,
-                preferredHeight = prefHeight,
-                trackIndex = null,
-                force = false
-            )
+            if (item.isYouTube) {
+                val ytStream = youtubeRepo.resolvePlayback(item, prefHeight)
+                if (ytStream != null) Result.success(ytStream)
+                else Result.failure(Exception("YouTube stream unavailable"))
+            } else {
+                networkRepo.resolveVodStream(
+                    item = item,
+                    episode = episode,
+                    preferredHeight = prefHeight,
+                    trackIndex = null,
+                    force = false
+                )
+            }
         }
     }
 
@@ -1702,14 +1771,30 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             detailCache.clear()
         }
         return when (target) {
-            is PlayerTarget.Vod -> networkRepo.resolveVodStream(
-                item = target.item,
-                episode = target.episode,
-                preferredHeight = preferredHeight,
-                trackIndex = trackIndex,
-                force = force,
-                autoResetOnBlock = autoResetOnBlock
-            )
+            is PlayerTarget.Vod -> {
+                if (target.item.isYouTube) {
+                    val effectiveYtHeight = _uiState.value.perYouTubeVideoResolutionHeight[target.item.id]
+                        ?: preferredHeight
+                    val ytStream = youtubeRepo.resolvePlayback(
+                        item = target.item,
+                        preferredHeight = effectiveYtHeight
+                    )
+                    if (ytStream != null) {
+                        Result.success(ytStream)
+                    } else {
+                        Result.failure(Exception("No se pudo conectar con este video de YouTube."))
+                    }
+                } else {
+                    networkRepo.resolveVodStream(
+                        item = target.item,
+                        episode = target.episode,
+                        preferredHeight = preferredHeight,
+                        trackIndex = trackIndex,
+                        force = force,
+                        autoResetOnBlock = autoResetOnBlock
+                    )
+                }
+            }
             is PlayerTarget.Live -> networkRepo.resolveLiveStream(
                 channel = target.channel,
                 preferredHeight = preferredHeight,
@@ -2286,7 +2371,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         query: String,
         vodItems: List<MediaItem>,
         remoteResults: List<MediaItem>,
-        channels: List<LiveChannel>
+        channels: List<LiveChannel>,
+        youtubeResults: List<YouTubeVideoItem> = emptyList()
     ): PrecomputedSearchResults {
         val clean = query.trim()
         if (clean.isEmpty()) return PrecomputedSearchResults()
@@ -2305,7 +2391,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             partialChannels = partialChannels,
             exactVod = exactVod,
             partialMovies = partialMovies,
-            partialSeries = partialSeries
+            partialSeries = partialSeries,
+            youtubeResults = youtubeResults
         )
     }
 
@@ -2351,18 +2438,34 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         searchJob = viewModelScope.launch {
             var remote = emptyList<MediaItem>()
+            var ytResults = emptyList<YouTubeVideoItem>()
             try {
-                remote = networkRepo.searchRemote(clean)
+                coroutineScope {
+                    val remoteDeferred = async {
+                        runCatching { networkRepo.searchRemote(clean) }.getOrDefault(emptyList())
+                    }
+                    val ytDeferred = async {
+                        runCatching { youtubeRepo.searchVideos(clean, limit = 14) }.getOrDefault(emptyList())
+                    }
+                    remote = remoteDeferred.await()
+                    ytResults = ytDeferred.await()
+                }
+                ytResults.forEach { yt ->
+                    val media = yt.toMediaItem()
+                    youtubeVideoCache[media.id] = media
+                    cacheVodItem(media)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 remote = emptyList()
+                ytResults = emptyList()
             } finally {
                 if (activeSearchToken == token) {
                     val stateSnap = _uiState.value
                     val channels = stateSnap.searchableChannels.ifEmpty { allKnownLiveChannels() }
                     val precomputed = withContext(Dispatchers.Default) {
-                        buildPrecomputedSearchResults(clean, stateSnap.vodItems, remote, channels)
+                        buildPrecomputedSearchResults(clean, stateSnap.vodItems, remote, channels, ytResults)
                     }
                     if (activeSearchToken == token) {
                         _uiState.update {
@@ -3063,6 +3166,194 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     item = media,
                     episode = ep,
                     startPositionMs = 0L
+                )
+            )
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // Native YouTube (16:9 Only, Ad-Blocked, Subscriptions, MP4/MP3 Downloads)
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    fun loadYouTubeFeedIfNeeded(forceRefresh: Boolean = false) {
+        val current = _uiState.value
+        val now = System.currentTimeMillis()
+        val isFresh = current.youtubeVideos.isNotEmpty() && (now - youtubeFeedLoadedAtMs) < 5 * 60_000L
+        if (!forceRefresh && (isFresh || youtubeFeedJob?.isActive == true)) return
+
+        youtubeFeedJob?.cancel()
+        youtubeFeedJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingYouTube = true, youtubeError = null) }
+            runCatching {
+                prefsRepo.ensureDefaultYouTubeSubscriptionsSeeded()
+                val subs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
+                youtubeRepo.loadSubscribedFeed(subs, forceRefresh = forceRefresh)
+            }.fold(
+                onSuccess = { videos ->
+                    youtubeFeedLoadedAtMs = System.currentTimeMillis()
+                    videos.forEach { yt ->
+                        val media = yt.toMediaItem()
+                        youtubeVideoCache[media.id] = media
+                        cacheVodItem(media)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            youtubeVideos = videos,
+                            isLoadingYouTube = false,
+                            youtubeError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.update {
+                        it.copy(
+                            isLoadingYouTube = false,
+                            youtubeError = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                                err.message,
+                                "No se pudieron cargar los canales de YouTube."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectYouTubeChannelFilter(channelKey: String) {
+        _uiState.update { it.copy(selectedYouTubeChannelKey = channelKey.ifBlank { "ALL" }) }
+    }
+
+    fun isYouTubeChannelSubscribed(channelId: String, handle: String = "", name: String = ""): Boolean {
+        return preferences.value.youtubeSubscriptions.any { it.matches(channelId, handle, name) }
+    }
+
+    fun toggleYouTubeSubscription(
+        channelId: String,
+        handle: String = "",
+        name: String = "",
+        avatarUrl: String = ""
+    ) {
+        viewModelScope.launch {
+            prefsRepo.ensureDefaultYouTubeSubscriptionsSeeded()
+            val subs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
+            val existing = subs.firstOrNull { it.matches(channelId, handle, name) }
+            if (existing != null) {
+                prefsRepo.unsubscribeYouTubeChannel(
+                    channelId = existing.channelId.ifBlank { channelId },
+                    handle = existing.normalizedHandle.ifBlank { handle },
+                    name = existing.name.ifBlank { name }
+                )
+                youtubeRepo.invalidateChannelFeedCache(existing.stableKey)
+                val updatedSubs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
+                val currentFilter = _uiState.value.selectedYouTubeChannelKey
+                val resetFilter = currentFilter != "ALL" && updatedSubs.none {
+                    it.stableKey.equals(currentFilter, ignoreCase = true)
+                }
+                if (resetFilter) {
+                    _uiState.update { it.copy(selectedYouTubeChannelKey = "ALL") }
+                }
+                loadYouTubeFeedIfNeeded(forceRefresh = true)
+            } else {
+                val sub = YouTubeChannelSubscription(
+                    channelId = channelId.trim(),
+                    handle = handle.trim(),
+                    name = name.trim().ifBlank { handle.trim().ifBlank { "Canal de YouTube" } },
+                    avatarUrl = avatarUrl.trim(),
+                    addedAtMs = System.currentTimeMillis()
+                )
+                prefsRepo.subscribeYouTubeChannel(sub)
+                youtubeRepo.invalidateChannelFeedCache(sub.stableKey)
+                loadYouTubeFeedIfNeeded(forceRefresh = true)
+            }
+        }
+    }
+
+    fun effectiveResolutionForYouTubeVideo(mediaId: String): Int {
+        return _uiState.value.perYouTubeVideoResolutionHeight[mediaId]
+            ?: preferences.value.preferredResolutionHeight
+    }
+
+    fun setYouTubeVideoResolution(mediaId: String, heightPx: Int) {
+        if (mediaId.isBlank()) return
+        _uiState.update { state ->
+            state.copy(
+                perYouTubeVideoResolutionHeight = state.perYouTubeVideoResolutionHeight + (mediaId to heightPx)
+            )
+        }
+    }
+
+    fun loadYouTubeDownloadFormats(item: MediaItem) {
+        if (!BuildConfig.IS_MOBILE) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    youtubeDownloadFormats = emptyList(),
+                    isLoadingYouTubeDownloadFormats = true,
+                    youtubeDownloadFormatsError = null
+                )
+            }
+            runCatching {
+                youtubeRepo.resolveDownloadFormats(item)
+            }.fold(
+                onSuccess = { formats ->
+                    _uiState.update {
+                        it.copy(
+                            youtubeDownloadFormats = formats,
+                            isLoadingYouTubeDownloadFormats = false,
+                            youtubeDownloadFormatsError = if (formats.isEmpty()) {
+                                "No se encontraron formatos descargables para este video."
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.update {
+                        it.copy(
+                            youtubeDownloadFormats = emptyList(),
+                            isLoadingYouTubeDownloadFormats = false,
+                            youtubeDownloadFormatsError = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                                err.message,
+                                "No se pudieron obtener las resoluciones disponibles."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun startYouTubeDownload(item: MediaItem, format: YouTubeDownloadFormat) {
+        if (!BuildConfig.IS_MOBILE) return
+        cacheVodItem(item)
+        val option = VodDownloadOption(
+            label = format.qualityLabel,
+            heightPx = format.heightPx,
+            url = format.streamUrl,
+            headers = format.headers,
+            isHls = false,
+            audioUrl = format.audioStreamUrl,
+            audioHeaders = format.headers,
+            isAudioMp3 = format.isAudioMp3
+        )
+        downloadQueue.enqueue(
+            item = item,
+            episode = null,
+            option = option
+        )
+        val msg = if (format.isAudioMp3) {
+            "Descarga MP3 iniciada"
+        } else {
+            "Descarga ${format.qualityLabel} iniciada"
+        }
+        _uiState.update { state ->
+            state.copy(
+                vodDownloadState = state.vodDownloadState.copy(
+                    feedbackMessage = msg,
+                    isErrorFeedback = false
                 )
             )
         }

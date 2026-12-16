@@ -15,15 +15,20 @@ object WatchHistoryHelper {
         durationMs: Long,
         updatedAtMs: Long = System.currentTimeMillis()
     ): WatchHistoryEntry {
-        val isSeries = episode != null || item.isSeriesLike
-        val portalType = if (isSeries) "teleplay" else item.portalType.ifBlank { "movie" }
-        val cleanTitle = M3uAndCatalogParser.cleanVodProgramTitle(item.title)
+        val isYouTube = item.isYouTube
+        val isSeries = !isYouTube && (episode != null || item.isSeriesLike)
+        val portalType = when {
+            isYouTube -> "youtube"
+            isSeries -> "teleplay"
+            else -> item.portalType.ifBlank { "movie" }
+        }
+        val cleanTitle = if (isYouTube) item.title.trim() else M3uAndCatalogParser.cleanVodProgramTitle(item.title)
         val cleanEpTitle = episode?.let {
             M3uAndCatalogParser.cleanEpisodeTitle(it.title, cleanTitle, it.episodeNumber)
         }.orEmpty()
         return WatchHistoryEntry(
             mediaId = item.id,
-            episodeId = episode?.id,
+            episodeId = if (isYouTube) null else episode?.id,
             positionMs = positionMs,
             durationMs = durationMs,
             updatedAtMs = updatedAtMs,
@@ -34,19 +39,60 @@ object WatchHistoryHelper {
             rating = item.rating,
             durationMinutes = episode?.durationMinutes?.takeIf { it > 0 } ?: item.durationMinutes,
             portalType = portalType,
-            isPortal = item.isPortal,
-            isMovieZone = item.isMovieZone,
+            isPortal = if (isYouTube) false else item.isPortal,
+            isMovieZone = if (isYouTube) false else item.isMovieZone,
             streamUrl = item.streamUrl,
             episodeTitle = cleanEpTitle,
             seasonNumber = episode?.seasonNumber ?: 1,
             episodeNumber = episode?.episodeNumber ?: 1,
-            episodeSeriesId = episode?.seriesId.orEmpty()
+            episodeSeriesId = episode?.seriesId.orEmpty(),
+            youtubeChannelId = item.youtubeChannelId,
+            youtubeChannelName = item.youtubeChannelName,
+            youtubeChannelHandle = item.youtubeChannelHandle,
+            youtubeChannelAvatarUrl = item.youtubeChannelAvatarUrl,
+            isYouTubeLive = item.isYouTubeLive
         )
     }
 
     fun toMediaItem(entry: WatchHistoryEntry): MediaItem? {
-        val cleanTitle = M3uAndCatalogParser.cleanVodProgramTitle(entry.title)
+        val isYouTube = entry.portalType.equals("youtube", ignoreCase = true) ||
+            entry.mediaId.startsWith("yt_", ignoreCase = true)
+        val cleanTitle = if (isYouTube) entry.title.trim() else M3uAndCatalogParser.cleanVodProgramTitle(entry.title)
         if (cleanTitle.isEmpty()) return null
+        if (isYouTube) {
+            val videoId = entry.mediaId.removePrefix("yt_")
+            val thumb = entry.backdropUrl.ifBlank { entry.posterUrl }
+                .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+            val ytStreamUrl = entry.streamUrl.trim()
+                .ifBlank { "https://www.youtube.com/watch?v=$videoId" }
+            val channelLabel = entry.youtubeChannelName.ifBlank { "YouTube" }
+            return MediaItem(
+                id = entry.mediaId,
+                title = cleanTitle,
+                year = entry.year,
+                rating = entry.rating,
+                durationMinutes = entry.durationMinutes,
+                kind = MediaKind.MOVIE,
+                sections = setOf(HomeTab.FEATURED, HomeTab.YOUTUBE),
+                railName = "Continuar viendo",
+                genres = listOf("YouTube", "16:9"),
+                director = channelLabel,
+                cast = emptyList(),
+                synopsis = "$channelLabel · Continuar reproducción",
+                posterUrl = thumb,
+                backdropUrl = thumb,
+                streamUrl = ytStreamUrl,
+                portalType = "youtube",
+                isPortal = false,
+                isMovieZone = false,
+                landscapeUrl = thumb,
+                youtubeChannelId = entry.youtubeChannelId,
+                youtubeChannelName = entry.youtubeChannelName,
+                youtubeChannelHandle = entry.youtubeChannelHandle,
+                youtubeChannelAvatarUrl = entry.youtubeChannelAvatarUrl,
+                isYouTubeLive = entry.isYouTubeLive
+            )
+        }
         val isSeries = entry.portalType.equals("teleplay", ignoreCase = true) || entry.episodeId != null
         val epLabel = if (entry.episodeId != null) {
             val baseEp = M3uAndCatalogParser.cleanEpisodeTitle(entry.episodeTitle, cleanTitle, entry.episodeNumber)
