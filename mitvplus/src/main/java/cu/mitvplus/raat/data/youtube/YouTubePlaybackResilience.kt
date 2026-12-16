@@ -136,11 +136,12 @@ internal object YouTubeStrategyHealth {
     fun orderedStrategiesFor(
         videoId: String,
         rotateOnFailure: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        isLongVod: Boolean = false
     ): List<String> {
         val cleanId = videoId.trim().removePrefix("yt_")
         val lastUsed = if (rotateOnFailure) lastUsedStrategyByVideo[cleanId] else null
-        val preferHls = shouldPreferHls(cleanId, nowMs)
+        val preferHls = !isLongVod && shouldPreferHls(cleanId, nowMs)
         val videoCooldowns = perVideoFailedUntil[cleanId]
         val baseOrder = if (preferHls) {
             listOf(STRATEGY_IOS) + defaultStrategyOrder.filterNot { it == STRATEGY_IOS }

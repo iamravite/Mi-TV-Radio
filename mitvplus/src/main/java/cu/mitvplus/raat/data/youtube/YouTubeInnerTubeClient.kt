@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -300,11 +301,15 @@ class YouTubeInnerTubeClient(
         if (rotateOnFailure) {
             YouTubeStrategyHealth.demoteLastStrategyForVideo(cleanId, isHardBlock = true)
         }
+        val isLongVodHint = existingItem != null &&
+            !existingItem.isYouTubeLive &&
+            (existingItem.durationMinutes >= 45 || existingItem.youtubeDurationSeconds >= 2_700)
         val useSafeCodec = preferSafeCodec || YouTubeStrategyHealth.shouldPreferSafeCodec(cleanId)
-        val usePreferHls = YouTubeStrategyHealth.shouldPreferHls(cleanId)
+        val usePreferHls = !isLongVodHint && YouTubeStrategyHealth.shouldPreferHls(cleanId)
         val strategies = YouTubeStrategyHealth.orderedStrategiesFor(
             videoId = cleanId,
-            rotateOnFailure = rotateOnFailure
+            rotateOnFailure = rotateOnFailure,
+            isLongVod = isLongVodHint
         )
 
         coroutineScope {
@@ -335,10 +340,14 @@ class YouTubeInnerTubeClient(
                 }
 
                 val profile = playerProfiles.firstOrNull { it.name == strategy } ?: continue
-                if (watchSession == null) {
-                    watchSession = fetchWatchPageSession(cleanId)
+                val (visitorData, signatureTimestamp) = if (profile.isBrowserClient) {
+                    if (watchSession == null) {
+                        watchSession = fetchWatchPageSession(cleanId)
+                    }
+                    watchSession!!
+                } else {
+                    ensureVisitorData() to 0
                 }
-                val (visitorData, signatureTimestamp) = watchSession!!
                 val playerJson = fetchPlayerJson(cleanId, profile, visitorData, signatureTimestamp)
                 if (playerJson == null) {
                     YouTubeStrategyHealth.markStrategyFailed(cleanId, strategy, isHardBlock = true)
@@ -381,8 +390,8 @@ class YouTubeInnerTubeClient(
                 YouTubeStrategyHealth.markLastStrategyUsed(cleanId, winningStrategy!!)
             }
 
-            // Always ensure an IOS HLS (.m3u8) backup is present ahead of progressive muxed backups
-            // so mid-playback progressive CDN throttling can fail over cleanly to segmented HLS.
+            // Only fetch an IOS HLS backup eagerly when primary resolution produced no muxed/HLS backups
+            // and the video is not a long (>=45m) VOD, avoiding multi-second /watch HTML stalls on startup.
             val resolvedNow = bestResolved
             val alreadyHasHls = resolvedNow != null && (
                 resolvedNow.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
@@ -391,13 +400,16 @@ class YouTubeInnerTubeClient(
                 )
             val enrichedStream = if (
                 resolvedNow != null &&
+                !isLongVodHint &&
                 !alreadyHasHls &&
+                resolvedNow.backupUrls.isEmpty() &&
                 winningStrategy != YouTubeStrategyHealth.STRATEGY_IOS
             ) {
                 val iosProfile = playerProfiles.firstOrNull { it.name == YouTubeStrategyHealth.STRATEGY_IOS }
                 if (iosProfile != null) {
-                    val (visitorData, signatureTimestamp) = watchSession ?: fetchWatchPageSession(cleanId)
-                    val iosJson = fetchPlayerJson(cleanId, iosProfile, visitorData, signatureTimestamp)
+                    val iosJson = withTimeoutOrNull(3_000L) {
+                        fetchPlayerJson(cleanId, iosProfile, ensureVisitorData(), 0)
+                    }
                     val iosParsed = if (iosJson != null) {
                         YouTubeFilter.stripAdFields(iosJson)
                         parsePlayerJsonToResolvedStream(
@@ -429,7 +441,7 @@ class YouTubeInnerTubeClient(
                 } else resolvedNow
             } else resolvedNow
 
-            val segments = sponsorDeferred.await()
+            val segments = withTimeoutOrNull(1_500L) { sponsorDeferred.await() } ?: emptyList()
             enrichedStream?.copy(sponsorSegments = segments)
         }
     }
@@ -758,8 +770,15 @@ class YouTubeInnerTubeClient(
         val channelName = videoDetails?.optString("author", "").orEmpty()
             .ifBlank { existingItem?.youtubeChannelName.orEmpty() }
 
-        // For Live 16:9 streams, throttled progressive failover, or HLS-only streams, use HLS
-        if ((isLive || preferHls || orderedVariants.isEmpty()) && !hlsManifestUrl.isNullOrBlank()) {
+        val lengthSeconds = videoDetails?.optString("lengthSeconds", "0")?.toLongOrNull()
+            ?: existingItem?.youtubeDurationSeconds?.toLong()
+            ?: existingItem?.durationMinutes?.toLong()?.times(60L)
+            ?: 0L
+        val isLongVod = !isLive && lengthSeconds >= 2_700L
+        val effectivePreferHls = preferHls && !isLongVod
+
+        // For Live 16:9 streams, throttled short-VOD progressive failover, or HLS-only streams, use HLS
+        if ((isLive || effectivePreferHls || orderedVariants.isEmpty()) && !hlsManifestUrl.isNullOrBlank()) {
             val hlsVariantList = if (orderedVariants.isNotEmpty()) orderedVariants else listOf(
                 StreamQualityVariant(
                     label = if (isLive) "En Vivo Auto" else "Auto HD",
@@ -793,10 +812,13 @@ class YouTubeInnerTubeClient(
         val selectedIndex = pickBestVariantIndex(orderedVariants, preferredHeight)
         val selectedVariant = orderedVariants[selectedIndex]
         val backups = buildList {
-            if (!hlsManifestUrl.isNullOrBlank()) {
+            if (!isLongVod && !hlsManifestUrl.isNullOrBlank()) {
                 add(BackupStreamUrl(url = hlsManifestUrl, headers = headers))
             }
             addAll(muxedBackups)
+            if (isLongVod && !hlsManifestUrl.isNullOrBlank()) {
+                add(BackupStreamUrl(url = hlsManifestUrl, headers = headers))
+            }
         }
 
         return ResolvedStream(

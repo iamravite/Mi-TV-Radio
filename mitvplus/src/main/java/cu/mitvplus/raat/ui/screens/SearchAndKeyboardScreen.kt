@@ -1876,15 +1876,12 @@ private fun SearchYouTubeResultCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val channelMeta = listOf(
-                        video.channelName,
-                        video.publishedText.ifBlank { video.viewCountText }
-                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                    val channelMeta = video.cardMetadataText()
                     Text(
                         text = channelMeta,
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

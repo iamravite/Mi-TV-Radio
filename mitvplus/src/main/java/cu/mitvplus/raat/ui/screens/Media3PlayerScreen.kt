@@ -1081,7 +1081,8 @@ fun Media3PlayerHost(
         }
         val shouldAutoReset = autoResetNextRetry
         autoResetNextRetry = false
-        val result = withTimeoutOrNull(25_000L) {
+        val resolveTimeoutMs = if ((activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true) 35_000L else 25_000L
+        val result = withTimeoutOrNull(resolveTimeoutMs) {
             if (shouldAutoReset && onRecoverBlockedPlayback != null) {
                 onRecoverBlockedPlayback(
                     activeTarget,
@@ -2049,7 +2050,20 @@ fun Media3PlayerHost(
                 }
                 val blockedError = isBlockedPlaybackError(error)
                 val vodTarget = latestTargetState as? PlayerTarget.Vod
-                if (vodTarget != null && vodTarget.item.isYouTube) {
+                val effectiveVodDurMs = maxOf(
+                    durationMs,
+                    vodTarget?.item?.durationMinutes?.toLong()?.times(60_000L) ?: 0L,
+                    vodTarget?.item?.youtubeDurationSeconds?.toLong()?.times(1_000L) ?: 0L
+                )
+                val isLongYouTubeVod = vodTarget?.item?.isYouTube == true &&
+                    !vodTarget.item.isYouTubeLive &&
+                    effectiveVodDurMs >= 45L * 60_000L
+                val failingUrlLower = (activeStreamOverrideUrl
+                    ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                    ?: resolvedStream?.url).orEmpty().lowercase()
+                val failingIsHls = ".m3u8" in failingUrlLower ||
+                    resolvedStream?.mimeType?.contains("mpegurl", ignoreCase = true) == true
+                if (vodTarget != null && vodTarget.item.isYouTube && !isLongYouTubeVod && !failingIsHls) {
                     val ytVidId = vodTarget.item.youtubeVideoId.ifBlank { vodTarget.item.id }
                     YouTubeStrategyHealth.markProgressiveStalled(ytVidId)
                 }
@@ -2057,9 +2071,7 @@ fun Media3PlayerHost(
                     (blockedError || (System.currentTimeMillis() - streamResolvedAtMs) >= 8L * 60_000L)
                 val backups = resolvedStream?.backupUrls.orEmpty()
                 val nextBackupIdx = if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
-                    val preferMp4OverHlsForLongVod = vodTarget?.item?.isYouTube == true &&
-                        !vodTarget.item.isYouTubeLive &&
-                        durationMs >= 45L * 60_000L
+                    val preferMp4OverHlsForLongVod = isLongYouTubeVod
                     val selectedCandidate = if (vodTarget?.item?.isYouTube == true) {
                         ((backupIndex + 1) until backups.size).firstOrNull { idx ->
                             val isM3u8 = ".m3u8" in backups[idx].url.lowercase()
@@ -2575,12 +2587,14 @@ fun Media3PlayerHost(
             errorMessage == null
         ) {
             val startWaitMs = System.currentTimeMillis()
+            var readyPlayingSinceMs = 0L
             while ((isBuffering || !hasRenderedCurrentStreamFrame) &&
                 !isWaitingResumeSync &&
                 !isWaitingSeekSync &&
                 errorMessage == null &&
-                System.currentTimeMillis() - startWaitMs < 3_500L
+                System.currentTimeMillis() - startWaitMs < 25_000L
             ) {
+                val nowMs = System.currentTimeMillis()
                 val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                 val frameDecoded = hasRenderedCurrentStreamFrame ||
                     exoPlayer.videoFormat == null ||
@@ -2593,6 +2607,15 @@ fun Media3PlayerHost(
                     isBuffering = false
                     return@LaunchedEffect
                 }
+                if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying && exoPlayer.videoFormat != null) {
+                    if (readyPlayingSinceMs == 0L) {
+                        readyPlayingSinceMs = nowMs
+                    } else if (nowMs - readyPlayingSinceMs >= 4_500L) {
+                        break
+                    }
+                } else {
+                    readyPlayingSinceMs = 0L
+                }
                 delay(50L)
             }
             val finalRendered = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
@@ -2601,7 +2624,9 @@ fun Media3PlayerHost(
             ) {
                 hasRenderedCurrentStreamFrame = true
                 if (exoPlayer.isPlaying) isBuffering = false
-            } else if (exoPlayer.playbackState == Player.STATE_READY &&
+            } else if (readyPlayingSinceMs > 0L &&
+                System.currentTimeMillis() - readyPlayingSinceMs >= 4_500L &&
+                exoPlayer.playbackState == Player.STATE_READY &&
                 exoPlayer.isPlaying &&
                 exoPlayer.videoFormat != null &&
                 !hasRenderedCurrentStreamFrame
@@ -2911,9 +2936,28 @@ fun Media3PlayerHost(
             } else if (!isResolvingStream && wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 50L)) {
                 stalledSeconds += 1
                 steadyAdvanceMs = 0L
-                val isYouTubeVod = (activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true
+                val vodTargetNow = activeTarget as? PlayerTarget.Vod
+                val isYouTubeVod = vodTargetNow?.item?.isYouTube == true
+                val effectiveVodDurMs = maxOf(
+                    durationMs,
+                    vodTargetNow?.item?.durationMinutes?.toLong()?.times(60_000L) ?: 0L,
+                    vodTargetNow?.item?.youtubeDurationSeconds?.toLong()?.times(1_000L) ?: 0L
+                )
+                val isLongYouTubeVod = isYouTubeVod &&
+                    vodTargetNow?.item?.isYouTubeLive != true &&
+                    effectiveVodDurMs >= 45L * 60_000L
+                val activeUrlNow = (activeStreamOverrideUrl
+                    ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                    ?: resolvedStream?.url).orEmpty().lowercase()
+                val activeIsHlsNow = ".m3u8" in activeUrlNow ||
+                    resolvedStream?.mimeType?.contains("mpegurl", ignoreCase = true) == true
+                val inInitialVodPrep = activeTarget is PlayerTarget.Vod &&
+                    !hasRenderedCurrentStreamFrame &&
+                    nowPos <= 1_500L
                 val bufferedLeadMs = (nowBufferedPos - nowPos).coerceAtLeast(0L)
                 if (isYouTubeVod &&
+                    !activeIsHlsNow &&
+                    !inInitialVodPrep &&
                     !inPostSeekGrace &&
                     state == Player.STATE_BUFFERING &&
                     nowBufferedPos <= lastBufferedPos + 150L &&
@@ -2926,8 +2970,9 @@ fun Media3PlayerHost(
                 val snapThreshold = if (activeTarget is PlayerTarget.Live) 15 else 8
                 val switchThreshold = when {
                     activeTarget is PlayerTarget.Live -> 24
-                    isYouTubeVod && inPostSeekGrace -> 18
-                    isYouTubeVod -> 9
+                    isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
+                    isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 18
+                    isYouTubeVod -> 12
                     else -> 8
                 }
 
@@ -2941,7 +2986,9 @@ fun Media3PlayerHost(
                     exoPlayer.seekToDefaultPosition()
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
-                } else if (stalledSeconds >= switchThreshold || (isYouTubeVod && !inPostSeekGrace && frozenBufferSeconds >= 7)) {
+                } else if (stalledSeconds >= switchThreshold ||
+                    (isYouTubeVod && !activeIsHlsNow && !inInitialVodPrep && !inPostSeekGrace && frozenBufferSeconds >= 8)
+                ) {
                     stalledSeconds = 0
                     frozenBufferSeconds = 0
                     LiveHlsBufferInterceptor.resetSession()
@@ -2969,7 +3016,7 @@ fun Media3PlayerHost(
                         null
                     }
                     val vodTarget = activeTarget as? PlayerTarget.Vod
-                    if (vodTarget != null && vodTarget.item.isYouTube && !inPostSeekGrace) {
+                    if (vodTarget != null && vodTarget.item.isYouTube && !inPostSeekGrace && !isLongYouTubeVod && !activeIsHlsNow) {
                         val ytVidId = vodTarget.item.youtubeVideoId.ifBlank { vodTarget.item.id }
                         YouTubeStrategyHealth.markProgressiveStalled(ytVidId)
                     }
@@ -2981,9 +3028,7 @@ fun Media3PlayerHost(
                         )
                     val backups = resolvedStream?.backupUrls.orEmpty()
                     val nextBackupIdx = if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
-                        val preferMp4OverHlsForLongVod = vodTarget?.item?.isYouTube == true &&
-                            !vodTarget.item.isYouTubeLive &&
-                            durationMs >= 45L * 60_000L
+                        val preferMp4OverHlsForLongVod = isLongYouTubeVod
                         val selectedCandidate = if (vodTarget?.item?.isYouTube == true) {
                             ((backupIndex + 1) until backups.size).firstOrNull { idx ->
                                 val isM3u8 = ".m3u8" in backups[idx].url.lowercase()

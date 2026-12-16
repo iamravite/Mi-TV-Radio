@@ -132,6 +132,24 @@ data class YouTubeVideoItem(
             }
         }
 
+    val durationHoursMinutesLabel: String
+        get() = YouTubeFilter.formatDurationHoursMinutes(durationSeconds, isLive)
+
+    fun publishedDateLabel(nowMs: Long = System.currentTimeMillis()): String =
+        YouTubeFilter.formatPublishedDateDdMmYyyy(this, nowMs)
+
+    fun cardMetadataText(nowMs: Long = System.currentTimeMillis()): String {
+        val datePart = publishedDateLabel(nowMs).ifBlank {
+            if (!isLive) viewCountText.trim() else ""
+        }
+        val durationPart = durationHoursMinutesLabel
+        return buildList {
+            if (channelName.isNotBlank()) add(channelName.trim())
+            if (datePart.isNotBlank()) add(datePart)
+            if (durationPart.isNotBlank()) add(durationPart)
+        }.joinToString(" · ")
+    }
+
     fun toMediaItem(railName: String = channelName.ifBlank { "YouTube" }): MediaItem {
         val cleanId = videoId.trim()
         val thumb = thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/$cleanId/hqdefault.jpg" }

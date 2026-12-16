@@ -2,9 +2,15 @@ package cu.mitvplus.raat
 
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
@@ -17,10 +23,15 @@ import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSource
+import cu.mitvplus.raat.data.youtube.YouTubeFilter
 import cu.mitvplus.raat.data.youtube.YouTubeStrategyHealth
+import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.screens.Media3PlayerHost
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+import cu.mitvplus.raat.ui.screens.XuperMobileTopBar
+import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import cu.mitvplus.raat.ui.screens.YouTubeHomeContent
 import cu.mitvplus.raat.ui.theme.XuperTVTheme
 import kotlinx.coroutines.delay
 import org.junit.Assert.assertArrayEquals
@@ -290,5 +301,105 @@ class YouTubeResilienceAndLoaderTest {
         composeTestRule.mainClock.advanceTimeBy(350L)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("vod_antifreeze_shield").assertExists()
+    }
+
+    @Test
+    fun `long youtube vod keeps adaptive strategy order ahead of ios hls even if hls stalled flag set`() {
+        val vid = "long_vod_test_9000"
+        YouTubeStrategyHealth.clearVideoHealth(vid)
+        YouTubeStrategyHealth.markProgressiveStalled(vid)
+
+        // Short VOD promotes IOS HLS first
+        val shortOrder = YouTubeStrategyHealth.orderedStrategiesFor(vid, rotateOnFailure = false, isLongVod = false)
+        assertEquals(YouTubeStrategyHealth.STRATEGY_IOS, shortOrder.first())
+
+        // Long (>45m) VOD refuses HLS override and keeps NEWPIPE/ANDROID_VR ahead of IOS
+        val longOrder = YouTubeStrategyHealth.orderedStrategiesFor(vid, rotateOnFailure = false, isLongVod = true)
+        assertEquals(YouTubeStrategyHealth.STRATEGY_NEWPIPE, longOrder.first())
+        assertTrue(longOrder.indexOf(YouTubeStrategyHealth.STRATEGY_ANDROID_VR) < longOrder.indexOf(YouTubeStrategyHealth.STRATEGY_IOS))
+
+        YouTubeStrategyHealth.clearVideoHealth(vid)
+    }
+
+    @Test
+    fun `youtube card metadata formats channel, dd-MM-yyyy date, and (Xh Ym) duration`() {
+        assertEquals("(2h 30m)", YouTubeFilter.formatDurationHoursMinutes(9_000, isLive = false))
+        assertEquals("(1h 00m)", YouTubeFilter.formatDurationHoursMinutes(3_600, isLive = false))
+        assertEquals("(0h 45m)", YouTubeFilter.formatDurationHoursMinutes(2_700, isLive = false))
+        assertEquals("(0h 01m)", YouTubeFilter.formatDurationHoursMinutes(45, isLive = false))
+        assertEquals("", YouTubeFilter.formatDurationHoursMinutes(9_000, isLive = true))
+
+        val itemIso = YouTubeVideoItem(
+            videoId = "yt_meta_1",
+            title = "Documental Largo",
+            channelId = "UC_DOC",
+            channelName = "Canal Demo",
+            thumbnailUrl = "https://i.ytimg.com/vi/yt_meta_1/hqdefault.jpg",
+            durationSeconds = 9_000,
+            publishedText = "2025-04-10"
+        )
+        assertEquals("10-04-2025", itemIso.publishedDateLabel())
+        assertEquals("Canal Demo · 10-04-2025 · (2h 30m)", itemIso.cardMetadataText())
+
+        val itemSpanishText = itemIso.copy(publishedText = "10 abr 2025", durationSeconds = 2_700)
+        assertEquals("10-04-2025", itemSpanishText.publishedDateLabel())
+        assertEquals("Canal Demo · 10-04-2025 · (0h 45m)", itemSpanishText.cardMetadataText())
+
+        val fixedNow = 1_765_843_200_000L // 2025-12-16 00:00:00 UTC (2025-12-15 19:00 Cuba)
+        val itemRelative = itemIso.copy(publishedText = "hace 2 días", durationSeconds = 9_000)
+        val relDate = itemRelative.publishedDateLabel(fixedNow)
+        assertTrue("Expected dd-MM-yyyy format for relative date, got '$relDate'", Regex("""^\d{2}-\d{2}-\d{4}$""").matches(relDate))
+
+        composeTestRule.setContent {
+            XuperTVTheme {
+                YouTubeHomeContent(
+                    videos = listOf(itemIso),
+                    subscriptions = emptyList(),
+                    selectedChannelKey = "ALL",
+                    watchHistory = emptyMap(),
+                    isLoading = false,
+                    errorMessage = null,
+                    youtubeDownloadFormats = emptyList(),
+                    isLoadingDownloadFormats = false,
+                    downloadFormatsError = null,
+                    isCompactScale = BuildConfig.IS_MOBILE,
+                    onSelectChannelFilter = {},
+                    onRefreshFeed = {},
+                    onToggleSubscription = { _, _, _, _ -> },
+                    onPlayVideo = {},
+                    onLoadDownloadFormats = {},
+                    onStartDownload = { _, _ -> }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Canal Demo · 10-04-2025 · (2h 30m)").assertExists()
+    }
+
+    @Test
+    fun `navigation menus render youtube tab across both rail and mobile bar`() {
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Box(modifier = Modifier.requiredWidth(1200.dp)) {
+                    XuperSideNavigationRail(
+                        activeTab = HomeTab.YOUTUBE,
+                        onSelectTab = {},
+                        onOpenSearch = {},
+                        onOpenMyList = {},
+                        onOpenSettings = {},
+                        isCompactScale = false
+                    )
+                    XuperMobileTopBar(
+                        activeTab = HomeTab.YOUTUBE,
+                        onSelectTab = {},
+                        onOpenSearch = {},
+                        onOpenMyList = {},
+                        onOpenSettings = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(2, composeTestRule.onAllNodes(hasTestTag("nav_tab_youtube")).fetchSemanticsNodes().size)
     }
 }

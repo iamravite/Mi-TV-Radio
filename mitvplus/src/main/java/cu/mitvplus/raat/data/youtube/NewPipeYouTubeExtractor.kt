@@ -377,7 +377,14 @@ internal object NewPipeYouTubeExtractor {
             .orEmpty()
             .ifBlank { existingItem?.youtubeChannelAvatarUrl.orEmpty() }
 
-        if ((isLive || preferHls || orderedVariants.isEmpty()) && !hlsUrl.isNullOrBlank()) {
+        val durationSec = info.duration.takeIf { it > 0L }
+            ?: existingItem?.youtubeDurationSeconds?.toLong()
+            ?: existingItem?.durationMinutes?.toLong()?.times(60L)
+            ?: 0L
+        val isLongVod = !isLive && durationSec >= 2_700L
+        val effectivePreferHls = preferHls && !isLongVod
+
+        if ((isLive || effectivePreferHls || orderedVariants.isEmpty()) && !hlsUrl.isNullOrBlank()) {
             val hlsHeaders = headersForStreamUrl(hlsUrl)
             val hlsVariantList = if (orderedVariants.isNotEmpty()) orderedVariants else listOf(
                 StreamQualityVariant(
@@ -412,10 +419,13 @@ internal object NewPipeYouTubeExtractor {
         val selectedIndex = pickBestVariantIndex(orderedVariants, preferredHeight)
         val selectedVariant = orderedVariants[selectedIndex]
         val backups = buildList {
-            if (!hlsUrl.isNullOrBlank()) {
+            if (!isLongVod && !hlsUrl.isNullOrBlank()) {
                 add(BackupStreamUrl(url = hlsUrl, headers = headersForStreamUrl(hlsUrl)))
             }
             addAll(muxedBackups)
+            if (isLongVod && !hlsUrl.isNullOrBlank()) {
+                add(BackupStreamUrl(url = hlsUrl, headers = headersForStreamUrl(hlsUrl)))
+            }
         }
 
         return ResolvedStream(

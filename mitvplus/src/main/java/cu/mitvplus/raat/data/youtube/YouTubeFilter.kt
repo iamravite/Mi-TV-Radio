@@ -1,9 +1,12 @@
 package cu.mitvplus.raat.data.youtube
 
+import cu.mitvplus.raat.util.CubaTimeUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
 import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -216,10 +219,11 @@ object YouTubeFilter {
         }
         if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) {
             val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                timeZone = utc
+                timeZone = CubaTimeUtils.CUBA_TIMEZONE
                 isLenient = false
             }
-            return runCatching { sdf.parse(clean)?.time ?: 0L }.getOrDefault(0L)
+            val dayStartMs = runCatching { sdf.parse(clean)?.time ?: 0L }.getOrDefault(0L)
+            return if (dayStartMs > 0L) dayStartMs + 12L * 3_600_000L else 0L
         }
         return 0L
     }
@@ -234,14 +238,36 @@ object YouTubeFilter {
         val isoMs = parseIsoTimestampMs(raw)
         if (isoMs > 0L) return isoMs
 
+        // Direct numeric dd-MM-yyyy or dd/MM/yyyy
+        Regex("""^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$""").find(raw)?.let { m ->
+            val dd = m.groupValues[1].toIntOrNull() ?: 0
+            val mm = m.groupValues[2].toIntOrNull() ?: 0
+            val yyyy = m.groupValues[3].toIntOrNull() ?: 0
+            if (dd in 1..31 && mm in 1..12 && yyyy in 1970..2100) {
+                val cal = Calendar.getInstance(CubaTimeUtils.CUBA_TIMEZONE, Locale.US).apply {
+                    isLenient = false
+                    set(yyyy, mm - 1, dd, 12, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val parsed = runCatching { cal.timeInMillis }.getOrNull()
+                if (parsed != null && parsed > 0L) return parsed
+            }
+        }
+
         val norm = normalizeForSearch(raw)
         if (norm.isEmpty()) return 0L
         if ("just now" in norm || "ahora" in norm || "momento" in norm || "recien" in norm) {
             return (nowMs - 15_000L).coerceAtLeast(1L)
         }
+        if (norm == "hoy" || norm == "today" || " hoy" in norm || " today" in norm) {
+            return nowMs
+        }
         if (norm == "ayer" || norm == "yesterday" || " ayer" in norm || " yesterday" in norm) {
             return (nowMs - 86_400_000L).coerceAtLeast(1L)
         }
+
+        // Spanish/English textual date e.g. "10 abr 2025", "10 de abril de 2025", "Apr 10, 2025"
+        parseNamedMonthDateMs(norm)?.let { return it }
 
         val unitRegex = Regex(
             """(\d+|un|una|a|an)\s+(segundos?|segs?|seconds?|secs?|minutos?|mins?|minutes?|horas?|hrs?|hours?|dias?|days?|semanas?|weeks?|meses?|mes|months?|anos?|years?|s|m|h|d|w)\b"""
@@ -268,6 +294,54 @@ object YouTubeFilter {
         return 0L
     }
 
+    private fun parseNamedMonthDateMs(norm: String): Long? {
+        val monthMap = mapOf(
+            "ene" to 0, "enero" to 0, "jan" to 0, "january" to 0,
+            "feb" to 1, "febrero" to 1, "february" to 1,
+            "mar" to 2, "marzo" to 2, "march" to 2,
+            "abr" to 3, "abril" to 3, "apr" to 3, "april" to 3,
+            "may" to 4, "mayo" to 4,
+            "jun" to 5, "junio" to 5, "june" to 5,
+            "jul" to 6, "julio" to 6, "july" to 6,
+            "ago" to 7, "agosto" to 7, "aug" to 7, "august" to 7,
+            "sep" to 8, "sept" to 8, "septiembre" to 8, "september" to 8,
+            "oct" to 9, "octubre" to 9, "october" to 9,
+            "nov" to 10, "noviembre" to 10, "november" to 10,
+            "dic" to 11, "diciembre" to 11, "dec" to 11, "december" to 11
+        )
+        // Pattern 1: "10 (de) abr (de) 2025"
+        val dayFirst = Regex("""\b(\d{1,2})\s+(?:de\s+)?([a-z]{3,12})\s+(?:de\s+)?(\d{4})\b""").find(norm)
+        if (dayFirst != null) {
+            val day = dayFirst.groupValues[1].toIntOrNull()
+            val month = monthMap[dayFirst.groupValues[2]]
+            val year = dayFirst.groupValues[3].toIntOrNull()
+            if (day != null && month != null && year != null && day in 1..31 && year in 1970..2100) {
+                val cal = Calendar.getInstance(CubaTimeUtils.CUBA_TIMEZONE, Locale.US).apply {
+                    isLenient = false
+                    set(year, month, day, 12, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return runCatching { cal.timeInMillis }.getOrNull()
+            }
+        }
+        // Pattern 2: "apr 10 2025"
+        val monthFirst = Regex("""\b([a-z]{3,12})\s+(\d{1,2})\s+(\d{4})\b""").find(norm)
+        if (monthFirst != null) {
+            val month = monthMap[monthFirst.groupValues[1]]
+            val day = monthFirst.groupValues[2].toIntOrNull()
+            val year = monthFirst.groupValues[3].toIntOrNull()
+            if (day != null && month != null && year != null && day in 1..31 && year in 1970..2100) {
+                val cal = Calendar.getInstance(CubaTimeUtils.CUBA_TIMEZONE, Locale.US).apply {
+                    isLenient = false
+                    set(year, month, day, 12, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                return runCatching { cal.timeInMillis }.getOrNull()
+            }
+        }
+        return null
+    }
+
     fun effectivePublishedTimestampMs(
         video: YouTubeVideoItem,
         nowMs: Long = System.currentTimeMillis()
@@ -275,6 +349,31 @@ object YouTubeFilter {
         if (video.publishedTimestampMs > 0L) return video.publishedTimestampMs
         if (video.isLive) return nowMs
         return parsePublishedTimestampMs(video.publishedText, nowMs)
+    }
+
+    fun formatPublishedDateDdMmYyyy(
+        video: YouTubeVideoItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val ts = effectivePublishedTimestampMs(video, nowMs)
+        if (ts > 0L) {
+            val sdf = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply {
+                timeZone = CubaTimeUtils.CUBA_TIMEZONE
+            }
+            return sdf.format(Date(ts))
+        }
+        return video.publishedText.trim()
+    }
+
+    fun formatDurationHoursMinutes(
+        durationSeconds: Int,
+        isLive: Boolean = false
+    ): String {
+        if (isLive || durationSeconds <= 0) return ""
+        val totalMinutes = if (durationSeconds < 60) 1 else (durationSeconds / 60)
+        val hours = totalMinutes / 60
+        val minutes = totalMinutes % 60
+        return String.format(Locale.US, "(%dh %02dm)", hours, minutes)
     }
 
     private fun normalizeForSearch(raw: String): String {

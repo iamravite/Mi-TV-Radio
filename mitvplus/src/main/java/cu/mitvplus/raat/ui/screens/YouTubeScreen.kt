@@ -862,14 +862,12 @@ private fun YouTubeVideoCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val meta = listOf(video.channelName, video.publishedText.ifBlank { video.viewCountText })
-                        .filter { it.isNotBlank() }
-                        .joinToString(" · ")
+                    val meta = video.cardMetadataText()
                     Text(
                         text = meta,
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
