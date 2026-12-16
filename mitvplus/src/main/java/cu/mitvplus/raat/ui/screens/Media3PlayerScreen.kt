@@ -79,7 +79,6 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -234,7 +233,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.TimeZone
 
 /**
  * Fullscreen Media3 player host for Live TV & VOD playback.
@@ -4988,13 +4986,37 @@ fun Media3PlayerHost(
                                     )
 
                                     if (countryOrCategory.isNotBlank()) {
-                                        Text(
-                                            text = countryOrCategory,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = countryOrCategory,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (!renderLiveBottomActions && countryTimeZone != null) {
+                                                var countryClockStr by remember(countryTimeZone.id) {
+                                                    mutableStateOf(CubaTimeUtils.formatClock12h(countryTimeZone))
+                                                }
+                                                LaunchedEffect(countryTimeZone.id) {
+                                                    while (true) {
+                                                        countryClockStr = CubaTimeUtils.formatClock12h(countryTimeZone)
+                                                        delay(10_000L)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = " - $countryClockStr",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = TextSecondary,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.testTag("player_live_country_clock")
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5048,11 +5070,6 @@ fun Media3PlayerHost(
                                 LiveBottomInfoRow(modifier = Modifier.fillMaxWidth())
                                 if (renderLiveBottomActions) {
                                     LiveBottomActions()
-                                } else if (countryTimeZone != null) {
-                                    LiveCountryClockBadge(
-                                        countryName = countryOrCategory,
-                                        timeZone = countryTimeZone
-                                    )
                                 }
                             }
                         } else {
@@ -5064,11 +5081,6 @@ fun Media3PlayerHost(
                                 LiveBottomInfoRow(modifier = Modifier.weight(1f))
                                 if (renderLiveBottomActions) {
                                     LiveBottomActions()
-                                } else if (countryTimeZone != null) {
-                                    LiveCountryClockBadge(
-                                        countryName = countryOrCategory,
-                                        timeZone = countryTimeZone
-                                    )
                                 }
                             }
                         }
@@ -6838,45 +6850,6 @@ private fun PlayerTopClockBadge() {
 }
 
 private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()
-
-@Composable
-private fun LiveCountryClockBadge(
-    countryName: String,
-    timeZone: TimeZone,
-    modifier: Modifier = Modifier
-) {
-    var clockStr by remember(timeZone.id) { mutableStateOf(CubaTimeUtils.formatClock12h(timeZone)) }
-    LaunchedEffect(timeZone.id) {
-        while (true) {
-            clockStr = CubaTimeUtils.formatClock12h(timeZone)
-            delay(10_000L)
-        }
-    }
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(CinemaSurfaceElevated.copy(alpha = 0.88f))
-            .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 7.dp)
-            .testTag("player_live_country_clock"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Schedule,
-            contentDescription = "Hora local en $countryName",
-            tint = XuperGold,
-            modifier = Modifier.size(16.dp)
-        )
-        Text(
-            text = clockStr,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = XuperGold,
-            maxLines = 1
-        )
-    }
-}
 
 private fun readableVideoCodec(mime: String?): String {
     val m = mime.orEmpty().lowercase()

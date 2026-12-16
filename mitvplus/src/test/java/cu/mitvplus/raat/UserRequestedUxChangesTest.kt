@@ -326,7 +326,10 @@ class UserRequestedUxChangesTest {
             composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
             composeTestRule.onNodeWithTag("player_live_country_clock").assertExists()
             assertTrue(
-                composeTestRule.onAllNodes(hasText(expectedClock)).fetchSemanticsNodes().isNotEmpty()
+                composeTestRule.onAllNodes(hasText("Colombia")).fetchSemanticsNodes().isNotEmpty()
+            )
+            assertTrue(
+                composeTestRule.onAllNodes(hasText(" - $expectedClock")).fetchSemanticsNodes().isNotEmpty()
             )
 
             // Press DPAD_RIGHT to reveal Canales + Ajustes: country clock must disappear
