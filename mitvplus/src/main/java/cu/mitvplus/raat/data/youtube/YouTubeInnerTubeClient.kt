@@ -6,6 +6,7 @@ import cu.mitvplus.raat.data.model.BackupStreamUrl
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -23,11 +24,7 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class YouTubeInnerTubeClient(
-    private val okHttp: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val okHttp: OkHttpClient = DnsXResolver.sharedOkHttpClient()
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -113,6 +110,19 @@ class YouTubeInnerTubeClient(
             clientVersion = "2.0",
             userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 TV Safari/537.36",
             clientNameHeaderId = "85",
+            isBrowserClient = true
+        ),
+        InnerTubeClientProfile(
+            name = "MWEB",
+            clientName = "MWEB",
+            clientVersion = "2.20250312.01.00",
+            userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36",
+            extraClientFields = mapOf(
+                "osName" to "Android",
+                "osVersion" to "14",
+                "platform" to "MOBILE"
+            ),
+            clientNameHeaderId = "2",
             isBrowserClient = true
         )
     )
@@ -231,15 +241,24 @@ class YouTubeInnerTubeClient(
         if (cleanQuery.length < 2) return@withContext emptyList()
 
         ensureVisitorData()
-        val body = JSONObject().apply {
-            put("context", buildContextJson(webProfile))
-            put("query", cleanQuery)
-            // sp = EgIQAQ%3D%3D -> Filter: Type = Video only (eliminates channels, playlists & most shorts)
-            put("params", "EgIQAQ%3D%3D")
-        }
-
-        val json = postInnerTube("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body, webProfile)
-        if (json != null) {
+        val searchProfiles = listOfNotNull(
+            webProfile,
+            playerProfiles.firstOrNull { it.name == YouTubeStrategyHealth.STRATEGY_MWEB },
+            playerProfiles.firstOrNull { it.name == YouTubeStrategyHealth.STRATEGY_ANDROID }
+        )
+        for (profile in searchProfiles) {
+            val body = JSONObject().apply {
+                put("context", buildContextJson(profile))
+                put("query", cleanQuery)
+                // sp = EgIQAQ== -> Filter: Type = Video only (eliminates channels, playlists & most shorts)
+                put("params", "EgIQAQ==")
+            }
+            val endpoint = if (profile.name == YouTubeStrategyHealth.STRATEGY_MWEB) {
+                "https://m.youtube.com/youtubei/v1/search?prettyPrint=false"
+            } else {
+                "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+            }
+            val json = postInnerTube(endpoint, body, profile) ?: continue
             val candidates = mutableListOf<YouTubeVideoItem>()
             collectVideoRenderersFromSearch(json, candidates)
             val filtered = YouTubeFilter.filterMostRelevantSearchResults(candidates, cleanQuery, maxResults = limit)
@@ -252,52 +271,147 @@ class YouTubeInnerTubeClient(
     suspend fun resolvePlaybackStream(
         videoId: String,
         preferredHeight: Int,
-        existingItem: MediaItem? = null
+        existingItem: MediaItem? = null,
+        rotateOnFailure: Boolean = false,
+        preferSafeCodec: Boolean = false
     ): ResolvedStream? = withContext(Dispatchers.IO) {
         val cleanId = videoId.trim().removePrefix("yt_")
         if (cleanId.isBlank()) return@withContext null
 
+        if (rotateOnFailure) {
+            YouTubeStrategyHealth.demoteLastStrategyForVideo(cleanId, isHardBlock = true)
+        }
+        val useSafeCodec = preferSafeCodec || YouTubeStrategyHealth.shouldPreferSafeCodec(cleanId)
+        val usePreferHls = YouTubeStrategyHealth.shouldPreferHls(cleanId)
+        val strategies = YouTubeStrategyHealth.orderedStrategiesFor(
+            videoId = cleanId,
+            rotateOnFailure = rotateOnFailure
+        )
+
         coroutineScope {
             val sponsorDeferred = async { fetchSponsorSegments(cleanId) }
 
-            // Primary path: TeamNewPipe/NewPipeExtractor (handles signatureCipher JS, n-param, visitorData & client rotation)
-            var bestResolved: ResolvedStream? = NewPipeYouTubeExtractor.resolvePlaybackStream(
-                videoId = cleanId,
-                preferredHeight = preferredHeight,
-                existingItem = existingItem,
-                okHttp = okHttp
-            )
+            var bestResolved: ResolvedStream? = null
+            var winningStrategy: String? = null
+            var watchSession: Pair<String, Int>? = null
 
-            // Fallback path: FreeTube-style direct InnerTube multi-client extraction with visitorData + sts
-            if (bestResolved == null) {
-                val (visitorData, signatureTimestamp) = fetchWatchPageSession(cleanId)
-                for (profile in playerProfiles) {
-                    val playerJson = fetchPlayerJson(cleanId, profile, visitorData, signatureTimestamp) ?: continue
-                    YouTubeFilter.stripAdFields(playerJson)
-
-                    val playability = playerJson.optJSONObject("playabilityStatus")
-                    val status = playability?.optString("status", "").orEmpty()
-                    if (!status.equals("OK", ignoreCase = true) && playerJson.optJSONObject("streamingData") == null) {
-                        Log.w(TAG, "Profile ${profile.name} failed for $cleanId: $status (${playability?.optString("reason")})")
-                        continue
-                    }
-
-                    val parsed = parsePlayerJsonToResolvedStream(
+            for (strategy in strategies) {
+                if (strategy == YouTubeStrategyHealth.STRATEGY_NEWPIPE) {
+                    val npResolved = NewPipeYouTubeExtractor.resolvePlaybackStream(
                         videoId = cleanId,
-                        playerJson = playerJson,
-                        profile = profile,
                         preferredHeight = preferredHeight,
-                        existingItem = existingItem
+                        existingItem = existingItem,
+                        okHttp = okHttp,
+                        preferSafeCodec = useSafeCodec,
+                        preferHls = usePreferHls
                     )
-                    if (parsed != null) {
-                        bestResolved = parsed
+                    if (npResolved != null) {
+                        bestResolved = npResolved
+                        winningStrategy = strategy
                         break
+                    } else {
+                        YouTubeStrategyHealth.markStrategyFailed(cleanId, strategy, isHardBlock = false)
                     }
+                    continue
+                }
+
+                val profile = playerProfiles.firstOrNull { it.name == strategy } ?: continue
+                if (watchSession == null) {
+                    watchSession = fetchWatchPageSession(cleanId)
+                }
+                val (visitorData, signatureTimestamp) = watchSession!!
+                val playerJson = fetchPlayerJson(cleanId, profile, visitorData, signatureTimestamp)
+                if (playerJson == null) {
+                    YouTubeStrategyHealth.markStrategyFailed(cleanId, strategy, isHardBlock = true)
+                    continue
+                }
+                YouTubeFilter.stripAdFields(playerJson)
+
+                val playability = playerJson.optJSONObject("playabilityStatus")
+                val status = playability?.optString("status", "").orEmpty()
+                val reason = playability?.optString("reason", "").orEmpty()
+                if (!status.equals("OK", ignoreCase = true) && playerJson.optJSONObject("streamingData") == null) {
+                    val hardBlock = status.equals("LOGIN_REQUIRED", ignoreCase = true) ||
+                        status.equals("UNPLAYABLE", ignoreCase = true) ||
+                        reason.contains("bot", ignoreCase = true) ||
+                        reason.contains("sign in", ignoreCase = true)
+                    Log.w(TAG, "Profile ${profile.name} failed for $cleanId: $status ($reason)")
+                    YouTubeStrategyHealth.markStrategyFailed(cleanId, strategy, isHardBlock = hardBlock)
+                    continue
+                }
+
+                val parsed = parsePlayerJsonToResolvedStream(
+                    videoId = cleanId,
+                    playerJson = playerJson,
+                    profile = profile,
+                    preferredHeight = preferredHeight,
+                    existingItem = existingItem,
+                    preferSafeCodec = useSafeCodec,
+                    preferHls = usePreferHls
+                )
+                if (parsed != null) {
+                    bestResolved = parsed
+                    winningStrategy = strategy
+                    break
+                } else {
+                    YouTubeStrategyHealth.markStrategyFailed(cleanId, strategy, isHardBlock = false)
                 }
             }
 
+            if (winningStrategy != null) {
+                YouTubeStrategyHealth.markLastStrategyUsed(cleanId, winningStrategy!!)
+            }
+
+            // Always ensure an IOS HLS (.m3u8) backup is present ahead of progressive muxed backups
+            // so mid-playback progressive CDN throttling can fail over cleanly to segmented HLS.
+            val resolvedNow = bestResolved
+            val alreadyHasHls = resolvedNow != null && (
+                resolvedNow.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+                    resolvedNow.url.contains(".m3u8", ignoreCase = true) ||
+                    resolvedNow.backupUrls.any { ".m3u8" in it.url.lowercase() }
+                )
+            val enrichedStream = if (
+                resolvedNow != null &&
+                !alreadyHasHls &&
+                winningStrategy != YouTubeStrategyHealth.STRATEGY_IOS
+            ) {
+                val iosProfile = playerProfiles.firstOrNull { it.name == YouTubeStrategyHealth.STRATEGY_IOS }
+                if (iosProfile != null) {
+                    val (visitorData, signatureTimestamp) = watchSession ?: fetchWatchPageSession(cleanId)
+                    val iosJson = fetchPlayerJson(cleanId, iosProfile, visitorData, signatureTimestamp)
+                    val iosParsed = if (iosJson != null) {
+                        YouTubeFilter.stripAdFields(iosJson)
+                        parsePlayerJsonToResolvedStream(
+                            videoId = cleanId,
+                            playerJson = iosJson,
+                            profile = iosProfile,
+                            preferredHeight = preferredHeight,
+                            existingItem = existingItem,
+                            preferSafeCodec = useSafeCodec,
+                            preferHls = true
+                        )
+                    } else null
+                    if (iosParsed != null) {
+                        val mergedBackups = buildList {
+                            if (iosParsed.url.isNotBlank() && iosParsed.url != resolvedNow.url) {
+                                add(BackupStreamUrl(url = iosParsed.url, headers = iosParsed.headers))
+                            }
+                            iosParsed.backupUrls.forEach { b ->
+                                if (b.url.isNotBlank() && b.url != resolvedNow.url) add(b)
+                            }
+                            resolvedNow.backupUrls.forEach { b ->
+                                if (b.url.isNotBlank() && b.url != resolvedNow.url) add(b)
+                            }
+                        }.distinctBy { it.url }
+                        if (mergedBackups.isNotEmpty()) {
+                            resolvedNow.copy(backupUrls = mergedBackups)
+                        } else resolvedNow
+                    } else resolvedNow
+                } else resolvedNow
+            } else resolvedNow
+
             val segments = sponsorDeferred.await()
-            bestResolved?.copy(sponsorSegments = segments)
+            enrichedStream?.copy(sponsorSegments = segments)
         }
     }
 
@@ -464,7 +578,9 @@ class YouTubeInnerTubeClient(
         playerJson: JSONObject,
         profile: InnerTubeClientProfile,
         preferredHeight: Int,
-        existingItem: MediaItem?
+        existingItem: MediaItem?,
+        preferSafeCodec: Boolean = false,
+        preferHls: Boolean = false
     ): ResolvedStream? {
         val streaming = playerJson.optJSONObject("streamingData") ?: return null
         val videoDetails = playerJson.optJSONObject("videoDetails")
@@ -475,7 +591,11 @@ class YouTubeInnerTubeClient(
         val headers = headersForProfile(profile, videoId)
 
         val hlsManifestUrl = streaming.optString("hlsManifestUrl", "").trim()
-            .takeIf { it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it) }
+            .takeIf {
+                it.isNotBlank() &&
+                    !YouTubeFilter.isAdOrTrackingUrl(it) &&
+                    !YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(it, bufferSeconds = 60L)
+            }
 
         val adaptiveFormats = streaming.optJSONArray("adaptiveFormats")
         val muxedFormats = streaming.optJSONArray("formats")
@@ -509,7 +629,9 @@ class YouTubeInnerTubeClient(
 
         val bestAudio = selectBestAudioFormat(adaptiveFormats, preferM4a = true)
         val bestAudioUrl = bestAudio?.optString("url", "")?.takeIf {
-            it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it)
+            it.isNotBlank() &&
+                !YouTubeFilter.isAdOrTrackingUrl(it) &&
+                !YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(it, bufferSeconds = 60L)
         }.orEmpty()
         val bestAudioMime = bestAudio?.optString("mimeType", "").orEmpty()
         val audioCodecLabel = if (bestAudioMime.contains("mp4a", ignoreCase = true)) "AAC" else "Opus"
@@ -524,13 +646,22 @@ class YouTubeInnerTubeClient(
                 val mime = fmt.optString("mimeType", "")
                 if (!mime.startsWith("video/", ignoreCase = true)) continue
                 val url = fmt.optString("url", "")
-                if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                if (url.isBlank() ||
+                    YouTubeFilter.isAdOrTrackingUrl(url) ||
+                    YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(url, bufferSeconds = 60L)
+                ) continue
                 val w = fmt.optInt("width", 0)
                 val h = fmt.optInt("height", 0)
                 if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
                 videoCandidates += fmt
             }
-            val sortedVideos = videoCandidates.sortedWith(
+            val safeFiltered = if (preferSafeCodec) {
+                videoCandidates.filter { it.optString("mimeType", "").contains("avc1", true) }
+                    .ifEmpty { videoCandidates }
+            } else {
+                videoCandidates
+            }
+            val sortedVideos = safeFiltered.sortedWith(
                 compareByDescending<JSONObject> {
                     val mime = it.optString("mimeType", "").lowercase()
                     when {
@@ -538,6 +669,8 @@ class YouTubeInnerTubeClient(
                         mime.contains("vp9") -> 2
                         else -> 1
                     }
+                }.thenByDescending {
+                    if (preferSafeCodec && it.optInt("fps", 30) <= 32) 1 else 0
                 }.thenByDescending { it.optInt("bitrate", 0) }
             )
             for (fmt in sortedVideos) {
@@ -574,7 +707,10 @@ class YouTubeInnerTubeClient(
             for (i in 0 until muxedFormats.length()) {
                 val fmt = muxedFormats.optJSONObject(i) ?: continue
                 val url = fmt.optString("url", "")
-                if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
+                if (url.isBlank() ||
+                    YouTubeFilter.isAdOrTrackingUrl(url) ||
+                    YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(url, bufferSeconds = 60L)
+                ) continue
                 val w = fmt.optInt("width", 0)
                 val h = fmt.optInt("height", 0)
                 if (h <= 0 || YouTubeFilter.isVerticalDimensions(w, h)) continue
@@ -603,8 +739,8 @@ class YouTubeInnerTubeClient(
         val channelName = videoDetails?.optString("author", "").orEmpty()
             .ifBlank { existingItem?.youtubeChannelName.orEmpty() }
 
-        // For Live 16:9 streams or when only HLS manifest is available, use HLS
-        if ((isLive || orderedVariants.isEmpty()) && !hlsManifestUrl.isNullOrBlank()) {
+        // For Live 16:9 streams, throttled progressive failover, or HLS-only streams, use HLS
+        if ((isLive || preferHls || orderedVariants.isEmpty()) && !hlsManifestUrl.isNullOrBlank()) {
             val hlsVariantList = if (orderedVariants.isNotEmpty()) orderedVariants else listOf(
                 StreamQualityVariant(
                     label = if (isLive) "En Vivo Auto" else "Auto HD",
@@ -1314,37 +1450,73 @@ class YouTubeInnerTubeClient(
         profile: InnerTubeClientProfile,
         visitorDataOverride: String = ""
     ): JSONObject? {
-        return runCatching {
-            val visitor = visitorDataOverride.ifBlank { cachedVisitorData }
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .header("Content-Type", "application/json")
-                .header("User-Agent", profile.userAgent)
-                .header("X-YouTube-Client-Name", profile.clientNameHeaderId)
-                .header("X-YouTube-Client-Version", profile.clientVersion)
-            if (profile.isBrowserClient) {
-                reqBuilder.header("Origin", "https://www.youtube.com")
-                reqBuilder.header("Referer", "https://www.youtube.com/")
-            }
-            if (visitor.isNotBlank()) {
-                reqBuilder.header("X-Goog-Visitor-Id", visitor)
-            }
-            okHttp.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) null else JSONObject(raw).also { json ->
-                    val respVisitor = json.optJSONObject("responseContext")?.optString("visitorData", "").orEmpty()
-                    if (respVisitor.isNotBlank() && cachedVisitorData.isBlank()) {
-                        cachedVisitorData = respVisitor
-                        visitorDataFetchedAtMs = System.currentTimeMillis()
+        for (attempt in 0..1) {
+            val result = runCatching {
+                val visitor = if (attempt == 0) {
+                    visitorDataOverride.ifBlank { cachedVisitorData }
+                } else {
+                    cachedVisitorData = ""
+                    ensureVisitorData()
+                }
+                val bodyToSend = if (attempt == 0) {
+                    body
+                } else {
+                    JSONObject(body.toString()).apply {
+                        put("context", buildContextJson(profile, visitor))
                     }
                 }
+                val originBase = if (profile.name == YouTubeStrategyHealth.STRATEGY_MWEB) {
+                    "https://m.youtube.com"
+                } else {
+                    "https://www.youtube.com"
+                }
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .post(bodyToSend.toString().toRequestBody(jsonMediaType))
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", profile.userAgent)
+                    .header("X-YouTube-Client-Name", profile.clientNameHeaderId)
+                    .header("X-YouTube-Client-Version", profile.clientVersion)
+                if (profile.isBrowserClient) {
+                    reqBuilder.header("Origin", originBase)
+                    reqBuilder.header("Referer", "$originBase/")
+                }
+                if (visitor.isNotBlank()) {
+                    reqBuilder.header("X-Goog-Visitor-Id", visitor)
+                }
+                okHttp.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (attempt == 0 && (resp.code == 403 || resp.code == 429 || resp.code in 500..599)) {
+                            return@use RetrySignal
+                        }
+                        return@use null
+                    }
+                    val raw = resp.body?.string().orEmpty()
+                    if (raw.isBlank()) null else JSONObject(raw).also { json ->
+                        val respVisitor = json.optJSONObject("responseContext")?.optString("visitorData", "").orEmpty()
+                        if (respVisitor.isNotBlank() && cachedVisitorData.isBlank()) {
+                            cachedVisitorData = respVisitor
+                            visitorDataFetchedAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "InnerTube request failed ($url, attempt=$attempt): ${e.message}")
+            }.getOrNull()
+
+            if (result === RetrySignal) {
+                runCatching { Thread.sleep(240L) }
+                continue
             }
-        }.onFailure { e ->
-            Log.w(TAG, "InnerTube request failed ($url): ${e.message}")
-        }.getOrNull()
+            if (result != null) return result as JSONObject
+            if (attempt == 0) {
+                runCatching { Thread.sleep(200L) }
+            }
+        }
+        return null
     }
+
+    private object RetrySignal
 
     private fun buildContextJson(
         profile: InnerTubeClientProfile,

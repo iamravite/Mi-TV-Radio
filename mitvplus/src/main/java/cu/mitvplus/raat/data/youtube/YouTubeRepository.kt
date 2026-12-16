@@ -130,15 +130,21 @@ class YouTubeRepository(
     suspend fun resolvePlayback(
         item: MediaItem,
         preferredHeight: Int,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        rotateStrategyOnBlock: Boolean = false
     ): ResolvedStream? = withContext(Dispatchers.IO) {
         val videoId = item.youtubeVideoId.ifBlank {
             item.id.removePrefix("yt_")
         }
         if (videoId.isBlank()) return@withContext null
         val now = System.currentTimeMillis()
-        val cached = if (!forceRefresh) {
-            streamCache[videoId]?.takeIf { (now - it.fetchedAtMs) < STREAM_TTL_MS }?.stream
+        val cached = if (!forceRefresh && !rotateStrategyOnBlock) {
+            streamCache[videoId]
+                ?.takeIf { (now - it.fetchedAtMs) < STREAM_TTL_MS }
+                ?.stream
+                ?.takeUnless { stream ->
+                    YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(stream.url)
+                }
         } else {
             streamCache.remove(videoId)
             null
@@ -146,20 +152,43 @@ class YouTubeRepository(
         if (cached != null) {
             val idx = pickIndex(cached.qualityVariants, preferredHeight)
             val chosen = cached.qualityVariants.getOrNull(idx)
-            return@withContext if (chosen != null) {
-                cached.copy(
-                    url = chosen.streamUrl,
-                    headers = chosen.headers,
-                    selectedTrackIndex = idx,
-                    sourceLabel = if (cached.isYouTubeLive) "YouTube Live" else "YouTube ${chosen.label}"
+            val chosenExpired = chosen != null && (
+                YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(chosen.streamUrl) ||
+                    (!chosen.audioStreamUrl.isNullOrBlank() &&
+                        YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(chosen.audioStreamUrl))
                 )
-            } else cached
+            if (!chosenExpired) {
+                return@withContext if (chosen != null) {
+                    cached.copy(
+                        url = chosen.streamUrl,
+                        headers = chosen.headers,
+                        selectedTrackIndex = idx,
+                        sourceLabel = if (cached.isYouTubeLive) "YouTube Live" else "YouTube ${chosen.label}"
+                    )
+                } else cached
+            } else {
+                streamCache.remove(videoId)
+            }
         }
-        val resolved = client.resolvePlaybackStream(videoId, preferredHeight, existingItem = item)
+        val rotateOnFailure = forceRefresh || rotateStrategyOnBlock
+        val resolved = client.resolvePlaybackStream(
+            videoId = videoId,
+            preferredHeight = preferredHeight,
+            existingItem = item,
+            rotateOnFailure = rotateOnFailure,
+            preferSafeCodec = rotateStrategyOnBlock
+        )
         if (resolved != null) {
             streamCache[videoId] = CachedResolvedStream(stream = resolved, fetchedAtMs = now)
         }
         resolved
+    }
+
+    fun reportPlaybackIssue(item: MediaItem, isHardBlock: Boolean = true) {
+        val videoId = item.youtubeVideoId.ifBlank { item.id.removePrefix("yt_") }
+        if (videoId.isBlank()) return
+        streamCache.remove(videoId)
+        YouTubeStrategyHealth.demoteLastStrategyForVideo(videoId, isHardBlock = isHardBlock)
     }
 
     suspend fun resolveDownloadFormats(item: MediaItem): List<YouTubeDownloadFormat> {

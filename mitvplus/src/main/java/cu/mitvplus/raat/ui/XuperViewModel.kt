@@ -1778,7 +1778,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     val ytStream = youtubeRepo.resolvePlayback(
                         item = target.item,
                         preferredHeight = effectiveYtHeight,
-                        forceRefresh = force || autoResetOnBlock
+                        forceRefresh = force || autoResetOnBlock,
+                        rotateStrategyOnBlock = autoResetOnBlock
                     )
                     if (ytStream != null) {
                         Result.success(ytStream)

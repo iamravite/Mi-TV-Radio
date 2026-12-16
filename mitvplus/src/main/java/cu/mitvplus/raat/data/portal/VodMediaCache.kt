@@ -16,6 +16,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.model.ResolvedStream
+import cu.mitvplus.raat.data.youtube.YouTubeStrategyHealth
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -138,7 +139,9 @@ object VodMediaCache {
         val now = System.currentTimeMillis()
         val key = resolutionKey(mediaId, episodeId, preferredHeight)
         resolutionCache[key]?.let { entry ->
-            if (now - entry.resolvedAtMs > RESOLVED_TTL_MS) {
+            val expiredYt = entry.stream.isYouTube &&
+                YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(entry.stream.url)
+            if (now - entry.resolvedAtMs > RESOLVED_TTL_MS || expiredYt) {
                 resolutionCache.remove(key)
             } else {
                 return entry.stream
@@ -146,7 +149,9 @@ object VodMediaCache {
         }
         val prefix = "${baseVodKey(mediaId, episodeId)}|"
         val fallbackEntry = resolutionCache.entries.firstOrNull { (k, v) ->
-            k.startsWith(prefix) && (now - v.resolvedAtMs <= RESOLVED_TTL_MS)
+            k.startsWith(prefix) &&
+                (now - v.resolvedAtMs <= RESOLVED_TTL_MS) &&
+                !(v.stream.isYouTube && YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(v.stream.url))
         } ?: return null
         return adaptStreamForPreferredHeight(fallbackEntry.value.stream, preferredHeight)
     }

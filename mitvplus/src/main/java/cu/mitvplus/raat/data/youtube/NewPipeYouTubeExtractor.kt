@@ -40,8 +40,14 @@ internal object NewPipeYouTubeExtractor {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     private const val ANDROID_VR_UA =
         "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 14; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip"
+    private const val ANDROID_UA =
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 15; en_US) gzip"
     private const val IOS_UA =
         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    private const val TVHTML5_UA =
+        "Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 TV Safari/537.36"
+    private const val MWEB_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
     @Volatile
     private var initialized = false
@@ -60,7 +66,9 @@ internal object NewPipeYouTubeExtractor {
         videoId: String,
         preferredHeight: Int,
         existingItem: MediaItem?,
-        okHttp: OkHttpClient
+        okHttp: OkHttpClient,
+        preferSafeCodec: Boolean = false,
+        preferHls: Boolean = false
     ): ResolvedStream? {
         val cleanId = videoId.trim().removePrefix("yt_")
         if (cleanId.isBlank()) return null
@@ -69,7 +77,14 @@ internal object NewPipeYouTubeExtractor {
             ensureInitialized(okHttp)
             val watchUrl = "https://www.youtube.com/watch?v=$cleanId"
             val info = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
-            buildResolvedStream(cleanId, info, preferredHeight, existingItem)
+            buildResolvedStream(
+                videoId = cleanId,
+                info = info,
+                preferredHeight = preferredHeight,
+                existingItem = existingItem,
+                preferSafeCodec = preferSafeCodec,
+                preferHls = preferHls
+            )
         }.onFailure { err ->
             Log.w(TAG, "NewPipe StreamInfo failed for $cleanId: ${err.message}")
         }.getOrNull()
@@ -245,14 +260,20 @@ internal object NewPipeYouTubeExtractor {
         videoId: String,
         info: StreamInfo,
         preferredHeight: Int,
-        existingItem: MediaItem?
+        existingItem: MediaItem?,
+        preferSafeCodec: Boolean = false,
+        preferHls: Boolean = false
     ): ResolvedStream? {
         val isLive = info.streamType == StreamType.LIVE_STREAM ||
             info.streamType == StreamType.AUDIO_LIVE_STREAM ||
             existingItem?.isYouTubeLive == true
 
         val hlsUrl = info.hlsUrl?.trim()
-            ?.takeIf { it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it) }
+            ?.takeIf {
+                it.isNotBlank() &&
+                    !YouTubeFilter.isAdOrTrackingUrl(it) &&
+                    !YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(it, bufferSeconds = 60L)
+            }
 
         val audioStreams = filterValidAudioStreams(info.audioStreams)
         val bestAudio = selectBestAudioStream(audioStreams, preferM4a = true)
@@ -268,17 +289,27 @@ internal object NewPipeYouTubeExtractor {
 
         // 1. Adaptive video + audio pairs (1080p, 720p, 480p, 360p...)
         if (bestAudioUrl.isNotBlank()) {
-            val videoCandidates = info.videoOnlyStreams.orEmpty()
+            val rawVideoCandidates = info.videoOnlyStreams.orEmpty()
                 .filter { stream ->
                     stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
                         !stream.content.isNullOrBlank() &&
                         !YouTubeFilter.isAdOrTrackingUrl(stream.content) &&
+                        !YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(stream.content, bufferSeconds = 60L) &&
                         !isVerticalVideoStream(stream)
                 }
-                .sortedWith(
-                    compareByDescending<VideoStream> { codecRank(it) }
-                        .thenByDescending { it.bitrate }
-                )
+            val safeFiltered = if (preferSafeCodec) {
+                rawVideoCandidates.filter { codecRank(it) >= 3 }.ifEmpty { rawVideoCandidates }
+            } else {
+                rawVideoCandidates
+            }
+            val videoCandidates = safeFiltered.sortedWith(
+                compareByDescending<VideoStream> { codecRank(it) }
+                    .thenByDescending { vs ->
+                        val fps = vs.fps.takeIf { it > 0 } ?: vs.itagItem?.fps?.takeIf { it > 0 } ?: 30
+                        if (preferSafeCodec && fps <= 32) 1 else 0
+                    }
+                    .thenByDescending { it.bitrate }
+            )
 
             for (vs in videoCandidates) {
                 val h = resolveHeight(vs)
@@ -308,6 +339,7 @@ internal object NewPipeYouTubeExtractor {
                 stream.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
                     !stream.content.isNullOrBlank() &&
                     !YouTubeFilter.isAdOrTrackingUrl(stream.content) &&
+                    !YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(stream.content, bufferSeconds = 60L) &&
                     !isVerticalVideoStream(stream)
             }
             .sortedByDescending { resolveHeight(it) }
@@ -345,7 +377,7 @@ internal object NewPipeYouTubeExtractor {
             .orEmpty()
             .ifBlank { existingItem?.youtubeChannelAvatarUrl.orEmpty() }
 
-        if ((isLive || orderedVariants.isEmpty()) && !hlsUrl.isNullOrBlank()) {
+        if ((isLive || preferHls || orderedVariants.isEmpty()) && !hlsUrl.isNullOrBlank()) {
             val hlsHeaders = headersForStreamUrl(hlsUrl)
             val hlsVariantList = if (orderedVariants.isNotEmpty()) orderedVariants else listOf(
                 StreamQualityVariant(
@@ -614,7 +646,17 @@ internal object NewPipeYouTubeExtractor {
         return when {
             clientParam.startsWith("ANDROID_VR") -> mapOf("User-Agent" to ANDROID_VR_UA)
             clientParam.startsWith("IOS") -> mapOf("User-Agent" to IOS_UA)
-            clientParam.startsWith("ANDROID") -> mapOf("User-Agent" to ANDROID_VR_UA)
+            clientParam.startsWith("ANDROID") -> mapOf("User-Agent" to ANDROID_UA)
+            clientParam.startsWith("TVHTML5") -> mapOf(
+                "User-Agent" to TVHTML5_UA,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
+            clientParam.startsWith("MWEB") -> mapOf(
+                "User-Agent" to MWEB_UA,
+                "Origin" to "https://m.youtube.com",
+                "Referer" to "https://m.youtube.com/"
+            )
             else -> mapOf(
                 "User-Agent" to DEFAULT_CHROME_UA,
                 "Origin" to "https://www.youtube.com",
@@ -630,47 +672,74 @@ internal object NewPipeYouTubeExtractor {
             val method = request.httpMethod()
             val url = request.url()
             val data = request.dataToSend()
-            val body = if (data != null) {
-                data.toRequestBody(null)
-            } else if (method.equals("POST", ignoreCase = true)) {
-                ByteArray(0).toRequestBody(null)
-            } else {
-                null
-            }
-
-            val builder = okhttp3.Request.Builder()
-                .url(url)
-                .method(method, body)
-
-            var hasUserAgent = false
-            var hasCookie = false
-            request.headers().forEach { (key, values) ->
-                if (key.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
-                if (key.equals("Cookie", ignoreCase = true)) hasCookie = true
-                values.forEach { v ->
-                    builder.addHeader(key, v)
-                }
-            }
-            if (!hasUserAgent) {
-                builder.header("User-Agent", DEFAULT_CHROME_UA)
-            }
             val host = runCatching { Uri.parse(url).host.orEmpty().lowercase(Locale.US) }.getOrDefault("")
-            if (!hasCookie && host.endsWith("youtube.com")) {
-                builder.header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
+
+            fun buildOkHttpRequest(): okhttp3.Request {
+                val body = if (data != null) {
+                    data.toRequestBody(null)
+                } else if (method.equals("POST", ignoreCase = true)) {
+                    ByteArray(0).toRequestBody(null)
+                } else {
+                    null
+                }
+                val builder = okhttp3.Request.Builder()
+                    .url(url)
+                    .method(method, body)
+
+                var hasUserAgent = false
+                var hasCookie = false
+                request.headers().forEach { (key, values) ->
+                    if (key.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+                    if (key.equals("Cookie", ignoreCase = true)) hasCookie = true
+                    values.forEach { v ->
+                        builder.addHeader(key, v)
+                    }
+                }
+                if (!hasUserAgent) {
+                    builder.header("User-Agent", DEFAULT_CHROME_UA)
+                }
+                if (!hasCookie && host.endsWith("youtube.com")) {
+                    builder.header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
+                }
+                return builder.build()
             }
 
-            okHttp.newCall(builder.build()).execute().use { resp ->
-                if (resp.code == 429) {
-                    throw ReCaptchaException("reCaptcha Challenge requested", url)
+            var attempt = 0
+            while (true) {
+                try {
+                    okHttp.newCall(buildOkHttpRequest()).execute().use { resp ->
+                        if (resp.code == 429) {
+                            if (attempt == 0) {
+                                attempt++
+                                Thread.sleep(280L)
+                                return@use
+                            }
+                            throw ReCaptchaException("reCaptcha Challenge requested", url)
+                        }
+                        if (resp.code in 500..599 && attempt == 0) {
+                            attempt++
+                            Thread.sleep(240L)
+                            return@use
+                        }
+                        val respBody = resp.body?.string()
+                        return Response(
+                            resp.code,
+                            resp.message,
+                            resp.headers.toMultimap(),
+                            respBody,
+                            resp.request.url.toString()
+                        )
+                    }
+                } catch (e: ReCaptchaException) {
+                    throw e
+                } catch (e: java.io.IOException) {
+                    if (attempt == 0) {
+                        attempt++
+                        Thread.sleep(220L)
+                        continue
+                    }
+                    throw e
                 }
-                val respBody = resp.body?.string()
-                return Response(
-                    resp.code,
-                    resp.message,
-                    resp.headers.toMultimap(),
-                    respBody,
-                    resp.request.url.toString()
-                )
             }
         }
     }

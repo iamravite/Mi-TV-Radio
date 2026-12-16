@@ -99,6 +99,7 @@ object DnsXResolver : Dns {
     private val imageClientInit = AtomicBoolean(false)
     private val rawPlayerClientInit = AtomicBoolean(false)
     private val vodPlayerClientInit = AtomicBoolean(false)
+    private val youtubeVodClientInit = AtomicBoolean(false)
     private val playerClientInit = AtomicBoolean(false)
     private val downloadClientInit = AtomicBoolean(false)
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
@@ -404,6 +405,8 @@ object DnsXResolver : Dns {
 
     fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
 
+    fun youtubeVodStreamOkHttpClient(): OkHttpClient = youtubeVodPlayerStreamClient
+
     fun downloadOkHttpClient(): OkHttpClient = downloadClient
 
     fun imageOkHttpClient(): OkHttpClient = imageClient
@@ -415,9 +418,11 @@ object DnsXResolver : Dns {
     fun cancelPlayerStreamCalls() {
         val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
         val vod = if (vodPlayerClientInit.get()) vodPlayerStreamClient else null
+        val ytVod = if (youtubeVodClientInit.get()) youtubeVodPlayerStreamClient else null
         val wrapped = if (playerClientInit.get()) playerStreamClient else null
         raw?.dispatcher?.cancelAll()
         vod?.dispatcher?.cancelAll()
+        ytVod?.dispatcher?.cancelAll()
         wrapped?.dispatcher?.cancelAll()
     }
 
@@ -479,6 +484,7 @@ object DnsXResolver : Dns {
                 if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
                 if (rawPlayerClientInit.get()) runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
                 if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
+                if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.connectionPool.evictAll() }
                 if (playerClientInit.get()) runCatching { playerStreamClient.connectionPool.evictAll() }
             }
         }
@@ -581,6 +587,50 @@ object DnsXResolver : Dns {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Fast-failover OkHttpClient for YouTube googlevideo.com chunked Range requests & HLS segments.
+     * Short 7s readTimeout prevents silent CDN socket stalls from holding the player loader for 25-30s.
+     */
+    private val youtubeVodPlayerStreamClient: OkHttpClient by lazy {
+        youtubeVodClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(
+                buildBoundedDispatcher(
+                    maxTotal = if (BuildConfig.IS_MOBILE) 28 else 20,
+                    maxPerHost = if (BuildConfig.IS_MOBILE) 12 else 10
+                )
+            )
+            .connectionPool(
+                ConnectionPool(
+                    if (BuildConfig.IS_MOBILE) 18 else 12,
+                    120,
+                    TimeUnit.SECONDS
+                )
+            )
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header("Accept-Encoding") == null) {
+                    req.newBuilder().header("Accept-Encoding", "identity").build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()

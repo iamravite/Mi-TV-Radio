@@ -41,6 +41,7 @@ import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.SubtitleTrackInfo
+import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
 import cu.mitvplus.raat.ui.theme.SubtitleLime
@@ -269,11 +270,14 @@ internal object VodSubtitleSupport {
         isWaitingVodSeekSync: Boolean,
         isWaitingLiveFrameSync: Boolean,
         isInPlaceAudioSwitch: Boolean,
-        isVodTarget: Boolean
+        isVodTarget: Boolean,
+        waitingFirstVideoFrame: Boolean = false
     ): Boolean {
         if (errorMessage != null) return false
-        val vodWaitingSyncNow = isVodTarget && (isWaitingVodResumeSync || isWaitingVodSeekSync)
-        return (isBuffering || isResolvingStream || vodWaitingSyncNow || isWaitingLiveFrameSync) && !isInPlaceAudioSwitch
+        val vodWaitingSyncNow = isVodTarget &&
+            (isWaitingVodResumeSync || isWaitingVodSeekSync || waitingFirstVideoFrame)
+        return (isBuffering || isResolvingStream || vodWaitingSyncNow || isWaitingLiveFrameSync) &&
+            !isInPlaceAudioSwitch
     }
 
     fun resolveSubtitleMimeType(format: String, url: String): String {
@@ -841,12 +845,13 @@ internal object VodSubtitleSupport {
             val audioUa = mergedAudioHeaders.entries
                 .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                 ?.value ?: userAgent
-            val audioHttpFactory = OkHttpDataSource.Factory(httpClient).apply {
+            val rawAudioHttpFactory = OkHttpDataSource.Factory(httpClient).apply {
                 setUserAgent(audioUa)
                 if (mergedAudioHeaders.isNotEmpty()) {
                     setDefaultRequestProperties(mergedAudioHeaders)
                 }
             }
+            val audioHttpFactory: DataSource.Factory = YouTubeChunkedRangeDataSourceFactory(rawAudioHttpFactory)
             val audioExtractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setConstantBitrateSeekingAlwaysEnabled(true)
