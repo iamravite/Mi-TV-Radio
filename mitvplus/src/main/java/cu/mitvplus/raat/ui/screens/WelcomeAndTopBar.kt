@@ -410,7 +410,6 @@ fun XuperSideNavigationRail(
                     onOpenMyList()
                 },
                 testTag = "top_mylist_button",
-                isGoldAccent = true,
                 modifier = Modifier
                     .focusRequester(focusBridge.railMyListRequester)
                     .onFocusChanged { if (it.isFocused && !suppressPassiveFocusMemory) onRememberFocus("rail_btn_mylist") }
@@ -484,7 +483,6 @@ fun XuperSideNavigationRail(
                         onSelectTab(tab)
                     },
                     isSelected = activeTab == tab,
-                    isGoldAccent = tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE,
                     fontSize = 13.sp,
                     horizontalArrangement = Arrangement.Start,
                     testTag = "nav_tab_${tab.name.lowercase()}",
@@ -623,7 +621,6 @@ fun XuperMobileTopBar(
                     icon = Icons.Filled.Bookmark,
                     contentDescription = stringResource(R.string.action_mylist),
                     onClick = onOpenMyList,
-                    isGoldAccent = true,
                     testTag = "top_mylist_button"
                 )
                 XuperIconButton(
@@ -665,7 +662,6 @@ fun XuperMobileTopBar(
                     icon = icon,
                     onClick = { onSelectTab(tab) },
                     isSelected = activeTab == tab,
-                    isGoldAccent = tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE,
                     fontSize = 12.5.sp,
                     testTag = "nav_tab_${tab.name.lowercase()}",
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -718,9 +714,9 @@ fun XuperMobileBottomNavBar(
             label = { Text("TV Vivo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             modifier = Modifier.testTag("bottom_nav_live"),
             colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = XuperGold,
-                selectedTextColor = XuperGold,
-                indicatorColor = XuperGold.copy(alpha = 0.18f),
+                selectedIconColor = XuperCrimsonBright,
+                selectedTextColor = TextPrimary,
+                indicatorColor = XuperCrimson.copy(alpha = 0.25f),
                 unselectedIconColor = TextSecondary,
                 unselectedTextColor = TextSecondary
             )

@@ -177,7 +177,7 @@ fun VodCategoryHomeContent(
     val historyDisplayItems = remember(tab, watchHistory, allVodItems) {
         if (tab != HomeTab.FEATURED) return@remember emptyList()
         val byId = allVodItems.associateBy { it.id }
-        watchHistory.values.sortedByDescending { it.updatedAtMs }.mapNotNull { entry ->
+        WatchHistoryHelper.continueWatchingEntries(watchHistory).mapNotNull { entry ->
             val matched = byId[entry.mediaId]
             val resolvedItem = if (matched != null) {
                 val epSummary = if (entry.episodeId != null) {

@@ -829,7 +829,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         seedItems: List<MediaItem> = emptyList(),
         maxEntries: Int? = null
     ): Job? {
-        val rawHistoryEntries = prefs.watchHistory.values.sortedByDescending { it.updatedAtMs }
+        val rawHistoryEntries = WatchHistoryHelper.continueWatchingEntries(prefs.watchHistory)
         val historyEntries = if (maxEntries != null && maxEntries > 0) {
             rawHistoryEntries.take(maxEntries)
         } else {
@@ -2235,7 +2235,18 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             durationMs = durationMs
         )
         viewModelScope.launch {
-            prefsRepo.saveWatchProgress(entry)
+            if (WatchHistoryHelper.isCompleted(entry)) {
+                prefsRepo.removeWatchHistoryEntry(item.id)
+            } else {
+                prefsRepo.saveWatchProgress(entry)
+            }
+        }
+    }
+
+    fun removeWatchProgress(mediaId: String) {
+        if (mediaId.isBlank()) return
+        viewModelScope.launch {
+            prefsRepo.removeWatchHistoryEntry(mediaId)
         }
     }
 

@@ -1199,6 +1199,29 @@ internal object VodSubtitleSupport {
         return null
     }
 
+    fun isPrematureVodEnd(
+        item: MediaItem,
+        currentEpisode: EpisodeItem?,
+        currentPosMs: Long,
+        realDurationMs: Long
+    ): Boolean {
+        val metaDurationMs = if (currentEpisode != null) {
+            currentEpisode.durationMinutes.takeIf { it > 0 }?.let { it * 60_000L } ?: 0L
+        } else {
+            item.durationMinutes.takeIf { it > 0 }?.let { it * 60_000L } ?: 0L
+        }
+        val effectiveDurationMs = when {
+            realDurationMs > 60_000L -> realDurationMs
+            metaDurationMs > 60_000L -> metaDurationMs
+            else -> realDurationMs
+        }
+        val isBeforeKnownEnd = when {
+            effectiveDurationMs > 30_000L -> currentPosMs < (effectiveDurationMs - 25_000L)
+            else -> currentPosMs < 60_000L
+        }
+        return currentPosMs > 0L && isBeforeKnownEnd
+    }
+
     fun decideVodEndAction(
         item: MediaItem,
         currentEpisode: EpisodeItem?,
@@ -1221,12 +1244,7 @@ internal object VodSubtitleSupport {
             metaDurationMs > 60_000L -> metaDurationMs
             else -> realDurationMs
         }
-        val isBeforeKnownEnd = when {
-            effectiveDurationMs > 30_000L -> currentPosMs < (effectiveDurationMs - 25_000L)
-            else -> currentPosMs < 60_000L
-        }
-        val isPrematureCut = currentPosMs > 0L && isBeforeKnownEnd
-        if (isPrematureCut) {
+        if (isPrematureVodEnd(item, currentEpisode, currentPosMs, realDurationMs)) {
             return if (!alreadyReconnectedForEpisode) {
                 VodEndAction.ReconnectAt(currentPosMs)
             } else {

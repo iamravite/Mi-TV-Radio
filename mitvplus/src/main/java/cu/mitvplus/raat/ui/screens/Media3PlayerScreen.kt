@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -180,6 +181,7 @@ import coil.imageLoader
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.DetectedAudioTrack
 import cu.mitvplus.raat.data.model.DetectedVideoTrack
@@ -232,6 +234,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.TimeZone
 
 /**
  * Fullscreen Media3 player host for Live TV & VOD playback.
@@ -255,6 +258,7 @@ fun Media3PlayerHost(
     onTargetChanged: (PlayerTarget) -> Unit,
     onClosePlayer: () -> Unit,
     onSaveVodProgress: (item: MediaItem, episode: EpisodeItem?, positionMs: Long, durationMs: Long) -> Unit,
+    onRemoveVodProgress: (mediaId: String) -> Unit = {},
     onToggleLiveFavoritesMode: () -> Unit,
     onCycleFavoriteSortOrder: () -> Unit,
     onUpdateAspectRatio: (AspectRatioMode) -> Unit,
@@ -726,17 +730,20 @@ fun Media3PlayerHost(
     ) {
         val vod = activeTarget as? PlayerTarget.Vod ?: return
         if (vod.item.isYouTubeLive) return
+        if (exoPlayer.playbackState == Player.STATE_ENDED && !forceOnSeek) return
         if (!forceOnSeek && shouldSkipClobberingSavedVodBookmark(targetPosMs)) return
         if ((forceOnSeek || resumeSeekTargetMs <= 1000L) && targetPosMs > 2000L) {
-            onSaveVodProgress(
-                effectiveVodItem ?: vod.item,
-                vod.episode,
-                targetPosMs,
-                VodSubtitleSupport.resolveEffectiveVodDurationMs(
-                    playerDurationMs = exoPlayer.duration,
-                    metadataDurationMinutes = vodMetadataDurationMinutes
-                )
+            val itemToSave = effectiveVodItem ?: vod.item
+            val dur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
+                playerDurationMs = exoPlayer.duration,
+                metadataDurationMinutes = vodMetadataDurationMinutes
             )
+            val durMinutes = vod.episode?.durationMinutes?.takeIf { it > 0 } ?: itemToSave.durationMinutes
+            if (WatchHistoryHelper.isCompletedPosition(targetPosMs, dur, durMinutes)) {
+                onRemoveVodProgress(itemToSave.id)
+            } else {
+                onSaveVodProgress(itemToSave, vod.episode, targetPosMs, dur)
+            }
         }
     }
 
@@ -798,7 +805,8 @@ fun Media3PlayerHost(
                     lastUserVodSeekAtMs == 0L &&
                     pos < 25_000L &&
                     !isSeekableNow
-                if (!clobbersResume && resumeSeekTargetMs <= 1000L && pos > 2000L) {
+                val playbackEndedNow = runCatching { exoPlayer.playbackState == Player.STATE_ENDED }.getOrDefault(false)
+                if (!playbackEndedNow && !clobbersResume && resumeSeekTargetMs <= 1000L && pos > 2000L) {
                     val itemToSave = latestEffectiveVodItem ?: currentVod.item
                     val dur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
                         playerDurationMs = runCatching { exoPlayer.duration }.getOrDefault(C.TIME_UNSET),
@@ -2201,6 +2209,7 @@ fun Media3PlayerHost(
             val currentVod = activeTarget as? PlayerTarget.Vod
             val nowMs = System.currentTimeMillis()
             if (currentVod != null &&
+                exoPlayer.playbackState != Player.STATE_ENDED &&
                 resumeSeekTargetMs <= 1000L &&
                 lastCommittedVodSeekTargetMs <= 1000L &&
                 !isResolvingStream &&
@@ -3663,8 +3672,14 @@ fun Media3PlayerHost(
         }
     }
 
-    fun switchToVodEpisode(baseItem: MediaItem, next: EpisodeItem) {
-        saveVodProgressSnapshot()
+    fun switchToVodEpisode(
+        baseItem: MediaItem,
+        next: EpisodeItem,
+        saveCurrentProgress: Boolean = true
+    ) {
+        if (saveCurrentProgress) {
+            saveVodProgressSnapshot()
+        }
         hardStopCurrentStream()
         activeStreamOverrideUrl = null
         activeVariantHeaders = null
@@ -3748,11 +3763,28 @@ fun Media3PlayerHost(
                 retryCounter += 1
             }
             is VodEndAction.AdvanceToEpisode -> {
+                onRemoveVodProgress(baseItem.id)
                 lastAutoAdvanceKey = action.episodeKey
                 lastAutoAdvanceAtMs = System.currentTimeMillis()
-                switchToVodEpisode(baseItem, action.nextEpisode)
+                switchToVodEpisode(baseItem, action.nextEpisode, saveCurrentProgress = false)
             }
-            VodEndAction.SeriesCompleted, VodEndAction.None -> {
+            VodEndAction.SeriesCompleted -> {
+                onRemoveVodProgress(baseItem.id)
+                showOsd = true
+                osdInteractionTick += 1L
+            }
+            VodEndAction.None -> {
+                val naturalShortEnd = endedVodRealDurationMs in 1_000L..30_000L &&
+                    endedVodPositionMs >= endedVodRealDurationMs - 3_000L
+                val prematureCut = VodSubtitleSupport.isPrematureVodEnd(
+                    item = baseItem,
+                    currentEpisode = vod.episode,
+                    currentPosMs = endedVodPositionMs,
+                    realDurationMs = endedVodRealDurationMs
+                )
+                if (!prematureCut || naturalShortEnd) {
+                    onRemoveVodProgress(baseItem.id)
+                }
                 showOsd = true
                 osdInteractionTick += 1L
             }
@@ -4891,6 +4923,13 @@ fun Media3PlayerHost(
                         }
                     } else {
                         val liveChannel = (activeTarget as PlayerTarget.Live).channel
+                        val countryOrCategory = remember(liveChannel.name, liveChannel.category) {
+                            M3uAndCatalogParser.inferChannelCategory(liveChannel.name, liveChannel.category)
+                                .ifBlank { liveChannel.category }
+                        }
+                        val countryTimeZone = remember(countryOrCategory) {
+                            CubaTimeUtils.resolveCountryTimeZone(countryOrCategory)
+                        }
 
                         @Composable
                         fun LiveBottomInfoRow(modifier: Modifier = Modifier) {
@@ -4940,11 +4979,6 @@ fun Media3PlayerHost(
                                         .testTag("player_live_tech_container"),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val countryOrCategory = remember(liveChannel.name, liveChannel.category) {
-                                        M3uAndCatalogParser.inferChannelCategory(liveChannel.name, liveChannel.category)
-                                            .ifBlank { liveChannel.category }
-                                    }
-
                                     Text(
                                         text = liveChannel.name,
                                         style = if (isNarrowPortrait) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
@@ -5014,6 +5048,11 @@ fun Media3PlayerHost(
                                 LiveBottomInfoRow(modifier = Modifier.fillMaxWidth())
                                 if (renderLiveBottomActions) {
                                     LiveBottomActions()
+                                } else if (countryTimeZone != null) {
+                                    LiveCountryClockBadge(
+                                        countryName = countryOrCategory,
+                                        timeZone = countryTimeZone
+                                    )
                                 }
                             }
                         } else {
@@ -5025,6 +5064,11 @@ fun Media3PlayerHost(
                                 LiveBottomInfoRow(modifier = Modifier.weight(1f))
                                 if (renderLiveBottomActions) {
                                     LiveBottomActions()
+                                } else if (countryTimeZone != null) {
+                                    LiveCountryClockBadge(
+                                        countryName = countryOrCategory,
+                                        timeZone = countryTimeZone
+                                    )
                                 }
                             }
                         }
@@ -6794,6 +6838,45 @@ private fun PlayerTopClockBadge() {
 }
 
 private fun getCubaClockTime(): String = CubaTimeUtils.formatCubaClock12h()
+
+@Composable
+private fun LiveCountryClockBadge(
+    countryName: String,
+    timeZone: TimeZone,
+    modifier: Modifier = Modifier
+) {
+    var clockStr by remember(timeZone.id) { mutableStateOf(CubaTimeUtils.formatClock12h(timeZone)) }
+    LaunchedEffect(timeZone.id) {
+        while (true) {
+            clockStr = CubaTimeUtils.formatClock12h(timeZone)
+            delay(10_000L)
+        }
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(CinemaSurfaceElevated.copy(alpha = 0.88f))
+            .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .testTag("player_live_country_clock"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Schedule,
+            contentDescription = "Hora local en $countryName",
+            tint = XuperGold,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = clockStr,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = XuperGold,
+            maxLines = 1
+        )
+    }
+}
 
 private fun readableVideoCodec(mime: String?): String {
     val m = mime.orEmpty().lowercase()

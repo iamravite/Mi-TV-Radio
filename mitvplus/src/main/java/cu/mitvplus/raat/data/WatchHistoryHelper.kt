@@ -162,7 +162,7 @@ object WatchHistoryHelper {
     fun resolveResumePositionMs(history: WatchHistoryEntry?, episode: EpisodeItem?): Long {
         if (history == null || history.positionMs <= 0L) return 0L
         val metaDurationMs = history.durationMinutes.takeIf { it > 0 }?.let { it.toLong() * 60_000L } ?: 0L
-        val effectiveDurationMs = maxOf(history.durationMs, metaDurationMs)
+        val effectiveDurationMs = if (history.durationMs > 30_000L) history.durationMs else metaDurationMs
         if (effectiveDurationMs > 120_000L &&
             history.positionMs >= effectiveDurationMs - 20_000L &&
             history.positionMs <= effectiveDurationMs + 30_000L
@@ -185,6 +185,52 @@ object WatchHistoryHelper {
             history.seasonNumber == episode.seasonNumber &&
             history.episodeNumber == episode.episodeNumber
         return if (matchesByNumber) history.positionMs else 0L
+    }
+
+    fun isCompletedPosition(
+        positionMs: Long,
+        durationMs: Long,
+        durationMinutes: Int = 0
+    ): Boolean {
+        if (positionMs <= 0L) return false
+        val metaDurationMs = durationMinutes.takeIf { it > 0 }?.let { it.toLong() * 60_000L } ?: 0L
+        val effectiveDurationMs = if (durationMs > 30_000L) durationMs else metaDurationMs
+        if (effectiveDurationMs <= 30_000L) return false
+        val completionMarginMs = (effectiveDurationMs * 0.05).toLong().coerceIn(5_000L, 20_000L)
+        return positionMs >= effectiveDurationMs - completionMarginMs
+    }
+
+    fun isCompleted(entry: WatchHistoryEntry): Boolean =
+        isCompletedPosition(
+            positionMs = entry.positionMs,
+            durationMs = entry.durationMs,
+            durationMinutes = entry.durationMinutes
+        )
+
+    fun youtubeChannelDedupKey(entry: WatchHistoryEntry): String? {
+        val isYouTube = entry.portalType.equals("youtube", ignoreCase = true) ||
+            entry.mediaId.startsWith("yt_", ignoreCase = true)
+        if (!isYouTube) return null
+        val idPart = entry.youtubeChannelId.trim().lowercase()
+        if (idPart.isNotEmpty()) return "id:$idPart"
+        val handlePart = entry.youtubeChannelHandle.trim().lowercase().removePrefix("@")
+        if (handlePart.isNotEmpty()) return "handle:$handlePart"
+        val namePart = entry.youtubeChannelName.trim().lowercase()
+        if (namePart.isNotEmpty()) return "name:$namePart"
+        return "video:${entry.mediaId}"
+    }
+
+    fun continueWatchingEntries(watchHistory: Map<String, WatchHistoryEntry>): List<WatchHistoryEntry> {
+        val seenYouTubeChannels = HashSet<String>()
+        return watchHistory.values
+            .asSequence()
+            .filterNot { isCompleted(it) }
+            .sortedByDescending { it.updatedAtMs }
+            .filter { entry ->
+                val ytChannelKey = youtubeChannelDedupKey(entry)
+                if (ytChannelKey == null) true else seenYouTubeChannels.add(ytChannelKey)
+            }
+            .toList()
     }
 
     fun formatResumeTime(positionMs: Long): String {

@@ -183,7 +183,7 @@ fun YouTubeHomeContent(
             withFrameNanos { }
             val moved = requesterFor("yt_chip_all").requestFocusReliable(maxAttempts = 8)
             if (!moved) {
-                requesterFor("yt_refresh_btn").requestFocusReliable(maxAttempts = 4)
+                requesterFor("yt_retry_btn").requestFocusReliable(maxAttempts = 4)
             }
         }
     }
@@ -228,7 +228,7 @@ fun YouTubeHomeContent(
                 return@handler true
             }
             runCatching { requesterFor("yt_chip_all").requestFocus(); true }.getOrDefault(false) ||
-                runCatching { requesterFor("yt_refresh_btn").requestFocus(); true }.getOrDefault(false)
+                runCatching { requesterFor("yt_retry_btn").requestFocus(); true }.getOrDefault(false)
         }
         if (bridge != null) {
             bridge.moveFocusToContent = handler
@@ -249,7 +249,7 @@ fun YouTubeHomeContent(
             .testTag("youtube_home_screen"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header row: Title + Refresh + optional Unsubscribe for selected channel
+        // Header row: Title + optional Unsubscribe for selected channel
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -286,74 +286,49 @@ fun YouTubeHomeContent(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (selectedSub != null) {
-                    XuperTvPillButton(
-                        text = "Suscrito",
-                        icon = Icons.Filled.Check,
-                        isSelected = true,
-                        isGoldAccent = true,
-                        onClick = {
-                            if (!isMobile) {
-                                pendingFocusAfterUnsub = true
-                                onRememberFocus("yt_chip_all")
-                                runCatching { requesterFor("yt_chip_all").requestFocus() }
-                            }
-                            onToggleSubscription(
-                                selectedSub.channelId,
-                                selectedSub.handle,
-                                selectedSub.name,
-                                selectedSub.avatarUrl
-                            )
-                        },
-                        testTag = "yt_selected_channel_unsubscribe",
-                        fontSize = 12.sp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        minHeight = if (isMobile) 48.dp else 36.dp,
-                        modifier = Modifier
-                            .focusRequester(requesterFor("yt_unsub_selected"))
-                            .onFocusChanged { state ->
-                                unsubButtonHadFocus = state.isFocused
-                                if (state.isFocused) onRememberFocus("yt_unsub_selected")
-                            }
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                                    when (keyEvent.nativeKeyEvent.keyCode) {
-                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                            focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
-                                            return@onPreviewKeyEvent true
+            if (selectedSub != null) {
+                XuperTvPillButton(
+                    text = "Suscrito",
+                    icon = Icons.Filled.Check,
+                    isSelected = true,
+                    isGoldAccent = true,
+                    onClick = {
+                        if (!isMobile) {
+                            pendingFocusAfterUnsub = true
+                            onRememberFocus("yt_chip_all")
+                            runCatching { requesterFor("yt_chip_all").requestFocus() }
+                        }
+                        onToggleSubscription(
+                            selectedSub.channelId,
+                            selectedSub.handle,
+                            selectedSub.name,
+                            selectedSub.avatarUrl
+                        )
+                    },
+                    testTag = "yt_selected_channel_unsubscribe",
+                    fontSize = 12.sp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    minHeight = if (isMobile) 48.dp else 36.dp,
+                    modifier = Modifier
+                        .focusRequester(requesterFor("yt_unsub_selected"))
+                        .onFocusChanged { state ->
+                            unsubButtonHadFocus = state.isFocused
+                            if (state.isFocused) onRememberFocus("yt_unsub_selected")
+                        }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        coroutineScope.launch {
+                                            runCatching { requesterFor("yt_chip_all").requestFocus() }
                                         }
-                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                            coroutineScope.launch {
-                                                runCatching { requesterFor("yt_chip_all").requestFocus() }
-                                            }
-                                            return@onPreviewKeyEvent true
-                                        }
+                                        return@onPreviewKeyEvent true
                                     }
                                 }
-                                false
-                            }
-                    )
-                }
-                XuperIconButton(
-                    icon = Icons.Filled.Refresh,
-                    contentDescription = "Actualizar videos de YouTube",
-                    onClick = onRefreshFeed,
-                    testTag = "yt_refresh_button",
-                    modifier = Modifier
-                        .focusRequester(requesterFor("yt_refresh_btn"))
-                        .onFocusChanged { if (it.isFocused) onRememberFocus("yt_refresh_btn") }
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (!isMobile &&
-                                selectedSub == null &&
-                                keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                            ) {
-                                focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
-                                return@onPreviewKeyEvent true
                             }
                             false
                         }
@@ -519,7 +494,8 @@ fun YouTubeHomeContent(
                             icon = Icons.Filled.Refresh,
                             isSelected = true,
                             onClick = onRefreshFeed,
-                            testTag = "yt_empty_retry"
+                            testTag = "yt_empty_retry",
+                            modifier = Modifier.focusRequester(requesterFor("yt_retry_btn"))
                         )
                     }
                 }

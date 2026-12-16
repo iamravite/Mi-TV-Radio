@@ -1080,6 +1080,9 @@ fun XuperTVApp(
                 onSaveVodProgress = { mediaItem, ep, pos, dur ->
                     viewModel.saveWatchProgress(mediaItem, ep, pos, dur)
                 },
+                onRemoveVodProgress = { mediaId ->
+                    viewModel.removeWatchProgress(mediaId)
+                },
                 onToggleLiveFavoritesMode = { viewModel.toggleLiveFavoritesOnly() },
                 onCycleFavoriteSortOrder = { viewModel.cycleFavoriteSortOrder() },
                 onUpdateAspectRatio = { ratio ->

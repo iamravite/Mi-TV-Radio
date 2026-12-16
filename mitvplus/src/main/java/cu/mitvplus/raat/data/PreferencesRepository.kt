@@ -179,8 +179,16 @@ class PreferencesRepository(private val context: Context) {
                 youtubeChannelAvatarUrl = entry.youtubeChannelAvatarUrl.ifBlank { prev?.youtubeChannelAvatarUrl.orEmpty() },
                 isYouTubeLive = entry.isYouTubeLive || (prev?.isYouTubeLive == true)
             )
-            map[entry.mediaId] = merged
-            prefs[Keys.WATCH_HISTORY_JSON] = serializeWatchHistory(map.values)
+            if (WatchHistoryHelper.isCompleted(merged)) {
+                map.remove(entry.mediaId)
+            } else {
+                map[entry.mediaId] = merged
+            }
+            if (map.isEmpty()) {
+                prefs.remove(Keys.WATCH_HISTORY_JSON)
+            } else {
+                prefs[Keys.WATCH_HISTORY_JSON] = serializeWatchHistory(map.values)
+            }
         }
     }
 
@@ -319,6 +327,20 @@ class PreferencesRepository(private val context: Context) {
     suspend fun clearWatchHistory() {
         context.xuperDataStore.edit { prefs ->
             prefs.remove(Keys.WATCH_HISTORY_JSON)
+        }
+    }
+
+    suspend fun removeWatchHistoryEntry(mediaId: String) {
+        if (mediaId.isBlank()) return
+        context.xuperDataStore.edit { prefs ->
+            val historyMap = parseWatchHistory(prefs[Keys.WATCH_HISTORY_JSON]).toMutableMap()
+            if (historyMap.remove(mediaId) != null) {
+                if (historyMap.isEmpty()) {
+                    prefs.remove(Keys.WATCH_HISTORY_JSON)
+                } else {
+                    prefs[Keys.WATCH_HISTORY_JSON] = serializeWatchHistory(historyMap.values)
+                }
+            }
         }
     }
 
