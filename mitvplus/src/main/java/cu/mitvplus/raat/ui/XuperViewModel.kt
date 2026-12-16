@@ -1720,6 +1720,17 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun resolveSeekableVodFallback(
+        target: PlayerTarget.Vod,
+        excludedUrls: Set<String> = emptySet()
+    ): Result<ResolvedStream> {
+        return networkRepo.rescueVodToSeekableStream(
+            item = target.item,
+            episode = target.episode,
+            excludedUrls = excludedUrls
+        )
+    }
+
     fun prewarmAdjacentLiveChannels(currentChannelId: String) {
         val visible = _uiState.value.visibleLiveChannels.ifEmpty { visibleLiveChannels() }
         if (visible.size <= 1) return

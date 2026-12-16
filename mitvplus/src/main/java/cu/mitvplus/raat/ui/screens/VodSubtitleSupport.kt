@@ -197,9 +197,23 @@ internal object VodSubtitleSupport {
             if (metaMs >= 120_000L && playerDurationMs < 60_000L) {
                 return metaMs
             }
+            if (metaMs >= 300_000L && playerDurationMs < (metaMs * 0.45).toLong()) {
+                return metaMs
+            }
             return playerDurationMs
         }
         return metaMs
+    }
+
+    fun didVodSeekSnapBack(
+        currentPosMs: Long,
+        targetSeekMs: Long
+    ): Boolean {
+        if (targetSeekMs <= 3_000L) return false
+        if (currentPosMs < 2_500L) return true
+        return targetSeekMs >= 30_000L &&
+            currentPosMs < 15_000L &&
+            (targetSeekMs - currentPosMs) > 20_000L
     }
 
     fun preserveVodSeekRecoveryPositionMs(
@@ -210,9 +224,7 @@ internal object VodSubtitleSupport {
         msSinceLastUserSeek: Long
     ): Long {
         val hasRecentCommittedSeek = lastCommittedSeekTargetMs > 3_000L && msSinceLastUserSeek in 0L..45_000L
-        if (hasRecentCommittedSeek &&
-            (currentPosMs <= 2_500L || (currentPosMs < 15_000L && lastCommittedSeekTargetMs - currentPosMs > 15_000L))
-        ) {
+        if (hasRecentCommittedSeek && didVodSeekSnapBack(currentPosMs, lastCommittedSeekTargetMs)) {
             return lastCommittedSeekTargetMs
         }
         if (currentPosMs > 2_500L) return currentPosMs
@@ -231,11 +243,21 @@ internal object VodSubtitleSupport {
         msSinceLastUserSeek: Long
     ): Boolean {
         if (lastCommittedSeekTargetMs <= 1_000L) return true
+        val nearTarget = when {
+            lastCommittedSeekTargetMs <= 2_500L -> true
+            lastCommittedSeekTargetMs <= 20_000L -> {
+                currentPosMs >= (lastCommittedSeekTargetMs - 5_000L).coerceAtLeast(2_000L)
+            }
+            else -> {
+                kotlin.math.abs(currentPosMs - lastCommittedSeekTargetMs) <= 60_000L ||
+                    currentPosMs >= (lastCommittedSeekTargetMs * 0.65).toLong()
+            }
+        }
         val settled = !isResolvingStream &&
             !isBuffering &&
             isPlaying &&
             isReadyState &&
-            (currentPosMs > 2_500L || lastCommittedSeekTargetMs <= 2_500L)
+            nearTarget
         return settled || msSinceLastUserSeek > 45_000L
     }
 
@@ -802,7 +824,7 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
-                .setTsExtractorTimestampSearchBytes(1_200 * 1024)
+                .setTsExtractorTimestampSearchBytes(2_000 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
                 .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)

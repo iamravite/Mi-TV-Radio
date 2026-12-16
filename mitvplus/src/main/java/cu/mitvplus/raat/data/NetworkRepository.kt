@@ -350,16 +350,41 @@ class NetworkRepository(
         }
     }
 
+    suspend fun rescueVodToSeekableStream(
+        item: MediaItem,
+        episode: EpisodeItem?,
+        excludedUrls: Set<String> = emptySet()
+    ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        val rescued = rescueVodViaMovieZone(item, episode)
+        if (rescued != null && rescued.url.isNotBlank() && rescued.url !in excludedUrls) {
+            Result.success(rescued.copy(sourceLabel = "Respaldo HD"))
+        } else {
+            Result.failure(IllegalStateException("No hay fuente alternativa compatible con adelanto."))
+        }
+    }
+
     private suspend fun rescueVodViaMovieZone(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
         val cleanTitle = item.title
             .replace(Regex("""\s*\(\d{4}\)$"""), "")
             .replace(Regex("""\s*\[.*?\]$"""), "")
             .trim()
         if (cleanTitle.length < 2) return null
-        val hits = movieZoneClient.search(cleanTitle).getOrDefault(emptyList())
+        val simplifiedTitle = cleanTitle
+            .replace(':', ' ')
+            .replace('-', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        var hits = movieZoneClient.search(cleanTitle).getOrDefault(emptyList())
+        if (hits.isEmpty() && simplifiedTitle.isNotBlank() && !simplifiedTitle.equals(cleanTitle, ignoreCase = true)) {
+            hits = movieZoneClient.search(simplifiedTitle).getOrDefault(emptyList())
+        }
         val match = hits.firstOrNull { candidate ->
             candidate.title.contains(cleanTitle, ignoreCase = true) ||
-                cleanTitle.contains(candidate.title, ignoreCase = true)
+                cleanTitle.contains(candidate.title, ignoreCase = true) ||
+                (simplifiedTitle.isNotBlank() && (
+                    candidate.title.contains(simplifiedTitle, ignoreCase = true) ||
+                        simplifiedTitle.contains(candidate.title, ignoreCase = true)
+                    ))
         } ?: hits.firstOrNull() ?: return null
 
         if (episode != null) {

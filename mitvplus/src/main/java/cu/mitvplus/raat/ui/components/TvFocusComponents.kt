@@ -242,6 +242,7 @@ fun XuperTvPillButton(
     modifier: Modifier = Modifier,
     testTag: String,
     icon: ImageVector? = null,
+    leadingContent: (@Composable () -> Unit)? = null,
     isSelected: Boolean = false,
     isGoldAccent: Boolean = false,
     fontSize: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
@@ -329,7 +330,10 @@ fun XuperTvPillButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = horizontalArrangement
         ) {
-            if (icon != null) {
+            if (leadingContent != null) {
+                leadingContent()
+                Spacer(modifier = Modifier.width(8.dp))
+            } else if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,

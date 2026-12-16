@@ -115,7 +115,12 @@ object WatchHistoryHelper {
 
     fun resolveResumePositionMs(history: WatchHistoryEntry?, episode: EpisodeItem?): Long {
         if (history == null || history.positionMs <= 0L) return 0L
-        if (history.durationMs > 60_000L && history.positionMs >= history.durationMs - 20_000L) {
+        val metaDurationMs = history.durationMinutes.takeIf { it > 0 }?.let { it.toLong() * 60_000L } ?: 0L
+        val effectiveDurationMs = maxOf(history.durationMs, metaDurationMs)
+        if (effectiveDurationMs > 120_000L &&
+            history.positionMs >= effectiveDurationMs - 20_000L &&
+            history.positionMs <= effectiveDurationMs + 30_000L
+        ) {
             return 0L
         }
         val savedEpId = history.episodeId?.trim().orEmpty()

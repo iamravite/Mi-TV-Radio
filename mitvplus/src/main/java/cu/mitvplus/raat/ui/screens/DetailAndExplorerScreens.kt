@@ -174,6 +174,7 @@ fun VodDetailScreen(
     lastFocusedKey: String? = null,
     focusRestoreNonce: Int = 0,
     activeDownloadKeys: Set<String> = emptySet(),
+    activeDownloadProgress: Map<String, Float> = emptyMap(),
     completedDownloadKeys: Set<String> = emptySet(),
     onRememberFocus: (String) -> Unit = {},
     onBack: () -> Unit,
@@ -990,6 +991,7 @@ fun VodDetailScreen(
                         val movieDlKey = "${item.id}_movie"
                         val isMovieDownloading = movieDlKey in activeDownloadKeys
                         val isMovieDownloaded = movieDlKey in completedDownloadKeys
+                        val movieDlProgress = activeDownloadProgress[movieDlKey]
                         XuperTvPillButton(
                             text = when {
                                 isMovieDownloading -> stringResource(R.string.download_in_progress)
@@ -1001,11 +1003,49 @@ fun VodDetailScreen(
                             } else {
                                 Icons.Filled.Download
                             },
+                            leadingContent = if (isMovieDownloading) {
+                                {
+                                    Box(
+                                        modifier = Modifier.size(22.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (movieDlProgress != null && movieDlProgress > 0f) {
+                                            CircularProgressIndicator(
+                                                progress = { movieDlProgress.coerceIn(0f, 1f) },
+                                                modifier = Modifier.size(22.dp),
+                                                color = XuperGold,
+                                                strokeWidth = 2.2.dp
+                                            )
+                                        } else {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(22.dp),
+                                                color = XuperGold,
+                                                strokeWidth = 2.2.dp
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Cancelar descarga",
+                                            tint = XuperGold,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                             isGoldAccent = true,
-                            onClick = { onOpenDownload(item, null) },
+                            onClick = {
+                                if (isMovieDownloading) {
+                                    onCancelDownload(item, null)
+                                } else {
+                                    onOpenDownload(item, null)
+                                }
+                            },
                             testTag = "detail_download_button",
                             fontSize = 13.sp,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            minHeight = 48.dp
                         )
                     }
 

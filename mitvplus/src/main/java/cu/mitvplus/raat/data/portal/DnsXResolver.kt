@@ -564,6 +564,15 @@ object DnsXResolver : Dns {
                 )
             )
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header("Accept-Encoding") == null) {
+                    req.newBuilder().header("Accept-Encoding", "identity").build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager

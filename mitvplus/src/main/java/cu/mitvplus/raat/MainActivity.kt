@@ -360,6 +360,15 @@ fun XuperTVApp(
             }
         }
     }
+    val activeDownloadProgress = remember(downloadTasks) {
+        buildMap {
+            downloadTasks.filter { it.status == DownloadStatus.DOWNLOADING }.forEach { task ->
+                if (task.progressFraction > 0f) {
+                    put(viewModel.downloadTargetKey(task.mediaId, task.episodeId), task.progressFraction)
+                }
+            }
+        }
+    }
     val completedDownloadKeys = remember(downloadTasks) {
         downloadTasks
             .filter { it.status == DownloadStatus.COMPLETED }
@@ -804,6 +813,7 @@ fun XuperTVApp(
                                 lastFocusedKey = viewModel.currentDetailFocusKey(screen.mediaId),
                                 focusRestoreNonce = uiState.focusRestoreNonce,
                                 activeDownloadKeys = activeDownloadKeys,
+                                activeDownloadProgress = activeDownloadProgress,
                                 completedDownloadKeys = completedDownloadKeys,
                                 onRememberFocus = { viewModel.rememberDetailFocus(screen.mediaId, it) },
                                 onBack = { viewModel.navigateBack() },
@@ -1068,6 +1078,9 @@ fun XuperTVApp(
                         force = true,
                         autoResetOnBlock = true
                     )
+                },
+                onResolveSeekableFallback = { vodTarget, excludedUrls ->
+                    viewModel.resolveSeekableVodFallback(vodTarget, excludedUrls)
                 },
                 onToggleChannelFavorite = { chId -> viewModel.toggleChannelFavorite(chId) },
                 onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) },
