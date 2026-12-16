@@ -283,7 +283,7 @@ class UserRequestedUxChangesTest {
 
     @OptIn(ExperimentalTestApi::class)
     @Test
-    fun `live bottom bar shows country 12h clock when action buttons are hidden and hides it when buttons appear`() {
+    fun `live bottom bar shows country 12h clock at all times including when action buttons are visible`() {
         val colombiaChannel = LiveChannel(
             id = "ch_co_1",
             number = 10,
@@ -322,26 +322,31 @@ class UserRequestedUxChangesTest {
         }
         composeTestRule.waitForIdle()
 
+        // Country + inline clock must always be shown for country-categorized channels
+        composeTestRule.onNodeWithTag("player_live_country_clock").assertExists()
+        assertTrue(
+            composeTestRule.onAllNodes(hasText("Colombia")).fetchSemanticsNodes().isNotEmpty()
+        )
+        assertTrue(
+            composeTestRule.onAllNodes(hasText(" - $expectedClock")).fetchSemanticsNodes().isNotEmpty()
+        )
+
         if (!BuildConfig.IS_MOBILE) {
             composeTestRule.onNodeWithTag("player_channels_drawer_button").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("player_live_country_clock").assertExists()
-            assertTrue(
-                composeTestRule.onAllNodes(hasText("Colombia")).fetchSemanticsNodes().isNotEmpty()
-            )
-            assertTrue(
-                composeTestRule.onAllNodes(hasText(" - $expectedClock")).fetchSemanticsNodes().isNotEmpty()
-            )
 
-            // Press DPAD_RIGHT to reveal Canales + Ajustes: country clock must disappear
+            // Press DPAD_RIGHT to reveal Canales + Ajustes: country clock must stay visible
             composeTestRule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
             composeTestRule.waitUntil(timeoutMillis = 2_000L) {
                 composeTestRule.onAllNodes(hasTestTag("player_channels_drawer_button")).fetchSemanticsNodes().isNotEmpty()
             }
-            composeTestRule.onNodeWithTag("player_live_country_clock").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("player_live_country_clock").assertExists()
+            assertTrue(
+                composeTestRule.onAllNodes(hasText(" - $expectedClock")).fetchSemanticsNodes().isNotEmpty()
+            )
         } else {
-            // On mobile, Canales + Ajustes are immediately visible so country clock stays hidden
+            // On mobile, Canales + Ajustes are immediately visible and country clock stays visible too
             composeTestRule.onNodeWithTag("player_channels_drawer_button").assertExists()
-            composeTestRule.onNodeWithTag("player_live_country_clock").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("player_live_country_clock").assertExists()
         }
     }
 

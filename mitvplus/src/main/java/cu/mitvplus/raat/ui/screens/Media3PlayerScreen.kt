@@ -4998,7 +4998,7 @@ fun Media3PlayerHost(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (!renderLiveBottomActions && countryTimeZone != null) {
+                                            if (countryTimeZone != null) {
                                                 var countryClockStr by remember(countryTimeZone.id) {
                                                     mutableStateOf(CubaTimeUtils.formatClock12h(countryTimeZone))
                                                 }
