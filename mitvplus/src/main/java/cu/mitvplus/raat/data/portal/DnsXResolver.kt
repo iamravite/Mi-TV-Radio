@@ -10,21 +10,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Connection
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.Socket
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -97,11 +103,19 @@ object DnsXResolver : Dns {
     private val sharedClientInit = AtomicBoolean(false)
     private val portalClientInit = AtomicBoolean(false)
     private val imageClientInit = AtomicBoolean(false)
-    private val rawPlayerClientInit = AtomicBoolean(false)
     private val vodPlayerClientInit = AtomicBoolean(false)
     private val youtubeVodClientInit = AtomicBoolean(false)
-    private val playerClientInit = AtomicBoolean(false)
     private val downloadClientInit = AtomicBoolean(false)
+    private val liveSessionGeneration = AtomicLong(0L)
+    private val liveBundleCreateLock = Any()
+
+    private data class LiveClientBundle(
+        val generation: Long,
+        val client: OkHttpClient,
+        val openSockets: MutableSet<Socket>
+    )
+
+    private val activeLiveBundleRef = AtomicReference<LiveClientBundle?>(null)
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
     private val dohRaceExecutor by lazy { Executors.newFixedThreadPool(4) }
     private val systemDnsExecutor by lazy { Executors.newCachedThreadPool() }
@@ -399,9 +413,9 @@ object DnsXResolver : Dns {
 
     fun portalOkHttpClient(): OkHttpClient = portalClient
 
-    fun playerStreamOkHttpClient(): OkHttpClient = playerStreamClient
+    fun playerStreamOkHttpClient(): OkHttpClient = getOrCreateLiveClientBundle().client
 
-    fun rawPlayerStreamOkHttpClient(): OkHttpClient = rawPlayerStreamClient
+    fun rawPlayerStreamOkHttpClient(): OkHttpClient = getOrCreateLiveClientBundle().client
 
     fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
 
@@ -412,29 +426,30 @@ object DnsXResolver : Dns {
     fun imageOkHttpClient(): OkHttpClient = imageClient
 
     fun cancelLiveStreamCalls() {
-        val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
-        val wrapped = if (playerClientInit.get()) playerStreamClient else null
-        raw?.dispatcher?.cancelAll()
-        wrapped?.dispatcher?.cancelAll()
+        activeLiveBundleRef.get()?.client?.dispatcher?.cancelAll()
     }
 
     /**
-     * Immediately cancels in-flight Live TV HTTP calls AND evicts/closes all live TV TCP/TLS
-     * keep-alive sockets so exiting or switching channels stops live data transfer completely.
+     * Immediately rotates the Live TV session generation, cancels all in-flight Live HTTP calls,
+     * forcibly closes every active Live socket so blocked reads abort immediately, evicts idle
+     * connections, and shuts down the retired Live dispatcher. A subsequent channel starts on a
+     * brand-new isolated client/pool with zero background contention.
      * VOD sockets in vodPlayerStreamClient / youtubeVodPlayerStreamClient remain untouched.
      */
     fun cancelAndCloseLiveStreamConnections() {
-        cancelLiveStreamCalls()
+        liveSessionGeneration.incrementAndGet()
+        val retired = activeLiveBundleRef.getAndSet(null) ?: return
+        runCatching { retired.client.dispatcher.cancelAll() }
         runCatching {
             socketTeardownExecutor.execute {
-                if (rawPlayerClientInit.get()) {
-                    runCatching { rawPlayerStreamClient.dispatcher.cancelAll() }
-                    runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
+                val sockets = synchronized(retired.openSockets) {
+                    retired.openSockets.toList().also { retired.openSockets.clear() }
                 }
-                if (playerClientInit.get() && (!rawPlayerClientInit.get() || playerStreamClient !== rawPlayerStreamClient)) {
-                    runCatching { playerStreamClient.dispatcher.cancelAll() }
-                    runCatching { playerStreamClient.connectionPool.evictAll() }
+                for (sock in sockets) {
+                    runCatching { sock.close() }
                 }
+                runCatching { retired.client.connectionPool.evictAll() }
+                runCatching { retired.client.dispatcher.executorService.shutdownNow() }
             }
         }
     }
@@ -444,14 +459,11 @@ object DnsXResolver : Dns {
      * keep-alive sockets in ConnectionPool so VOD seeks don't redo TLS handshakes.
      */
     fun cancelPlayerStreamCalls() {
-        val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
+        activeLiveBundleRef.get()?.client?.dispatcher?.cancelAll()
         val vod = if (vodPlayerClientInit.get()) vodPlayerStreamClient else null
         val ytVod = if (youtubeVodClientInit.get()) youtubeVodPlayerStreamClient else null
-        val wrapped = if (playerClientInit.get()) playerStreamClient else null
-        raw?.dispatcher?.cancelAll()
         vod?.dispatcher?.cancelAll()
         ytVod?.dispatcher?.cancelAll()
-        wrapped?.dispatcher?.cancelAll()
     }
 
     /**
@@ -510,10 +522,11 @@ object DnsXResolver : Dns {
                 if (sharedClientInit.get()) runCatching { sharedClient.connectionPool.evictAll() }
                 if (portalClientInit.get()) runCatching { portalClient.connectionPool.evictAll() }
                 if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
-                if (rawPlayerClientInit.get()) runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
+                activeLiveBundleRef.get()?.let { bundle ->
+                    runCatching { bundle.client.connectionPool.evictAll() }
+                }
                 if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
                 if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.connectionPool.evictAll() }
-                if (playerClientInit.get()) runCatching { playerStreamClient.connectionPool.evictAll() }
             }
         }
     }
@@ -664,35 +677,65 @@ object DnsXResolver : Dns {
             .build()
     }
 
-    /**
-     * Direct OkHttpClient for Live TV HLS/TS playback (HTTP/1.1, bounded pool, no segment cache or prefetch).
-     */
-    private val rawPlayerStreamClient: OkHttpClient by lazy {
-        rawPlayerClientInit.set(true)
-        OkHttpClient.Builder()
-            .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 16 else 12, maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 3, 25, TimeUnit.SECONDS))
-            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
-            .sslSocketFactory(
-                trustAllSslSocketFactory,
-                trustAllManagers[0] as javax.net.ssl.X509TrustManager
-            )
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .build()
-    }
+    private fun getOrCreateLiveClientBundle(): LiveClientBundle {
+        val currentGen = liveSessionGeneration.get()
+        val existing = activeLiveBundleRef.get()
+        if (existing != null && existing.generation == currentGen) {
+            return existing
+        }
+        synchronized(liveBundleCreateLock) {
+            val freshGen = liveSessionGeneration.get()
+            val inside = activeLiveBundleRef.get()
+            if (inside != null && inside.generation == freshGen) {
+                return inside
+            }
+            val openSockets = java.util.Collections.synchronizedSet(HashSet<Socket>())
+            val client = OkHttpClient.Builder()
+                .dns(this)
+                .dispatcher(
+                    buildBoundedDispatcher(
+                        maxTotal = if (BuildConfig.IS_MOBILE) 12 else 10,
+                        maxPerHost = if (BuildConfig.IS_MOBILE) 6 else 5
+                    )
+                )
+                .connectionPool(ConnectionPool(2, 15, TimeUnit.SECONDS))
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .eventListener(object : EventListener() {
+                    override fun connectionAcquired(call: Call, connection: Connection) {
+                        runCatching { openSockets.add(connection.socket()) }
+                    }
 
-    /**
-     * Dedicated direct Live TV OkHttp client without segment prefetching or manifest cache tampering.
-     */
-    private val playerStreamClient: OkHttpClient by lazy {
-        playerClientInit.set(true)
-        rawPlayerStreamClient
+                    override fun connectionReleased(call: Call, connection: Connection) {
+                        runCatching { openSockets.remove(connection.socket()) }
+                    }
+                })
+                .addInterceptor { chain ->
+                    if (liveSessionGeneration.get() != freshGen) {
+                        throw IOException("Live session closed")
+                    }
+                    val req = chain.request()
+                    val response = chain.proceed(req)
+                    if (liveSessionGeneration.get() != freshGen) {
+                        runCatching { response.close() }
+                        throw IOException("Live session closed")
+                    }
+                    response
+                }
+                .sslSocketFactory(
+                    trustAllSslSocketFactory,
+                    trustAllManagers[0] as javax.net.ssl.X509TrustManager
+                )
+                .hostnameVerifier { _, _ -> true }
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .build()
+            val created = LiveClientBundle(freshGen, client, openSockets)
+            activeLiveBundleRef.set(created)
+            return created
+        }
     }
 
     /**

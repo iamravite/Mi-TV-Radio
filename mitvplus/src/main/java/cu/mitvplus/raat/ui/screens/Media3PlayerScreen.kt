@@ -158,6 +158,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -167,9 +168,12 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -197,6 +201,7 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
+import cu.mitvplus.raat.data.portal.LiveHlsPlaylistParserFactory
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
@@ -549,39 +554,35 @@ fun Media3PlayerHost(
     // - Generous AudioTrack PCM buffer stabilizes FFmpeg software-audio clock so MediaCodecVideoRenderer never micro-stutters.
     // - VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF prevents FireOS 7 panel VSYNC hiccups.
     // - playerInstanceNonce allows recreating ExoPlayer/MediaCodec cleanly if a live hardware video decoder wedges.
+    val bandwidthMeter = remember(isLiveSession, playerInstanceNonce) {
+        DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(if (isLiveSession) 6_500_000L else 8_000_000L)
+            .setResetOnNetworkTypeChange(true)
+            .build()
+    }
     val exoPlayer = remember(isLiveSession, playerInstanceNonce) {
-        val loadControl = if (!isMobile) {
-            if (isLiveSession) {
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(6_000, 24_000, 1_200, 2_200)
-                    .setTargetBufferBytes(C.LENGTH_UNSET)
-                    .setBackBuffer(0, false)
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            } else {
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(18_000, 50_000, 800, 1_500)
-                    .setTargetBufferBytes(40 * 1024 * 1024)
-                    .setBackBuffer(25_000, false)
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            }
+        val loadControl = if (isLiveSession) {
+            DefaultLoadControl.Builder()
+                .setAllocator(DefaultAllocator(true, 64 * 1024))
+                .setBufferDurationsMs(25_000, 65_000, 2_000, 3_500)
+                .setTargetBufferBytes(C.LENGTH_UNSET)
+                .setBackBuffer(0, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        } else if (!isMobile) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(18_000, 50_000, 800, 1_500)
+                .setTargetBufferBytes(40 * 1024 * 1024)
+                .setBackBuffer(25_000, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
         } else {
-            if (isLiveSession) {
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(6_000, 24_000, 1_200, 2_200)
-                    .setTargetBufferBytes(C.LENGTH_UNSET)
-                    .setBackBuffer(0, false)
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            } else {
-                DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(20_000, 60_000, 800, 1_500)
-                    .setTargetBufferBytes(64 * 1024 * 1024)
-                    .setBackBuffer(30_000, false)
-                    .setPrioritizeTimeOverSizeThresholds(true)
-                    .build()
-            }
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(20_000, 60_000, 800, 1_500)
+                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setBackBuffer(30_000, false)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
         }
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -607,12 +608,21 @@ fun Media3PlayerHost(
             setEnableDecoderFallback(true)
             setAllowedVideoJoiningTimeMs(2_500L)
         }
-        val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            6_000, // minDurationForQualityIncreaseMs
-            3_500, // maxDurationForQualityDecreaseMs
-            14_000, // minDurationToRetainAfterDiscardMs
-            0.70f // bandwidthFraction
-        )
+        val adaptiveFactory = if (isLiveSession) {
+            AdaptiveTrackSelection.Factory(
+                12_000, // minDurationForQualityIncreaseMs
+                8_000,  // maxDurationForQualityDecreaseMs
+                14_000, // minDurationToRetainAfterDiscardMs
+                0.65f   // bandwidthFraction
+            )
+        } else {
+            AdaptiveTrackSelection.Factory(
+                6_000, // minDurationForQualityIncreaseMs
+                3_500, // maxDurationForQualityDecreaseMs
+                14_000, // minDurationToRetainAfterDiscardMs
+                0.70f // bandwidthFraction
+            )
+        }
         val trackSelector = DefaultTrackSelector(context, adaptiveFactory).apply {
             setParameters(
                 buildUponParameters()
@@ -639,6 +649,19 @@ fun Media3PlayerHost(
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setBandwidthMeter(bandwidthMeter)
+            .apply {
+                if (isLiveSession) {
+                    setLivePlaybackSpeedControl(
+                        DefaultLivePlaybackSpeedControl.Builder()
+                            .setFallbackMinPlaybackSpeed(0.95f)
+                            .setFallbackMaxPlaybackSpeed(1.01f)
+                            .setMinPossibleLiveOffsetSmoothingFactor(0.999f)
+                            .setProportionalControlFactor(0.08f)
+                            .build()
+                    )
+                }
+            }
             .setAudioAttributes(audioAttributes, true)
             .build()
             .apply {
@@ -1247,6 +1270,7 @@ fun Media3PlayerHost(
             ?: if (isMobile) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
         val rawHttpDataSourceFactory = OkHttpDataSource.Factory(httpClient).apply {
             setUserAgent(streamUserAgent)
+            setTransferListener(bandwidthMeter)
             if (targetHeaders.isNotEmpty()) {
                 setDefaultRequestProperties(targetHeaders)
             }
@@ -1279,15 +1303,15 @@ fun Media3PlayerHost(
             mediaItemBuilder.setMimeType(inferredMime)
         }
         if (activeTarget is PlayerTarget.Live) {
-            // Keep a comfortable 7.5-8s live cushion and allow gentle 0.98x-1.02x drift adaptation
-            // so Akamai/CDN sliding playlists never starve every ~10s or trigger BEHIND_LIVE_WINDOW.
+            // Keep a deep 12s live cushion and gently adapt playback speed (0.95x-1.01x)
+            // so high-bitrate 720p/1080p HLS streams never starve at the live edge.
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(if (isMobile) 7_500L else 8_000L)
-                    .setMinOffsetMs(4_000L)
-                    .setMaxOffsetMs(35_000L)
-                    .setMinPlaybackSpeed(0.98f)
-                    .setMaxPlaybackSpeed(1.02f)
+                    .setTargetOffsetMs(12_000L)
+                    .setMinOffsetMs(6_000L)
+                    .setMaxOffsetMs(45_000L)
+                    .setMinPlaybackSpeed(0.95f)
+                    .setMaxPlaybackSpeed(1.01f)
                     .build()
             )
         }
@@ -1303,7 +1327,7 @@ fun Media3PlayerHost(
 
         val isLiveTarget = activeTarget is PlayerTarget.Live
         val maxLoadRetries = when {
-            isLiveTarget -> 3
+            isLiveTarget -> 6
             isYouTubeVodTarget -> 2
             else -> 4
         }
@@ -1311,6 +1335,14 @@ fun Media3PlayerHost(
             override fun getMinimumLoadableRetryCount(dataType: Int): Int = maxLoadRetries
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 if (loadErrorInfo.errorCount > maxLoadRetries) return C.TIME_UNSET
+                val ex = loadErrorInfo.exception
+                if (isLiveTarget && (
+                        ex is HlsPlaylistTracker.PlaylistResetException ||
+                            ex is HlsPlaylistTracker.PlaylistStuckException
+                        )
+                ) {
+                    return if (loadErrorInfo.errorCount <= 2) 300L else 700L
+                }
                 return when {
                     isYouTubeVodTarget -> if (loadErrorInfo.errorCount <= 1) 250L else 600L
                     !isLiveTarget -> when {
@@ -1321,8 +1353,11 @@ fun Media3PlayerHost(
                     }
                     else -> when {
                         loadErrorInfo.errorCount <= 1 -> 250L
-                        loadErrorInfo.errorCount <= 2 -> 700L
-                        else -> 1_400L
+                        loadErrorInfo.errorCount <= 2 -> 450L
+                        loadErrorInfo.errorCount <= 3 -> 750L
+                        loadErrorInfo.errorCount <= 4 -> 1_100L
+                        loadErrorInfo.errorCount <= 5 -> 1_500L
+                        else -> 2_000L
                     }
                 }
             }
@@ -1362,11 +1397,14 @@ fun Media3PlayerHost(
             )
         } else if (isHlsStream) {
             val liveSubtitleParserFactory = DefaultSubtitleParserFactory()
+            val liveChannelKey = (activeTarget as? PlayerTarget.Live)?.channel?.id ?: targetUrl
             HlsMediaSource.Factory(dataSourceFactory)
-                .setExtractorFactory(DefaultHlsExtractorFactory(liveTsFlags, false))
+                .setPlaylistParserFactory(LiveHlsPlaylistParserFactory(liveChannelKey))
+                .setExtractorFactory(DefaultHlsExtractorFactory(liveTsFlags, true))
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
                 .experimentalParseSubtitlesDuringExtraction(true)
                 .setAllowChunklessPreparation(true)
+                .setTimestampAdjusterInitializationTimeoutMs(4_000L)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
         } else {
@@ -1629,11 +1667,7 @@ fun Media3PlayerHost(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING && latestTargetState is PlayerTarget.Live) {
-                    if (hasRenderedCurrentStreamFrame) {
-                        liveRebufferBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-                    }
-                } else if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_READY) {
                     errorMessage = null
                     val readyDur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
                         playerDurationMs = exoPlayer.duration,
@@ -1797,11 +1831,7 @@ fun Media3PlayerHost(
                 val waitingPostRebufferLiveFrame = latestTargetState is PlayerTarget.Live &&
                     playbackState == Player.STATE_READY &&
                     exoPlayer.videoFormat != null &&
-                    (isWaitingLiveFrameSync ||
-                        (liveRebufferBaselineFrames >= 0 && liveRenderedNow <= liveRebufferBaselineFrames))
-                if (waitingPostRebufferLiveFrame && !isWaitingLiveFrameSync && liveRebufferBaselineFrames >= 0) {
-                    exoPlayer.volume = 0f
-                }
+                    isWaitingLiveFrameSync
                 val waitingInitialVodFrame = latestTargetState is PlayerTarget.Vod &&
                     playbackState == Player.STATE_READY &&
                     !hasRenderedCurrentStreamFrame &&
@@ -2155,6 +2185,10 @@ fun Media3PlayerHost(
                 exoPlayer.stop()
                 exoPlayer.clearMediaItems()
                 exoPlayer.release()
+            }
+            if (latestTargetState is PlayerTarget.Live) {
+                LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+                DnsXResolver.cancelAndCloseLiveStreamConnections()
             }
         }
     }
@@ -2852,7 +2886,7 @@ fun Media3PlayerHost(
                     prematureEndReconnectedKey = ""
                     prematureEndReconnectCount = 0
                 }
-            } else if (wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 150L)) {
+            } else if (!isResolvingStream && wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 50L)) {
                 stalledSeconds += 1
                 steadyAdvanceMs = 0L
                 val isYouTubeVod = (activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true
@@ -2866,14 +2900,18 @@ fun Media3PlayerHost(
                 } else {
                     frozenBufferSeconds = 0
                 }
-                val snapThreshold = if (activeTarget is PlayerTarget.Live) 9 else 8
+                val snapThreshold = if (activeTarget is PlayerTarget.Live) 15 else 8
                 val switchThreshold = when {
-                    activeTarget is PlayerTarget.Live -> 16
+                    activeTarget is PlayerTarget.Live -> 24
                     isYouTubeVod -> 5
                     else -> 8
                 }
 
-                if (stalledSeconds == snapThreshold && liveEdgeSnapCount == 0 && activeTarget is PlayerTarget.Live) {
+                if (stalledSeconds == snapThreshold &&
+                    liveEdgeSnapCount == 0 &&
+                    activeTarget is PlayerTarget.Live &&
+                    (state == Player.STATE_BUFFERING || !playing)
+                ) {
                     liveEdgeSnapCount = 1
                     LiveHlsBufferInterceptor.resetSession(cancelConnections = false)
                     exoPlayer.seekToDefaultPosition()

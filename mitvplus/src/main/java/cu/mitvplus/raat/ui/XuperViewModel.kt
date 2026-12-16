@@ -359,7 +359,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 if (resolved != null) {
                     val options = VodDownloadManager.resolveDownloadOptions(
                         stream = resolved,
-                        client = DnsXResolver.playerStreamOkHttpClient()
+                        client = DnsXResolver.playerVodStreamOkHttpClient()
                     )
                     options.firstOrNull { it.heightPx == task.heightPx && it.isHls == task.isHls }
                         ?: VodDownloadManager.selectDefaultDownloadOption(options)
@@ -1583,7 +1583,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         VodMediaCache.cancelPrewarm()
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
-        if (currentOpen != null && (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
+        if (currentOpen == null || (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
             cancelActivePlaybackConnections(closeLiveSockets = true)
         }
         isPlayerBufferingFlow.value = true
@@ -2919,7 +2919,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     onSuccess = { stream ->
                         val options = VodDownloadManager.resolveDownloadOptions(
                             stream = stream,
-                            client = DnsXResolver.playerStreamOkHttpClient()
+                            client = DnsXResolver.playerVodStreamOkHttpClient()
                         )
                         val selected = VodDownloadManager.selectDefaultDownloadOption(options)
                         if (selected == null) {
