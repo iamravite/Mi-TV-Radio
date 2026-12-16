@@ -133,6 +133,7 @@ android {
         "META-INF/DEPENDENCIES",
         "META-INF/AL2.0",
         "META-INF/LGPL2.1",
+        "META-INF/services/javax.script.ScriptEngineFactory",
         "DebugProbesKt.bin",
         "kotlin-tooling-metadata.json",
         "**/*.kotlin_builtins",
