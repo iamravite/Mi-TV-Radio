@@ -342,4 +342,109 @@ class CatalogIsolationAndSeekResilienceTest {
             VodMediaCache.getCachedResolvedStream("missing_id", null, 720, trackIndex = null, force = false)
         )
     }
+
+    @Test
+    fun `resolveEffectiveVodDurationMs ignores tiny probe durations when metadata exists`() {
+        // Metadata 119 min = 7_140_000 ms; bogus < 60s probe (e.g. 12s) must NOT clamp +10/+20m FW seeks
+        assertEquals(
+            7_140_000L,
+            VodSubtitleSupport.resolveEffectiveVodDurationMs(playerDurationMs = 12_000L, metadataDurationMinutes = 119)
+        )
+        // Real full probe duration (>= 60s) is still preferred
+        assertEquals(
+            7_155_000L,
+            VodSubtitleSupport.resolveEffectiveVodDurationMs(playerDurationMs = 7_155_000L, metadataDurationMinutes = 119)
+        )
+    }
+
+    @Test
+    fun `preserveVodSeekRecoveryPositionMs retains +20m forward target during slow buffering and snaps`() {
+        val target20Min = 1_200_000L
+        // Slow CDN buffering taking 18s (beyond old 10s limit) where player snapped back to 0ms
+        assertEquals(
+            target20Min,
+            VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
+                currentPosMs = 0L,
+                lastSavedPosMs = 30_000L,
+                resumeSeekTargetMs = 0L,
+                lastCommittedSeekTargetMs = target20Min,
+                msSinceLastUserSeek = 18_000L
+            )
+        )
+        // Player transiently jumped near start (5s) while +20m seek is still committed
+        assertEquals(
+            target20Min,
+            VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
+                currentPosMs = 5_000L,
+                lastSavedPosMs = 30_000L,
+                resumeSeekTargetMs = 0L,
+                lastCommittedSeekTargetMs = target20Min,
+                msSinceLastUserSeek = 22_000L
+            )
+        )
+        // Must NOT clear committed seek while still buffering at 18s
+        assertFalse(
+            VodSubtitleSupport.shouldClearCommittedVodSeek(
+                isResolvingStream = false,
+                isBuffering = true,
+                isPlaying = false,
+                isReadyState = false,
+                currentPosMs = 0L,
+                lastCommittedSeekTargetMs = target20Min,
+                msSinceLastUserSeek = 18_000L
+            )
+        )
+        // Clears cleanly once playback settles past 2.5s in READY + isPlaying
+        assertTrue(
+            VodSubtitleSupport.shouldClearCommittedVodSeek(
+                isResolvingStream = false,
+                isBuffering = false,
+                isPlaying = true,
+                isReadyState = true,
+                currentPosMs = 1_202_000L,
+                lastCommittedSeekTargetMs = target20Min,
+                msSinceLastUserSeek = 6_000L
+            )
+        )
+    }
+
+    @Test
+    fun `shouldShowPlayerLoader never obscures error dialog and clears once settled`() {
+        assertFalse(
+            VodSubtitleSupport.shouldShowPlayerLoader(
+                errorMessage = "Error de conexión",
+                isBuffering = true,
+                isResolvingStream = true,
+                isWaitingVodResumeSync = true,
+                isWaitingVodSeekSync = true,
+                isWaitingLiveFrameSync = false,
+                isInPlaceAudioSwitch = false,
+                isVodTarget = true
+            )
+        )
+        assertFalse(
+            VodSubtitleSupport.shouldShowPlayerLoader(
+                errorMessage = null,
+                isBuffering = false,
+                isResolvingStream = false,
+                isWaitingVodResumeSync = false,
+                isWaitingVodSeekSync = false,
+                isWaitingLiveFrameSync = false,
+                isInPlaceAudioSwitch = false,
+                isVodTarget = true
+            )
+        )
+        assertTrue(
+            VodSubtitleSupport.shouldShowPlayerLoader(
+                errorMessage = null,
+                isBuffering = false,
+                isResolvingStream = false,
+                isWaitingVodResumeSync = true,
+                isWaitingVodSeekSync = false,
+                isWaitingLiveFrameSync = false,
+                isInPlaceAudioSwitch = false,
+                isVodTarget = true
+            )
+        )
+    }
 }

@@ -192,13 +192,66 @@ internal object VodSubtitleSupport {
         playerDurationMs: Long,
         metadataDurationMinutes: Int
     ): Long {
+        val metaMs = if (metadataDurationMinutes > 0) metadataDurationMinutes.toLong() * 60_000L else 0L
         if (playerDurationMs > 0L && playerDurationMs != C.TIME_UNSET) {
+            if (metaMs >= 120_000L && playerDurationMs < 60_000L) {
+                return metaMs
+            }
             return playerDurationMs
         }
-        if (metadataDurationMinutes > 0) {
-            return metadataDurationMinutes.toLong() * 60_000L
+        return metaMs
+    }
+
+    fun preserveVodSeekRecoveryPositionMs(
+        currentPosMs: Long,
+        lastSavedPosMs: Long,
+        resumeSeekTargetMs: Long,
+        lastCommittedSeekTargetMs: Long,
+        msSinceLastUserSeek: Long
+    ): Long {
+        val hasRecentCommittedSeek = lastCommittedSeekTargetMs > 3_000L && msSinceLastUserSeek in 0L..45_000L
+        if (hasRecentCommittedSeek &&
+            (currentPosMs <= 2_500L || (currentPosMs < 15_000L && lastCommittedSeekTargetMs - currentPosMs > 15_000L))
+        ) {
+            return lastCommittedSeekTargetMs
         }
-        return 0L
+        if (currentPosMs > 2_500L) return currentPosMs
+        return lastCommittedSeekTargetMs.takeIf { it > 1_000L }
+            ?: lastSavedPosMs.takeIf { it > 1_000L }
+            ?: resumeSeekTargetMs.coerceAtLeast(0L)
+    }
+
+    fun shouldClearCommittedVodSeek(
+        isResolvingStream: Boolean,
+        isBuffering: Boolean,
+        isPlaying: Boolean,
+        isReadyState: Boolean,
+        currentPosMs: Long,
+        lastCommittedSeekTargetMs: Long,
+        msSinceLastUserSeek: Long
+    ): Boolean {
+        if (lastCommittedSeekTargetMs <= 1_000L) return true
+        val settled = !isResolvingStream &&
+            !isBuffering &&
+            isPlaying &&
+            isReadyState &&
+            (currentPosMs > 2_500L || lastCommittedSeekTargetMs <= 2_500L)
+        return settled || msSinceLastUserSeek > 45_000L
+    }
+
+    fun shouldShowPlayerLoader(
+        errorMessage: String?,
+        isBuffering: Boolean,
+        isResolvingStream: Boolean,
+        isWaitingVodResumeSync: Boolean,
+        isWaitingVodSeekSync: Boolean,
+        isWaitingLiveFrameSync: Boolean,
+        isInPlaceAudioSwitch: Boolean,
+        isVodTarget: Boolean
+    ): Boolean {
+        if (errorMessage != null) return false
+        val vodWaitingSyncNow = isVodTarget && (isWaitingVodResumeSync || isWaitingVodSeekSync)
+        return (isBuffering || isResolvingStream || vodWaitingSyncNow || isWaitingLiveFrameSync) && !isInPlaceAudioSwitch
     }
 
     fun resolveSubtitleMimeType(format: String, url: String): String {
@@ -749,8 +802,9 @@ internal object VodSubtitleSupport {
         } else {
             val extractorsFactory = DefaultExtractorsFactory()
                 .setTsExtractorFlags(tsFlags)
-                .setTsExtractorTimestampSearchBytes(600 * 1024)
+                .setTsExtractorTimestampSearchBytes(1_200 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)

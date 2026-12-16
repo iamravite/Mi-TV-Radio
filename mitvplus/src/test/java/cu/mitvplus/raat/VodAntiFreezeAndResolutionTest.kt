@@ -328,4 +328,56 @@ class VodAntiFreezeAndResolutionTest {
         )
         assertEquals("https://cdn.example.com/lat.mp4", pickedUrl)
     }
+
+    @Test
+    fun `resumed vod failure clears antifreeze shield and reveals error retry control`() {
+        val resumedMovie = MediaItem(
+            id = "mov_resumed_err_1",
+            title = "TCMS13 Demo",
+            year = 2025,
+            rating = 8.0,
+            durationMinutes = 110,
+            kind = MediaKind.MOVIE,
+            sections = setOf(HomeTab.MOVIES),
+            railName = "Películas",
+            genres = listOf("Sci-Fi"),
+            director = "",
+            cast = emptyList(),
+            synopsis = "",
+            posterUrl = "",
+            backdropUrl = "",
+            streamUrl = "https://example.com/tcms13.mp4"
+        )
+
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Media3PlayerHost(
+                    externalTarget = PlayerTarget.Vod(item = resumedMovie, startPositionMs = 2_880_000L),
+                    isCompactScale = false,
+                    allLiveChannels = emptyList(),
+                    isLiveFavoritesMode = false,
+                    favoriteSortOrder = FavoriteSortOrder.BY_NUMBER,
+                    preferences = UserPreferencesState(),
+                    onTargetChanged = {},
+                    onClosePlayer = {},
+                    onSaveVodProgress = { _, _, _, _ -> },
+                    onToggleLiveFavoritesMode = {},
+                    onCycleFavoriteSortOrder = {},
+                    onUpdateAspectRatio = {},
+                    onUpdatePreferredResolution = {},
+                    onUpdateAudioAndSubs = { _, _, _, _, _, _ -> },
+                    onResolvePlayback = { _, _, _, _ ->
+                        Result.failure(RuntimeException("Timeout de prueba"))
+                    },
+                    onToggleChannelFavorite = {}
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+            composeTestRule.onAllNodes(hasTestTag("player_error_retry")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("player_error_retry").assertExists()
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("vod_antifreeze_shield")).fetchSemanticsNodes().size)
+    }
 }
