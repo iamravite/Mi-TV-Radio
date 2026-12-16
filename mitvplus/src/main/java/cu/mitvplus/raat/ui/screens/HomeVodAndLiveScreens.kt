@@ -837,7 +837,6 @@ fun LiveTvHomeContent(
     focusBridge: HomeTvFocusBridge? = null,
     onConsumeRestoreNonce: (Int) -> Unit = {},
     onRememberFocus: (String) -> Unit = {},
-    onFocusLiveChannel: (LiveChannel) -> Unit = {},
     onModalOpenChanged: (Boolean) -> Unit = {},
     onOpenLiveSearch: () -> Unit,
     onPlayFullscreen: (LiveChannel) -> Unit,
@@ -1455,7 +1454,6 @@ fun LiveTvHomeContent(
                                     .onFocusChanged {
                                         if (it.isFocused) {
                                             onRememberFocus(focusKey)
-                                            onFocusLiveChannel(channel)
                                         }
                                     }
                                     .onPreviewKeyEvent { keyEvent ->

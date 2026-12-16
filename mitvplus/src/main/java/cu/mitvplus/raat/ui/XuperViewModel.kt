@@ -235,9 +235,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private var liveAdjacentPrewarmJob: Job? = null
     private var focusedVodPrewarmJob: Job? = null
-    private var focusedLivePrewarmJob: Job? = null
     private var lastUpdateCheckMs: Long = 0L
     private var lastInstallerLaunchMs: Long = 0L
     private val isPlaybackActiveFlow = MutableStateFlow(false)
@@ -253,9 +251,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var youtubeFeedLoadedAtMs: Long = 0L
 
-    private fun cancelActivePlaybackConnections() {
+    private fun cancelActivePlaybackConnections(closeLiveSockets: Boolean = false) {
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         DnsXResolver.cancelPlaybackResolutionCalls()
+        if (closeLiveSockets) {
+            DnsXResolver.cancelAndCloseLiveStreamConnections()
+        }
     }
 
     private fun cancelBackgroundCatalogSyncForPlayback() {
@@ -295,24 +296,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         searchableChannelsJob = null
         liveProjectionJob?.cancel()
         liveProjectionJob = null
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = null
         focusedVodPrewarmJob?.cancel()
         focusedVodPrewarmJob = null
-        focusedLivePrewarmJob?.cancel()
-        focusedLivePrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
         VodMediaCache.cancelPrewarm()
-        cancelActivePlaybackConnections()
+        cancelActivePlaybackConnections(closeLiveSockets = true)
         DnsXResolver.cancelCatalogSyncCalls()
     }
 
     override fun onCleared() {
         super.onCleared()
         VodMediaCache.cancelPrewarm()
-        cancelActivePlaybackConnections()
+        cancelActivePlaybackConnections(closeLiveSockets = true)
     }
 
     private suspend fun awaitPlaybackYield() {
@@ -404,7 +401,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
             }
             runCatching {
-                DnsXResolver.playerStreamOkHttpClient()
                 DnsXResolver.playerVodStreamOkHttpClient()
             }
             if (!hasPreloadedLiveDiskCache) {
@@ -975,57 +971,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startLastLiveChannelPrewarm(prefs: UserPreferencesState): Job? {
-        if (isPlaybackActiveFlow.value || (prefs.lastWatchedChannelId.isBlank() && prefs.recentLiveChannels.isEmpty())) return null
-        return viewModelScope.launch(Dispatchers.IO) {
-            if (isPlaybackActiveFlow.value) return@launch
-            val lastId = prefs.lastWatchedChannelId
-            var targetChannel = if (lastId.isNotBlank()) {
-                knownChannelsById[lastId]
-                    ?: prefs.recentLiveChannels.firstOrNull { it.id == lastId }
-                    ?: _uiState.value.liveChannels.firstOrNull { it.id == lastId }
-            } else {
-                null
-            }
-            if (targetChannel == null) {
-                if (!hasPreloadedLiveDiskCache) {
-                    preloadLiveDiskCachesIfNeeded(publishToUi = true)
-                }
-                targetChannel = (if (lastId.isNotBlank()) {
-                    knownChannelsById[lastId]
-                        ?: _uiState.value.liveChannels.firstOrNull { it.id == lastId }
-                } else null)
-                    ?: prefs.recentLiveChannels.firstOrNull()
-                    ?: knownChannelsById[_uiState.value.selectedLiveChannelId]
-                    ?: _uiState.value.visibleLiveChannels.firstOrNull()
-                    ?: _uiState.value.liveChannels.firstOrNull()
-                    ?: knownChannelsById.values.firstOrNull {
-                        !it.isAdult && !M3uAndCatalogParser.isProhibitedAdultEntry(it.name, it.category)
-                    }
-                    ?: SampleCatalogProvider.curatedExtraFeaturedChannels.firstOrNull()
-            }
-            if (targetChannel == null || isPlaybackActiveFlow.value) return@launch
-            val preferredHeight = prefs.perChannelResolutionHeight[targetChannel.id]
-                ?: prefs.preferredResolutionHeight
-            val job = VodMediaCache.prewarmLiveChannelAsync(
-                channelId = targetChannel.id,
-                timeoutMs = 4_500L
-            ) {
-                if (isPlaybackActiveFlow.value) {
-                    Result.failure(CancellationException("Playback started"))
-                } else {
-                    networkRepo.resolveLiveStream(
-                        channel = targetChannel,
-                        preferredHeight = preferredHeight,
-                        trackIndex = null,
-                        force = false
-                    )
-                }
-            }
-            job.join()
-        }
-    }
-
     private fun partitionSnapshotForMissingTabs(
         snapshot: List<MediaItem>,
         cachedByTab: Map<HomeTab, List<MediaItem>>
@@ -1161,11 +1106,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             null
         }
-        val lastLivePrewarmJob = if (!allowLiveReplacement) {
-            startLastLiveChannelPrewarm(prefsForPrewarm)
-        } else {
-            null
-        }
 
         vodByTab.clear()
         vodByTab.putAll(initialTabMap)
@@ -1201,7 +1141,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             continueWatchingPrewarmJob?.join()
-            lastLivePrewarmJob?.join()
             remoteJob?.join()
             scheduleBackgroundVodTabSync()
         }
@@ -1602,35 +1541,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun prewarmFocusedLiveChannel(channel: LiveChannel) {
-        if (isPlaybackActiveFlow.value) return
-        focusedLivePrewarmJob?.cancel()
-        focusedLivePrewarmJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(260L)
-            if (isPlaybackActiveFlow.value) return@launch
-            val prefHeight = preferences.value.perChannelResolutionHeight[channel.id]
-                ?: preferences.value.preferredResolutionHeight
-            VodMediaCache.prewarmLiveUrlAndDnsAsync(timeoutMs = 3_500L) {
-                if (isPlaybackActiveFlow.value) {
-                    Result.failure(CancellationException("Playback started"))
-                } else {
-                    networkRepo.resolveLiveStream(
-                        channel = channel,
-                        preferredHeight = prefHeight,
-                        trackIndex = null,
-                        force = false
-                    )
-                }
-            }
-        }
-    }
-
     fun openVodPlayback(item: MediaItem, episode: EpisodeItem? = null) {
         focusedVodPrewarmJob?.cancel()
-        focusedLivePrewarmJob?.cancel()
         cancelBackgroundCatalogSyncForPlayback()
-        if (_uiState.value.activePlayback != null) {
-            cancelActivePlaybackConnections()
+        val prevOpen = _uiState.value.activePlayback
+        if (prevOpen != null) {
+            cancelActivePlaybackConnections(closeLiveSockets = prevOpen is PlayerTarget.Live)
         }
         isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
@@ -1664,13 +1580,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openLivePlayback(channel: LiveChannel) {
         focusedVodPrewarmJob?.cancel()
-        focusedLivePrewarmJob?.cancel()
-        liveAdjacentPrewarmJob?.cancel()
-        VodMediaCache.cancelPrewarm(keepLiveChannelId = channel.id)
+        VodMediaCache.cancelPrewarm()
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
         if (currentOpen != null && (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
-            cancelActivePlaybackConnections()
+            cancelActivePlaybackConnections(closeLiveSockets = true)
         }
         isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
@@ -1696,9 +1610,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateActivePlaybackTarget(target: PlayerTarget) {
-        if (_uiState.value.activePlayback != target) {
-            liveAdjacentPrewarmJob?.cancel()
-            cancelActivePlaybackConnections()
+        val previousTarget = _uiState.value.activePlayback
+        if (previousTarget != target) {
+            cancelActivePlaybackConnections(
+                closeLiveSockets = previousTarget is PlayerTarget.Live || target is PlayerTarget.Live
+            )
             isPlayerBufferingFlow.value = true
         }
         isPlaybackActiveFlow.value = true
@@ -1732,11 +1648,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     fun closePlayer() {
         val closingTarget = _uiState.value.activePlayback
         val closingLiveChannel = (closingTarget as? PlayerTarget.Live)?.channel
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
-        cancelActivePlaybackConnections()
+        cancelActivePlaybackConnections(closeLiveSockets = closingLiveChannel != null)
         if (closingLiveChannel != null) {
             knownChannelsById[closingLiveChannel.id] = closingLiveChannel
             homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${closingLiveChannel.id}"
@@ -1816,35 +1730,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             episode = target.episode,
             excludedUrls = excludedUrls
         )
-    }
-
-    fun prewarmAdjacentLiveChannels(currentChannelId: String) {
-        val visible = _uiState.value.visibleLiveChannels.ifEmpty { visibleLiveChannels() }
-        if (visible.size <= 1) return
-        val idx = visible.indexOfFirst { it.id == currentChannelId }
-        if (idx < 0) return
-        val nextChannel = visible[(idx + 1) % visible.size]
-        val prevChannel = visible[(idx - 1 + visible.size) % visible.size]
-        val candidates = listOf(nextChannel, prevChannel).distinctBy { it.id }
-            .filter { it.id != currentChannelId }
-        if (candidates.isEmpty()) return
-        liveAdjacentPrewarmJob?.cancel()
-        liveAdjacentPrewarmJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(450L)
-            for (ch in candidates) {
-                if (!isPlaybackActiveFlow.value || isPlayerBufferingFlow.value) break
-                val prefH = preferences.value.perChannelResolutionHeight[ch.id]
-                    ?: preferences.value.preferredResolutionHeight
-                runCatching {
-                    networkRepo.resolveLiveStream(
-                        channel = ch,
-                        preferredHeight = prefH,
-                        trackIndex = null,
-                        force = false
-                    )
-                }
-            }
-        }
     }
 
     fun selectLiveChannel(channel: LiveChannel) {

@@ -158,7 +158,6 @@ fun SearchScreen(
     onConsumeAutoFocus: () -> Unit = {},
     onRememberFocus: (String) -> Unit = {},
     onFocusVodItem: (MediaItem) -> Unit = {},
-    onFocusLiveChannel: (LiveChannel) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSearchSubmit: (String) -> Unit,
@@ -930,7 +929,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusLiveChannel(ch)
                                                 }
                                             }
                                     )
@@ -1100,7 +1098,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusLiveChannel(ch)
                                                 }
                                             }
                                     )
@@ -1176,7 +1173,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusLiveChannel(ch)
                                                 }
                                             }
                                     )

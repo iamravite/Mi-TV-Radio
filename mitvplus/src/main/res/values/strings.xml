@@ -21,6 +21,7 @@
     <string name="action_downloads">Descargas</string>
     <string name="action_play">Reproducir</string>
     <string name="action_resume">Continuar</string>
+    <string name="action_explore">Explorar</string>
     <string name="action_favorite_add">+ Mi Lista</string>
     <string name="action_favorite_remove">En Mi Lista</string>
     <string name="action_audio_subs">Audio y subtítulos</string>

@@ -87,15 +87,6 @@ object VodMediaCache {
     private var activeNextEpisodePrewarmJob: Job? = null
 
     @Volatile
-    private var activeLivePrewarmJob: Job? = null
-
-    @Volatile
-    private var activeLiveFocusPrewarmJob: Job? = null
-
-    @Volatile
-    private var activeLivePrewarmChannelId: String? = null
-
-    @Volatile
     private var simpleCache: SimpleCache? = null
 
     @Volatile
@@ -355,7 +346,6 @@ object VodMediaCache {
     }
 
     fun cancelPrewarm(
-        keepLiveChannelId: String? = null,
         keepVodMediaId: String? = null,
         keepVodEpisodeId: String? = null
     ) {
@@ -374,15 +364,6 @@ object VodMediaCache {
         if (keepVodBase == null) {
             activeNextEpisodePrewarmJob?.cancel()
             activeNextEpisodePrewarmJob = null
-        }
-        if (keepLiveChannelId == null || activeLivePrewarmChannelId != keepLiveChannelId) {
-            activeLivePrewarmJob?.cancel()
-            activeLivePrewarmJob = null
-            activeLivePrewarmChannelId = null
-        }
-        if (keepLiveChannelId == null) {
-            activeLiveFocusPrewarmJob?.cancel()
-            activeLiveFocusPrewarmJob = null
         }
     }
 
@@ -610,33 +591,6 @@ object VodMediaCache {
     }
 
     /**
-     * Lightweight focus prewarmer for Live TV channels: resolves stream URL & primes DNS
-     * without fetching TS video segments, keeping mobile data and RAM untouched.
-     */
-    fun prewarmLiveUrlAndDnsAsync(
-        timeoutMs: Long = 3_500L,
-        resolveBlock: suspend () -> Result<ResolvedStream>
-    ): Job {
-        activeLiveFocusPrewarmJob?.cancel()
-        val job = prewarmScope.launch {
-            try {
-                withTimeoutOrNull(timeoutMs) {
-                    val stream = resolveBlock().getOrNull() ?: return@withTimeoutOrNull
-                    val host = runCatching { Uri.parse(stream.url.trim()).host }.getOrNull()
-                    if (!host.isNullOrBlank()) {
-                        DnsXResolver.prewarmHostsAsync(listOf(host))
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-            }
-        }
-        activeLiveFocusPrewarmJob = job
-        return job
-    }
-
-    /**
      * Batch-prewarms all "Continuar viendo" VOD entries concurrently (bounded) during the splash
      * loader so resuming directly from Home hits a resolved stream, cached head bytes, and warm socket.
      */
@@ -687,96 +641,6 @@ object VodMediaCache {
             }
         }
         activeBatchPrewarmJob = job
-        return job
-    }
-
-    /**
-     * Pre-warms the last watched Live TV channel during the splash loader:
-     * resolves the portal/TvPlus/M3U stream into its cache, primes DNS, and warms
-     * the CDN HTTP/1.1 keep-alive socket without polluting [LiveHlsBufferInterceptor] segments.
-     */
-    fun prewarmLiveChannelAsync(
-        channelId: String,
-        timeoutMs: Long = 4_500L,
-        resolveBlock: suspend () -> Result<ResolvedStream>
-    ): Job {
-        activeLivePrewarmJob?.cancel()
-        activeLivePrewarmChannelId = channelId
-        val job = prewarmScope.launch {
-            try {
-                withTimeoutOrNull(timeoutMs) {
-                    val stream = resolveBlock().getOrNull() ?: return@withTimeoutOrNull
-                    val targetUrl = stream.url.trim()
-                    if (targetUrl.isBlank() ||
-                        targetUrl.startsWith("file://", ignoreCase = true) ||
-                        targetUrl.startsWith("content://", ignoreCase = true)
-                    ) {
-                        return@withTimeoutOrNull
-                    }
-
-                    val parsedUri = Uri.parse(targetUrl)
-                    parsedUri.host?.takeIf { it.isNotBlank() }?.let { host ->
-                        runCatching { DnsXResolver.lookup(host) }
-                    }
-
-                    val isHls = targetUrl.contains(".m3u8", ignoreCase = true) ||
-                        stream.mimeType?.contains("mpegurl", ignoreCase = true) == true
-                    val httpClient = DnsXResolver.rawPlayerStreamOkHttpClient()
-                    val userAgent = stream.headers.entries
-                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                        ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
-
-                    val reqBuilder = Request.Builder()
-                        .url(targetUrl)
-                        .get()
-                        .header("User-Agent", userAgent)
-                    if (!isHls) {
-                        reqBuilder.header("Range", "bytes=0-$PREWARM_RANGE_END_BYTE")
-                    }
-                    stream.headers.forEach { (hKey, hVal) ->
-                        if (!hKey.equals("User-Agent", ignoreCase = true) && hVal.isNotBlank()) {
-                            reqBuilder.header(hKey, hVal)
-                        }
-                    }
-
-                    DnsXResolver.executeCancellable(httpClient, reqBuilder.build()).use { resp ->
-                        if (resp.isSuccessful) {
-                            val buf = ByteArray(8 * 1024)
-                            val bodyStream = resp.body?.byteStream()
-                            if (bodyStream != null) {
-                                val maxBytes = if (isHls) 64 * 1024L else PREWARM_RANGE_END_BYTE
-                                val out = if (isHls) java.io.ByteArrayOutputStream() else null
-                                var readTotal = 0L
-                                while (readTotal <= maxBytes) {
-                                    val r = bodyStream.read(buf)
-                                    if (r <= 0) break
-                                    out?.write(buf, 0, r)
-                                    readTotal += r.toLong()
-                                }
-                                if (out != null && isHls) {
-                                    val playlistText = out.toString(Charsets.UTF_8.name())
-                                    val nestedUrl = playlistText.lineSequence()
-                                        .map { it.trim() }
-                                        .firstOrNull { line ->
-                                            line.startsWith("http://", ignoreCase = true) ||
-                                                line.startsWith("https://", ignoreCase = true)
-                                        }
-                                    val nestedHost = nestedUrl?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-                                    if (!nestedHost.isNullOrBlank() && nestedHost != parsedUri.host) {
-                                        runCatching { DnsXResolver.lookup(nestedHost) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                // Best-effort live prewarm; normal player open handles errors cleanly
-            }
-        }
-        activeLivePrewarmJob = job
         return job
     }
 }

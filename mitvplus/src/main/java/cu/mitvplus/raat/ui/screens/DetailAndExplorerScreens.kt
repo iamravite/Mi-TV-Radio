@@ -279,6 +279,7 @@ fun VodDetailScreen(
                     val scrollIdx = when {
                         restoredKey.startsWith("detail_related_") -> relatedListIndex
                         restoredKey == "detail_play_button" ||
+                            restoredKey == "detail_explore_button" ||
                             restoredKey == "detail_audio_subs_button" -> actionRowListIndex
                         else -> null
                     }
@@ -314,10 +315,10 @@ fun VodDetailScreen(
     var prevSeasonEpisodePicker by remember(item.id) { mutableStateOf(showSeasonEpisodePicker) }
     LaunchedEffect(item.id, showSeasonEpisodePicker) {
         if (!isMobile && prevSeasonEpisodePicker && !showSeasonEpisodePicker) {
-            if (pickerReturnFocusKey == "detail_preview_box") {
-                focusPreviewOrScrollTop()
-            } else {
-                focusDetailTarget("detail_play_button", actionRowListIndex)
+            when (pickerReturnFocusKey) {
+                "detail_preview_box" -> focusPreviewOrScrollTop()
+                "detail_explore_button" -> focusDetailTarget("detail_explore_button", actionRowListIndex)
+                else -> focusDetailTarget("detail_play_button", actionRowListIndex)
             }
         }
         prevSeasonEpisodePicker = showSeasonEpisodePicker
@@ -457,16 +458,7 @@ fun VodDetailScreen(
         isAliveCatalog || previewArtworkSettled
     }
 
-    val seasonSummaryLabel = remember(item.seasons) {
-        if (item.seasons.isEmpty()) null
-        else {
-            val seasonCount = item.seasons.size
-            val seasonWord = if (seasonCount == 1) "temporada" else "temporadas"
-            val totalEpisodes = item.seasons.sumOf { it.episodes.size }
-            val epWord = if (totalEpisodes == 1) "episodio" else "episodios"
-            if (totalEpisodes > 0) "$seasonCount $seasonWord · $totalEpisodes $epWord" else "$seasonCount $seasonWord"
-        }
-    }
+    val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
     val previewEpisode = resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
     val previewStartMs = if (hasResumeProgress && historyEntry != null &&
         (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
@@ -482,10 +474,10 @@ fun VodDetailScreen(
         }
     }
 
-    val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
-    val shouldOpenSeriesPicker = isSeriesContent
+    val shouldOpenSeriesPicker = isSeriesContent && !hasResumeProgress
+    val showExploreButton = isSeriesContent && hasResumeProgress
     val onPreviewBoxClick: () -> Unit = {
-        if (shouldOpenSeriesPicker && !hasResumeProgress) {
+        if (shouldOpenSeriesPicker) {
             pickerReturnFocusKey = "detail_preview_box"
             showSeasonEpisodePicker = true
         } else {
@@ -548,17 +540,14 @@ fun VodDetailScreen(
         ) {
             // Header + Poster Preview Card
             item {
-                val formattedDuration = remember(displayDuration) {
-                    M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
+                val formattedDuration = remember(displayDuration, isSeriesContent) {
+                    if (isSeriesContent) "" else M3uAndCatalogParser.formatDurationHoursMinutes(displayDuration)
                 }
                 val countryIsoCodes = remember(displayCountry) {
                     M3uAndCatalogParser.countryIsoCodesFromText(displayCountry)
                 }
-                val metaLine = remember(formattedDuration, displayDirector) {
-                    listOfNotNull(
-                        formattedDuration.takeIf { it.isNotEmpty() },
-                        displayDirector.takeIf { it.isNotBlank() }?.let { "Dir. $it" }
-                    ).joinToString(" · ")
+                val metaLine = remember(formattedDuration) {
+                    formattedDuration
                 }
 
                 if (isMobile) {
@@ -623,24 +612,6 @@ fun VodDetailScreen(
                             metaLine = metaLine
                         )
 
-                        if (!seasonSummaryLabel.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(CinemaSurfaceElevated)
-                                    .border(1.dp, XuperGold.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                    .testTag("detail_season_info_badge")
-                            ) {
-                                Text(
-                                    text = seasonSummaryLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = XuperGold,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
                         AnimatedContent(
                             targetState = displayGenres,
                             transitionSpec = {
@@ -691,11 +662,21 @@ fun VodDetailScreen(
                             )
                         }
 
+                        if (displayDirector.isNotBlank()) {
+                            Text(
+                                text = "Director: $displayDirector",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.testTag("detail_director_text")
+                            )
+                        }
+
                         if (displayCast.isNotEmpty()) {
                             Text(
                                 text = "Reparto: ${displayCast.joinToString(", ")}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                color = TextSecondary,
+                                modifier = Modifier.testTag("detail_cast_text")
                             )
                         }
                     }
@@ -775,25 +756,6 @@ fun VodDetailScreen(
                                 metaLine = metaLine
                             )
 
-                            if (!seasonSummaryLabel.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(CinemaSurfaceElevated)
-                                        .border(1.dp, XuperGold.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        .testTag("detail_season_info_badge")
-                                ) {
-                                    Text(
-                                        text = seasonSummaryLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = XuperGold,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
                             Spacer(modifier = Modifier.height(10.dp))
 
                             AnimatedContent(
@@ -848,12 +810,23 @@ fun VodDetailScreen(
                                 )
                             }
 
-                            if (displayCast.isNotEmpty()) {
+                            if (displayDirector.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Director: $displayDirector",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                    modifier = Modifier.testTag("detail_director_text")
+                                )
+                            }
+
+                            if (displayCast.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(if (displayDirector.isNotBlank()) 4.dp else 6.dp))
                                 Text(
                                     text = "Reparto: ${displayCast.joinToString(", ")}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary
+                                    color = TextSecondary,
+                                    modifier = Modifier.testTag("detail_cast_text")
                                 )
                             }
                         }
@@ -969,6 +942,7 @@ fun VodDetailScreen(
                         fontSize = 13.5.sp,
                         maxLines = 1,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        minHeight = 48.dp,
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_play_button"))
                             .tvSafeDirectionalFocus(
@@ -982,10 +956,48 @@ fun VodDetailScreen(
                                     }
                                 },
                                 onLeft = { true },
-                                onRight = { focusDetailTarget("detail_audio_subs_button", actionRowListIndex) }
+                                onRight = {
+                                    focusDetailTarget(
+                                        if (showExploreButton) "detail_explore_button" else "detail_audio_subs_button",
+                                        actionRowListIndex
+                                    )
+                                }
                             )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_play_button") }
                     )
+
+                    if (showExploreButton) {
+                        XuperTvPillButton(
+                            text = stringResource(R.string.action_explore),
+                            icon = Icons.Filled.Tv,
+                            isSelected = false,
+                            onClick = {
+                                pickerReturnFocusKey = "detail_explore_button"
+                                showSeasonEpisodePicker = true
+                            },
+                            testTag = "detail_explore_button",
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            minHeight = 48.dp,
+                            modifier = Modifier
+                                .focusRequester(requesterFor("detail_explore_button"))
+                                .tvSafeDirectionalFocus(
+                                    enabled = !isMobile,
+                                    onUp = { focusPreviewOrScrollTop() },
+                                    onDown = {
+                                        if (relatedItems.isNotEmpty()) {
+                                            focusDetailTarget("detail_related_${relatedItems.first().id}", relatedListIndex)
+                                        } else {
+                                            true
+                                        }
+                                    },
+                                    onLeft = { focusDetailTarget("detail_play_button", actionRowListIndex) },
+                                    onRight = { focusDetailTarget("detail_audio_subs_button", actionRowListIndex) }
+                                )
+                                .onFocusChanged { if (it.isFocused) onRememberFocus("detail_explore_button") }
+                        )
+                    }
 
                     if (isMobile && !isSeriesContent) {
                         val movieDlKey = "${item.id}_movie"
@@ -1056,6 +1068,7 @@ fun VodDetailScreen(
                         testTag = "detail_audio_subs_button",
                         fontSize = 13.sp,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        minHeight = 48.dp,
                         modifier = Modifier
                             .focusRequester(requesterFor("detail_audio_subs_button"))
                             .tvSafeDirectionalFocus(
@@ -1068,7 +1081,12 @@ fun VodDetailScreen(
                                         true
                                     }
                                 },
-                                onLeft = { focusDetailTarget("detail_play_button", actionRowListIndex) },
+                                onLeft = {
+                                    focusDetailTarget(
+                                        if (showExploreButton) "detail_explore_button" else "detail_play_button",
+                                        actionRowListIndex
+                                    )
+                                },
                                 onRight = { true }
                             )
                             .onFocusChanged { if (it.isFocused) onRememberFocus("detail_audio_subs_button") }
@@ -1879,7 +1897,7 @@ private fun DropdownEpisodeItemRow(
     }
     val displayTitle = cleanEpisodeTitle.ifBlank { "Capítulo ${episode.episodeNumber}" }
     val formattedDuration = remember(episode.durationMinutes) {
-        M3uAndCatalogParser.formatDurationHoursMinutes(episode.durationMinutes)
+        M3uAndCatalogParser.formatDurationCompactHm(episode.durationMinutes)
     }
     val bgColor = when {
         isFocused -> XuperCrimsonBright
@@ -1989,7 +2007,7 @@ private fun DropdownEpisodeItemRow(
                 IconButton(
                     onClick = onDownloadClick,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .testTag("episode_download_${episode.id}")
                 ) {
                     when {

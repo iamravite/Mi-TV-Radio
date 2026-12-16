@@ -155,6 +155,20 @@ object M3uAndCatalogParser {
         }
     }
 
+    /**
+     * Formats duration compactly in hours and minutes (e.g. "2h 30m", "2h", "45m").
+     */
+    fun formatDurationCompactHm(totalMinutes: Int): String {
+        if (totalMinutes <= 0) return ""
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+            hours > 0 -> "${hours}h"
+            else -> "${mins}m"
+        }
+    }
+
     private val COUNTRY_CODE_COL = Regex("""(?i)(?:\bCOL\b|\[COL\]|\bCOLOMBIA\b|\bCARACOL\b|\bRCN\b|\bNTN\s*24\b|\bWIN\s*SPORTS\b|\bSE[ÑN]AL\s*COLOMBIA\b|\bTELEANTIOQUIA\b|\bTELECARIBE\b|\bTELEPACIFICO\b|\bCANAL\s*CAPITAL\b|\bCITY\s*TV\b|\bCABLENOTICIAS\b|\bCANAL\s*(?:1|UNO)\b)""")
     private val COUNTRY_CODE_VEN = Regex("""(?i)(?:\bVEN\b|\[VEN\]|\bVENEZUELA\b|\bVENEVISION\b|\bTELEVEN\b|\bGLOBOVISION\b|\bVTV\b|\bMERIDIANO\b|\bIVC\b|\bTVES\b)""")
     private val COUNTRY_CODE_ECU = Regex("""(?i)(?:\bECU\b|\bEC\b|\[EC\]|\bECUADOR\b|\bECUAVISA\b|\bTELEAMAZONAS\b|\bTC\s*TELEVISION\b|\bGAMAVISION\b|\bRTS\b)""")

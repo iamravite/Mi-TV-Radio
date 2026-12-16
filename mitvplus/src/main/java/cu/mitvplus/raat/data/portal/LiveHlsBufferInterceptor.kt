@@ -130,77 +130,13 @@ object LiveHlsBufferInterceptor : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (!request.method.equals("GET", ignoreCase = true)) {
-            return chain.proceed(request)
-        }
-
-        val urlStr = request.url.toString()
-        val lowerPath = request.url.encodedPath.lowercase(Locale.US)
         val gen = sessionGeneration.get()
-
-        if (isLiveSegmentRequest(lowerPath, request)) {
-            val cacheKey = urlStr
-            val cached = getCachedSegment(cacheKey)
-            if (cached != null && System.currentTimeMillis() - cached.cachedAtMs < CACHE_TTL_MS) {
-                return buildCachedResponse(request, cached)
-            }
-
-            // Only consume an in-flight prefetch if it already finished; never block ExoPlayer
-            // waiting seconds on a background prefetch or buffer entire 1080p segments into RAM.
-            val existingFuture = inFlightPrefetches[cacheKey]
-            if (existingFuture != null && existingFuture.isDone) {
-                val prefetched = runCatching { existingFuture.getNow(null) }.getOrNull()
-                if (prefetched != null) {
-                    return buildCachedResponse(request, prefetched)
-                }
-            }
-
-            val response = chain.proceed(request)
-            if (sessionGeneration.get() != gen) {
-                response.close()
-                throw IOException("Playback session cancelled")
-            }
-            return response
-        }
-
-        if (sessionGeneration.get() != gen) {
-            throw IOException("Playback session cancelled")
-        }
         val response = chain.proceed(request)
         if (sessionGeneration.get() != gen) {
             response.close()
             throw IOException("Playback session cancelled")
         }
-        if (!response.isSuccessful) return response
-
-        val contentType = response.header("Content-Type")?.lowercase(Locale.US).orEmpty()
-        val isM3u8 = lowerPath.endsWith(".m3u8") ||
-            contentType.contains("mpegurl") ||
-            urlStr.contains(".m3u8", ignoreCase = true)
-        if (!isM3u8) {
-            return response
-        }
-
-        val rawText = response.body?.string() ?: return response
-        val streamKey = "${request.url.host}${request.url.encodedPath}"
-        val processed = normalizeLiveManifest(
-            rawManifest = rawText,
-            streamKey = streamKey,
-            baseUrl = request.url
-        )
-
-        if (sessionGeneration.get() == gen && processed.prefetchTargets.isNotEmpty()) {
-            schedulePrefetch(processed.prefetchTargets, request.headers)
-        }
-
-        val mediaType = response.body?.contentType()
-            ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull()
-        val outBytes = processed.manifestText.toByteArray(Charsets.UTF_8)
-        return response.newBuilder()
-            .removeHeader("Content-Length")
-            .header("Content-Length", outBytes.size.toString())
-            .body(outBytes.toResponseBody(mediaType))
-            .build()
+        return response
     }
 
     data class ProcessedManifest(

@@ -411,9 +411,37 @@ object DnsXResolver : Dns {
 
     fun imageOkHttpClient(): OkHttpClient = imageClient
 
+    fun cancelLiveStreamCalls() {
+        val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
+        val wrapped = if (playerClientInit.get()) playerStreamClient else null
+        raw?.dispatcher?.cancelAll()
+        wrapped?.dispatcher?.cancelAll()
+    }
+
+    /**
+     * Immediately cancels in-flight Live TV HTTP calls AND evicts/closes all live TV TCP/TLS
+     * keep-alive sockets so exiting or switching channels stops live data transfer completely.
+     * VOD sockets in vodPlayerStreamClient / youtubeVodPlayerStreamClient remain untouched.
+     */
+    fun cancelAndCloseLiveStreamConnections() {
+        cancelLiveStreamCalls()
+        runCatching {
+            socketTeardownExecutor.execute {
+                if (rawPlayerClientInit.get()) {
+                    runCatching { rawPlayerStreamClient.dispatcher.cancelAll() }
+                    runCatching { rawPlayerStreamClient.connectionPool.evictAll() }
+                }
+                if (playerClientInit.get() && (!rawPlayerClientInit.get() || playerStreamClient !== rawPlayerStreamClient)) {
+                    runCatching { playerStreamClient.dispatcher.cancelAll() }
+                    runCatching { playerStreamClient.connectionPool.evictAll() }
+                }
+            }
+        }
+    }
+
     /**
      * Immediately cancels in-flight playback/prefetch HTTP calls while preserving warm
-     * keep-alive sockets in ConnectionPool so channel zaps and VOD seeks don't redo TLS handshakes.
+     * keep-alive sockets in ConnectionPool so VOD seeks don't redo TLS handshakes.
      */
     fun cancelPlayerStreamCalls() {
         val raw = if (rawPlayerClientInit.get()) rawPlayerStreamClient else null
@@ -637,22 +665,21 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * Raw OkHttpClient used internally by LiveHlsBufferInterceptor to prefetch HLS segments
-     * without re-entering the interceptor.
+     * Direct OkHttpClient for Live TV HLS/TS playback (HTTP/1.1, bounded pool, no segment cache or prefetch).
      */
     private val rawPlayerStreamClient: OkHttpClient by lazy {
         rawPlayerClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 20 else 14, maxPerHost = if (BuildConfig.IS_MOBILE) 10 else 8))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 10 else 8, 120, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 16 else 12, maxPerHost = if (BuildConfig.IS_MOBILE) 8 else 6))
+            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 4 else 3, 25, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(18, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -661,16 +688,11 @@ object DnsXResolver : Dns {
     }
 
     /**
-     * Dedicated ExoPlayer media client so HLS playlists, keys, and TS segments never queue
-     * behind poster image fetches or background live guide/probe calls.
-     * Uses HTTP/1.1 + LiveHlsBufferInterceptor for monotonic live sequences and RAM buffering.
+     * Dedicated direct Live TV OkHttp client without segment prefetching or manifest cache tampering.
      */
     private val playerStreamClient: OkHttpClient by lazy {
         playerClientInit.set(true)
-        LiveHlsBufferInterceptor.registerRawClientProvider { rawPlayerStreamClient }
-        rawPlayerStreamClient.newBuilder()
-            .addInterceptor(LiveHlsBufferInterceptor)
-            .build()
+        rawPlayerStreamClient
     }
 
     /**

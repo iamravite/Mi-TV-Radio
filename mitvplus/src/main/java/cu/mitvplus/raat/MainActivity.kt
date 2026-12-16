@@ -660,9 +660,6 @@ fun XuperTVApp(
                                             viewModel.rememberHomeFocus(HomeTab.LIVE, it)
                                         }
                                     },
-                                    onFocusLiveChannel = { channel ->
-                                        viewModel.prewarmFocusedLiveChannel(channel)
-                                    },
                                     onModalOpenChanged = { isHomeModalOpen = it },
                                     onOpenLiveSearch = { viewModel.navigateTo(AppScreen.Search) },
                                     onPlayFullscreen = { viewModel.openLivePlayback(it) },
@@ -940,7 +937,6 @@ fun XuperTVApp(
                         onConsumeAutoFocus = { viewModel.consumeSearchAutoFocus() },
                         onRememberFocus = { viewModel.rememberSearchFocus(it) },
                         onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
-                        onFocusLiveChannel = { ch -> viewModel.prewarmFocusedLiveChannel(ch) },
                         onQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearchQuery() },
                         onSearchSubmit = { viewModel.submitSearchQuery(it) },
@@ -1158,9 +1154,6 @@ fun XuperTVApp(
                 onToggleMyList = { mediaId -> viewModel.toggleMyList(mediaId) },
                 onPrewarmNextVodEpisode = { mediaItem, nextEp ->
                     viewModel.prewarmNextVodEpisode(mediaItem, nextEp)
-                },
-                onPrewarmAdjacentLiveChannels = { channelId ->
-                    viewModel.prewarmAdjacentLiveChannels(channelId)
                 },
                 isYouTubeSubscribed = isYouTubeSub,
                 onToggleYouTubeSubscribe = { chId, handle, name, avatar ->
