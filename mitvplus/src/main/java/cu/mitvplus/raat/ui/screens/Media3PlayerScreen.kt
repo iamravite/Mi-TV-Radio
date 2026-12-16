@@ -671,11 +671,13 @@ fun Media3PlayerHost(
                         )
                     }
                 }
-                if (externalTarget is PlayerTarget.Vod) {
+                if (externalTarget is PlayerTarget.Vod && !externalTarget.item.isYouTube) {
                     val prefAudioLangs = VodSubtitleSupport.preferredAudioLanguagesFor(initialVodPrefs.audioLanguage)
                     if (prefAudioLangs.isNotEmpty()) {
                         paramsBuilder.setPreferredAudioLanguages(*prefAudioLangs.toTypedArray())
                     }
+                } else {
+                    paramsBuilder.setPreferredAudioLanguages()
                 }
                 if (effectiveResolutionHeight > 0) {
                     paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
@@ -1007,7 +1009,8 @@ fun Media3PlayerHost(
     // Keep preferred audio language synced to the active VOD's own preference without leaking across titles
     LaunchedEffect(activeTarget, effectiveVodPrefs.audioLanguage, exoPlayer) {
         val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
-        if (activeTarget is PlayerTarget.Vod) {
+        val activeVod = activeTarget as? PlayerTarget.Vod
+        if (activeVod != null && !activeVod.item.isYouTube) {
             val prefAudioLangs = VodSubtitleSupport.preferredAudioLanguagesFor(effectiveVodPrefs.audioLanguage)
             paramsBuilder.setPreferredAudioLanguages(*prefAudioLangs.toTypedArray())
         } else {
@@ -1057,7 +1060,9 @@ fun Media3PlayerHost(
         result.fold(
             onSuccess = { stream ->
                 var chosenIdx = stream.selectedTrackIndex.takeIf { it in stream.qualityVariants.indices } ?: 0
-                if (activeTarget is PlayerTarget.Vod &&
+                val activeVodTarget = activeTarget as? PlayerTarget.Vod
+                if (activeVodTarget != null &&
+                    !activeVodTarget.item.isYouTube &&
                     activeStreamOverrideUrl == null &&
                     selectedVodTrackIndex == null &&
                     stream.qualityVariants.size > 1
@@ -1203,7 +1208,8 @@ fun Media3PlayerHost(
             }
             if (!userExplicitAudioOverride) {
                 resetBuilder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                val prefAudioLangs = if (activeTarget is PlayerTarget.Vod) {
+                val activeVodForReset = activeTarget as? PlayerTarget.Vod
+                val prefAudioLangs = if (activeVodForReset != null && !activeVodForReset.item.isYouTube) {
                     VodSubtitleSupport.preferredAudioLanguagesFor(effectiveVodPrefs.audioLanguage)
                 } else {
                     emptyList()
@@ -1844,9 +1850,41 @@ fun Media3PlayerHost(
                 }
 
                 if (extractedAudio.isNotEmpty()) {
+                    val isYouTubePlayback = (latestTargetState as? PlayerTarget.Vod)?.item?.isYouTube == true
                     val prefAudio = latestPreferences.audioLanguage
                     val prefAudioCode = VodSubtitleSupport.normalizeLanguageCode(prefAudio)
-                    val preferredAudioTrack = if (latestTargetState is PlayerTarget.Vod &&
+                    val preferredAudioTrack = if (isYouTubePlayback &&
+                        !latestUserExplicitAudioOverride &&
+                        extractedAudio.size > 1
+                    ) {
+                        val isDubbedOrSecondary: (DetectedAudioTrack) -> Boolean = { tr ->
+                            val low = tr.label.lowercase()
+                            val fmt = tracks.groups.getOrNull(tr.groupIndex)?.getTrackFormat(tr.trackIndex)
+                            val roleDub = fmt != null && (
+                                (fmt.roleFlags and C.ROLE_FLAG_DUB) != 0 ||
+                                    (fmt.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO) != 0
+                                )
+                            roleDub ||
+                                "dubbed" in low ||
+                                "auto-dub" in low ||
+                                "autodub" in low ||
+                                "doblado" in low ||
+                                "doblaje" in low ||
+                                "descriptiv" in low
+                        }
+                        val isExplicitOriginalTrack: (DetectedAudioTrack) -> Boolean = { tr ->
+                            val low = tr.label.lowercase()
+                            val fmt = tracks.groups.getOrNull(tr.groupIndex)?.getTrackFormat(tr.trackIndex)
+                            val roleMain = fmt != null && (fmt.roleFlags and C.ROLE_FLAG_MAIN) != 0
+                            !isDubbedOrSecondary(tr) && ("original" in low || roleMain)
+                        }
+                        extractedAudio.firstOrNull(isExplicitOriginalTrack)
+                            ?: extractedAudio.firstOrNull { tr ->
+                                tr.isSelected && !isDubbedOrSecondary(tr)
+                            }
+                            ?: extractedAudio.firstOrNull { !isDubbedOrSecondary(it) }
+                    } else if (latestTargetState is PlayerTarget.Vod &&
+                        !isYouTubePlayback &&
                         !latestUserExplicitAudioOverride &&
                         extractedAudio.size > 1
                     ) {

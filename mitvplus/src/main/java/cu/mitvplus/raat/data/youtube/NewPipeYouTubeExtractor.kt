@@ -471,15 +471,90 @@ internal object NewPipeYouTubeExtractor {
     }
 
     private fun selectBestAudioStream(streams: List<AudioStream>, preferM4a: Boolean): AudioStream? {
-        return streams.sortedWith(
-            compareByDescending<AudioStream> { stream ->
-                when (stream.format) {
-                    MediaFormat.M4A -> if (preferM4a) 3 else 2
-                    MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> 2
-                    else -> 1
+        if (streams.isEmpty()) return null
+        val nonDubbed = streams.filter { audioTrackOriginalPriority(it) > 0 }
+        val pool = nonDubbed.ifEmpty { streams }
+        return pool.sortedWith(
+            compareByDescending<AudioStream> { audioTrackOriginalPriority(it) }
+                .thenByDescending { stream ->
+                    when (stream.format) {
+                        MediaFormat.M4A -> if (preferM4a) 3 else 2
+                        MediaFormat.WEBMA, MediaFormat.WEBMA_OPUS -> 2
+                        else -> 1
+                    }
                 }
-            }.thenByDescending { it.averageBitrate }
+                .thenByDescending { it.averageBitrate }
         ).firstOrNull()
+    }
+
+    private fun audioTrackOriginalPriority(stream: AudioStream): Int {
+        val trackType = stream.audioTrackType
+        val trackName = stream.audioTrackName.orEmpty().lowercase(Locale.US)
+        val trackId = stream.audioTrackId.orEmpty().lowercase(Locale.US)
+        val rawUrl = stream.content.orEmpty()
+        val urlLower = rawUrl.lowercase(Locale.US)
+        val xtagsRaw = stream.itagItem?.xtags?.takeIf { it.isNotBlank() }
+            ?: runCatching { Uri.parse(rawUrl).getQueryParameter("xtags").orEmpty() }.getOrDefault("")
+        val decodedXtags = decodeXtagsAscii(xtagsRaw)
+
+        val isDubbedOrNonOriginal =
+            trackType == org.schabi.newpipe.extractor.stream.AudioTrackType.DUBBED ||
+                trackType == org.schabi.newpipe.extractor.stream.AudioTrackType.DESCRIPTIVE ||
+                trackType == org.schabi.newpipe.extractor.stream.AudioTrackType.SECONDARY ||
+                hasNonOriginalKeyword(trackName) ||
+                "dubbed" in decodedXtags ||
+                "descriptive" in decodedXtags ||
+                "secondary" in decodedXtags ||
+                "acont=dubbed" in urlLower ||
+                "acont%3ddubbed" in urlLower ||
+                (!("original" in trackName) && isKnownDubbedTrackId(trackId))
+
+        if (isDubbedOrNonOriginal) return 0
+
+        val isExplicitOriginal =
+            trackType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL ||
+                "original" in trackName ||
+                "original" in decodedXtags ||
+                "acont=original" in urlLower ||
+                "acont%3doriginal" in urlLower ||
+                trackId.endsWith(".4")
+
+        return if (isExplicitOriginal) 3 else 2
+    }
+
+    private fun hasNonOriginalKeyword(label: String): Boolean {
+        if (label.isBlank()) return false
+        return "dubbed" in label ||
+            "auto-dub" in label ||
+            "autodub" in label ||
+            "doblado" in label ||
+            "doblaje" in label ||
+            "audio description" in label ||
+            "descriptiv" in label ||
+            "ai dub" in label
+    }
+
+    private fun isKnownDubbedTrackId(trackId: String): Boolean {
+        return trackId.endsWith(".10") ||
+            trackId.endsWith(".11") ||
+            trackId.endsWith(".2") ||
+            trackId.endsWith(".3")
+    }
+
+    private fun decodeXtagsAscii(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        val decoded = runCatching {
+            val bytes = android.util.Base64.decode(
+                clean,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            )
+            bytes.map { b ->
+                val c = b.toInt() and 0xFF
+                if (c in 32..126) c.toChar() else ' '
+            }.joinToString("")
+        }.getOrDefault("")
+        return "$clean $decoded".lowercase(Locale.US)
     }
 
     private fun resolveHeight(stream: VideoStream): Int {

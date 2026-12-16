@@ -685,16 +685,84 @@ class YouTubeInnerTubeClient(
             if (url.isBlank() || YouTubeFilter.isAdOrTrackingUrl(url)) continue
             audioFormats += fmt
         }
-        return audioFormats.sortedWith(
-            compareByDescending<JSONObject> {
-                val mime = it.optString("mimeType", "").lowercase()
-                when {
-                    preferM4a && mime.contains("mp4a") -> 3
-                    mime.contains("mp4a") -> 2
-                    else -> 1
+        if (audioFormats.isEmpty()) return null
+        val nonDubbed = audioFormats.filter { audioFormatOriginalPriority(it) > 0 }
+        val pool = nonDubbed.ifEmpty { audioFormats }
+        return pool.sortedWith(
+            compareByDescending<JSONObject> { audioFormatOriginalPriority(it) }
+                .thenByDescending {
+                    val mime = it.optString("mimeType", "").lowercase()
+                    when {
+                        preferM4a && mime.contains("mp4a") -> 3
+                        mime.contains("mp4a") -> 2
+                        else -> 1
+                    }
                 }
-            }.thenByDescending { it.optInt("bitrate", 0) }
+                .thenByDescending { it.optInt("bitrate", 0) }
         ).firstOrNull()
+    }
+
+    private fun audioFormatOriginalPriority(fmt: JSONObject): Int {
+        val url = fmt.optString("url", "")
+        val urlLower = url.lowercase()
+        val audioTrack = fmt.optJSONObject("audioTrack")
+        val trackId = audioTrack?.optString("id", "").orEmpty().lowercase()
+        val displayName = audioTrack?.optString("displayName", "").orEmpty().lowercase()
+        val xtagsRaw = fmt.optString("xtags", "").ifBlank {
+            runCatching { android.net.Uri.parse(url).getQueryParameter("xtags").orEmpty() }.getOrDefault("")
+        }
+        val xtagsDecoded = runCatching {
+            if (xtagsRaw.isBlank()) "" else {
+                val bytes = android.util.Base64.decode(
+                    xtagsRaw.trim(),
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
+                bytes.map { b ->
+                    val c = b.toInt() and 0xFF
+                    if (c in 32..126) c.toChar() else ' '
+                }.joinToString("")
+            }
+        }.getOrDefault("")
+        val xtagsLower = "$xtagsRaw $xtagsDecoded".lowercase()
+        val parsedType = runCatching {
+            if (xtagsRaw.isBlank()) null
+            else org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper.extractAudioTrackType(xtagsRaw)
+        }.getOrNull()
+
+        val isDubbedOrNonOriginal =
+            parsedType == org.schabi.newpipe.extractor.stream.AudioTrackType.DUBBED ||
+                parsedType == org.schabi.newpipe.extractor.stream.AudioTrackType.DESCRIPTIVE ||
+                parsedType == org.schabi.newpipe.extractor.stream.AudioTrackType.SECONDARY ||
+                "dubbed" in displayName ||
+                "auto-dub" in displayName ||
+                "autodub" in displayName ||
+                "doblado" in displayName ||
+                "doblaje" in displayName ||
+                "audio description" in displayName ||
+                "descriptiv" in displayName ||
+                "dubbed" in xtagsLower ||
+                "descriptive" in xtagsLower ||
+                "secondary" in xtagsLower ||
+                "acont=dubbed" in urlLower ||
+                "acont%3ddubbed" in urlLower ||
+                (!("original" in displayName) && (
+                    trackId.endsWith(".10") ||
+                        trackId.endsWith(".11") ||
+                        trackId.endsWith(".2") ||
+                        trackId.endsWith(".3")
+                    ))
+
+        if (isDubbedOrNonOriginal) return 0
+
+        val isExplicitOriginal =
+            parsedType == org.schabi.newpipe.extractor.stream.AudioTrackType.ORIGINAL ||
+                "original" in displayName ||
+                "original" in xtagsLower ||
+                "acont=original" in urlLower ||
+                "acont%3doriginal" in urlLower ||
+                trackId.endsWith(".4")
+
+        return if (isExplicitOriginal) 3 else 2
     }
 
     private fun fetchPlayerJson(
