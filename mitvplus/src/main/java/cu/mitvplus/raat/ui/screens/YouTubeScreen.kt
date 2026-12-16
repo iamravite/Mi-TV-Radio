@@ -74,6 +74,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +84,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import cu.mitvplus.raat.BuildConfig
+import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
@@ -150,6 +152,8 @@ fun YouTubeHomeContent(
         focusRequesters.getOrPut(key) { FocusRequester() }
 
     var downloadTargetMedia by remember { mutableStateOf<MediaItem?>(null) }
+    var unsubButtonHadFocus by remember { mutableStateOf(false) }
+    var pendingFocusAfterUnsub by remember { mutableStateOf(false) }
 
     val isAllFilter = selectedChannelKey.isNullOrBlank() || selectedChannelKey.equals("ALL", ignoreCase = true)
     val filteredVideos = remember(videos, selectedChannelKey, isAllFilter) {
@@ -172,6 +176,18 @@ fun YouTubeHomeContent(
         }
     }
 
+    LaunchedEffect(selectedSub?.stableKey, subscriptions.size, pendingFocusAfterUnsub) {
+        if (!isMobile && (pendingFocusAfterUnsub || unsubButtonHadFocus) && selectedSub == null) {
+            unsubButtonHadFocus = false
+            pendingFocusAfterUnsub = false
+            withFrameNanos { }
+            val moved = requesterFor("yt_chip_all").requestFocusReliable(maxAttempts = 8)
+            if (!moved) {
+                requesterFor("yt_refresh_btn").requestFocusReliable(maxAttempts = 4)
+            }
+        }
+    }
+
     LaunchedEffect(focusRestoreNonce) {
         if (!isMobile && focusRestoreNonce > 0) {
             if (lastFocusedKey?.startsWith("rail_") == true) {
@@ -186,7 +202,9 @@ fun YouTubeHomeContent(
                 false
             }
             if (!restored && focusBridge?.requestContentFocus() != true) {
-                focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
+                if (!requesterFor("yt_chip_all").requestFocusReliable(maxAttempts = 4)) {
+                    focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
+                }
             }
             onConsumeRestoreNonce(focusRestoreNonce)
         } else if (focusRestoreNonce > 0) {
@@ -209,7 +227,8 @@ fun YouTubeHomeContent(
             ) {
                 return@handler true
             }
-            runCatching { requesterFor("yt_chip_all").requestFocus(); true }.getOrDefault(false)
+            runCatching { requesterFor("yt_chip_all").requestFocus(); true }.getOrDefault(false) ||
+                runCatching { requesterFor("yt_refresh_btn").requestFocus(); true }.getOrDefault(false)
         }
         if (bridge != null) {
             bridge.moveFocusToContent = handler
@@ -258,22 +277,13 @@ fun YouTubeHomeContent(
                         modifier = Modifier.size(19.dp)
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = "YouTube 16:9",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${subscriptions.size} canales suscritos · Sin Shorts ni anuncios",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Text(
+                    text = "YouTube",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             Row(
@@ -287,6 +297,11 @@ fun YouTubeHomeContent(
                         isSelected = true,
                         isGoldAccent = true,
                         onClick = {
+                            if (!isMobile) {
+                                pendingFocusAfterUnsub = true
+                                onRememberFocus("yt_chip_all")
+                                runCatching { requesterFor("yt_chip_all").requestFocus() }
+                            }
                             onToggleSubscription(
                                 selectedSub.channelId,
                                 selectedSub.handle,
@@ -298,7 +313,29 @@ fun YouTubeHomeContent(
                         fontSize = 12.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         minHeight = if (isMobile) 48.dp else 36.dp,
-                        modifier = Modifier.focusRequester(requesterFor("yt_unsub_selected"))
+                        modifier = Modifier
+                            .focusRequester(requesterFor("yt_unsub_selected"))
+                            .onFocusChanged { state ->
+                                unsubButtonHadFocus = state.isFocused
+                                if (state.isFocused) onRememberFocus("yt_unsub_selected")
+                            }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                    when (keyEvent.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                            focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                            coroutineScope.launch {
+                                                runCatching { requesterFor("yt_chip_all").requestFocus() }
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    }
+                                }
+                                false
+                            }
                     )
                 }
                 XuperIconButton(
@@ -309,6 +346,17 @@ fun YouTubeHomeContent(
                     modifier = Modifier
                         .focusRequester(requesterFor("yt_refresh_btn"))
                         .onFocusChanged { if (it.isFocused) onRememberFocus("yt_refresh_btn") }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (!isMobile &&
+                                selectedSub == null &&
+                                keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                            ) {
+                                focusBridge?.requestTabFocus(HomeTab.YOUTUBE)
+                                return@onPreviewKeyEvent true
+                            }
+                            false
+                        }
                 )
             }
         }
@@ -379,7 +427,7 @@ fun YouTubeHomeContent(
             }
         }
 
-        // Body: loading, error, empty, or responsive 16:9 grid
+        // Body: loading, error, empty, or responsive grid
         when {
             isLoading && filteredVideos.isEmpty() -> {
                 Box(
@@ -388,21 +436,15 @@ fun YouTubeHomeContent(
                         .padding(sidePad),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = XuperCrimsonBright,
-                            strokeWidth = 3.5.dp,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "Cargando videos 16:9 de tus canales…",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
-                        )
-                    }
+                    CircularArtworkLoader(
+                        drawableResId = R.drawable.splash_mitvplus,
+                        contentDescription = stringResource(R.string.app_name),
+                        fallbackIcon = Icons.Filled.LiveTv,
+                        contentScale = ContentScale.Crop,
+                        imagePadding = 0.dp,
+                        imageScale = 1.18f,
+                        testTag = "youtube_loading_indicator"
+                    )
                 }
             }
 
@@ -467,7 +509,7 @@ fun YouTubeHomeContent(
                             text = if (subscriptions.isEmpty()) {
                                 "No tienes canales suscritos. Busca videos para suscribirte."
                             } else {
-                                "No hay videos 16:9 disponibles en este momento."
+                                "No hay videos disponibles en este momento."
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = TextSecondary

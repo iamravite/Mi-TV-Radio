@@ -75,7 +75,7 @@ object WatchHistoryHelper {
                 kind = MediaKind.MOVIE,
                 sections = setOf(HomeTab.FEATURED, HomeTab.YOUTUBE),
                 railName = "Continuar viendo",
-                genres = listOf("YouTube", "16:9"),
+                genres = listOf("YouTube"),
                 director = channelLabel,
                 cast = emptyList(),
                 synopsis = "$channelLabel · Continuar reproducción",

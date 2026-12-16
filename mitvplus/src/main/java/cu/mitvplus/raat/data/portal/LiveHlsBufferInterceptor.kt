@@ -102,15 +102,19 @@ object LiveHlsBufferInterceptor : Interceptor {
     }
 
     fun resetSession(cancelConnections: Boolean = true) {
-        sessionGeneration.incrementAndGet()
+        if (cancelConnections) {
+            sessionGeneration.incrementAndGet()
+        }
         synchronized(scopeLock) {
             prefetchParentJob.cancel()
             val nextJob = SupervisorJob()
             prefetchParentJob = nextJob
             prefetchScope = CoroutineScope(nextJob + Dispatchers.IO)
         }
-        seqStates.clear()
-        knownHlsSegmentUrls.clear()
+        if (cancelConnections) {
+            seqStates.clear()
+            knownHlsSegmentUrls.clear()
+        }
         synchronized(cacheLock) {
             segmentCacheMap.clear()
             currentCacheBytes = 0
@@ -283,11 +287,13 @@ object LiveHlsBufferInterceptor : Interceptor {
         }
 
         // 1. Monotonic #EXT-X-MEDIA-SEQUENCE normalization per segment URI
+        // Keep segment-identifying query parameters (e.g. ?seq=123, ?id=456) while ignoring
+        // volatile auth/signature params so query-keyed IPTV streams advance monotonically.
         val occ = HashMap<String, Int>()
         val segKeys = ArrayList<String>(rawSegIndices.size)
         for (idx in rawSegIndices) {
             val uri = lines[idx].trim()
-            val canonical = uri.substringBefore('?')
+            val canonical = canonicalSegmentKey(uri)
             val count = (occ[canonical] ?: 0) + 1
             occ[canonical] = count
             segKeys += if (count > 1) "$canonical#$count" else canonical
@@ -299,20 +305,28 @@ object LiveHlsBufferInterceptor : Interceptor {
                 seqState.initialized = true
                 seqState.nextSeq = originalMediaSequence
             }
+            var hasUnseenSegment = false
             for (k in segKeys) {
                 if (!seqState.seqBySegmentKey.containsKey(k)) {
                     seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                    hasUnseenSegment = true
                 }
             }
             var firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: originalMediaSequence
             if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
-                for (k in segKeys) {
-                    seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                if (hasUnseenSegment) {
+                    for (k in segKeys) {
+                        seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                    }
+                    firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: seqState.lastFirstSeq
+                } else {
+                    // Transient stale CDN replica returned already-seen older segments;
+                    // preserve existing sequence mappings and hold lastFirstSeq without skipping.
+                    firstSeq = seqState.lastFirstSeq
                 }
-                firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: seqState.lastFirstSeq
             }
-            seqState.lastFirstSeq = firstSeq
-            while (seqState.seqBySegmentKey.size > 120) {
+            seqState.lastFirstSeq = maxOf(seqState.lastFirstSeq, firstSeq)
+            while (seqState.seqBySegmentKey.size > 256) {
                 val oldestKey = seqState.seqBySegmentKey.keys.firstOrNull() ?: break
                 seqState.seqBySegmentKey.remove(oldestKey)
             }
@@ -331,8 +345,9 @@ object LiveHlsBufferInterceptor : Interceptor {
         var effectiveStartOffsetSec: Double? = existingStartOffsetSec
         if (!hasStartTag && rawSegIndices.size >= 4) {
             val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-            val safeOffset = (totalWindowSec * 0.50).coerceIn(7.0, (totalWindowSec - targetDuration).coerceAtLeast(7.0))
-                .coerceAtMost(16.0)
+            val safeOffset = (totalWindowSec * 0.35)
+                .coerceIn(3.5, (totalWindowSec - targetDuration).coerceAtLeast(3.5))
+                .coerceAtMost(9.0)
             effectiveStartOffsetSec = -safeOffset
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
@@ -406,24 +421,49 @@ object LiveHlsBufferInterceptor : Interceptor {
             }
         }
 
+            // Only prefetch key + 1 upcoming segment when playlist has >= 4 segments so short
+            // low-latency IPTV windows don't experience concurrent-connection throttling.
+            val prefetchList = if (rawSegIndices.size >= 4) {
+                prefetchUrls.distinct().take(2)
+            } else {
+                prefetchUrls.filter { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }.distinct()
+            }
         return ProcessedManifest(
             manifestText = lines.joinToString("\n"),
-            prefetchTargets = prefetchUrls.distinct()
+            prefetchTargets = prefetchList
         )
+    }
+
+    private fun canonicalSegmentKey(uri: String): String {
+        val qIdx = uri.indexOf('?')
+        if (qIdx < 0) return uri
+        val base = uri.substring(0, qIdx)
+        val query = uri.substring(qIdx + 1)
+        if (query.isBlank()) return base
+        val volatileAuthParams = setOf(
+            "token", "auth", "sign", "sig", "sign2", "expires", "exp", "hdnts",
+            "start_moment", "content-auth", "content-license", "hmac"
+        )
+        val keptParams = query.split('&')
+            .filter { param ->
+                val name = param.substringBefore('=').lowercase(Locale.US)
+                name.isNotBlank() && name !in volatileAuthParams
+            }
+        return if (keptParams.isEmpty()) base else "$base?${keptParams.joinToString("&")}"
     }
 
     private fun schedulePrefetch(urls: List<String>, headers: Headers) {
         val client = rawClientProvider?.invoke() ?: return
         val gen = sessionGeneration.get()
-        // Prefetch gently: keys + up to 2 upcoming segments ahead of the immediate entry segment,
-        // serialized via semaphore(1) so background prefetching never races ExoPlayer's active 1080p fetch.
+        // Prefetch gently: keys + at most 1 upcoming segment serialized via semaphore(1)
+        // so background prefetching never competes with ExoPlayer or triggers CDN rate limits.
         val keys = urls.filter { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }
         val nonKeysAll = urls.filterNot { it.substringBefore('?').lowercase(Locale.US).endsWith(".key") }
-        val nonKeys = (if (nonKeysAll.size > 1) nonKeysAll.drop(1) else nonKeysAll).take(2)
+        val nonKeys = nonKeysAll.take(1)
         val uncached = (keys + nonKeys).filter { url ->
             val cached = getCachedSegment(url)
             cached == null || System.currentTimeMillis() - cached.cachedAtMs >= CACHE_TTL_MS
-        }.take(3)
+        }.take(2)
         if (uncached.isEmpty()) return
 
         val activeScope = synchronized(scopeLock) { prefetchScope }

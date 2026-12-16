@@ -1014,7 +1014,7 @@ fun SearchScreen(
                             if (youtubeResults.isNotEmpty()) {
                                 item(key = "hdr_yt_sec", span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
-                                        text = "YouTube 16:9 (${youtubeResults.size})",
+                                        text = "YouTube (${youtubeResults.size})",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = XuperGold,
                                         modifier = Modifier.padding(top = 8.dp)
@@ -1262,7 +1262,7 @@ fun SearchScreen(
                             if (youtubeResults.isNotEmpty()) {
                                 item(key = "hdr_yt_sec", span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
-                                        text = "YouTube 16:9 (${youtubeResults.size})",
+                                        text = "YouTube (${youtubeResults.size})",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = XuperGold,
                                         modifier = Modifier.padding(top = 8.dp)

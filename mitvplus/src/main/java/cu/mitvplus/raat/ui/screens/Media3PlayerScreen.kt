@@ -298,6 +298,7 @@ fun Media3PlayerHost(
     val isMobile = BuildConfig.IS_MOBILE
 
     var activeTarget by remember { mutableStateOf(externalTarget) }
+    val isLiveSession = activeTarget is PlayerTarget.Live
     val currentEffectivePref = when (val t = activeTarget) {
         is PlayerTarget.Live -> preferences.perChannelResolutionHeight[t.channel.id]
             ?: preferences.preferredResolutionHeight
@@ -362,9 +363,12 @@ fun Media3PlayerHost(
     var subtitleReloadNonce by remember(activeTarget) { mutableIntStateOf(0) }
     var tracksRevision by remember(activeTarget) { mutableIntStateOf(0) }
     var hasRenderedCurrentStreamFrame by remember(activeTarget) { mutableStateOf(false) }
+    var playerInstanceNonce by remember(isLiveSession) { mutableIntStateOf(0) }
+    var liveDecoderPossiblyWedged by remember { mutableStateOf(false) }
     var vodBaselineRenderedFrames by remember(activeTarget) { mutableIntStateOf(0) }
     var seekBaselineRenderedFrames by remember(activeTarget) { mutableIntStateOf(0) }
     var liveBaselineRenderedFrames by remember(activeTarget) { mutableIntStateOf(0) }
+    var liveRebufferBaselineFrames by remember(activeTarget) { mutableIntStateOf(-1) }
     var lastUserVodSeekAtMs by remember(activeTarget) { mutableLongStateOf(0L) }
     var externalOverlaySubCues by remember(activeTarget) { mutableStateOf<List<ExternalSubtitleCue>>(emptyList()) }
     var activeExternalOverlayCueText by remember(activeTarget) { mutableStateOf("") }
@@ -537,16 +541,15 @@ fun Media3PlayerHost(
     val qualityVariants: List<StreamQualityVariant> =
         resolvedStream?.qualityVariants?.takeIf { it.isNotEmpty() } ?: baseQualityVariants
 
-    val isLiveSession = activeTarget is PlayerTarget.Live
-
     // Build resilient ExoPlayer tuned for Android 9 FireTV:
     // - Generous AudioTrack PCM buffer stabilizes FFmpeg software-audio clock so MediaCodecVideoRenderer never micro-stutters.
     // - VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF prevents FireOS 7 panel VSYNC hiccups.
-    val exoPlayer = remember(isLiveSession) {
+    // - playerInstanceNonce allows recreating ExoPlayer/MediaCodec cleanly if a live hardware video decoder wedges.
+    val exoPlayer = remember(isLiveSession, playerInstanceNonce) {
         val loadControl = if (!isMobile) {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(25_000, 60_000, 2_000, 4_500)
+                    .setBufferDurationsMs(22_000, 55_000, 1_500, 3_500)
                     .setTargetBufferBytes(56 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
@@ -562,7 +565,7 @@ fun Media3PlayerHost(
         } else {
             if (isLiveSession) {
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(25_000, 64_000, 2_000, 4_500)
+                    .setBufferDurationsMs(22_000, 60_000, 1_500, 3_500)
                     .setTargetBufferBytes(72 * 1024 * 1024)
                     .setBackBuffer(4_000, false)
                     .setPrioritizeTimeOverSizeThresholds(true)
@@ -742,6 +745,13 @@ fun Media3PlayerHost(
         DnsXResolver.cancelPlaybackResolutionCalls()
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+            DnsXResolver.cancelPlaybackResolutionCalls()
+        }
+    }
+
     fun prepareVodAntiFreezeSync(isResume: Boolean, playAfterSync: Boolean = true) {
         shouldResumePlayAfterSync = playAfterSync
         vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
@@ -803,6 +813,12 @@ fun Media3PlayerHost(
         if (activeTarget != externalTarget) {
             saveVodProgressSnapshot()
             hardStopCurrentStream()
+            if (externalTarget is PlayerTarget.Live && liveDecoderPossiblyWedged) {
+                liveDecoderPossiblyWedged = false
+                playerInstanceNonce += 1
+            }
+            hasRenderedCurrentStreamFrame = false
+            liveRebufferBaselineFrames = -1
             activeStreamOverrideUrl = null
             activeAudioOverrideUrl = null
             activeAudioOverrideHeaders = null
@@ -1232,12 +1248,13 @@ fun Media3PlayerHost(
             mediaItemBuilder.setMimeType(inferredMime)
         }
         if (activeTarget is PlayerTarget.Live) {
-            // Fixed 1.0x speed prevents hardware decoder A/V clock drift / video frame jumps
+            // Fixed 1.0x speed prevents hardware decoder A/V clock drift / video frame jumps,
+            // while a 6-7s target offset avoids pinning to the back edge of short 3-segment playlists.
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(if (isMobile) 9_500L else 10_500L)
-                    .setMinOffsetMs(if (isMobile) 5_500L else 6_000L)
-                    .setMaxOffsetMs(45_000L)
+                    .setTargetOffsetMs(if (isMobile) 6_000L else 7_000L)
+                    .setMinOffsetMs(if (isMobile) 3_000L else 3_500L)
+                    .setMaxOffsetMs(30_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
@@ -1254,7 +1271,7 @@ fun Media3PlayerHost(
         }
 
         val isLiveTarget = activeTarget is PlayerTarget.Live
-        val maxLoadRetries = if (isLiveTarget) 5 else 4
+        val maxLoadRetries = if (isLiveTarget) 3 else 4
         val resilientLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(maxLoadRetries) {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int = maxLoadRetries
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -1268,21 +1285,30 @@ fun Media3PlayerHost(
                     }
                 } else {
                     when {
-                        loadErrorInfo.errorCount <= 1 -> 500L
-                        loadErrorInfo.errorCount <= 2 -> 1_000L
-                        loadErrorInfo.errorCount <= 3 -> 1_600L
-                        else -> 2_200L
+                        loadErrorInfo.errorCount <= 1 -> 250L
+                        loadErrorInfo.errorCount <= 2 -> 700L
+                        else -> 1_400L
                     }
                 }
             }
         }
-        val tsFlags = if (isLiveTarget) DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES else 0
+        // Keep TS flags at 0 so H.264/HEVC decoders wait for clean IDR keyframes + SPS/PPS
+        // after stalls or stream resets instead of feeding P/B frames that wedge hardware MediaCodec.
+        val tsFlags = 0
         val builtMediaItem = mediaItemBuilder.build()
         val isHlsStream = looksLikeHls
-        val targetAudioUrl = activeAudioOverrideUrl ?: activeVariantForMedia?.audioStreamUrl
-        val targetAudioHeaders = activeAudioOverrideHeaders
-            ?: activeVariantForMedia?.audioHeaders?.takeIf { it.isNotEmpty() }
-            ?: targetHeaders
+        val targetAudioUrl = if (backupIndex >= 0) {
+            null
+        } else {
+            activeAudioOverrideUrl ?: activeVariantForMedia?.audioStreamUrl
+        }
+        val targetAudioHeaders = if (backupIndex >= 0) {
+            emptyMap()
+        } else {
+            activeAudioOverrideHeaders
+                ?: activeVariantForMedia?.audioHeaders?.takeIf { it.isNotEmpty() }
+                ?: targetHeaders
+        }
         val mediaSource = if (activeTarget is PlayerTarget.Vod) {
             VodSubtitleSupport.buildVodMediaSource(
                 baseMediaItem = builtMediaItem,
@@ -1370,6 +1396,7 @@ fun Media3PlayerHost(
                 isWaitingResumeSync = false
                 exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 liveBaselineRenderedFrames = vodBaselineRenderedFrames
+                liveRebufferBaselineFrames = -1
                 exoPlayer.volume = 0f
                 isWaitingLiveFrameSync = true
                 liveFrameSyncNonce += 1
@@ -1544,12 +1571,15 @@ fun Media3PlayerHost(
                     }
                 } else {
                     hasRenderedCurrentStreamFrame = true
+                    liveRebufferBaselineFrames = -1
+                    liveDecoderPossiblyWedged = false
                     renderedFirstFrameSeq += 1
                     if (!isResolvingStream &&
                         !isWaitingLiveFrameSync &&
                         errorMessage == null &&
                         exoPlayer.playbackState == Player.STATE_READY
                     ) {
+                        if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
                         isBuffering = false
                     }
                 }
@@ -1563,7 +1593,11 @@ fun Media3PlayerHost(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
+                if (playbackState == Player.STATE_BUFFERING && latestTargetState is PlayerTarget.Live) {
+                    if (hasRenderedCurrentStreamFrame) {
+                        liveRebufferBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                    }
+                } else if (playbackState == Player.STATE_READY) {
                     errorMessage = null
                     val readyDur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
                         playerDurationMs = exoPlayer.duration,
@@ -1706,6 +1740,26 @@ fun Media3PlayerHost(
                     isWaitingSeekSync ||
                     resumeSeekTargetMs > 1000L ||
                     pendingVodSeekTargetMs > 1000L
+                val liveRenderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                if (latestTargetState is PlayerTarget.Live &&
+                    playbackState == Player.STATE_READY &&
+                    liveRebufferBaselineFrames >= 0 &&
+                    (exoPlayer.videoFormat == null || liveRenderedNow > liveRebufferBaselineFrames)
+                ) {
+                    liveRebufferBaselineFrames = -1
+                    liveDecoderPossiblyWedged = false
+                    if (!isWaitingLiveFrameSync && exoPlayer.volume < 0.99f) {
+                        exoPlayer.volume = 1f
+                    }
+                }
+                val waitingPostRebufferLiveFrame = latestTargetState is PlayerTarget.Live &&
+                    playbackState == Player.STATE_READY &&
+                    exoPlayer.videoFormat != null &&
+                    (!hasRenderedCurrentStreamFrame ||
+                        (liveRebufferBaselineFrames >= 0 && liveRenderedNow <= liveRebufferBaselineFrames))
+                if (waitingPostRebufferLiveFrame && !isWaitingLiveFrameSync && liveRebufferBaselineFrames >= 0) {
+                    exoPlayer.volume = 0f
+                }
                 isBuffering = if (latestTargetState is PlayerTarget.Vod) {
                     errorMessage == null && (
                         isResolvingStream ||
@@ -1716,7 +1770,8 @@ fun Media3PlayerHost(
                     errorMessage == null && (
                         isResolvingStream ||
                             isWaitingLiveFrameSync ||
-                            playbackState == Player.STATE_BUFFERING
+                            playbackState == Player.STATE_BUFFERING ||
+                            waitingPostRebufferLiveFrame
                         )
                 }
             }
@@ -1743,11 +1798,17 @@ fun Media3PlayerHost(
                     latestTargetState is PlayerTarget.Live &&
                     !isResolvingStream &&
                     !isWaitingLiveFrameSync &&
-                    (hasRenderedCurrentStreamFrame || exoPlayer.videoFormat == null) &&
                     errorMessage == null &&
                     exoPlayer.playbackState == Player.STATE_READY
                 ) {
-                    isBuffering = false
+                    val liveRenderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                    val freshAfterRebuffer = liveRebufferBaselineFrames < 0 || liveRenderedNow > liveRebufferBaselineFrames
+                    if (exoPlayer.videoFormat == null || (hasRenderedCurrentStreamFrame && freshAfterRebuffer)) {
+                        liveRebufferBaselineFrames = -1
+                        liveDecoderPossiblyWedged = false
+                        if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
+                        isBuffering = false
+                    }
                 }
             }
 
@@ -1850,7 +1911,10 @@ fun Media3PlayerHost(
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                     latestTargetState is PlayerTarget.Live
                 ) {
-                    LiveHlsBufferInterceptor.resetSession()
+                    LiveHlsBufferInterceptor.resetSession(cancelConnections = false)
+                    liveRebufferBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                    isBuffering = true
+                    exoPlayer.volume = 0f
                     exoPlayer.seekToDefaultPosition()
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
@@ -1875,15 +1939,28 @@ fun Media3PlayerHost(
                             resumeSeekTargetMs = recoveryPos
                         }
                         bypassVodCache = true
+                    } else if (latestTargetState is PlayerTarget.Live) {
+                        liveDecoderPossiblyWedged = true
+                        hasRenderedCurrentStreamFrame = false
+                        liveRebufferBaselineFrames = -1
+                        isBuffering = true
+                        exoPlayer.volume = 0f
+                        playerInstanceNonce += 1
                     }
                     DnsXResolver.clearCache(activeHost)
                     backupIndex += 1
                     return
                 }
                 if (latestTargetState is PlayerTarget.Live && liveAutoRecoveryCount < 4) {
-                    if (blockedError || liveAutoRecoveryCount == 1) {
+                    if (blockedError || liveAutoRecoveryCount >= 1) {
                         autoResetNextRetry = true
                     }
+                    liveDecoderPossiblyWedged = true
+                    hasRenderedCurrentStreamFrame = false
+                    liveRebufferBaselineFrames = -1
+                    isBuffering = true
+                    exoPlayer.volume = 0f
+                    playerInstanceNonce += 1
                     liveAutoRecoveryCount += 1
                     DnsXResolver.clearCache(activeHost)
                     activeStreamOverrideUrl = null
@@ -1914,6 +1991,8 @@ fun Media3PlayerHost(
                     DnsXResolver.clearCache(activeHost)
                     bypassVodCache = true
                     activeStreamOverrideUrl = null
+                    activeAudioOverrideUrl = null
+                    activeAudioOverrideHeaders = null
                     activeVariantHeaders = null
                     retryCounter += 1
                     return
@@ -1962,8 +2041,12 @@ fun Media3PlayerHost(
                 )
             }
             exoPlayer.removeListener(listener)
-            hardStopCurrentStream()
-            exoPlayer.release()
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                exoPlayer.release()
+            }
         }
     }
 
@@ -2166,7 +2249,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Synchronize 1080p Live TV first video frame before unmuting audio (prevents audio-ahead freeze)
+    // Synchronize Live TV first video frame before unmuting audio or lifting loader (prevents audio-only / frozen frame)
     LaunchedEffect(isWaitingLiveFrameSync, liveFrameSyncNonce, activeTarget, exoPlayer) {
         if (!isWaitingLiveFrameSync || activeTarget !is PlayerTarget.Live) return@LaunchedEffect
 
@@ -2178,32 +2261,70 @@ fun Media3PlayerHost(
                 isBuffering = false
                 return@LaunchedEffect
             }
-            if (System.currentTimeMillis() - readyWaitStart >= 2_200L) break
-            delay(20L)
+            if (System.currentTimeMillis() - readyWaitStart >= 5_000L) break
+            delay(25L)
         }
 
         val frameWaitStart = System.currentTimeMillis()
         while (isWaitingLiveFrameSync) {
             val elapsed = System.currentTimeMillis() - frameWaitStart
             val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+            val hasAudioOnlyStream = exoPlayer.videoFormat == null &&
+                exoPlayer.currentTracks.groups.any { it.type == C.TRACK_TYPE_AUDIO }
             val frameReady = hasRenderedCurrentStreamFrame ||
-                exoPlayer.videoFormat == null ||
-                renderedNow > liveBaselineRenderedFrames
+                renderedNow > liveBaselineRenderedFrames ||
+                hasAudioOnlyStream
             if ((exoPlayer.playbackState == Player.STATE_READY && frameReady) ||
                 exoPlayer.playbackState == Player.STATE_ENDED ||
                 errorMessage != null ||
-                elapsed >= 350L
+                elapsed >= 4_000L
             ) {
                 break
             }
-            delay(16L)
+            delay(20L)
         }
 
-        exoPlayer.volume = 1f
-        exoPlayer.playWhenReady = true
-        isWaitingLiveFrameSync = false
-        if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream) {
-            isBuffering = false
+        val finalRenderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        val timedOutWithoutVideoFrame = exoPlayer.playbackState == Player.STATE_READY &&
+            exoPlayer.videoFormat != null &&
+            !hasRenderedCurrentStreamFrame &&
+            finalRenderedNow <= liveBaselineRenderedFrames &&
+            errorMessage == null
+
+        if (timedOutWithoutVideoFrame) {
+            // Video decoder stalled / received audio without any rendered video frame.
+            // Recreate ExoPlayer & failover instead of showing frozen video + audio.
+            liveDecoderPossiblyWedged = true
+            isWaitingLiveFrameSync = false
+            isBuffering = true
+            exoPlayer.volume = 0f
+            LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+            val backups = resolvedStream?.backupUrls.orEmpty()
+            playerInstanceNonce += 1
+            if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                backupIndex += 1
+            } else if (liveAutoRecoveryCount < 4) {
+                if (liveAutoRecoveryCount >= 1) {
+                    autoResetNextRetry = true
+                }
+                liveAutoRecoveryCount += 1
+                activeStreamOverrideUrl = null
+                activeVariantHeaders = null
+                retryCounter += 1
+            } else {
+                isBuffering = false
+                exoPlayer.volume = 1f
+                errorMessage = "La señal no mostró imagen. Pulsa Reintentar o cambia de canal."
+                showOsd = true
+            }
+        } else {
+            exoPlayer.volume = 1f
+            exoPlayer.playWhenReady = true
+            isWaitingLiveFrameSync = false
+            if (exoPlayer.playbackState == Player.STATE_READY && !isResolvingStream) {
+                liveDecoderPossiblyWedged = false
+                isBuffering = false
+            }
         }
     }
 
@@ -2312,7 +2433,7 @@ fun Media3PlayerHost(
         ) {
             val startWaitMs = System.currentTimeMillis()
             var nudgedPrepare = false
-            while (isBuffering && !isWaitingLiveFrameSync && !isResolvingStream && errorMessage == null && System.currentTimeMillis() - startWaitMs < 2_500L) {
+            while (isBuffering && !isWaitingLiveFrameSync && !isResolvingStream && errorMessage == null && System.currentTimeMillis() - startWaitMs < 3_500L) {
                 val elapsed = System.currentTimeMillis() - startWaitMs
                 if (!nudgedPrepare && elapsed >= 350L && exoPlayer.playbackState == Player.STATE_IDLE && exoPlayer.mediaItemCount > 0) {
                     nudgedPrepare = true
@@ -2321,11 +2442,16 @@ fun Media3PlayerHost(
                         exoPlayer.playWhenReady = true
                     }
                 }
+                val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                val freshAfterRebuffer = liveRebufferBaselineFrames < 0 || renderedNow > liveRebufferBaselineFrames
+                val videoReady = exoPlayer.videoFormat == null || (hasRenderedCurrentStreamFrame && freshAfterRebuffer)
                 if (exoPlayer.playbackState == Player.STATE_READY &&
-                    (exoPlayer.isPlaying ||
-                        hasRenderedCurrentStreamFrame ||
-                        (exoPlayer.videoFormat == null && exoPlayer.playWhenReady))
+                    videoReady &&
+                    (exoPlayer.isPlaying || hasRenderedCurrentStreamFrame || (exoPlayer.videoFormat == null && exoPlayer.playWhenReady))
                 ) {
+                    liveRebufferBaselineFrames = -1
+                    liveDecoderPossiblyWedged = false
+                    if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
                     isBuffering = false
                     return@LaunchedEffect
                 }
@@ -2423,16 +2549,34 @@ fun Media3PlayerHost(
                 videoFreezeSeconds = 0
             }
 
-            if (activeTarget is PlayerTarget.Live && videoFreezeSeconds >= 5) {
+            if (activeTarget is PlayerTarget.Live &&
+                liveRebufferBaselineFrames >= 0 &&
+                renderedNow > liveRebufferBaselineFrames &&
+                state == Player.STATE_READY &&
+                !isWaitingLiveFrameSync
+            ) {
+                liveRebufferBaselineFrames = -1
+                liveDecoderPossiblyWedged = false
+                if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
+                isBuffering = false
+            }
+
+            if (activeTarget is PlayerTarget.Live && videoFreezeSeconds >= 3) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
-                LiveHlsBufferInterceptor.resetSession()
+                liveDecoderPossiblyWedged = true
+                hasRenderedCurrentStreamFrame = false
+                liveRebufferBaselineFrames = -1
+                isBuffering = true
+                exoPlayer.volume = 0f
+                LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
                 DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
                 val backups = resolvedStream?.backupUrls.orEmpty()
+                playerInstanceNonce += 1
                 if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                     backupIndex += 1
                 } else if (liveAutoRecoveryCount < 4) {
-                    if (liveAutoRecoveryCount == 1) {
+                    if (liveAutoRecoveryCount >= 1) {
                         autoResetNextRetry = true
                     }
                     liveAutoRecoveryCount += 1
@@ -2440,9 +2584,10 @@ fun Media3PlayerHost(
                     activeVariantHeaders = null
                     retryCounter += 1
                 } else {
-                    exoPlayer.seekToDefaultPosition()
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
+                    isBuffering = false
+                    exoPlayer.volume = 1f
+                    errorMessage = "La imagen se detuvo. Pulsa Reintentar o cambia de canal."
+                    showOsd = true
                 }
                 lastObservedPos = nowPos
                 lastRenderedFrames = renderedNow
@@ -2567,9 +2712,15 @@ fun Media3PlayerHost(
                         backupIndex += 1
                     } else if (liveAutoRecoveryCount < 4) {
                         if ((vodTarget != null && (isStaleVodToken || liveAutoRecoveryCount >= 1)) ||
-                            (activeTarget is PlayerTarget.Live && liveAutoRecoveryCount == 1)
+                            (activeTarget is PlayerTarget.Live && liveAutoRecoveryCount >= 1)
                         ) {
                             autoResetNextRetry = true
+                        }
+                        if (activeTarget is PlayerTarget.Live && liveAutoRecoveryCount >= 1) {
+                            liveDecoderPossiblyWedged = true
+                            hasRenderedCurrentStreamFrame = false
+                            liveRebufferBaselineFrames = -1
+                            playerInstanceNonce += 1
                         }
                         liveAutoRecoveryCount += 1
                         if (vodTarget != null) {
@@ -3251,6 +3402,14 @@ fun Media3PlayerHost(
 
     fun switchLiveTarget(nextChannel: LiveChannel, revealOsd: Boolean = true) {
         hardStopCurrentStream()
+        if (liveDecoderPossiblyWedged) {
+            liveDecoderPossiblyWedged = false
+            playerInstanceNonce += 1
+        }
+        hasRenderedCurrentStreamFrame = false
+        liveRebufferBaselineFrames = -1
+        isWaitingLiveFrameSync = false
+        isBuffering = true
         activeStreamOverrideUrl = null
         activeVariantHeaders = null
         activeVariantLabel = null
@@ -3797,7 +3956,8 @@ fun Media3PlayerHost(
                         isFocusableInTouchMode = false
                         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         keepScreenOn = true
-                        setKeepContentOnPlayerReset(true)
+                        setKeepContentOnPlayerReset(false)
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                         subtitleView?.visibility = android.view.View.GONE
                         player = exoPlayer
                     }

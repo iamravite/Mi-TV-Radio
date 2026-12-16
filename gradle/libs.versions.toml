@@ -44,6 +44,8 @@ media3 = "1.11.1"
 media3Ffmpeg = "1.5.0+1"
 webkit = "1.12.1"
 jump3r = "1.0.5"
+newpipeExtractor = "v0.26.5"
+desugarJdkLibs = "2.1.5"
 
 
 [libraries]
@@ -109,6 +111,8 @@ media3-session = { group = "androidx.media3", name = "media3-session", version.r
 media3-ffmpeg-decoder = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version.ref = "media3Ffmpeg" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 jump3r = { group = "de.sciss", name = "jump3r", version.ref = "jump3r" }
+newpipe-extractor = { group = "com.github.teamnewpipe", name = "NewPipeExtractor", version.ref = "newpipeExtractor" }
+desugar-jdk-libs-nio = { group = "com.android.tools", name = "desugar_jdk_libs_nio", version.ref = "desugarJdkLibs" }
 
 
 [plugins]

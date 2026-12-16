@@ -138,7 +138,7 @@ data class YouTubeVideoItem(
         val durationMin = if (durationSeconds > 0) ((durationSeconds + 59) / 60).coerceAtLeast(1) else 0
         val metaParts = buildList {
             if (channelName.isNotBlank()) add(channelName)
-            if (isLive) add("EN VIVO 16:9")
+            if (isLive) add("EN VIVO")
             if (publishedText.isNotBlank()) add(publishedText)
             if (viewCountText.isNotBlank()) add(viewCountText)
         }
@@ -151,7 +151,7 @@ data class YouTubeVideoItem(
             kind = MediaKind.MOVIE,
             sections = setOf(HomeTab.YOUTUBE),
             railName = railName,
-            genres = if (isLive) listOf("En vivo", "16:9") else listOf("YouTube", "16:9"),
+            genres = if (isLive) listOf("En vivo") else listOf("YouTube"),
             director = channelName.ifBlank { "YouTube" },
             cast = emptyList(),
             synopsis = description.ifBlank { metaParts.joinToString(" · ") },

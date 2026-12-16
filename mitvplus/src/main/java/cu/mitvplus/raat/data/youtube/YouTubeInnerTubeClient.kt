@@ -31,29 +31,37 @@ class YouTubeInnerTubeClient(
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile
+    private var cachedVisitorData: String = ""
+
+    @Volatile
+    private var visitorDataFetchedAtMs: Long = 0L
+
     private data class InnerTubeClientProfile(
         val name: String,
         val clientName: String,
         val clientVersion: String,
         val userAgent: String,
         val extraClientFields: Map<String, Any> = emptyMap(),
-        val clientNameHeaderId: String = "1"
+        val clientNameHeaderId: String = "1",
+        val isBrowserClient: Boolean = false
     )
 
     private val webProfile = InnerTubeClientProfile(
         name = "WEB",
         clientName = "WEB",
         clientVersion = "2.20250312.01.00",
-        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-        clientNameHeaderId = "1"
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+        clientNameHeaderId = "1",
+        isBrowserClient = true
     )
 
     private val playerProfiles = listOf(
         InnerTubeClientProfile(
             name = "ANDROID_VR",
             clientName = "ANDROID_VR",
-            clientVersion = "1.60.19",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip",
+            clientVersion = "1.62.27",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 14; en_US; Quest 3 Build/SQ3A.220605.009.A1) gzip",
             extraClientFields = mapOf(
                 "androidSdkVersion" to 34,
                 "deviceMake" to "Oculus",
@@ -61,39 +69,51 @@ class YouTubeInnerTubeClient(
                 "osName" to "Android",
                 "osVersion" to "14"
             ),
-            clientNameHeaderId = "28"
+            clientNameHeaderId = "28",
+            isBrowserClient = false
         ),
         InnerTubeClientProfile(
             name = "IOS",
             clientName = "IOS",
-            clientVersion = "19.45.4",
-            userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+            clientVersion = "20.10.4",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             extraClientFields = mapOf(
                 "deviceMake" to "Apple",
                 "deviceModel" to "iPhone16,2",
                 "osName" to "iPhone",
-                "osVersion" to "18.1.0.22B83"
+                "osVersion" to "18.3.2.22D82"
             ),
-            clientNameHeaderId = "5"
+            clientNameHeaderId = "5",
+            isBrowserClient = false
         ),
         InnerTubeClientProfile(
             name = "ANDROID",
             clientName = "ANDROID",
-            clientVersion = "19.44.38",
-            userAgent = "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US) gzip",
+            clientVersion = "20.10.38",
+            userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 15; en_US) gzip",
             extraClientFields = mapOf(
-                "androidSdkVersion" to 34,
+                "androidSdkVersion" to 35,
                 "osName" to "Android",
-                "osVersion" to "14"
+                "osVersion" to "15"
             ),
-            clientNameHeaderId = "3"
+            clientNameHeaderId = "3",
+            isBrowserClient = false
+        ),
+        InnerTubeClientProfile(
+            name = "WEB_EMBEDDED_PLAYER",
+            clientName = "WEB_EMBEDDED_PLAYER",
+            clientVersion = "1.20250312.01.00",
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            clientNameHeaderId = "56",
+            isBrowserClient = true
         ),
         InnerTubeClientProfile(
             name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
             clientVersion = "2.0",
             userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 TV Safari/537.36",
-            clientNameHeaderId = "85"
+            clientNameHeaderId = "85",
+            isBrowserClient = true
         )
     )
 
@@ -195,6 +215,14 @@ class YouTubeInnerTubeClient(
             }
         }
 
+        if (collected.isEmpty()) {
+            NewPipeYouTubeExtractor.fetchChannelVideos(resolvedSub, maxVideos, okHttp).forEach { v ->
+                if (!collected.containsKey(v.videoId)) {
+                    collected[v.videoId] = v
+                }
+            }
+        }
+
         resolvedSub to collected.values.take(maxVideos)
     }
 
@@ -202,6 +230,7 @@ class YouTubeInnerTubeClient(
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return@withContext emptyList()
 
+        ensureVisitorData()
         val body = JSONObject().apply {
             put("context", buildContextJson(webProfile))
             put("query", cleanQuery)
@@ -210,11 +239,14 @@ class YouTubeInnerTubeClient(
         }
 
         val json = postInnerTube("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body, webProfile)
-            ?: return@withContext emptyList()
+        if (json != null) {
+            val candidates = mutableListOf<YouTubeVideoItem>()
+            collectVideoRenderersFromSearch(json, candidates)
+            val filtered = YouTubeFilter.filterMostRelevantSearchResults(candidates, cleanQuery, maxResults = limit)
+            if (filtered.isNotEmpty()) return@withContext filtered
+        }
 
-        val candidates = mutableListOf<YouTubeVideoItem>()
-        collectVideoRenderersFromSearch(json, candidates)
-        YouTubeFilter.filterMostRelevantSearchResults(candidates, cleanQuery, maxResults = limit)
+        NewPipeYouTubeExtractor.searchVideos(cleanQuery, limit, okHttp)
     }
 
     suspend fun resolvePlaybackStream(
@@ -228,27 +260,39 @@ class YouTubeInnerTubeClient(
         coroutineScope {
             val sponsorDeferred = async { fetchSponsorSegments(cleanId) }
 
-            var bestResolved: ResolvedStream? = null
-            for (profile in playerProfiles) {
-                val playerJson = fetchPlayerJson(cleanId, profile) ?: continue
-                YouTubeFilter.stripAdFields(playerJson)
+            // Primary path: TeamNewPipe/NewPipeExtractor (handles signatureCipher JS, n-param, visitorData & client rotation)
+            var bestResolved: ResolvedStream? = NewPipeYouTubeExtractor.resolvePlaybackStream(
+                videoId = cleanId,
+                preferredHeight = preferredHeight,
+                existingItem = existingItem,
+                okHttp = okHttp
+            )
 
-                val playability = playerJson.optJSONObject("playabilityStatus")
-                val status = playability?.optString("status", "").orEmpty()
-                if (!status.equals("OK", ignoreCase = true) && playerJson.optJSONObject("streamingData") == null) {
-                    continue
-                }
+            // Fallback path: FreeTube-style direct InnerTube multi-client extraction with visitorData + sts
+            if (bestResolved == null) {
+                val (visitorData, signatureTimestamp) = fetchWatchPageSession(cleanId)
+                for (profile in playerProfiles) {
+                    val playerJson = fetchPlayerJson(cleanId, profile, visitorData, signatureTimestamp) ?: continue
+                    YouTubeFilter.stripAdFields(playerJson)
 
-                val parsed = parsePlayerJsonToResolvedStream(
-                    videoId = cleanId,
-                    playerJson = playerJson,
-                    profile = profile,
-                    preferredHeight = preferredHeight,
-                    existingItem = existingItem
-                )
-                if (parsed != null) {
-                    bestResolved = parsed
-                    break
+                    val playability = playerJson.optJSONObject("playabilityStatus")
+                    val status = playability?.optString("status", "").orEmpty()
+                    if (!status.equals("OK", ignoreCase = true) && playerJson.optJSONObject("streamingData") == null) {
+                        Log.w(TAG, "Profile ${profile.name} failed for $cleanId: $status (${playability?.optString("reason")})")
+                        continue
+                    }
+
+                    val parsed = parsePlayerJsonToResolvedStream(
+                        videoId = cleanId,
+                        playerJson = playerJson,
+                        profile = profile,
+                        preferredHeight = preferredHeight,
+                        existingItem = existingItem
+                    )
+                    if (parsed != null) {
+                        bestResolved = parsed
+                        break
+                    }
                 }
             }
 
@@ -261,8 +305,12 @@ class YouTubeInnerTubeClient(
         val cleanId = videoId.trim().removePrefix("yt_")
         if (cleanId.isBlank()) return@withContext emptyList()
 
+        val fromNewPipe = NewPipeYouTubeExtractor.resolveDownloadFormats(cleanId, okHttp)
+        if (fromNewPipe.isNotEmpty()) return@withContext fromNewPipe
+
+        val (visitorData, signatureTimestamp) = fetchWatchPageSession(cleanId)
         for (profile in playerProfiles) {
-            val playerJson = fetchPlayerJson(cleanId, profile) ?: continue
+            val playerJson = fetchPlayerJson(cleanId, profile, visitorData, signatureTimestamp) ?: continue
             YouTubeFilter.stripAdFields(playerJson)
             val streaming = playerJson.optJSONObject("streamingData") ?: continue
             val videoDetails = playerJson.optJSONObject("videoDetails")
@@ -272,11 +320,7 @@ class YouTubeInnerTubeClient(
                 continue
             }
 
-            val headers = mapOf(
-                "User-Agent" to profile.userAgent,
-                "Origin" to "https://www.youtube.com",
-                "Referer" to "https://www.youtube.com/watch?v=$cleanId"
-            )
+            val headers = headersForProfile(profile, cleanId)
 
             val adaptiveFormats = streaming.optJSONArray("adaptiveFormats")
             val muxedFormats = streaming.optJSONArray("formats")
@@ -428,11 +472,7 @@ class YouTubeInnerTubeClient(
             videoDetails?.optBoolean("isLive", false) == true ||
             existingItem?.isYouTubeLive == true
 
-        val headers = mapOf(
-            "User-Agent" to profile.userAgent,
-            "Origin" to "https://www.youtube.com",
-            "Referer" to "https://www.youtube.com/watch?v=$videoId"
-        )
+        val headers = headersForProfile(profile, videoId)
 
         val hlsManifestUrl = streaming.optString("hlsManifestUrl", "").trim()
             .takeIf { it.isNotBlank() && !YouTubeFilter.isAdOrTrackingUrl(it) }
@@ -582,7 +622,7 @@ class YouTubeInnerTubeClient(
                 qualityVariants = hlsVariantList,
                 selectedTrackIndex = 0,
                 backupUrls = muxedBackups,
-                sourceLabel = if (isLive) "YouTube Live 16:9" else "YouTube HD",
+                sourceLabel = if (isLive) "YouTube Live" else "YouTube HD",
                 isYouTube = true,
                 youtubeVideoId = videoId,
                 youtubeChannelId = channelId,
@@ -657,16 +697,24 @@ class YouTubeInnerTubeClient(
         ).firstOrNull()
     }
 
-    private fun fetchPlayerJson(videoId: String, profile: InnerTubeClientProfile): JSONObject? {
+    private fun fetchPlayerJson(
+        videoId: String,
+        profile: InnerTubeClientProfile,
+        visitorData: String = "",
+        signatureTimestamp: Int = 0
+    ): JSONObject? {
         val body = JSONObject().apply {
-            put("context", buildContextJson(profile))
+            put("context", buildContextJson(profile, visitorData))
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
-            if (profile.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+            if (profile.isBrowserClient || signatureTimestamp > 0) {
                 put("playbackContext", JSONObject().apply {
                     put("contentPlaybackContext", JSONObject().apply {
                         put("html5Preference", "HTML5_PREF_WANTS")
+                        if (signatureTimestamp > 0) {
+                            put("signatureTimestamp", signatureTimestamp)
+                        }
                     })
                 })
             }
@@ -674,8 +722,75 @@ class YouTubeInnerTubeClient(
         return postInnerTube(
             url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
             body = body,
-            profile = profile
+            profile = profile,
+            visitorDataOverride = visitorData
         )
+    }
+
+    private fun headersForProfile(profile: InnerTubeClientProfile, videoId: String): Map<String, String> {
+        return if (profile.isBrowserClient) {
+            mapOf(
+                "User-Agent" to profile.userAgent,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/watch?v=$videoId"
+            )
+        } else {
+            mapOf("User-Agent" to profile.userAgent)
+        }
+    }
+
+    private fun ensureVisitorData(): String {
+        val now = System.currentTimeMillis()
+        if (cachedVisitorData.isNotBlank() && (now - visitorDataFetchedAtMs) < 30 * 60_000L) {
+            return cachedVisitorData
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url("https://www.youtube.com/sw.js_data")
+                .header("User-Agent", webProfile.userAgent)
+                .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val match = Regex("""Cg[a-zA-Z0-9_%-]{10,}""").find(raw)?.value
+                    if (!match.isNullOrBlank()) {
+                        cachedVisitorData = match
+                        visitorDataFetchedAtMs = now
+                    }
+                }
+            }
+        }
+        return cachedVisitorData
+    }
+
+    private fun fetchWatchPageSession(videoId: String): Pair<String, Int> {
+        val existingVisitor = ensureVisitorData()
+        var visitor = existingVisitor
+        var sts = 0
+        runCatching {
+            val req = Request.Builder()
+                .url("https://www.youtube.com/watch?v=$videoId")
+                .header("User-Agent", webProfile.userAgent)
+                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                val vMatch = Regex(""""visitorData"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+                if (!vMatch.isNullOrBlank()) {
+                    visitor = vMatch
+                    cachedVisitorData = vMatch
+                    visitorDataFetchedAtMs = System.currentTimeMillis()
+                }
+                val stsMatch = Regex(""""STS"\s*:\s*(\d{4,6})""").find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (stsMatch != null && stsMatch > 0) {
+                    sts = stsMatch
+                }
+            }
+        }
+        return visitor to sts
     }
 
     private fun browseChannelTab(
@@ -1125,38 +1240,66 @@ class YouTubeInnerTubeClient(
         return ""
     }
 
-    private fun postInnerTube(url: String, body: JSONObject, profile: InnerTubeClientProfile): JSONObject? {
+    private fun postInnerTube(
+        url: String,
+        body: JSONObject,
+        profile: InnerTubeClientProfile,
+        visitorDataOverride: String = ""
+    ): JSONObject? {
         return runCatching {
-            val req = Request.Builder()
+            val visitor = visitorDataOverride.ifBlank { cachedVisitorData }
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .post(body.toString().toRequestBody(jsonMediaType))
                 .header("Content-Type", "application/json")
                 .header("User-Agent", profile.userAgent)
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/")
                 .header("X-YouTube-Client-Name", profile.clientNameHeaderId)
                 .header("X-YouTube-Client-Version", profile.clientVersion)
-                .build()
-            okHttp.newCall(req).execute().use { resp ->
+            if (profile.isBrowserClient) {
+                reqBuilder.header("Origin", "https://www.youtube.com")
+                reqBuilder.header("Referer", "https://www.youtube.com/")
+            }
+            if (visitor.isNotBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitor)
+            }
+            okHttp.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) null else JSONObject(raw)
+                if (raw.isBlank()) null else JSONObject(raw).also { json ->
+                    val respVisitor = json.optJSONObject("responseContext")?.optString("visitorData", "").orEmpty()
+                    if (respVisitor.isNotBlank() && cachedVisitorData.isBlank()) {
+                        cachedVisitorData = respVisitor
+                        visitorDataFetchedAtMs = System.currentTimeMillis()
+                    }
+                }
             }
         }.onFailure { e ->
             Log.w(TAG, "InnerTube request failed ($url): ${e.message}")
         }.getOrNull()
     }
 
-    private fun buildContextJson(profile: InnerTubeClientProfile): JSONObject {
+    private fun buildContextJson(
+        profile: InnerTubeClientProfile,
+        visitorDataOverride: String = ""
+    ): JSONObject {
+        val visitor = visitorDataOverride.ifBlank { cachedVisitorData }
         val clientObj = JSONObject().apply {
             put("clientName", profile.clientName)
             put("clientVersion", profile.clientVersion)
             put("hl", "es")
             put("gl", "US")
+            if (visitor.isNotBlank()) {
+                put("visitorData", visitor)
+            }
             profile.extraClientFields.forEach { (k, v) -> put(k, v) }
         }
         return JSONObject().apply {
             put("client", clientObj)
+            if (profile.name == "WEB_EMBEDDED_PLAYER" || profile.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER") {
+                put("thirdParty", JSONObject().apply {
+                    put("embedUrl", "https://www.youtube.com/")
+                })
+            }
         }
     }
 

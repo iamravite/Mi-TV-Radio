@@ -90,8 +90,9 @@ android {
   }
 
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    isCoreLibraryDesugaringEnabled = true
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
   }
 
   buildFeatures {
@@ -164,7 +165,9 @@ dependencies {
   implementation(libs.media3.datasource.okhttp)
   implementation(libs.media3.ui)
   implementation(libs.media3.ffmpeg.decoder)
+  coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
   implementation(libs.jump3r)
+  implementation(libs.newpipe.extractor)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

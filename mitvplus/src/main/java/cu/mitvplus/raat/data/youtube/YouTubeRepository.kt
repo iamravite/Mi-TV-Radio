@@ -129,14 +129,20 @@ class YouTubeRepository(
 
     suspend fun resolvePlayback(
         item: MediaItem,
-        preferredHeight: Int
+        preferredHeight: Int,
+        forceRefresh: Boolean = false
     ): ResolvedStream? = withContext(Dispatchers.IO) {
         val videoId = item.youtubeVideoId.ifBlank {
             item.id.removePrefix("yt_")
         }
         if (videoId.isBlank()) return@withContext null
         val now = System.currentTimeMillis()
-        val cached = streamCache[videoId]?.takeIf { (now - it.fetchedAtMs) < STREAM_TTL_MS }?.stream
+        val cached = if (!forceRefresh) {
+            streamCache[videoId]?.takeIf { (now - it.fetchedAtMs) < STREAM_TTL_MS }?.stream
+        } else {
+            streamCache.remove(videoId)
+            null
+        }
         if (cached != null) {
             val idx = pickIndex(cached.qualityVariants, preferredHeight)
             val chosen = cached.qualityVariants.getOrNull(idx)
@@ -145,7 +151,7 @@ class YouTubeRepository(
                     url = chosen.streamUrl,
                     headers = chosen.headers,
                     selectedTrackIndex = idx,
-                    sourceLabel = if (cached.isYouTubeLive) "YouTube Live 16:9" else "YouTube ${chosen.label}"
+                    sourceLabel = if (cached.isYouTubeLive) "YouTube Live" else "YouTube ${chosen.label}"
                 )
             } else cached
         }

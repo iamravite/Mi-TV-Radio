@@ -1777,7 +1777,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                         ?: preferredHeight
                     val ytStream = youtubeRepo.resolvePlayback(
                         item = target.item,
-                        preferredHeight = effectiveYtHeight
+                        preferredHeight = effectiveYtHeight,
+                        forceRefresh = force || autoResetOnBlock
                     )
                     if (ytStream != null) {
                         Result.success(ytStream)
@@ -3250,10 +3251,16 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val resetFilter = currentFilter != "ALL" && updatedSubs.none {
                     it.stableKey.equals(currentFilter, ignoreCase = true)
                 }
-                if (resetFilter) {
-                    _uiState.update { it.copy(selectedYouTubeChannelKey = "ALL") }
+                _uiState.update { state ->
+                    val prunedVideos = state.youtubeVideos.filterNot { video ->
+                        existing.matches(video.channelId, video.channelHandle, video.channelName)
+                    }
+                    state.copy(
+                        selectedYouTubeChannelKey = if (resetFilter) "ALL" else state.selectedYouTubeChannelKey,
+                        youtubeVideos = prunedVideos
+                    )
                 }
-                loadYouTubeFeedIfNeeded(forceRefresh = true)
+                loadYouTubeFeedIfNeeded(forceRefresh = false)
             } else {
                 val sub = YouTubeChannelSubscription(
                     channelId = channelId.trim(),
