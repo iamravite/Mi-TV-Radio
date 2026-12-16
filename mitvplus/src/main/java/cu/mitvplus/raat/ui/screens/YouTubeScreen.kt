@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VideoFile
@@ -90,9 +89,11 @@ import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
+import cu.mitvplus.raat.data.youtube.YouTubeFilter
 import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.YouTubeLogoIcon
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.theme.CinemaBackground
@@ -157,7 +158,8 @@ fun YouTubeHomeContent(
 
     val isAllFilter = selectedChannelKey.isNullOrBlank() || selectedChannelKey.equals("ALL", ignoreCase = true)
     val filteredVideos = remember(videos, selectedChannelKey, isAllFilter) {
-        if (isAllFilter) {
+        val nowMs = System.currentTimeMillis()
+        val scoped = if (isAllFilter) {
             videos
         } else {
             videos.filter { video ->
@@ -165,6 +167,10 @@ fun YouTubeHomeContent(
                     video.channelHandle.equals(selectedChannelKey, ignoreCase = true)
             }
         }
+        scoped.sortedWith(
+            compareByDescending<YouTubeVideoItem> { YouTubeFilter.effectivePublishedTimestampMs(it, nowMs) }
+                .thenByDescending { if (it.isLive) 1 else 0 }
+        )
     }
 
     val selectedSub = remember(subscriptions, selectedChannelKey, isAllFilter) {
@@ -264,18 +270,10 @@ fun YouTubeHomeContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(XuperCrimsonDark.copy(alpha = 0.85f))
-                        .border(1.dp, XuperGold.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                        .size(width = 36.dp, height = 26.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.OndemandVideo,
-                        contentDescription = null,
-                        tint = XuperGold,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    YouTubeLogoIcon(width = 32.dp, height = 22.dp)
                 }
                 Text(
                     text = "YouTube",
@@ -728,11 +726,9 @@ private fun YouTubeVideoCard(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.OndemandVideo,
-                            contentDescription = null,
-                            tint = XuperGold,
-                            modifier = Modifier.size(38.dp)
+                        YouTubeLogoIcon(
+                            width = 44.dp,
+                            height = 31.dp
                         )
                     }
                 }

@@ -3,6 +3,9 @@ package cu.mitvplus.raat.data.youtube
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 object YouTubeFilter {
 
@@ -182,6 +185,96 @@ object YouTubeFilter {
             3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
             else -> 0
         }
+    }
+
+    fun parseIsoTimestampMs(rawIso: String): Long {
+        val clean = rawIso.trim()
+        if (clean.isBlank()) return 0L
+        val utc = TimeZone.getTimeZone("UTC")
+        // Normalize "+00:00" or "-05:00" offsets or trailing 'Z'
+        val isoRegex = Regex("""^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""")
+        val m = isoRegex.find(clean)
+        if (m != null) {
+            val baseStr = "${m.groupValues[1]}T${m.groupValues[2]}"
+            val tzStr = m.groupValues[3]
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                timeZone = utc
+                isLenient = false
+            }
+            val baseMs = runCatching { sdf.parse(baseStr)?.time }.getOrNull() ?: return 0L
+            val offsetMs = when {
+                tzStr.isBlank() || tzStr == "Z" -> 0L
+                else -> {
+                    val norm = tzStr.replace(":", "")
+                    val sign = if (norm.startsWith("-")) -1L else 1L
+                    val hh = norm.substring(1, 3).toLongOrNull() ?: 0L
+                    val mm = norm.substring(3, 5).toLongOrNull() ?: 0L
+                    sign * ((hh * 60L) + mm) * 60_000L
+                }
+            }
+            return baseMs - offsetMs
+        }
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) {
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = utc
+                isLenient = false
+            }
+            return runCatching { sdf.parse(clean)?.time ?: 0L }.getOrDefault(0L)
+        }
+        return 0L
+    }
+
+    fun parsePublishedTimestampMs(
+        publishedText: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val raw = publishedText.trim()
+        if (raw.isEmpty()) return 0L
+
+        val isoMs = parseIsoTimestampMs(raw)
+        if (isoMs > 0L) return isoMs
+
+        val norm = normalizeForSearch(raw)
+        if (norm.isEmpty()) return 0L
+        if ("just now" in norm || "ahora" in norm || "momento" in norm || "recien" in norm) {
+            return (nowMs - 15_000L).coerceAtLeast(1L)
+        }
+        if (norm == "ayer" || norm == "yesterday" || " ayer" in norm || " yesterday" in norm) {
+            return (nowMs - 86_400_000L).coerceAtLeast(1L)
+        }
+
+        val unitRegex = Regex(
+            """(\d+|un|una|a|an)\s+(segundos?|segs?|seconds?|secs?|minutos?|mins?|minutes?|horas?|hrs?|hours?|dias?|days?|semanas?|weeks?|meses?|mes|months?|anos?|years?|s|m|h|d|w)\b"""
+        )
+        val match = unitRegex.find(norm)
+        if (match != null) {
+            val countToken = match.groupValues[1]
+            val count = countToken.toLongOrNull() ?: 1L
+            val unit = match.groupValues[2]
+            val multiplierMs = when {
+                unit.startsWith("seg") || unit.startsWith("sec") || unit == "s" -> 1_000L
+                unit.startsWith("min") || unit == "m" -> 60_000L
+                unit.startsWith("hor") || unit.startsWith("hour") || unit.startsWith("hr") || unit == "h" -> 3_600_000L
+                unit.startsWith("dia") || unit.startsWith("day") || unit == "d" -> 86_400_000L
+                unit.startsWith("sem") || unit.startsWith("week") || unit == "w" -> 7L * 86_400_000L
+                unit.startsWith("mes") || unit.startsWith("month") -> 30L * 86_400_000L
+                unit.startsWith("ano") || unit.startsWith("year") -> 365L * 86_400_000L
+                else -> 0L
+            }
+            if (multiplierMs > 0L) {
+                return (nowMs - count * multiplierMs).coerceAtLeast(1L)
+            }
+        }
+        return 0L
+    }
+
+    fun effectivePublishedTimestampMs(
+        video: YouTubeVideoItem,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (video.publishedTimestampMs > 0L) return video.publishedTimestampMs
+        if (video.isLive) return nowMs
+        return parsePublishedTimestampMs(video.publishedText, nowMs)
     }
 
     private fun normalizeForSearch(raw: String): String {

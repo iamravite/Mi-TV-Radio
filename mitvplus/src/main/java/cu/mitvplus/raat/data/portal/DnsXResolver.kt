@@ -669,9 +669,9 @@ object DnsXResolver : Dns {
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(7, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()

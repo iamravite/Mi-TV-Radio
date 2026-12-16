@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,8 +55,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -228,6 +232,43 @@ fun Modifier.tvLeftEdgeBackTo(
             }
             false
         }
+}
+
+@Composable
+fun YouTubeLogoIcon(
+    modifier: Modifier = Modifier,
+    width: Dp = 20.dp,
+    height: Dp = 14.dp,
+    highlightBorder: Boolean = false
+) {
+    Canvas(modifier = modifier.size(width = width, height = height)) {
+        val w = size.width
+        val h = size.height
+        val cornerRadius = h * 0.28f
+        drawRoundRect(
+            color = Color(0xFFFF0000),
+            cornerRadius = CornerRadius(cornerRadius, cornerRadius)
+        )
+        if (highlightBorder) {
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.55f),
+                cornerRadius = CornerRadius(cornerRadius, cornerRadius),
+                style = Stroke(width = 1.dp.toPx())
+            )
+        }
+        val triLeft = w * 0.40f
+        val triRight = w * 0.67f
+        val triTop = h * 0.27f
+        val triBottom = h * 0.73f
+        val triMidY = h * 0.50f
+        val playPath = Path().apply {
+            moveTo(triLeft, triTop)
+            lineTo(triRight, triMidY)
+            lineTo(triLeft, triBottom)
+            close()
+        }
+        drawPath(path = playPath, color = Color.White)
+    }
 }
 
 /**

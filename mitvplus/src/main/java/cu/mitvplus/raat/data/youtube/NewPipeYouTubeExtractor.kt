@@ -468,6 +468,15 @@ internal object NewPipeYouTubeExtractor {
         val avatar = item.uploaderAvatars.maxByOrNull { it.width }?.url.orEmpty()
             .ifBlank { fallbackAvatar }
         val viewCountText = if (item.viewCount > 0L) "${item.viewCount} vistas" else ""
+        val publishedText = item.textualUploadDate.orEmpty()
+        val uploadEpochMs = runCatching {
+            item.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() ?: 0L
+        }.getOrDefault(0L)
+        val publishedTimestampMs = when {
+            uploadEpochMs > 0L -> uploadEpochMs
+            isLive -> System.currentTimeMillis()
+            else -> YouTubeFilter.parsePublishedTimestampMs(publishedText)
+        }
         return YouTubeVideoItem(
             videoId = videoId,
             title = title,
@@ -477,7 +486,8 @@ internal object NewPipeYouTubeExtractor {
             channelAvatarUrl = avatar,
             thumbnailUrl = bestThumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
             durationSeconds = item.duration.toInt().coerceAtLeast(0),
-            publishedText = item.textualUploadDate.orEmpty(),
+            publishedText = publishedText,
+            publishedTimestampMs = publishedTimestampMs,
             viewCountText = viewCountText,
             isLive = isLive
         )

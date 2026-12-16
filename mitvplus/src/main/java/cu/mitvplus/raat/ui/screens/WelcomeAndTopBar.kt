@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -77,6 +76,7 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
+import cu.mitvplus.raat.ui.components.YouTubeLogoIcon
 import cu.mitvplus.raat.ui.components.XuperIconButton
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
@@ -465,7 +465,7 @@ fun XuperSideNavigationRail(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
-                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.OndemandVideo
+                    HomeTab.YOUTUBE -> "YouTube" to null
                 }
                 val tabRequester = remember(focusBridge, tab) { focusBridge.requesterForTab(tab) }
                 val prevRequester = remember(focusBridge, idx) {
@@ -478,6 +478,11 @@ fun XuperSideNavigationRail(
                 XuperTvPillButton(
                     text = label,
                     icon = icon,
+                    leadingContent = if (tab == HomeTab.YOUTUBE) {
+                        { YouTubeLogoIcon(width = 19.dp, height = 13.5.dp, highlightBorder = activeTab == tab) }
+                    } else {
+                        null
+                    },
                     onClick = {
                         onRememberFocus(tabKey)
                         onSelectTab(tab)
@@ -655,11 +660,16 @@ fun XuperMobileTopBar(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
-                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.OndemandVideo
+                    HomeTab.YOUTUBE -> "YouTube" to null
                 }
                 XuperTvPillButton(
                     text = label,
                     icon = icon,
+                    leadingContent = if (tab == HomeTab.YOUTUBE) {
+                        { YouTubeLogoIcon(width = 19.dp, height = 13.5.dp, highlightBorder = activeTab == tab) }
+                    } else {
+                        null
+                    },
                     onClick = { onSelectTab(tab) },
                     isSelected = activeTab == tab,
                     fontSize = 12.5.sp,

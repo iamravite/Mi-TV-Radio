@@ -209,7 +209,7 @@ internal class YouTubeChunkedRangeDataSourceFactory(
     }
 
     companion object {
-        const val DEFAULT_CHUNK_SIZE_BYTES = 1_048_576L // 1.0 MB per Range burst (avoids 15s CDN throttle cliff)
+        const val DEFAULT_CHUNK_SIZE_BYTES = 2_621_440L // 2.5 MB per Range burst (fewer roundtrips on >1h seeks)
     }
 }
 
@@ -352,16 +352,16 @@ internal class YouTubeChunkedRangeDataSource(
                     chunkBytesRemaining = (chunkBytesRemaining - readCount).coerceAtLeast(0L)
                 }
                 bytesTransferred(readCount)
-                // If YouTube CDN throttles an open chunk (< 45 KB/s after > 4.5s), cleanly close & reopen
-                // the next Range request once to recover full burst speed without waiting 25-30s.
+                // If YouTube CDN throttles an open chunk (< 30 KB/s after > 7s), cleanly close & reopen
+                // the next Range request once without aborting slow initial high-offset seeks.
                 val elapsedMs = (System.nanoTime() - chunkOpenedNanoTime) / 1_000_000L
                 if (!reopenedForCurrentChunk &&
                     chunkBytesRemaining > 64 * 1024L &&
-                    elapsedMs >= 4_500L &&
+                    elapsedMs >= 7_000L &&
                     chunkBytesRead >= 64 * 1024L
                 ) {
                     val bytesPerSec = (chunkBytesRead * 1000L) / elapsedMs.coerceAtLeast(1L)
-                    if (bytesPerSec < 45_000L) {
+                    if (bytesPerSec < 30_000L) {
                         reopenedForCurrentChunk = true
                         closeUpstreamQuietly()
                     }
@@ -398,7 +398,7 @@ internal class YouTubeChunkedRangeDataSource(
 
         var attempt = 0
         var lastErr: IOException? = null
-        val maxAttempts = if (initial) 2 else 3
+        val maxAttempts = if (initial) 3 else 4
         while (attempt < maxAttempts) {
             try {
                 val openedLen = upstream.open(chunkSpec)
@@ -438,7 +438,13 @@ internal class YouTubeChunkedRangeDataSource(
             attempt++
             if (attempt < maxAttempts) {
                 try {
-                    Thread.sleep(if (attempt == 1) 140L else 360L)
+                    Thread.sleep(
+                        when (attempt) {
+                            1 -> 140L
+                            2 -> 320L
+                            else -> 650L
+                        }
+                    )
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw InterruptedIOException("Interrupted while retrying YouTube chunk")

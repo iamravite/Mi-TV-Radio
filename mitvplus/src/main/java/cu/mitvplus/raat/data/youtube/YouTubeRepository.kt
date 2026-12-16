@@ -86,30 +86,20 @@ class YouTubeRepository(
             }.awaitAll()
         }
 
-        // Interleave recent videos across channels so the "Todos" feed is balanced and shows live streams first
-        val liveItems = mutableListOf<YouTubeVideoItem>()
-        val nonLiveQueues = channelResults.map { list ->
-            list.filter { !it.isLive }.toMutableList()
-        }.toMutableList()
+        // Order all videos strictly by publication recency (newest first) regardless of channel
+        val deduped = linkedMapOf<String, YouTubeVideoItem>()
         channelResults.forEach { list ->
-            liveItems.addAll(list.filter { it.isLive })
-        }
-
-        val merged = linkedMapOf<String, YouTubeVideoItem>()
-        liveItems.forEach { merged[it.videoId] = it }
-
-        var progress = true
-        while (progress) {
-            progress = false
-            for (queue in nonLiveQueues) {
-                if (queue.isNotEmpty()) {
-                    val item = queue.removeAt(0)
-                    merged.putIfAbsent(item.videoId, item)
-                    progress = true
+            list.forEach { item ->
+                val existing = deduped[item.videoId]
+                if (existing == null || item.publishedTimestampMs > existing.publishedTimestampMs) {
+                    deduped[item.videoId] = item
                 }
             }
         }
-        merged.values.toList()
+        deduped.values.sortedWith(
+            compareByDescending<YouTubeVideoItem> { YouTubeFilter.effectivePublishedTimestampMs(it, now) }
+                .thenByDescending { if (it.isLive) 1 else 0 }
+        )
     }
 
     suspend fun searchVideos(query: String, limit: Int = 18): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {

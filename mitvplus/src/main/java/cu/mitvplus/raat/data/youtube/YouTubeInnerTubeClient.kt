@@ -184,7 +184,7 @@ class YouTubeInnerTubeClient(
             return@withContext resolvedSub to emptyList()
         }
 
-        // Fetch Normal Videos tab (params = EgZ2aWRlb3PyBgQKAjoA) and 16:9 Live tab (EgdzdHJlYW1z8gYECgJ6AA==) in parallel
+        // Fetch Normal Videos tab, 16:9 Live tab, and RSS timestamps in parallel so every item has exact recency
         val collected = linkedMapOf<String, YouTubeVideoItem>()
         coroutineScope {
             val videosDeferred = async {
@@ -207,20 +207,35 @@ class YouTubeInnerTubeClient(
                     forceLiveFlag = true
                 )
             }
+            val rssDeferred = async { fetchChannelRssFallback(resolvedSub) }
             val liveList = liveDeferred.await()
             val vodList = videosDeferred.await()
+            val rssList = rssDeferred.await()
+            val rssTimestamps = rssList
+                .filter { it.publishedTimestampMs > 0L }
+                .associate { it.videoId to it.publishedTimestampMs }
+            val nowMs = System.currentTimeMillis()
             (liveList + vodList).forEach { v ->
-                if (!collected.containsKey(v.videoId)) {
-                    collected[v.videoId] = v
+                val exactRssTs = rssTimestamps[v.videoId] ?: 0L
+                val bestTs = when {
+                    exactRssTs > 0L -> exactRssTs
+                    v.publishedTimestampMs > 0L -> v.publishedTimestampMs
+                    else -> YouTubeFilter.effectivePublishedTimestampMs(v, nowMs)
+                }
+                val enriched = if (bestTs > 0L && bestTs != v.publishedTimestampMs) {
+                    v.copy(publishedTimestampMs = bestTs)
+                } else {
+                    v
+                }
+                if (!collected.containsKey(enriched.videoId)) {
+                    collected[enriched.videoId] = enriched
                 }
             }
-        }
-
-        if (collected.isEmpty()) {
-            // Fallback to official YouTube Atom RSS feed for the channel
-            fetchChannelRssFallback(resolvedSub).forEach { v ->
-                if (!collected.containsKey(v.videoId)) {
-                    collected[v.videoId] = v
+            if (collected.isEmpty()) {
+                rssList.forEach { v ->
+                    if (!collected.containsKey(v.videoId)) {
+                        collected[v.videoId] = v
+                    }
                 }
             }
         }
@@ -233,7 +248,11 @@ class YouTubeInnerTubeClient(
             }
         }
 
-        resolvedSub to collected.values.take(maxVideos)
+        val nowMs = System.currentTimeMillis()
+        val sortedChannelVideos = collected.values
+            .sortedByDescending { YouTubeFilter.effectivePublishedTimestampMs(it, nowMs) }
+            .take(maxVideos)
+        resolvedSub to sortedChannelVideos
     }
 
     suspend fun searchVideos(query: String, limit: Int = 18): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
@@ -1181,7 +1200,13 @@ class YouTubeInnerTubeClient(
         if (vr.has("upcomingEventData")) {
             isUpcoming = true
         }
-        val isLive = forceLiveFlag || isBadgeLive || overlayStyle.equals("LIVE", ignoreCase = true)
+        val publishedText = readTextField(vr.optJSONObject("publishedTimeText"))
+        val lengthText = readTextField(vr.optJSONObject("lengthText")).ifBlank {
+            if (overlayStyle.equals("DEFAULT", ignoreCase = true)) overlayText else ""
+        }
+        val isLive = isBadgeLive ||
+            overlayStyle.equals("LIVE", ignoreCase = true) ||
+            (forceLiveFlag && lengthText.isBlank() && publishedText.isBlank())
         if (isUpcoming && !isLive) {
             // Skip future unstarted premiere countdowns
             return null
@@ -1214,9 +1239,6 @@ class YouTubeInnerTubeClient(
             return null
         }
 
-        val lengthText = readTextField(vr.optJSONObject("lengthText")).ifBlank {
-            if (overlayStyle.equals("DEFAULT", ignoreCase = true)) overlayText else ""
-        }
         val durationSec = YouTubeFilter.parseDurationSeconds(lengthText)
 
         val ownerTextObj = vr.optJSONObject("ownerText") ?: vr.optJSONObject("shortBylineText")
@@ -1242,7 +1264,11 @@ class YouTubeInnerTubeClient(
             if (avatarUrl.startsWith("//")) avatarUrl = "https:$avatarUrl"
         }
 
-        val publishedText = readTextField(vr.optJSONObject("publishedTimeText"))
+        val publishedTimestampMs = if (isLive) {
+            System.currentTimeMillis()
+        } else {
+            YouTubeFilter.parsePublishedTimestampMs(publishedText)
+        }
         val viewCountText = readTextField(vr.optJSONObject("shortViewCountText"))
             .ifBlank { readTextField(vr.optJSONObject("viewCountText")) }
         val descSnippet = readTextField(vr.optJSONObject("descriptionSnippet"))
@@ -1261,6 +1287,7 @@ class YouTubeInnerTubeClient(
             thumbnailUrl = bestThumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
             durationSeconds = durationSec,
             publishedText = publishedText,
+            publishedTimestampMs = publishedTimestampMs,
             viewCountText = viewCountText,
             isLive = isLive,
             description = descSnippet
@@ -1336,7 +1363,11 @@ class YouTubeInnerTubeClient(
                                     navigationUrl = linkHref
                                 )
                             ) {
-                                val dateShort = published.take(10)
+                                val cleanPublished = published.trim()
+                                val dateShort = cleanPublished.take(10)
+                                val isoTsMs = YouTubeFilter.parseIsoTimestampMs(cleanPublished)
+                                    .takeIf { it > 0L }
+                                    ?: YouTubeFilter.parsePublishedTimestampMs(cleanPublished)
                                 items += YouTubeVideoItem(
                                     videoId = videoId.trim(),
                                     title = title.trim(),
@@ -1345,7 +1376,8 @@ class YouTubeInnerTubeClient(
                                     channelHandle = sub.normalizedHandle,
                                     channelAvatarUrl = sub.avatarUrl,
                                     thumbnailUrl = thumbUrl.ifBlank { "https://i.ytimg.com/vi/${videoId.trim()}/hqdefault.jpg" },
-                                    publishedText = dateShort
+                                    publishedText = dateShort,
+                                    publishedTimestampMs = isoTsMs
                                 )
                             }
                         }
