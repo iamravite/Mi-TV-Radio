@@ -545,10 +545,10 @@ object DnsXResolver : Dns {
         sharedClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 8 else 6, maxPerHost = 3))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 60, TimeUnit.SECONDS))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 16, maxPerHost = 6))
+            .connectionPool(ConnectionPool(12, 120, TimeUnit.SECONDS))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -586,102 +586,79 @@ object DnsXResolver : Dns {
         portalClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 14 else 10, maxPerHost = 6))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 8 else 6, 120, TimeUnit.SECONDS))
-            .sslSocketFactory(
-                trustAllSslSocketFactory,
-                trustAllManagers[0] as javax.net.ssl.X509TrustManager
-            )
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
-    }
-
-    /**
-     * Dedicated long-lived VOD OkHttpClient with HTTP/1.1 keep-alive pooling (180s)
-     * so range seeks reuse warm TCP/TLS sockets without HTTP/2 RST_STREAM edge issues.
-     */
-    private val vodPlayerStreamClient: OkHttpClient by lazy {
-        vodPlayerClientInit.set(true)
-        OkHttpClient.Builder()
-            .dns(this)
-            .dispatcher(
-                buildBoundedDispatcher(
-                    maxTotal = if (BuildConfig.IS_MOBILE) 32 else 22,
-                    maxPerHost = if (BuildConfig.IS_MOBILE) 12 else 10
-                )
-            )
-            .connectionPool(
-                ConnectionPool(
-                    if (BuildConfig.IS_MOBILE) 20 else 14,
-                    90,
-                    TimeUnit.SECONDS
-                )
-            )
-            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val updated = if (req.header("Accept-Encoding") == null) {
-                    req.newBuilder().header("Accept-Encoding", "identity").build()
-                } else {
-                    req
-                }
-                chain.proceed(updated)
-            }
-            .sslSocketFactory(
-                trustAllSslSocketFactory,
-                trustAllManagers[0] as javax.net.ssl.X509TrustManager
-            )
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .build()
-    }
-
-    /**
-     * Fast-failover OkHttpClient for YouTube googlevideo.com chunked Range requests & HLS segments.
-     * Short 7s readTimeout prevents silent CDN socket stalls from holding the player loader for 25-30s.
-     */
-    private val youtubeVodPlayerStreamClient: OkHttpClient by lazy {
-        youtubeVodClientInit.set(true)
-        OkHttpClient.Builder()
-            .dns(this)
-            .dispatcher(
-                buildBoundedDispatcher(
-                    maxTotal = if (BuildConfig.IS_MOBILE) 28 else 20,
-                    maxPerHost = if (BuildConfig.IS_MOBILE) 12 else 10
-                )
-            )
-            .connectionPool(
-                ConnectionPool(
-                    if (BuildConfig.IS_MOBILE) 18 else 12,
-                    120,
-                    TimeUnit.SECONDS
-                )
-            )
-            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val updated = if (req.header("Accept-Encoding") == null) {
-                    req.newBuilder().header("Accept-Encoding", "identity").build()
-                } else {
-                    req
-                }
-                chain.proceed(updated)
-            }
+            .dispatcher(buildBoundedDispatcher(maxTotal = 32, maxPerHost = 12))
+            .connectionPool(ConnectionPool(16, 180, TimeUnit.SECONDS))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Dedicated long-lived VOD OkHttpClient with HTTP/1.1 keep-alive pooling (180s)
+     * and generous readTimeout so long VBR VOD streams reuse warm TCP/TLS sockets without stalling.
+     */
+    private val vodPlayerStreamClient: OkHttpClient by lazy {
+        vodPlayerClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 64, maxPerHost = 24))
+            .connectionPool(ConnectionPool(32, 180, TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header("Accept-Encoding") == null) {
+                    req.newBuilder().header("Accept-Encoding", "identity").build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    /**
+     * Dedicated OkHttpClient for YouTube googlevideo.com chunked Range requests & HLS segments.
+     */
+    private val youtubeVodPlayerStreamClient: OkHttpClient by lazy {
+        youtubeVodClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 48, maxPerHost = 20))
+            .connectionPool(ConnectionPool(24, 180, TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val updated = if (req.header("Accept-Encoding") == null) {
+                    req.newBuilder().header("Accept-Encoding", "identity").build()
+                } else {
+                    req
+                }
+                chain.proceed(updated)
+            }
+            .sslSocketFactory(
+                trustAllSslSocketFactory,
+                trustAllManagers[0] as javax.net.ssl.X509TrustManager
+            )
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
@@ -702,13 +679,8 @@ object DnsXResolver : Dns {
             val openSockets = java.util.Collections.synchronizedSet(HashSet<Socket>())
             val client = OkHttpClient.Builder()
                 .dns(this)
-                .dispatcher(
-                    buildBoundedDispatcher(
-                        maxTotal = if (BuildConfig.IS_MOBILE) 12 else 10,
-                        maxPerHost = if (BuildConfig.IS_MOBILE) 6 else 5
-                    )
-                )
-                .connectionPool(ConnectionPool(2, 15, TimeUnit.SECONDS))
+                .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
+                .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
                 .protocols(listOf(Protocol.HTTP_1_1))
                 .eventListener(object : EventListener() {
                     override fun connectionAcquired(call: Call, connection: Connection) {
@@ -736,9 +708,9 @@ object DnsXResolver : Dns {
                     trustAllManagers[0] as javax.net.ssl.X509TrustManager
                 )
                 .hostnameVerifier { _, _ -> true }
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .build()
@@ -756,16 +728,16 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 72, maxPerHost = 60))
-            .connectionPool(ConnectionPool(52, 25, TimeUnit.SECONDS))
+            .connectionPool(ConnectionPool(52, 60, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
@@ -778,15 +750,15 @@ object DnsXResolver : Dns {
         imageClientInit.set(true)
         OkHttpClient.Builder()
             .dns(this)
-            .dispatcher(buildBoundedDispatcher(maxTotal = if (BuildConfig.IS_MOBILE) 12 else 6, maxPerHost = if (BuildConfig.IS_MOBILE) 5 else 4))
-            .connectionPool(ConnectionPool(if (BuildConfig.IS_MOBILE) 6 else 4, 30, TimeUnit.SECONDS))
+            .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 10))
+            .connectionPool(ConnectionPool(16, 60, TimeUnit.SECONDS))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()

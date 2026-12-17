@@ -268,10 +268,10 @@ internal object VodSubtitleSupport {
         inInitialVodPrep: Boolean,
         inPostSeekGrace: Boolean
     ): Int = when {
-        isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
-        isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 18
-        isYouTubeVod -> 12
-        else -> 28
+        isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 36
+        isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
+        isYouTubeVod -> 16
+        else -> 65
     }
 
     fun isVodStreamTokenStale(
@@ -295,18 +295,30 @@ internal object VodSubtitleSupport {
     ): Boolean = isVodTarget &&
         !isYouTubeVod &&
         isBufferingState &&
-        activeBufferingSeconds < 18 &&
+        activeBufferingSeconds < 90 &&
         nowBufferedPosMs > lastBufferedPosMs + 256L
+
+    fun isVodVideoDecoderActuallyFrozen(
+        renderedNow: Int,
+        lastRenderedFrames: Int,
+        droppedNow: Int,
+        lastDroppedFrames: Int,
+        skippedNow: Int,
+        lastSkippedFrames: Int
+    ): Boolean = renderedNow >= 0 &&
+        lastRenderedFrames >= 0 &&
+        renderedNow == lastRenderedFrames &&
+        ((droppedNow > lastDroppedFrames && lastDroppedFrames >= 0) ||
+            (skippedNow > lastSkippedFrames && lastSkippedFrames >= 0))
 
     fun resolveVodLoadRetryCount(
         isLiveTarget: Boolean,
         isYouTubeVod: Boolean,
-        hasBackupMirrors: Boolean
+        @Suppress("UNUSED_PARAMETER") hasBackupMirrors: Boolean
     ): Int = when {
-        isYouTubeVod -> 4
-        !isLiveTarget && hasBackupMirrors -> 2
-        !isLiveTarget -> 3
-        else -> 4
+        isYouTubeVod -> 5
+        !isLiveTarget -> 6
+        else -> 5
     }
 
     fun shouldShowPlayerLoader(

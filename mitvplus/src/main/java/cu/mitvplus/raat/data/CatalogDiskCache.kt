@@ -148,7 +148,7 @@ object CatalogDiskCache {
      */
     fun selectBalancedVodCacheItems(
         items: List<cu.mitvplus.raat.data.model.MediaItem>,
-        maxItems: Int = if (BuildConfig.IS_MOBILE) 1800 else 900
+        maxItems: Int = Int.MAX_VALUE
     ): List<cu.mitvplus.raat.data.model.MediaItem> {
         if (items.size <= maxItems || maxItems <= 0) return items.take(maxItems.coerceAtLeast(0))
         val vodTabs = listOf(

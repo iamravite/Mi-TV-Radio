@@ -189,34 +189,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         enableEdgeToEdge()
-        val isMobile = BuildConfig.IS_MOBILE
-        val isLowRamDevice = runCatching {
-            (applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
-                ?.isLowRamDevice == true
-        }.getOrDefault(false)
         val usableCacheBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
-        val maxDiskCacheBytes = when {
-            isMobile -> if (usableCacheBytes < 600L * 1024L * 1024L) 36L * 1024L * 1024L else 110L * 1024L * 1024L
-            usableCacheBytes < 350L * 1024L * 1024L -> 12L * 1024L * 1024L
-            usableCacheBytes < 700L * 1024L * 1024L -> 24L * 1024L * 1024L
-            else -> 48L * 1024L * 1024L
-        }
-        val maxMemPercent = when {
-            isMobile -> 0.20
-            isLowRamDevice -> 0.06
-            else -> 0.12
+        val maxDiskCacheBytes = if (usableCacheBytes == Long.MAX_VALUE) {
+            512L * 1024L * 1024L
+        } else {
+            (usableCacheBytes / 4L).coerceAtLeast(64L * 1024L * 1024L)
         }
         Coil.setImageLoader(
             ImageLoader.Builder(applicationContext)
                 .okHttpClient(DnsXResolver.imageOkHttpClient())
-                .bitmapConfig(Bitmap.Config.RGB_565)
-                .allowRgb565(true)
-                .bitmapFactoryMaxParallelism(if (isMobile) 6 else if (isLowRamDevice) 2 else 4)
+                .bitmapFactoryMaxParallelism(8)
                 .crossfade(false)
                 .respectCacheHeaders(false)
                 .memoryCache {
                     MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(maxMemPercent)
+                        .maxSizePercent(0.25)
                         .build()
                 }
                 .diskCache {
@@ -313,22 +300,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Suppress("DEPRECATION")
-    @kotlin.OptIn(coil.annotation.ExperimentalCoilApi::class)
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        ) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
-            DnsXResolver.evictIdleConnections()
-            if (!BuildConfig.IS_MOBILE) {
-                val usableBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
-                if (usableBytes < 320L * 1024L * 1024L ||
-                    level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-                ) {
-                    runCatching { Coil.imageLoader(applicationContext).diskCache?.clear() }
-                }
-            }
         }
     }
 

@@ -388,9 +388,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!BuildConfig.IS_MOBILE) {
                     java.io.File(appContext.filesDir, "vod_download_queue.json").takeIf { it.exists() }?.delete()
-                    if (appContext.cacheDir.usableSpace < 150L * 1024L * 1024L) {
-                        java.io.File(appContext.cacheDir, "image_cache").deleteRecursively()
-                    }
                 }
             }
             // Pre-warm MediaCodecList, DNS, & OkHttp pool off the main thread so first TV launch & first zap are instant
@@ -1028,9 +1025,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE && it != HomeTab.YOUTUBE } ?: HomeTab.FEATURED
         _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
 
-        val identityResetJob = if (!allowLiveReplacement) {
+        val sessionWarmJob = if (!allowLiveReplacement) {
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { networkRepo.resetPortalIdentity() }
+                runCatching { networkRepo.portalClient.ensureSession() }
             }
         } else {
             null
@@ -1090,10 +1087,10 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        if (identityResetJob != null) {
+        if (sessionWarmJob != null) {
             val splashWaitMs = if (hasInternetNetwork()) 2_800L else 120L
             withTimeoutOrNull(splashWaitMs) {
-                identityResetJob.join()
+                sessionWarmJob.join()
             }
         }
 
@@ -1258,19 +1255,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val current = detailCache[item.id]
         if (current == null || (current.seasons.isEmpty() && item.seasons.isNotEmpty())) {
             detailCache[item.id] = item
-            if (detailCache.size > 2500) {
-                val protectedIds = buildSet {
-                    addAll(preferences.value.watchHistory.keys)
-                    _uiState.value.backStack.forEach { screen ->
-                        if (screen is AppScreen.Detail) add(screen.mediaId)
-                    }
-                    (_uiState.value.activePlayback as? PlayerTarget.Vod)?.let { add(it.item.id) }
-                    add(item.id)
-                }
-                val oldestEvictable = detailCache.keys.firstOrNull { it !in protectedIds }
-                    ?: detailCache.keys.firstOrNull()
-                if (oldestEvictable != null) detailCache.remove(oldestEvictable)
-            }
         }
     }
 

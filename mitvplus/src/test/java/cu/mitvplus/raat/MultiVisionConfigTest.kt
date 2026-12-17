@@ -31,8 +31,8 @@ class MultiVisionConfigTest {
         assertNotSame(playerClient, imageClient)
         assertNotSame(playerClient.dispatcher, portalClient.dispatcher)
         assertNotSame(playerClient.dispatcher, imageClient.dispatcher)
-        assertTrue(playerClient.dispatcher.maxRequestsPerHost >= 4)
-        assertTrue(imageClient.dispatcher.maxRequestsPerHost <= 2)
+        assertTrue(playerClient.dispatcher.maxRequestsPerHost >= 12)
+        assertTrue(imageClient.dispatcher.maxRequestsPerHost >= 8)
 
         val downloadClient = DnsXResolver.downloadOkHttpClient()
         assertNotSame(downloadClient, playerClient)

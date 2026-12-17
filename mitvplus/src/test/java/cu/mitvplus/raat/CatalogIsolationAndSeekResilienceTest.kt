@@ -450,10 +450,10 @@ class CatalogIsolationAndSeekResilienceTest {
     }
 
     @Test
-    fun `vod watchdog prevents periodic forward jumps on long 720p streams`() {
-        // Non-YouTube VOD allows 28s tolerance (above 25s OkHttp read timeout) instead of 8s
+    fun `vod watchdog prevents periodic forward jumps on long 720p and anime streams`() {
+        // Non-YouTube VOD allows 65s tolerance (above 60s OkHttp read timeout)
         assertEquals(
-            28,
+            65,
             VodSubtitleSupport.resolveVodStallThresholdSeconds(
                 isYouTubeVod = false,
                 isLongYouTubeVod = false,
@@ -462,7 +462,7 @@ class CatalogIsolationAndSeekResilienceTest {
             )
         )
         assertEquals(
-            24,
+            36,
             VodSubtitleSupport.resolveVodStallThresholdSeconds(
                 isYouTubeVod = true,
                 isLongYouTubeVod = true,
@@ -501,14 +501,38 @@ class CatalogIsolationAndSeekResilienceTest {
         assertFalse(VodSubtitleSupport.shouldResetVodRecoveryCounters(8_000L))
         assertTrue(VodSubtitleSupport.shouldResetVodRecoveryCounters(120_000L))
 
-        // Active HTTP download advancing bufferedPosition pauses stall countdown on regular VOD
+        // Static anime frames (e.g. Inuyasha held cels) must NOT trigger fake video freeze seek/reload
+        assertFalse(
+            VodSubtitleSupport.isVodVideoDecoderActuallyFrozen(
+                renderedNow = 14_400,
+                lastRenderedFrames = 14_400,
+                droppedNow = 0,
+                lastDroppedFrames = 0,
+                skippedNow = 0,
+                lastSkippedFrames = 0
+            )
+        )
+        // Real decoder stall: rendered frames stuck while dropped/skipped buffers keep climbing
+        assertTrue(
+            VodSubtitleSupport.isVodVideoDecoderActuallyFrozen(
+                renderedNow = 14_400,
+                lastRenderedFrames = 14_400,
+                droppedNow = 25,
+                lastDroppedFrames = 10,
+                skippedNow = 0,
+                lastSkippedFrames = 0
+            )
+        )
+
+        // Active HTTP download advancing bufferedPosition pauses stall countdown up to 90s
         assertTrue(
             VodSubtitleSupport.isActivelyBufferingVodDownload(
                 isVodTarget = true,
                 isYouTubeVod = false,
                 isBufferingState = true,
                 nowBufferedPosMs = 5_820_512L,
-                lastBufferedPosMs = 5_820_000L
+                lastBufferedPosMs = 5_820_000L,
+                activeBufferingSeconds = 60
             )
         )
         assertFalse(
@@ -520,7 +544,6 @@ class CatalogIsolationAndSeekResilienceTest {
                 lastBufferedPosMs = 5_820_000L
             )
         )
-        // Active-buffering grace MUST stop after 18s so a throttled CDN triggers failover instead of infinite loader
         assertFalse(
             VodSubtitleSupport.isActivelyBufferingVodDownload(
                 isVodTarget = true,
@@ -528,13 +551,13 @@ class CatalogIsolationAndSeekResilienceTest {
                 isBufferingState = true,
                 nowBufferedPosMs = 5_821_000L,
                 lastBufferedPosMs = 5_820_000L,
-                activeBufferingSeconds = 18
+                activeBufferingSeconds = 90
             )
         )
 
-        // Retry policy fails fast (2 retries) when backup VOD mirrors are available
-        assertEquals(2, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = true))
-        assertEquals(3, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = false))
+        // Patient retry policy avoids premature reloads/re-seeks on transient CDN hiccups
+        assertEquals(6, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = true))
+        assertEquals(6, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = false))
 
         // Degraded VOD CDN host is demoted immediately on re-entry / cached resolution
         VodMediaCache.clearResolvedStreamCache()
@@ -563,6 +586,49 @@ class CatalogIsolationAndSeekResilienceTest {
         assertEquals(healthyMirror, reordered?.url)
         assertEquals(stalledPrimary, reordered?.backupUrls?.lastOrNull()?.url)
         VodMediaCache.clearDegradedVodCdnHosts()
+        VodMediaCache.clearResolvedStreamCache()
+    }
+
+    @Test
+    fun `vod and live network clients use generous timeouts without premature drops`() {
+        val vodClient = cu.mitvplus.raat.data.portal.DnsXResolver.playerVodStreamOkHttpClient()
+        val liveClient = cu.mitvplus.raat.data.portal.DnsXResolver.playerStreamOkHttpClient()
+        assertTrue(vodClient.readTimeoutMillis >= 60_000)
+        assertTrue(liveClient.readTimeoutMillis >= 30_000)
+    }
+
+    @Test
+    fun `vodMediaCache supports active disk caching and uncapped resolved entries`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        VodMediaCache.clearResolvedStreamCache()
+        for (i in 0 until 80) {
+            VodMediaCache.putCachedResolvedStream(
+                mediaId = "vod_uncapped_$i",
+                episodeId = null,
+                preferredHeight = 720,
+                trackIndex = null,
+                stream = ResolvedStream(url = "https://cdn.example.com/vod/$i.mp4")
+            )
+        }
+        assertNotNull(
+            VodMediaCache.getCachedResolvedStream(
+                mediaId = "vod_uncapped_0",
+                episodeId = null,
+                preferredHeight = 720,
+                trackIndex = null,
+                force = false
+            )
+        )
+        val dsFactory = VodMediaCache.buildVodDataSourceFactory(
+            context = context,
+            httpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+                cu.mitvplus.raat.data.portal.DnsXResolver.playerVodStreamOkHttpClient()
+            ),
+            targetUrl = "https://cdn.example.com/vod/inuyasha_ep1_media.mp4",
+            isHls = false,
+            bypassCache = false
+        )
+        assertTrue(dsFactory is androidx.media3.datasource.cache.CacheDataSource.Factory)
         VodMediaCache.clearResolvedStreamCache()
     }
 }

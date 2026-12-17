@@ -49,12 +49,9 @@ import kotlin.coroutines.CoroutineContext
 object VodMediaCache {
 
     private const val RESOLVED_TTL_MS = 15L * 60_000L
-    private const val MAX_RESOLVED_ENTRIES = 64
     private const val PREWARM_RANGE_END_BYTE = 524_287L
     private const val PREWARM_TAIL_BYTES = 262_144L
-    private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
-    private const val FIRETV_MAX_CACHE_BYTES = 220L * 1024L * 1024L
-    private const val MOBILE_MAX_CACHE_BYTES = 450L * 1024L * 1024L
+    private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L
 
     data class PrewarmCandidate(
@@ -217,13 +214,7 @@ object VodMediaCache {
         val now = System.currentTimeMillis()
         val key = resolutionKey(mediaId, episodeId, preferredHeight)
         resolutionCache[key] = CachedResolution(now, stream)
-        if (resolutionCache.size > MAX_RESOLVED_ENTRIES) {
-            resolutionCache.entries.removeIf { now - it.value.resolvedAtMs > RESOLVED_TTL_MS }
-            while (resolutionCache.size > MAX_RESOLVED_ENTRIES) {
-                val oldestKey = resolutionCache.entries.minByOrNull { it.value.resolvedAtMs }?.key ?: break
-                resolutionCache.remove(oldestKey)
-            }
-        }
+        resolutionCache.entries.removeIf { now - it.value.resolvedAtMs > RESOLVED_TTL_MS }
     }
 
     private class VodResolveGuard(val keys: Set<String>) : AbstractCoroutineContextElement(Key) {
@@ -309,9 +300,12 @@ object VodMediaCache {
                 if (usableBytes in 1 until MIN_REQUIRED_FREE_SPACE_BYTES) {
                     return@runCatching null
                 }
-                val capBytes = if (BuildConfig.IS_MOBILE) MOBILE_MAX_CACHE_BYTES else FIRETV_MAX_CACHE_BYTES
-                val fractionBytes = if (usableBytes > 0L) (usableBytes * 15L) / 100L else capBytes
-                val maxBytes = minOf(capBytes, fractionBytes).coerceAtLeast(48L * 1024L * 1024L)
+                // Use available free disk space without artificial MB caps, leaving only a small OS headroom.
+                val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
+                    (usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES).coerceAtLeast(128L * 1024L * 1024L)
+                } else {
+                    1024L * 1024L * 1024L
+                }
                 val evictor = LeastRecentlyUsedCacheEvictor(maxBytes)
                 val dbProvider = StandaloneDatabaseProvider(appContext)
                 SimpleCache(cacheDir, evictor, dbProvider).also {
@@ -330,9 +324,8 @@ object VodMediaCache {
     }
 
     /**
-     * Wraps [httpDataSourceFactory] in a read-only LRU sparse-range [CacheDataSource.Factory]
-     * during active VOD playback so prewarmed head/moov bytes open instantly without flash writes
-     * or stale range metadata interfering with forward seeks.
+     * Wraps [httpDataSourceFactory] in a read/write [CacheDataSource.Factory] during active VOD
+     * playback so downloaded segments stay cached for instant rewinds and seamless recovery.
      */
     fun buildVodDataSourceFactory(
         context: Context,
@@ -351,10 +344,13 @@ object VodMediaCache {
         if (isLocalOrHls) return defaultUpstream
 
         val cache = getOrCreateCache(context) ?: return defaultUpstream
+        val cacheSinkFactory = CacheDataSink.Factory()
+            .setCache(cache)
+            .setFragmentSize(CACHE_FRAGMENT_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(defaultUpstream)
-            .setCacheWriteDataSinkFactory(null)
+            .setCacheWriteDataSinkFactory(cacheSinkFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
