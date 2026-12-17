@@ -604,39 +604,14 @@ fun VodCategoryHomeContent(
                     derivedStateOf { !historyRowState.isScrollInProgress }
                 }
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = sidePad),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "Continuar viendo",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(XuperCrimsonDark.copy(alpha = 0.7f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "${historyDisplayItems.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = XuperGold
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "Continuar viendo",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = sidePad)
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(
                         state = historyRowState,
@@ -854,39 +829,14 @@ fun VodCategoryHomeContent(
                     derivedStateOf { !novedadesRowState.isScrollInProgress }
                 }
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = sidePad),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "Novedades",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(XuperCrimsonDark.copy(alpha = 0.7f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "${novedadesItems.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = XuperGold
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = "Novedades",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = sidePad)
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     LazyRow(
                         state = novedadesRowState,

@@ -289,6 +289,8 @@ class NovedadesRailTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Continuar viendo").assertExists()
         composeTestRule.onNodeWithText("Novedades").assertExists()
+        composeTestRule.onNodeWithText("2").assertDoesNotExist()
+        composeTestRule.onNodeWithText("7").assertDoesNotExist()
 
         // Vertical placement: Continuar viendo -> Novedades -> Destacados
         val cwBounds = composeTestRule.onNodeWithText("Continuar viendo").fetchSemanticsNode().boundsInRoot
