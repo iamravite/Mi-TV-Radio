@@ -290,7 +290,6 @@ fun Media3PlayerHost(
         onUpdateAudioAndSubs(audio, subEnabled, subLang, subSize, subColor, subBg)
     },
     onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
-    onPrewarmAdjacentLiveChannels: (currentChannel: LiveChannel, visibleChannels: List<LiveChannel>) -> Unit = { _, _ -> },
     onRecoverBlockedPlayback: (suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?) -> Result<ResolvedStream>)? = null,
     onResolveSeekableFallback: (suspend (target: PlayerTarget.Vod, excludedUrls: Set<String>) -> Result<ResolvedStream>)? = null,
     onToggleChannelFavorite: (String) -> Unit,
@@ -770,6 +769,8 @@ fun Media3PlayerHost(
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         }
+        resolvedStream = null
+        isResolvingStream = false
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         DnsXResolver.cancelPlaybackResolutionCalls()
         if (closeLiveSockets) {
@@ -859,7 +860,9 @@ fun Media3PlayerHost(
     LaunchedEffect(externalTarget) {
         if (activeTarget != externalTarget) {
             saveVodProgressSnapshot()
-            hardStopCurrentStream()
+            hardStopCurrentStream(
+                closeLiveSockets = activeTarget is PlayerTarget.Live || externalTarget is PlayerTarget.Live
+            )
             if (externalTarget is PlayerTarget.Live && liveDecoderPossiblyWedged) {
                 liveDecoderPossiblyWedged = false
                 playerInstanceNonce += 1
@@ -2640,9 +2643,6 @@ fun Media3PlayerHost(
                 liveRebufferBaselineFrames = -1
                 liveDecoderPossiblyWedged = false
                 isBuffering = false
-                (activeTarget as? PlayerTarget.Live)?.let { liveNow ->
-                    onPrewarmAdjacentLiveChannels(liveNow.channel, allLiveChannels)
-                }
             }
         }
     }

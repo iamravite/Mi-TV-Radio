@@ -157,7 +157,6 @@ fun SearchScreen(
     pendingAutoFocus: Boolean = false,
     onConsumeAutoFocus: () -> Unit = {},
     onRememberFocus: (String) -> Unit = {},
-    onFocusVodItem: (MediaItem) -> Unit = {},
     onQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
     onSearchSubmit: (String) -> Unit,
@@ -485,8 +484,8 @@ fun SearchScreen(
             delay(110L)
             val loader = Coil.imageLoader(searchPrefetchCtx)
             val isTv = !BuildConfig.IS_MOBILE
-            val reqW = if (isTv) 210 else 280
-            val reqH = if (isTv) 310 else 412
+            val reqW = if (isTv) 176 else 216
+            val reqH = if (isTv) 260 else 318
             val startIdx = (gridState.firstVisibleItemIndex + 4).coerceAtMost(searchPrefetchItems.lastIndex)
             val endIdx = (startIdx + 12).coerceAtMost(searchPrefetchItems.lastIndex)
             for (i in startIdx..endIdx) {
@@ -697,7 +696,6 @@ fun SearchScreen(
                                     .onFocusChanged {
                                         if (it.isFocused) {
                                             onRememberFocus(focusKey)
-                                            onFocusVodItem(item)
                                         }
                                     }
                             )
@@ -965,7 +963,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusVodItem(item)
                                                 }
                                             }
                                     )
@@ -1002,7 +999,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusVodItem(item)
                                                 }
                                             }
                                     )
@@ -1124,7 +1120,6 @@ fun SearchScreen(
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     onRememberFocus(focusKey)
-                                                    onFocusVodItem(item)
                                                 }
                                             }
                                     )
@@ -1210,7 +1205,6 @@ fun SearchScreen(
                                                 .onFocusChanged {
                                                     if (it.isFocused) {
                                                         onRememberFocus(focusKey)
-                                                        onFocusVodItem(item)
                                                     }
                                                 }
                                         )
@@ -1247,7 +1241,6 @@ fun SearchScreen(
                                                 .onFocusChanged {
                                                     if (it.isFocused) {
                                                         onRememberFocus(focusKey)
-                                                        onFocusVodItem(item)
                                                     }
                                                 }
                                         )

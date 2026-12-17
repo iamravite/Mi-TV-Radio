@@ -190,20 +190,21 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         val usableCacheBytes = runCatching { applicationContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val coilDiskCapBytes = if (BuildConfig.IS_MOBILE) 36L * 1024L * 1024L else 24L * 1024L * 1024L
         val maxDiskCacheBytes = if (usableCacheBytes == Long.MAX_VALUE) {
-            512L * 1024L * 1024L
+            coilDiskCapBytes
         } else {
-            (usableCacheBytes / 4L).coerceAtLeast(64L * 1024L * 1024L)
+            (usableCacheBytes / 16L).coerceIn(12L * 1024L * 1024L, coilDiskCapBytes)
         }
         Coil.setImageLoader(
             ImageLoader.Builder(applicationContext)
                 .okHttpClient(DnsXResolver.imageOkHttpClient())
-                .bitmapFactoryMaxParallelism(8)
+                .bitmapFactoryMaxParallelism(if (BuildConfig.IS_MOBILE) 6 else 4)
                 .crossfade(false)
                 .respectCacheHeaders(false)
                 .memoryCache {
                     MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.25)
+                        .maxSizePercent(if (BuildConfig.IS_MOBILE) 0.24 else 0.16)
                         .build()
                 }
                 .diskCache {
@@ -723,7 +724,6 @@ fun XuperTVApp(
                                     onExploreSection = { targetTab, rail ->
                                         viewModel.navigateTo(AppScreen.SectionExplorer(targetTab, rail))
                                     },
-                                    onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
                                     onRemoveContinueWatching = { item -> viewModel.removeWatchProgress(item.id) }
                                 )
                             }
@@ -893,7 +893,6 @@ fun XuperTVApp(
                         lastFocusedKey = viewModel.currentExplorerFocusKey(),
                         focusRestoreNonce = uiState.focusRestoreNonce,
                         onRememberFocus = { viewModel.rememberExplorerFocus(it) },
-                        onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
                         onBack = { viewModel.navigateBack() },
                         onOpenDetail = { item ->
                             viewModel.cacheVodItem(item)
@@ -926,7 +925,6 @@ fun XuperTVApp(
                         pendingAutoFocus = uiState.pendingSearchAutoFocus,
                         onConsumeAutoFocus = { viewModel.consumeSearchAutoFocus() },
                         onRememberFocus = { viewModel.rememberSearchFocus(it) },
-                        onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
                         onQueryChange = { viewModel.updateSearchQuery(it) },
                         onClearSearch = { viewModel.clearSearchQuery() },
                         onSearchSubmit = { viewModel.submitSearchQuery(it) },
@@ -1126,9 +1124,6 @@ fun XuperTVApp(
                 },
                 onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
                     viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)
-                },
-                onPrewarmAdjacentLiveChannels = { currentCh, visibleChs ->
-                    viewModel.prewarmAdjacentLiveChannels(currentCh, visibleChs)
                 },
                 onRecoverBlockedPlayback = { playTarget, prefHeight, trackIdx ->
                     viewModel.resolvePlayback(

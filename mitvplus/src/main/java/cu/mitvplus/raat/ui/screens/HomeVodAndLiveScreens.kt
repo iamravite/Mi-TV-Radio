@@ -156,7 +156,6 @@ fun VodCategoryHomeContent(
     onOpenDetail: (MediaItem) -> Unit,
     onPlayImmediate: (MediaItem) -> Unit,
     onExploreSection: (HomeTab, String?) -> Unit,
-    onFocusVodItem: (MediaItem) -> Unit = {},
     onRemoveContinueWatching: (MediaItem) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
@@ -510,8 +509,8 @@ fun VodCategoryHomeContent(
         delay(120L)
         val loader = coil.Coil.imageLoader(prefetchContext)
         val isTv = !BuildConfig.IS_MOBILE
-        val reqW = if (isTv) 210 else 280
-        val reqH = if (isTv) 310 else 412
+        val reqW = if (isTv) 176 else 216
+        val reqH = if (isTv) 260 else 318
         val startRailIdx = (listState.firstVisibleItemIndex - historyOffset - novedadesOffset - bannerCount).coerceAtLeast(0)
         val upcomingUrls = buildList {
             if (tab == HomeTab.FEATURED && listState.firstVisibleItemIndex <= bannerCount + historyOffset + 1) {
@@ -650,7 +649,6 @@ fun VodCategoryHomeContent(
                                                     pendingFocusHistoryDeleteId = null
                                                 }
                                                 onRememberFocus(focusKey)
-                                                onFocusVodItem(item)
                                             }
                                         }
                                         .onPreviewKeyEvent { keyEvent ->
@@ -877,9 +875,6 @@ fun VodCategoryHomeContent(
                                                 pendingFocusHistoryDeleteId = null
                                             }
                                             onRememberFocus(focusKey)
-                                            if (!item.isYouTube) {
-                                                onFocusVodItem(item)
-                                            }
                                         }
                                     }
                                     .onPreviewKeyEvent { keyEvent ->
@@ -1034,7 +1029,6 @@ fun VodCategoryHomeContent(
                                 .onFocusChanged {
                                     if (it.isFocused) {
                                         onRememberFocus(focusKey)
-                                        onFocusVodItem(item)
                                     }
                                 }
                                 .onPreviewKeyEvent { keyEvent ->

@@ -135,7 +135,7 @@ fun VodPreviewPlayerBox(
                 val horizontalRequest = remember(activeHorizontalUrl) {
                     ImageRequest.Builder(context)
                         .data(activeHorizontalUrl)
-                        .size(640, 360)
+                        .size(480, 270)
                         .scale(Scale.FILL)
                         .precision(Precision.INEXACT)
                         .bitmapConfig(Bitmap.Config.RGB_565)
@@ -172,7 +172,7 @@ fun VodPreviewPlayerBox(
                     val logoRequest = remember(activeLogoUrl) {
                         ImageRequest.Builder(context)
                             .data(activeLogoUrl)
-                            .size(360, 120)
+                            .size(280, 96)
                             .scale(Scale.FIT)
                             .precision(Precision.INEXACT)
                             .crossfade(200)

@@ -2519,7 +2519,6 @@ fun SectionExplorerScreen(
     lastFocusedKey: String? = null,
     focusRestoreNonce: Int = 0,
     onRememberFocus: (String) -> Unit = {},
-    onFocusVodItem: (MediaItem) -> Unit = {},
     onBack: () -> Unit,
     onOpenDetail: (MediaItem) -> Unit
 ) {
@@ -2691,8 +2690,8 @@ fun SectionExplorerScreen(
             delay(110L)
             val loader = Coil.imageLoader(explorerPrefetchCtx)
             val isTv = !BuildConfig.IS_MOBILE
-            val reqW = if (isTv) 210 else 280
-            val reqH = if (isTv) 310 else 412
+            val reqW = if (isTv) 176 else 216
+            val reqH = if (isTv) 260 else 318
             val startIdx = (gridState.firstVisibleItemIndex + 6).coerceAtMost(filtered.lastIndex)
             val endIdx = (startIdx + 14).coerceAtMost(filtered.lastIndex)
             for (i in startIdx..endIdx) {
@@ -2745,7 +2744,6 @@ fun SectionExplorerScreen(
                             .onFocusChanged {
                                 if (it.isFocused) {
                                     onRememberFocus(itemKey)
-                                    onFocusVodItem(item)
                                 }
                             }
                             .onPreviewKeyEvent { keyEvent ->

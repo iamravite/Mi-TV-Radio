@@ -59,7 +59,9 @@ object VodMediaCache {
     private const val PREWARM_RESUME_WINDOW_BYTES = 1_572_864L // 1.5 MB around saved resume offset
     private const val PREWARM_RESUME_BACKTRACK_BYTES = 262_144L
     private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
-    private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L
+    private const val MIN_REQUIRED_FREE_SPACE_BYTES = 128L * 1024L * 1024L
+    private const val VOD_CACHE_CAP_BYTES_MOBILE = 120L * 1024L * 1024L
+    private const val VOD_CACHE_CAP_BYTES_TV = 80L * 1024L * 1024L
 
     private val TRANSIENT_QUERY_PARAMS = setOf(
         "token", "auth", "expires", "exp", "sign", "sig", "hdnea", "st", "e", "md5", "t"
@@ -313,18 +315,43 @@ object VodMediaCache {
                 if (usableBytes in 1 until MIN_REQUIRED_FREE_SPACE_BYTES) {
                     return@runCatching null
                 }
-                // Use available free disk space without artificial MB caps, leaving only a small OS headroom.
-                val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
-                    (usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES).coerceAtLeast(128L * 1024L * 1024L)
+                val targetCapBytes = if (BuildConfig.IS_MOBILE) {
+                    VOD_CACHE_CAP_BYTES_MOBILE
                 } else {
-                    1024L * 1024L * 1024L
+                    VOD_CACHE_CAP_BYTES_TV
+                }
+                val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
+                    minOf(
+                        targetCapBytes,
+                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 2L).coerceAtLeast(32L * 1024L * 1024L)
+                    )
+                } else {
+                    targetCapBytes
                 }
                 val evictor = LeastRecentlyUsedCacheEvictor(maxBytes)
                 val dbProvider = StandaloneDatabaseProvider(appContext)
-                SimpleCache(cacheDir, evictor, dbProvider).also {
-                    simpleCache = it
+                SimpleCache(cacheDir, evictor, dbProvider).also { created ->
+                    simpleCache = created
+                    if (created.cacheSpace > maxBytes) {
+                        prewarmScope.launch {
+                            trimExcessCacheSpans(created, maxBytes)
+                        }
+                    }
                 }
             }.getOrNull()
+        }
+    }
+
+    private fun trimExcessCacheSpans(cache: SimpleCache, maxBytes: Long) {
+        runCatching {
+            if (cache.cacheSpace <= maxBytes) return
+            val allSpans = cache.keys
+                .flatMap { key -> runCatching { cache.getCachedSpans(key).toList() }.getOrDefault(emptyList()) }
+                .sortedBy { it.lastTouchTimestamp }
+            for (span in allSpans) {
+                if (cache.cacheSpace <= maxBytes) break
+                runCatching { cache.removeSpan(span) }
+            }
         }
     }
 
