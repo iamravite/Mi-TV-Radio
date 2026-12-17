@@ -330,7 +330,7 @@ class VodResilientPlaybackAndSeekTest {
     }
 
     @Test
-    fun `live resilient data source fails over across cdn mirrors mid segment caches segments in ram and keeps subsequent segments on healthy edge`() {
+    fun `live resilient data source fails over across cdn mirrors mid segment preserves fallback headers and avoids blacklisting healthy hosts`() {
         val segPayload = ByteArray(512) { i -> ((i * 17 + 3) and 0xFF).toByte() }
         val playlistText = """
             #EXTM3U
@@ -345,13 +345,38 @@ class VodResilientPlaybackAndSeekTest {
         val backupLiveUrl = "http://live-edge2.example.com/live/ch10.m3u8"
         val hostsHit = mutableListOf<String?>()
         val authsSent = mutableListOf<String?>()
+        val externalAuthsSent = mutableListOf<String?>()
+
+        val fallbackWithHeaders = fakeHttpFactory {
+            object : BaseDataSource(true), HttpDataSource {
+                private var delegate = FakeRangeHttpDataSource(
+                    payload = segPayload,
+                    supportRange = true,
+                    recordedHosts = hostsHit,
+                    recordedAuthHeaders = externalAuthsSent
+                )
+                override fun open(dataSpec: DataSpec): Long {
+                    externalAuthsSent.add("fallback_default_auth")
+                    return delegate.open(dataSpec)
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = delegate.read(buffer, offset, length)
+                override fun getUri(): Uri? = delegate.uri
+                override fun close() = delegate.close()
+                override fun getResponseCode(): Int = delegate.responseCode
+                override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+        }
 
         val factory = LiveResilientDataSourceFactory(
             mirrors = listOf(
                 LiveMirrorEndpoint(url = primaryLiveUrl, headers = mapOf("Content-Auth" to "live_auth_1")),
                 LiveMirrorEndpoint(url = backupLiveUrl, headers = mapOf("Content-Auth" to "live_auth_2"))
             ),
-            enableSegmentCache = true,
+            enableSegmentCache = false,
+            fallbackFactory = fallbackWithHeaders,
             endpointFactoryProvider = { mirror ->
                 if (mirror.url == primaryLiveUrl) {
                     fakeHttpFactory {
@@ -391,26 +416,18 @@ class VodResilientPlaybackAndSeekTest {
         ds1.close()
         assertArrayEquals(segPayload, out1.toByteArray())
         assertTrue(VodMediaCache.isVodCdnHostDegraded(primaryLiveUrl))
-        assertTrue(LiveSegmentMemoryCache.currentSizeBytes() >= segPayload.size)
+        assertFalse(VodMediaCache.isVodCdnHostDegraded(backupLiveUrl))
+        assertEquals(0L, LiveSegmentMemoryCache.currentSizeBytes())
 
-        // 2. Subsequent segment/re-anchor with a rotated token hits RAM cache cleanly with zero network calls!
-        val callsBefore = hostsHit.size
-        val ds2 = factory.createDataSource()
-        val segUrlRotatedToken = Uri.parse("http://live-edge2.example.com/live/seg_100.ts?token=xyz999&sign2=def")
-        ds2.open(DataSpec(segUrlRotatedToken))
-        val out2 = ByteArrayOutputStream()
-        while (true) {
-            val r = ds2.read(buf, 0, buf.size)
-            if (r == C.RESULT_END_OF_INPUT) break
-            out2.write(buf, 0, r)
-        }
-        ds2.close()
-        assertArrayEquals(segPayload, out2.toByteArray())
-        assertEquals(callsBefore, hostsHit.size)
+        // 2. External/redirected segment host uses fallbackFactory (preserving default auth headers)
+        val dsExternal = factory.createDataSource()
+        dsExternal.open(DataSpec(Uri.parse("http://redirected-edge99.example.net/live/seg_101.ts")))
+        dsExternal.close()
+        assertTrue(externalAuthsSent.contains("fallback_default_auth"))
     }
 
     @Test
-    fun `live hls buffer interceptor grants deeper start cushion for wide sliding windows over starlink`() {
+    fun `live hls buffer interceptor grants safe start cushion capped at 14s to avoid window eviction`() {
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         val widePlaylist = """
             #EXTM3U
@@ -437,10 +454,9 @@ class VodResilientPlaybackAndSeekTest {
             streamKey = "live_wide_test",
             baseUrl = null
         )
-        // 42s sliding window -> 50% capped at -21.0s/-22.0s cushion (> old 14s ceiling)
         val match = Regex("""#EXT-X-START:TIME-OFFSET=-(\d+(?:\.\d+)?)""").find(processed.manifestText)
         assertTrue(match != null)
         val offsetSec = match!!.groupValues[1].toDouble()
-        assertTrue("Expected deeper >=18s cushion for 42s window, got $offsetSec", offsetSec >= 18.0)
+        assertTrue("Expected safe bounded cushion in 10s..14.5s for 42s window, got $offsetSec", offsetSec in 10.0..14.5)
     }
 }

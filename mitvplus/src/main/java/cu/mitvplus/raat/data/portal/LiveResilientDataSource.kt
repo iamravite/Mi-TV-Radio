@@ -144,7 +144,8 @@ internal class LiveMirrorSessionState(initialIndex: Int = 0) {
 @OptIn(UnstableApi::class)
 class LiveResilientDataSourceFactory(
     private val mirrors: List<LiveMirrorEndpoint>,
-    private val enableSegmentCache: Boolean = true,
+    private val enableSegmentCache: Boolean = false,
+    private val fallbackFactory: HttpDataSource.Factory? = null,
     private val endpointFactoryProvider: (LiveMirrorEndpoint) -> HttpDataSource.Factory
 ) : DataSource.Factory {
 
@@ -157,15 +158,12 @@ class LiveResilientDataSourceFactory(
             mirrors = mirrors,
             sessionState = sessionState,
             enableSegmentCache = enableSegmentCache,
+            fallbackFactory = fallbackFactory,
             endpointFactoryProvider = endpointFactoryProvider
         )
     }
 
     companion object {
-        const val MIN_THROTTLE_WINDOW_MS = 4_000L
-        const val MIN_SUSTAINED_BYTES_PER_SEC = 40_000L
-        private const val MAX_TEE_SEGMENT_BYTES = 6 * 1024 * 1024
-
         fun buildOrderedMirrors(
             primaryUrl: String,
             primaryHeaders: Map<String, String>,
@@ -201,6 +199,7 @@ internal class LiveResilientDataSource(
     private val mirrors: List<LiveMirrorEndpoint>,
     private val sessionState: LiveMirrorSessionState,
     private val enableSegmentCache: Boolean,
+    private val fallbackFactory: HttpDataSource.Factory?,
     private val endpointFactoryProvider: (LiveMirrorEndpoint) -> HttpDataSource.Factory
 ) : BaseDataSource(/* isNetwork = */ true) {
 
@@ -227,16 +226,14 @@ internal class LiveResilientDataSource(
     private var isPlaylistRequest: Boolean = false
     private var isProgressiveLiveStream: Boolean = false
 
-    // RAM cache hit playback state
+    // RAM cache hit playback state (disabled by default for Live TV to avoid GC churn on FireTV)
     private var memorySlice: ByteArray? = null
     private var memoryOffset: Int = 0
     private var memoryRemaining: Int = 0
 
-    // Segment RAM tee buffer (only for full HLS segments, never playlists or unbounded live pipes)
+    // Segment RAM tee buffer (only when enableSegmentCache is explicitly enabled)
     private var teeBuffer: ByteArrayOutputStream? = null
     private var teeOverflowed: Boolean = false
-    private var openedNanoTime: Long = 0L
-    private var bytesReadThisOpen: Long = 0L
 
     private val cachedSourcesByUrl = HashMap<String, HttpDataSource>()
 
@@ -282,7 +279,10 @@ internal class LiveResilientDataSource(
             .setPosition(startPos)
             .setLength(reqLen)
         if (isSameMirrorGroup(origUri) && mirror.headers.isNotEmpty()) {
-            builder.setHttpRequestHeaders(mirror.headers)
+            val mergedHeaders = LinkedHashMap<String, String>(baseSpec.httpRequestHeaders.size + mirror.headers.size)
+            mergedHeaders.putAll(baseSpec.httpRequestHeaders)
+            mergedHeaders.putAll(mirror.headers)
+            builder.setHttpRequestHeaders(mergedHeaders)
         }
         return builder.build()
     }
@@ -312,7 +312,6 @@ internal class LiveResilientDataSource(
         val isHttpGet = dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET &&
             dataSpec.uri.scheme?.lowercase(Locale.US).let { it == "http" || it == "https" }
 
-        // Check in-memory segment cache first for HLS media segments
         if (enableSegmentCache && isHttpGet && !isPlaylistRequest && !isProgressiveLiveStream) {
             val cached = LiveSegmentMemoryCache.get(dataSpec.uri.toString())
             if (cached != null) {
@@ -336,9 +335,11 @@ internal class LiveResilientDataSource(
         }
 
         if (mirrors.isEmpty() || !isHttpGet || !isSameMirrorGroup(dataSpec.uri)) {
-            val directFactory = mirrors.firstOrNull()?.factory ?: endpointFactoryProvider(
-                LiveMirrorEndpoint(dataSpec.uri.toString())
-            )
+            val directFactory = fallbackFactory
+                ?: mirrors.firstOrNull()?.let { firstMirror ->
+                    firstMirror.factory ?: endpointFactoryProvider(firstMirror)
+                }
+                ?: endpointFactoryProvider(LiveMirrorEndpoint(dataSpec.uri.toString()))
             val direct = directFactory.createDataSource()
             activeUpstream = direct
             transferInitializing(dataSpec)
@@ -407,16 +408,13 @@ internal class LiveResilientDataSource(
                 val len = upstream.open(mirrorSpec)
                 upstreamOpened = true
                 openedUri = upstream.uri ?: mirrorSpec.uri
-                openedNanoTime = System.nanoTime()
-                bytesReadThisOpen = 0L
                 sessionState.setIndex(currentMirrorIdx, mirrorCount)
                 return len
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
-                VodMediaCache.markVodCdnHostDegraded(mirror.url)
-                clearDnsForUrl(mirror.url)
+                VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
                 if (mirrorCount > 1) {
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
@@ -427,11 +425,10 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                clearDnsForUrl(mirror.url)
                 if (!retriedSameHost && !isRetry) {
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
-                    VodMediaCache.markVodCdnHostDegraded(mirror.url)
+                    clearDnsForUrl(mirror.url)
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
                 }
@@ -454,7 +451,6 @@ internal class LiveResilientDataSource(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
 
-        // Serve from RAM cache if hit
         val mem = memorySlice
         if (mem != null) {
             if (memoryRemaining <= 0) return C.RESULT_END_OF_INPUT
@@ -486,7 +482,6 @@ internal class LiveResilientDataSource(
                 }
                 if (n > 0) {
                     currentPosition += n
-                    bytesReadThisOpen += n
                     bytesTransferred(n)
 
                     val tee = teeBuffer
@@ -496,24 +491,6 @@ internal class LiveResilientDataSource(
                         } else {
                             teeOverflowed = true
                             teeBuffer = null
-                        }
-                    }
-
-                    // If current CDN slows down dramatically during a live segment download,
-                    // pre-rotate sessionState so the very next segment/playlist jumps to a fast CDN.
-                    val elapsedMs = (System.nanoTime() - openedNanoTime) / 1_000_000L
-                    if (mirrors.size > 1 &&
-                        !isPlaylistRequest &&
-                        elapsedMs >= LiveResilientDataSourceFactory.MIN_THROTTLE_WINDOW_MS &&
-                        bytesReadThisOpen >= 64 * 1024L
-                    ) {
-                        val bps = (bytesReadThisOpen * 1000L) / elapsedMs.coerceAtLeast(1L)
-                        if (bps < LiveResilientDataSourceFactory.MIN_SUSTAINED_BYTES_PER_SEC) {
-                            mirrors.getOrNull(currentMirrorIdx)?.url?.let { slowUrl ->
-                                VodMediaCache.markVodCdnHostDegraded(slowUrl)
-                                clearDnsForUrl(slowUrl)
-                            }
-                            sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
                         }
                     }
                 }
@@ -526,12 +503,9 @@ internal class LiveResilientDataSource(
                 midReadAttempts -= 1
                 closeUpstreamQuietly()
                 mirrors.getOrNull(currentMirrorIdx)?.url?.let { failUrl ->
-                    VodMediaCache.markVodCdnHostDegraded(failUrl)
                     clearDnsForUrl(failUrl)
                 }
                 val base = rootSpec ?: throw io
-                // For progressive continuous TS pipes or manifests, re-open from position 0;
-                // for HLS media segments, resume cleanly at exact currentPosition byte offset.
                 val resumePos = if (isProgressiveLiveStream || isPlaylistRequest) {
                     teeBuffer = null
                     0L

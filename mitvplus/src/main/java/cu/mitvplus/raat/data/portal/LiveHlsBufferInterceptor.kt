@@ -194,14 +194,14 @@ object LiveHlsBufferInterceptor : Interceptor {
             if (headerInsertIdx >= insertPos - 1) headerInsertIdx = insertPos
         }
 
-        // 2. Ensure a generous #EXT-X-START cushion on sliding live windows so 720p/1080p streams
-        // absorb ~15s Starlink Mini satellite handovers without draining against the live edge.
+        // 2. Ensure a safe #EXT-X-START cushion on sliding live windows without pushing too close
+        // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
         if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
             val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
-            val safeOffset = (totalWindowSec * 0.50)
+            val safeOffset = (totalWindowSec * 0.45)
                 .coerceIn(4.5, maxSafe)
-                .coerceAtMost(22.0)
+                .coerceAtMost(14.0)
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             if (!hasStartTag) {
                 val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
@@ -209,7 +209,7 @@ object LiveHlsBufferInterceptor : Interceptor {
             } else if (
                 startTagIdx in lines.indices &&
                 existingStartOffsetSec != null &&
-                existingStartOffsetSec in -6.5..-0.01 &&
+                existingStartOffsetSec in -5.5..-0.01 &&
                 totalWindowSec >= 18.0
             ) {
                 lines[startTagIdx] = startLine

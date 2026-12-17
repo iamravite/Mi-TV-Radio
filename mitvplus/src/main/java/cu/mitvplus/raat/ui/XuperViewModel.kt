@@ -1737,29 +1737,22 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (curIdx < 0) return
         val nextChannel = visibleChannels[(curIdx + 1) % visibleChannels.size]
         val prevChannel = visibleChannels[(curIdx - 1 + visibleChannels.size) % visibleChannels.size]
-        val candidates = listOf(nextChannel, prevChannel).distinctBy { it.id }.filter { it.id != currentChannel.id }
-        if (candidates.isEmpty()) return
+        val hosts = listOf(nextChannel, prevChannel)
+            .distinctBy { it.id }
+            .filter { it.id != currentChannel.id }
+            .mapNotNull { candidate ->
+                candidate.streamUrl
+                    .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    ?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
+            }
+            .distinct()
+        if (hosts.isEmpty()) return
 
         adjacentLivePrewarmJob?.cancel()
         adjacentLivePrewarmJob = viewModelScope.launch(Dispatchers.IO) {
             delay(2_200L)
-            for (candidate in candidates) {
-                if (!isPlaybackActiveFlow.value) break
-                val directHost = candidate.streamUrl
-                    .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                    ?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
-                if (!directHost.isNullOrBlank()) {
-                    DnsXResolver.prewarmHostsAsync(listOf(directHost))
-                }
-                val prefHeight = effectiveResolutionForChannel(candidate.id)
-                runCatching {
-                    networkRepo.resolveLiveStream(
-                        channel = candidate,
-                        preferredHeight = prefHeight,
-                        trackIndex = null,
-                        force = false
-                    )
-                }
+            if (isPlaybackActiveFlow.value) {
+                DnsXResolver.prewarmHostsAsync(hosts)
             }
         }
     }

@@ -567,9 +567,9 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(35_000, 120_000, 1_500, 2_500)
+                .setBufferDurationsMs(30_000, 90_000, 2_000, 3_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(35_000, true)
+                .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -607,10 +607,10 @@ fun Media3PlayerHost(
         }
         val adaptiveFactory = if (isLiveSession) {
             AdaptiveTrackSelection.Factory(
-                12_000, // minDurationForQualityIncreaseMs
-                8_000,  // maxDurationForQualityDecreaseMs
+                8_000,  // minDurationForQualityIncreaseMs
+                5_000,  // maxDurationForQualityDecreaseMs
                 14_000, // minDurationToRetainAfterDiscardMs
-                0.65f   // bandwidthFraction
+                0.70f   // bandwidthFraction
             )
         } else {
             AdaptiveTrackSelection.Factory(
@@ -651,10 +651,10 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(0.93f)
-                            .setFallbackMaxPlaybackSpeed(1.02f)
-                            .setMinPossibleLiveOffsetSmoothingFactor(0.999f)
-                            .setProportionalControlFactor(0.06f)
+                            .setFallbackMinPlaybackSpeed(0.98f)
+                            .setFallbackMaxPlaybackSpeed(1.01f)
+                            .setMinPossibleLiveOffsetSmoothingFactor(0.995f)
+                            .setProportionalControlFactor(0.05f)
                             .build()
                     )
                 }
@@ -1325,6 +1325,7 @@ fun Media3PlayerHost(
                 transferListener = bandwidthMeter
             )
         } else if (!isYouTubeVodTarget &&
+            activeMirrorsForLive.isNotEmpty() &&
             (targetUrl.startsWith("http://", ignoreCase = true) ||
                 targetUrl.startsWith("https://", ignoreCase = true))
         ) {
@@ -1335,9 +1336,10 @@ fun Media3PlayerHost(
             )
             val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
                 mirrors = orderedLiveMirrors,
-                enableSegmentCache = looksLikeHls,
+                enableSegmentCache = false,
+                fallbackFactory = rawHttpDataSourceFactory,
                 endpointFactoryProvider = { mirror ->
-                    if (mirror.url == targetUrl.trim() && activeMirrorsForLive.isEmpty()) {
+                    if (mirror.url == targetUrl.trim()) {
                         rawHttpDataSourceFactory
                     } else {
                         val mUa = mirror.headers.entries
@@ -1363,15 +1365,13 @@ fun Media3PlayerHost(
             mediaItemBuilder.setMimeType(inferredMime)
         }
         if (activeTarget is PlayerTarget.Live) {
-            // Keep a deep 15s live cushion (up to 60s max offset) and gently stretch speed
-            // (0.93x-1.02x) to ride out Starlink Mini ~15s handovers without rebuffering.
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(15_000L)
-                    .setMinOffsetMs(8_000L)
-                    .setMaxOffsetMs(60_000L)
-                    .setMinPlaybackSpeed(0.93f)
-                    .setMaxPlaybackSpeed(1.02f)
+                    .setTargetOffsetMs(10_000L)
+                    .setMinOffsetMs(5_000L)
+                    .setMaxOffsetMs(45_000L)
+                    .setMinPlaybackSpeed(0.98f)
+                    .setMaxPlaybackSpeed(1.01f)
                     .build()
             )
         }
@@ -2121,9 +2121,7 @@ fun Media3PlayerHost(
                     latestTargetState is PlayerTarget.Live
                 ) {
                     LiveHlsBufferInterceptor.resetSession(cancelConnections = false)
-                    liveRebufferBaselineFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                     isBuffering = true
-                    exoPlayer.volume = 0f
                     exoPlayer.seekToDefaultPosition()
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
