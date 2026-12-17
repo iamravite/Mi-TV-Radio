@@ -240,20 +240,7 @@ object DnsXResolver : Dns {
                 return stale
             }
 
-            val systemAddrs = runCatching { okhttp3.Dns.SYSTEM.lookup(clean) }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { list ->
-                    val ipv4 = list.filter { it is java.net.Inet4Address }
-                    ipv4.ifEmpty { list }
-                }
-                .orEmpty()
-            if (systemAddrs.isNotEmpty()) {
-                cache[clean] = CacheEntry(systemAddrs, freshNow + 30_000L, "system")
-                return systemAddrs
-            }
-
-            throw UnknownHostException("DNS resolution failed for $hostname")
+            throw UnknownHostException("DoH resolution failed for $hostname")
         }
     }
 
@@ -651,7 +638,6 @@ object DnsXResolver : Dns {
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
-                .followSslRedirects(true)
                 .build()
             val created = LiveClientBundle(freshGen, client, openSockets)
             activeLiveBundleRef.set(created)

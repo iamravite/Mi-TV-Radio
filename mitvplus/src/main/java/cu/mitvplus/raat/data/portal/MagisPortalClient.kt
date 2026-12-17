@@ -1872,23 +1872,12 @@ class MagisPortalClient(
                     )
                 }
 
-                // Deduplicate functionally identical stream options and disambiguate duplicate labels.
-                // Prefer H.264/AVC over H.265/HEVC when heights tie for broader hardware decoder stability.
-                fun liveCodecRank(codec: String): Int {
-                    val norm = codec.lowercase().replace(Regex("[^a-z0-9]"), "")
-                    return when {
-                        "h264" in norm || "avc" in norm -> 0
-                        norm.isEmpty() -> 1
-                        "h265" in norm || "hevc" in norm -> 2
-                        else -> 1
-                    }
-                }
+                // Deduplicate functionally identical stream options and disambiguate duplicate labels
                 val dedupedVariants = rawVariants
                     .distinctBy { "${it.streamUrl}|${it.heightPx}|${it.codec}|${it.audioInfo}" }
                     .sortedWith(
                         compareByDescending<StreamQualityVariant> { if (it.heightPx > 0) 1 else 0 }
                             .thenByDescending { it.heightPx }
-                            .thenBy { liveCodecRank(it.codec) }
                     )
                 val labelCounts = dedupedVariants.groupingBy { it.label }.eachCount()
                 val seenLabels = mutableMapOf<String, Int>()
@@ -1916,30 +1905,14 @@ class MagisPortalClient(
                     .ifEmpty { cleanCode }
                 val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
 
-                val signedByHost = liveCdns.map { cdn ->
+                val backups = liveCdns.drop(1).map { cdn ->
                     val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
                     val bSig = signO3(bToken, startMoment)
                     val bAuth = "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
-                    cdn.cflHost to makeHeaders(bAuth, chosenLicense)
-                }
-                val primaryUrl = chosenVariant.streamUrl
-                val backups = buildList {
-                    val seenUrls = hashSetOf(primaryUrl)
-                    // Secondary HTTP CDN mirrors first
-                    signedByHost.drop(1).forEach { (host, hdrs) ->
-                        val httpUrl = "http://$host/live/$chosenPlayCode.m3u8"
-                        if (seenUrls.add(httpUrl)) {
-                            add(BackupStreamUrl(url = httpUrl, headers = hdrs))
-                        }
-                    }
-                    // HTTPS mirrors as fallback when cleartext port 80 is blocked or fails
-                    signedByHost.forEach { (host, hdrs) ->
-                        val hostOnly = host.substringBefore(':')
-                        val httpsUrl = "https://$hostOnly/live/$chosenPlayCode.m3u8"
-                        if (seenUrls.add(httpsUrl)) {
-                            add(BackupStreamUrl(url = httpsUrl, headers = hdrs))
-                        }
-                    }
+                    BackupStreamUrl(
+                        url = "http://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
+                        headers = makeHeaders(bAuth, chosenLicense)
+                    )
                 }
 
                 val resolved = ResolvedStream(

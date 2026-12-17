@@ -197,9 +197,8 @@ object LiveHlsBufferInterceptor : Interceptor {
         // 2. Ensure a safe #EXT-X-START cushion on sliding live windows without pushing too close
         // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-        val marginFromTail = targetDuration * 1.5
-        if (rawSegIndices.size >= 4 && totalWindowSec >= 16.0) {
-            val maxSafe = (totalWindowSec - marginFromTail).coerceAtLeast(4.5)
+        if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
+            val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
             val safeOffset = (totalWindowSec * 0.45)
                 .coerceIn(4.5, maxSafe)
                 .coerceAtMost(14.0)
@@ -214,14 +213,6 @@ object LiveHlsBufferInterceptor : Interceptor {
                 totalWindowSec >= 18.0
             ) {
                 lines[startTagIdx] = startLine
-            }
-        } else if (rawSegIndices.size == 3 && totalWindowSec >= 15.0) {
-            val maxSafe = (totalWindowSec - marginFromTail).coerceAtLeast(3.0)
-            val safeOffset = (totalWindowSec * 0.30).coerceIn(3.0, minOf(5.0, maxSafe))
-            val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
-            if (!hasStartTag) {
-                val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
-                lines.add(insertAt, startLine)
             }
         }
 
