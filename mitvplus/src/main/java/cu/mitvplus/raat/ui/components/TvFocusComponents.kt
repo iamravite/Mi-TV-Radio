@@ -790,8 +790,8 @@ fun XuperPosterCard(
                 }
             }
 
-            // Bottom title gradient overlay (always legible on hero tiles, YouTube cards, or when focused)
-            val showOverlay = isHeroTile || isFocused || item.isYouTube
+            // Bottom title gradient overlay (only on hero tiles or when focused, matching all VOD cards)
+            val showOverlay = isHeroTile || isFocused
             if (showOverlay) {
                 val overlayModifier = if (isTv) {
                     Modifier.background(CinemaScrimDeep)
@@ -817,7 +817,7 @@ fun XuperPosterCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (isHeroTile || isFocused || item.isYouTube || !hasLoadedPoster) {
+                        if (isHeroTile || isFocused || !hasLoadedPoster) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (isFocused) {

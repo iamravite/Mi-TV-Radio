@@ -639,4 +639,86 @@ class NovedadesRailTest {
             }
         }
     }
+
+    @Test
+    fun `youtube cards in continuar viendo and novedades only show title and channel overlay when focused`() {
+        val ytCwItem = YouTubeVideoItem(
+            videoId = "yt_cw_1",
+            title = "Video En Curso",
+            channelId = "UC_CW",
+            channelName = "Canal CW",
+            channelHandle = "@canalcw",
+            thumbnailUrl = "https://i.ytimg.com/vi/yt_cw_1/hqdefault.jpg",
+            durationSeconds = 900,
+            publishedText = "2026-12-16"
+        ).toMediaItem("Continuar viendo")
+        val ytNovItem = YouTubeVideoItem(
+            videoId = "yt_nov_focus",
+            title = "Video Novedad YT",
+            channelId = "UC_NOV",
+            channelName = "Canal Novedad",
+            channelHandle = "@canalnov",
+            thumbnailUrl = "https://i.ytimg.com/vi/yt_nov_focus/hqdefault.jpg",
+            durationSeconds = 600,
+            publishedText = "2026-12-15"
+        ).toMediaItem("Novedades")
+        val otherVod = sampleVod("vod_1", "Peli Destacada", 2026, MediaKind.MOVIE, HomeTab.FEATURED)
+
+        val watchHistory = mapOf(
+            ytCwItem.id to WatchHistoryEntry(
+                mediaId = ytCwItem.id,
+                title = ytCwItem.title,
+                posterUrl = ytCwItem.posterUrl,
+                backdropUrl = ytCwItem.backdropUrl,
+                portalType = "youtube",
+                positionMs = 30_000L,
+                durationMs = 600_000L,
+                updatedAtMs = 2_000_000L,
+                youtubeChannelId = "UC_CW",
+                youtubeChannelName = "Canal CW",
+                youtubeChannelHandle = "@canalcw"
+            )
+        )
+
+        composeTestRule.setContent {
+            XuperTVTheme {
+                Box(modifier = Modifier.requiredSize(960.dp, 900.dp)) {
+                    VodCategoryHomeContent(
+                        tab = HomeTab.FEATURED,
+                        catalogState = CatalogLoadState.Ready("OK"),
+                        rails = listOf(CatalogRail("Destacados", listOf(otherVod))),
+                        watchHistory = watchHistory,
+                        allVodItems = listOf(ytCwItem, otherVod),
+                        novedadesItems = listOf(ytNovItem),
+                        isCompactScale = BuildConfig.IS_MOBILE,
+                        onRetryCatalog = {},
+                        onOpenDetail = {},
+                        onPlayImmediate = {},
+                        onExploreSection = { _, _ -> }
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        // Unfocused YouTube cards must NOT show channel/date/duration dark bottom overlay
+        composeTestRule.onNodeWithText("Canal CW", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Canal Novedad", substring = true).assertDoesNotExist()
+
+        // Focusing the YouTube card in Continuar viendo reveals its dark overlay with channel metadata
+        composeTestRule.onNodeWithTag("history_card_${ytCwItem.id}")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Canal CW", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Canal Novedad", substring = true).assertDoesNotExist()
+
+        // Moving focus to the YouTube card in Novedades hides the first overlay and reveals Novedades' overlay
+        composeTestRule.onNodeWithTag("novedades_card_${ytNovItem.id}")
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Canal CW", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Canal Novedad", substring = true).assertExists()
+    }
 }
+
