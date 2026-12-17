@@ -373,7 +373,7 @@ object YouTubeFilter {
         val totalMinutes = if (durationSeconds < 60) 1 else (durationSeconds / 60)
         val hours = totalMinutes / 60
         val minutes = totalMinutes % 60
-        return String.format(Locale.US, "(%dh %02dm)", hours, minutes)
+        return String.format(Locale.US, "%dh:%02dm", hours, minutes)
     }
 
     private fun normalizeForSearch(raw: String): String {

@@ -864,23 +864,35 @@ private fun YouTubeVideoCard(
                     )
                     val channelLabel = video.channelName.trim()
                     val dateDurationLabel = video.dateAndDurationText()
-                    if (channelLabel.isNotBlank()) {
-                        Text(
-                            text = channelLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (dateDurationLabel.isNotBlank()) {
-                        Text(
-                            text = dateDurationLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (channelLabel.isNotBlank() || dateDurationLabel.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (channelLabel.isNotBlank()) {
+                                Text(
+                                    text = channelLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.5.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            if (dateDurationLabel.isNotBlank()) {
+                                val suffix = if (channelLabel.isNotBlank()) "· $dateDurationLabel" else dateDurationLabel
+                                Text(
+                                    text = suffix,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.5.sp,
+                                    color = TextSecondary.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
 

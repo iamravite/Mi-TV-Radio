@@ -146,7 +146,7 @@ data class YouTubeVideoItem(
         return buildList {
             if (datePart.isNotBlank()) add(datePart)
             if (durationPart.isNotBlank()) add(durationPart)
-        }.joinToString(" ")
+        }.joinToString(" · ")
     }
 
     fun cardMetadataText(nowMs: Long = System.currentTimeMillis()): String {

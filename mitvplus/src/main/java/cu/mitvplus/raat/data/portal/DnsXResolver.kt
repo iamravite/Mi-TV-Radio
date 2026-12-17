@@ -1,7 +1,6 @@
 package cu.mitvplus.raat.data.portal
 
 import cu.mitvplus.raat.BuildConfig
-import cu.mitvplus.raat.data.model.DnsSystemMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,7 +54,6 @@ object DnsXResolver : Dns {
 
     private const val CACHE_TTL_MS = 600_000L
     private const val STATIC_TTL_MS = 90_000L
-    private const val SYSTEM_TTL_MS = 300_000L
     private const val PROVIDER_COOLDOWN_MS = 45_000L
     const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
     const val CATALOG_SYNC_TAG = "catalog_sync"
@@ -116,9 +114,10 @@ object DnsXResolver : Dns {
     )
 
     private val activeLiveBundleRef = AtomicReference<LiveClientBundle?>(null)
+    private val _networkChangeVersion = MutableStateFlow(0L)
+    val networkChangeVersion: StateFlow<Long> = _networkChangeVersion.asStateFlow()
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
     private val dohRaceExecutor by lazy { Executors.newFixedThreadPool(4) }
-    private val systemDnsExecutor by lazy { Executors.newCachedThreadPool() }
     private val prewarmExecutor by lazy { Executors.newFixedThreadPool(3) }
 
     private fun buildBoundedDispatcher(maxTotal: Int, maxPerHost: Int): Dispatcher =
@@ -129,7 +128,15 @@ object DnsXResolver : Dns {
 
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(Dns.SYSTEM)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    return if (isIpv4(hostname)) {
+                        listOf(InetAddress.getByName(hostname))
+                    } else {
+                        throw UnknownHostException("Direct DNS disabled for DoH transport: $hostname")
+                    }
+                }
+            })
             .dispatcher(buildBoundedDispatcher(maxTotal = 12, maxPerHost = 4))
             .connectionPool(ConnectionPool(6, 120, TimeUnit.SECONDS))
             .connectTimeout(1300, TimeUnit.MILLISECONDS)
@@ -145,23 +152,6 @@ object DnsXResolver : Dns {
                         HttpsURLConnection.getDefaultHostnameVerifier().verify(provider.ip, session)
                 }
                 .build()
-        }
-    }
-
-    @Volatile
-    private var currentDnsMode: DnsSystemMode = DnsSystemMode.DIRECT
-
-    private val _networkChangeVersion = MutableStateFlow(0L)
-    val networkChangeVersion: StateFlow<Long> = _networkChangeVersion.asStateFlow()
-
-    fun getDnsMode(): DnsSystemMode = currentDnsMode
-
-    fun setDnsMode(mode: DnsSystemMode) {
-        val changed = currentDnsMode != mode
-        currentDnsMode = mode
-        if (changed) {
-            cache.clear()
-            evictIdleConnections()
         }
     }
 
@@ -191,14 +181,6 @@ object DnsXResolver : Dns {
         }
     }
 
-    private fun isUsablePublicAddress(addr: InetAddress): Boolean {
-        return !addr.isLoopbackAddress &&
-            !addr.isAnyLocalAddress &&
-            !addr.isLinkLocalAddress &&
-            !addr.isSiteLocalAddress &&
-            !addr.isMulticastAddress
-    }
-
     fun prewarmHostsAsync(hosts: Collection<String>) {
         val unique = hosts.asSequence()
             .map { it.trim().lowercase() }
@@ -213,22 +195,6 @@ object DnsXResolver : Dns {
                     runCatching { lookup(host) }
                 }
             }
-        }
-    }
-
-    private fun lookupSystemDnsWithTimeout(hostname: String, timeoutMs: Long = 1_400L): List<InetAddress> {
-        val future = runCatching {
-            systemDnsExecutor.submit<List<InetAddress>> {
-                Dns.SYSTEM.lookup(hostname)
-                    .filter(::isUsablePublicAddress)
-                    .sortedBy { if (it is Inet4Address) 0 else 1 }
-            }
-        }.getOrNull() ?: return emptyList()
-        return try {
-            future.get(timeoutMs, TimeUnit.MILLISECONDS).orEmpty()
-        } catch (_: Exception) {
-            future.cancel(true)
-            emptyList()
         }
     }
 
@@ -252,70 +218,29 @@ object DnsXResolver : Dns {
                 return freshCached.addresses
             }
 
-            val mode = currentDnsMode
-            if (mode == DnsSystemMode.API_DOH) {
-                // Parallel DoH race first to bypass ISP DNS blocking/poisoning at minimum latency
-                val dohAddresses = queryDohSynchronously(clean)
-                if (dohAddresses.isNotEmpty()) {
-                    cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
-                    staleCache[clean] = dohAddresses
-                    return dohAddresses
-                }
-
-                val bootstrapIps = staticBootstrap[clean]
-                if (!bootstrapIps.isNullOrEmpty()) {
-                    val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
-                    if (addrs.isNotEmpty()) {
-                        cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
-                        return addrs
-                    }
-                }
-
-                val systemAddrs = lookupSystemDnsWithTimeout(hostname)
-                if (systemAddrs.isNotEmpty()) {
-                    cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
-                    staleCache[clean] = systemAddrs
-                    return systemAddrs
-                }
-
-                staleCache[clean]?.takeIf { it.isNotEmpty() }?.let { stale ->
-                    cache[clean] = CacheEntry(stale, freshNow + 30_000L, "stale")
-                    return stale
-                }
-
-                throw UnknownHostException("DoH and System DNS failed for $hostname")
-            } else {
-                // Fast bounded System DNS first; if slow/poisoned, race DoH in parallel immediately
-                val systemAddrs = lookupSystemDnsWithTimeout(hostname)
-                if (systemAddrs.isNotEmpty()) {
-                    cache[clean] = CacheEntry(systemAddrs, freshNow + SYSTEM_TTL_MS, "system")
-                    staleCache[clean] = systemAddrs
-                    return systemAddrs
-                }
-
-                val dohAddresses = queryDohSynchronously(clean)
-                if (dohAddresses.isNotEmpty()) {
-                    cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
-                    staleCache[clean] = dohAddresses
-                    return dohAddresses
-                }
-
-                val bootstrapIps = staticBootstrap[clean]
-                if (!bootstrapIps.isNullOrEmpty()) {
-                    val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
-                    if (addrs.isNotEmpty()) {
-                        cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
-                        return addrs
-                    }
-                }
-
-                staleCache[clean]?.takeIf { it.isNotEmpty() }?.let { stale ->
-                    cache[clean] = CacheEntry(stale, freshNow + 30_000L, "stale")
-                    return stale
-                }
-
-                throw UnknownHostException("System DNS and DoH failed for $hostname")
+            // Always resolve domains via encrypted DoH first to bypass ISP DNS blocking/poisoning.
+            val dohAddresses = queryDohSynchronously(clean)
+            if (dohAddresses.isNotEmpty()) {
+                cache[clean] = CacheEntry(dohAddresses, freshNow + CACHE_TTL_MS, "doh")
+                staleCache[clean] = dohAddresses
+                return dohAddresses
             }
+
+            val bootstrapIps = staticBootstrap[clean]
+            if (!bootstrapIps.isNullOrEmpty()) {
+                val addrs = bootstrapIps.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
+                if (addrs.isNotEmpty()) {
+                    cache[clean] = CacheEntry(addrs, freshNow + STATIC_TTL_MS, "static")
+                    return addrs
+                }
+            }
+
+            staleCache[clean]?.takeIf { it.isNotEmpty() }?.let { stale ->
+                cache[clean] = CacheEntry(stale, freshNow + 30_000L, "stale")
+                return stale
+            }
+
+            throw UnknownHostException("DoH resolution failed for $hostname")
         }
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -644,5 +645,38 @@ class FireTvNavigationAndUxFixesTest {
     }
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("player_fav_button").assertExists()
+  }
+
+  @Test
+  fun `settings playback panel omits dns selector and direct dns labels`() {
+    composeTestRule.setContent {
+      XuperTVTheme {
+        SettingsScreen(
+          initialPanel = SettingsPanel.PLAYBACK,
+          preferences = UserPreferencesState(),
+          allVodItems = emptyList(),
+          diagnosticResults = emptyList(),
+          isRunningDiagnostics = false,
+          m3uStatusMessage = null,
+          isM3uBusy = false,
+          updateState = AppUpdateUiState(),
+          onUpdatePlayback = { _, _, _, _, _, _, _, _ -> },
+          onToggleM3uSource = {},
+          onAddCustomM3uSource = { _, _ -> },
+          onRemoveM3uSource = {},
+          onRunDiagnostics = {},
+          onCheckForUpdates = {},
+          onDownloadAndInstallUpdate = {},
+          onClearWatchHistory = {},
+          onRemoveSavedTitle = {},
+          onOpenDetail = {},
+          onBack = {}
+        )
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Sistema DNS de la Aplicación", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("DNS Directo", substring = true).assertDoesNotExist()
+    composeTestRule.onNodeWithText("DNS API", substring = true).assertDoesNotExist()
   }
 }

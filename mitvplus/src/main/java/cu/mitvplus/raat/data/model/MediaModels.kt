@@ -26,11 +26,6 @@ enum class AspectRatioMode(val label: String) {
     RATIO_4_3("4:3")
 }
 
-enum class DnsSystemMode(val label: String) {
-    DIRECT("Directo (Sistema)"),
-    API_DOH("Propio de la API (DoH)")
-}
-
 enum class SubtitleSize(val label: String, val fontSizeSp: Float) {
     SMALL("Pequeño", 16f),
     NORMAL("Normal", 20f),
@@ -334,7 +329,6 @@ data class UserPreferencesState(
     val subtitleSize: SubtitleSize = SubtitleSize.NORMAL,
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
-    val dnsSystemMode: DnsSystemMode = DnsSystemMode.DIRECT,
     val seasonalThemeMode: SeasonalThemeMode = SeasonalThemeMode.AUTO,
     val installedM3uSources: List<M3uAddonSource> = emptyList(),
     val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList()

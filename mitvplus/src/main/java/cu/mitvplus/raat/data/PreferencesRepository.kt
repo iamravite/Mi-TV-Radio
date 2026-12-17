@@ -8,7 +8,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import cu.mitvplus.raat.data.model.AspectRatioMode
-import cu.mitvplus.raat.data.model.DnsSystemMode
 import cu.mitvplus.raat.data.model.FavoriteSortOrder
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.LiveChannelSubtitleOverride
@@ -67,7 +66,6 @@ class PreferencesRepository(private val context: Context) {
         val ACKNOWLEDGED_RELEASE_FINGERPRINT = stringPreferencesKey("acknowledged_release_fingerprint")
         val PENDING_INSTALLED_RELEASE_FINGERPRINT = stringPreferencesKey("pending_installed_release_fingerprint")
         val PER_CHANNEL_RESOLUTION_JSON = stringPreferencesKey("per_channel_resolution_json")
-        val DNS_SYSTEM_MODE = stringPreferencesKey("dns_system_mode")
         val SEASONAL_THEME_MODE = stringPreferencesKey("seasonal_theme_mode")
         val YOUTUBE_SUBSCRIPTIONS_JSON = stringPreferencesKey("youtube_subscriptions_json")
         val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
@@ -101,7 +99,6 @@ class PreferencesRepository(private val context: Context) {
             subtitleSize = enumOrDefault(prefs[Keys.SUBTITLE_SIZE], SubtitleSize.NORMAL),
             subtitleColor = enumOrDefault(prefs[Keys.SUBTITLE_COLOR], SubtitleColor.WHITE),
             subtitleBackground = enumOrDefault(prefs[Keys.SUBTITLE_BG], SubtitleBackground.OUTLINE),
-            dnsSystemMode = enumOrDefault(prefs[Keys.DNS_SYSTEM_MODE], DnsSystemMode.DIRECT),
             seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
             installedM3uSources = m3uSources,
             youtubeSubscriptions = ytSubs
@@ -406,7 +403,6 @@ class PreferencesRepository(private val context: Context) {
         subtitleSize: SubtitleSize? = null,
         subtitleColor: SubtitleColor? = null,
         subtitleBackground: SubtitleBackground? = null,
-        dnsSystemMode: DnsSystemMode? = null,
         seasonalThemeMode: SeasonalThemeMode? = null
     ) {
         context.xuperDataStore.edit { prefs ->
@@ -418,7 +414,6 @@ class PreferencesRepository(private val context: Context) {
             subtitleSize?.let { prefs[Keys.SUBTITLE_SIZE] = it.name }
             subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
             subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
-            dnsSystemMode?.let { prefs[Keys.DNS_SYSTEM_MODE] = it.name }
             seasonalThemeMode?.let { prefs[Keys.SEASONAL_THEME_MODE] = it.name }
         }
     }
