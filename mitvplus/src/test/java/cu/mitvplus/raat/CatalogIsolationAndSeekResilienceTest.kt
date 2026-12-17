@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import cu.mitvplus.raat.data.CatalogDiskCache
 import cu.mitvplus.raat.data.M3uAndCatalogParser
 import cu.mitvplus.raat.data.NetworkRepository
+import cu.mitvplus.raat.data.model.BackupStreamUrl
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
@@ -446,5 +447,122 @@ class CatalogIsolationAndSeekResilienceTest {
                 isVodTarget = true
             )
         )
+    }
+
+    @Test
+    fun `vod watchdog prevents periodic forward jumps on long 720p streams`() {
+        // Non-YouTube VOD allows 28s tolerance (above 25s OkHttp read timeout) instead of 8s
+        assertEquals(
+            28,
+            VodSubtitleSupport.resolveVodStallThresholdSeconds(
+                isYouTubeVod = false,
+                isLongYouTubeVod = false,
+                inInitialVodPrep = false,
+                inPostSeekGrace = false
+            )
+        )
+        assertEquals(
+            24,
+            VodSubtitleSupport.resolveVodStallThresholdSeconds(
+                isYouTubeVod = true,
+                isLongYouTubeVod = true,
+                inInitialVodPrep = false,
+                inPostSeekGrace = true
+            )
+        )
+
+        // Regular VOD stream past 1h37m must NOT be flagged stale unless blocked (403/410)
+        assertFalse(
+            VodSubtitleSupport.isVodStreamTokenStale(
+                isYouTubeVod = false,
+                blockedError = false,
+                streamAgeMs = 97L * 60_000L,
+                isYouTubeUrlExpiringSoon = false
+            )
+        )
+        assertTrue(
+            VodSubtitleSupport.isVodStreamTokenStale(
+                isYouTubeVod = false,
+                blockedError = true,
+                streamAgeMs = 1_000L,
+                isYouTubeUrlExpiringSoon = false
+            )
+        )
+        assertTrue(
+            VodSubtitleSupport.isVodStreamTokenStale(
+                isYouTubeVod = true,
+                blockedError = false,
+                streamAgeMs = 8L * 60_000L,
+                isYouTubeUrlExpiringSoon = false
+            )
+        )
+
+        // Recovery counters must not reset after 8s; require 2 full minutes (120s)
+        assertFalse(VodSubtitleSupport.shouldResetVodRecoveryCounters(8_000L))
+        assertTrue(VodSubtitleSupport.shouldResetVodRecoveryCounters(120_000L))
+
+        // Active HTTP download advancing bufferedPosition pauses stall countdown on regular VOD
+        assertTrue(
+            VodSubtitleSupport.isActivelyBufferingVodDownload(
+                isVodTarget = true,
+                isYouTubeVod = false,
+                isBufferingState = true,
+                nowBufferedPosMs = 5_820_512L,
+                lastBufferedPosMs = 5_820_000L
+            )
+        )
+        assertFalse(
+            VodSubtitleSupport.isActivelyBufferingVodDownload(
+                isVodTarget = true,
+                isYouTubeVod = false,
+                isBufferingState = true,
+                nowBufferedPosMs = 5_820_100L,
+                lastBufferedPosMs = 5_820_000L
+            )
+        )
+        // Active-buffering grace MUST stop after 18s so a throttled CDN triggers failover instead of infinite loader
+        assertFalse(
+            VodSubtitleSupport.isActivelyBufferingVodDownload(
+                isVodTarget = true,
+                isYouTubeVod = false,
+                isBufferingState = true,
+                nowBufferedPosMs = 5_821_000L,
+                lastBufferedPosMs = 5_820_000L,
+                activeBufferingSeconds = 18
+            )
+        )
+
+        // Retry policy fails fast (2 retries) when backup VOD mirrors are available
+        assertEquals(2, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = true))
+        assertEquals(3, VodSubtitleSupport.resolveVodLoadRetryCount(isLiveTarget = false, isYouTubeVod = false, hasBackupMirrors = false))
+
+        // Degraded VOD CDN host is demoted immediately on re-entry / cached resolution
+        VodMediaCache.clearResolvedStreamCache()
+        VodMediaCache.clearDegradedVodCdnHosts()
+        val stalledPrimary = "https://cdn-slow.example.com/vod/ep9_media.mp4"
+        val healthyMirror = "https://cdn-fast.example.com/vod/ep9_media.mp4"
+        VodMediaCache.putCachedResolvedStream(
+            mediaId = "tcms_s13",
+            episodeId = "ep9",
+            preferredHeight = 720,
+            trackIndex = null,
+            stream = ResolvedStream(
+                url = stalledPrimary,
+                headers = mapOf("Content-Auth" to "a"),
+                backupUrls = listOf(BackupStreamUrl(healthyMirror, mapOf("Content-Auth" to "b")))
+            )
+        )
+        VodMediaCache.markVodCdnHostDegraded(stalledPrimary)
+        val reordered = VodMediaCache.getCachedResolvedStream(
+            mediaId = "tcms_s13",
+            episodeId = "ep9",
+            preferredHeight = 720,
+            trackIndex = null,
+            force = false
+        )
+        assertEquals(healthyMirror, reordered?.url)
+        assertEquals(stalledPrimary, reordered?.backupUrls?.lastOrNull()?.url)
+        VodMediaCache.clearDegradedVodCdnHosts()
+        VodMediaCache.clearResolvedStreamCache()
     }
 }

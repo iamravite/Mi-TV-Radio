@@ -72,7 +72,66 @@ object VodMediaCache {
 
     private val resolutionCache = ConcurrentHashMap<String, CachedResolution>()
     private val inFlightVodResolves = ConcurrentHashMap<String, CompletableDeferred<Result<ResolvedStream>>>()
+    private val vodHostDegradedUntil = ConcurrentHashMap<String, Long>()
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun extractVodHost(urlOrHost: String?): String {
+        val raw = urlOrHost?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        return if ("://" in raw) {
+            runCatching { Uri.parse(raw).host?.trim()?.lowercase().orEmpty() }
+                .getOrElse { raw.substringAfter("://").substringBefore('/').substringBefore(':').lowercase() }
+        } else {
+            raw.substringBefore('/').substringBefore(':').lowercase()
+        }
+    }
+
+    fun markVodCdnHostDegraded(urlOrHost: String?, cooldownMs: Long = 180_000L) {
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return
+        vodHostDegradedUntil[host] = System.currentTimeMillis() + cooldownMs.coerceAtLeast(5_000L)
+    }
+
+    fun isVodCdnHostDegraded(urlOrHost: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return false
+        val until = vodHostDegradedUntil[host] ?: return false
+        if (nowMs >= until) {
+            vodHostDegradedUntil.remove(host, until)
+            return false
+        }
+        return true
+    }
+
+    fun clearDegradedVodCdnHosts() {
+        vodHostDegradedUntil.clear()
+    }
+
+    fun reorderHealthyMirrors(stream: ResolvedStream): ResolvedStream {
+        if (stream.isYouTube || stream.backupUrls.isEmpty()) return stream
+        if (!isVodCdnHostDegraded(stream.url)) return stream
+        val healthyIdx = stream.backupUrls.indexOfFirst { !isVodCdnHostDegraded(it.url) }
+        if (healthyIdx < 0) return stream
+        val promoted = stream.backupUrls[healthyIdx]
+        val oldPrimaryBackup = cu.mitvplus.raat.data.model.BackupStreamUrl(
+            url = stream.url,
+            headers = stream.headers
+        )
+        val reorderedBackups = buildList {
+            stream.backupUrls.forEachIndexed { idx, entry ->
+                if (idx != healthyIdx && !isVodCdnHostDegraded(entry.url)) add(entry)
+            }
+            add(oldPrimaryBackup)
+            stream.backupUrls.forEachIndexed { idx, entry ->
+                if (idx != healthyIdx && isVodCdnHostDegraded(entry.url)) add(entry)
+            }
+        }
+        return stream.copy(
+            url = promoted.url,
+            headers = promoted.headers.ifEmpty { stream.headers },
+            backupUrls = reorderedBackups
+        )
+    }
 
     @Volatile
     private var activePrewarmJob: Job? = null
@@ -135,7 +194,7 @@ object VodMediaCache {
             if (now - entry.resolvedAtMs > RESOLVED_TTL_MS || expiredYt) {
                 resolutionCache.remove(key)
             } else {
-                return entry.stream
+                return reorderHealthyMirrors(entry.stream)
             }
         }
         val prefix = "${baseVodKey(mediaId, episodeId)}|"
@@ -144,7 +203,7 @@ object VodMediaCache {
                 (now - v.resolvedAtMs <= RESOLVED_TTL_MS) &&
                 !(v.stream.isYouTube && YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(v.stream.url))
         } ?: return null
-        return adaptStreamForPreferredHeight(fallbackEntry.value.stream, preferredHeight)
+        return reorderHealthyMirrors(adaptStreamForPreferredHeight(fallbackEntry.value.stream, preferredHeight))
     }
 
     fun putCachedResolvedStream(

@@ -391,7 +391,8 @@ fun Media3PlayerHost(
     var lastAutoAdvanceAtMs by remember { mutableLongStateOf(0L) }
     var episodeLoadedAtMs by remember(activeTarget) { mutableLongStateOf(System.currentTimeMillis()) }
     var vodFreezeRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
-    val vodInteractiveSeekParams = remember { SeekParameters(4_000_000L, 4_000_000L) }
+    val vodInteractiveSeekParams = remember { SeekParameters(4_000_000L, 500_000L) }
+    val lastObservedVodPosMsHolder = remember(activeTarget) { longArrayOf(0L) }
 
     val effectiveVodItem = remember(activeTarget, hydratedVodItem) {
         (activeTarget as? PlayerTarget.Vod)?.let { vod ->
@@ -803,7 +804,7 @@ fun Media3PlayerHost(
             isWaitingSeekSync = false
             seekSyncNonce += 1
             exoPlayer.volume = 0f
-            exoPlayer.setSeekParameters(SeekParameters.EXACT)
+            exoPlayer.setSeekParameters(vodInteractiveSeekParams)
         } else {
             isWaitingResumeSync = false
             isWaitingSeekSync = false
@@ -816,6 +817,18 @@ fun Media3PlayerHost(
 
     fun closePlayerCleanly() {
         saveVodProgressSnapshot()
+        val closingVod = activeTarget as? PlayerTarget.Vod
+        if (closingVod != null && !closingVod.item.isYouTube && (isBuffering || errorMessage != null)) {
+            val activeUrl = activeStreamOverrideUrl
+                ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                ?: resolvedStream?.url
+            if (!activeUrl.isNullOrBlank()) {
+                VodMediaCache.markVodCdnHostDegraded(activeUrl)
+                VodMediaCache.evictUrlCache(activeUrl)
+            }
+            VodMediaCache.invalidateResolvedStream(closingVod.item.id, closingVod.episode?.id)
+            DnsXResolver.evictVodConnections()
+        }
         hardStopCurrentStream()
         onClosePlayer()
     }
@@ -1327,15 +1340,24 @@ fun Media3PlayerHost(
         }
 
         val isLiveTarget = activeTarget is PlayerTarget.Live
-        val maxLoadRetries = when {
-            isLiveTarget -> 6
-            else -> 4
-        }
+        val hasVodBackups = !isLiveTarget &&
+            activeStreamOverrideUrl == null &&
+            stream.backupUrls.size > (backupIndex + 1).coerceAtLeast(0)
+        val maxLoadRetries = VodSubtitleSupport.resolveVodLoadRetryCount(
+            isLiveTarget = isLiveTarget,
+            isYouTubeVod = isYouTubeVodTarget,
+            hasBackupMirrors = hasVodBackups
+        )
         val resilientLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(maxLoadRetries) {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int = maxLoadRetries
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                if (loadErrorInfo.errorCount > maxLoadRetries) return C.TIME_UNSET
                 val ex = loadErrorInfo.exception
+                if (ex is HttpDataSource.InvalidResponseCodeException &&
+                    (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410 || ex.responseCode == 416)
+                ) {
+                    return C.TIME_UNSET
+                }
+                if (loadErrorInfo.errorCount > maxLoadRetries) return C.TIME_UNSET
                 if (isLiveTarget && (
                         ex is HlsPlaylistTracker.PlaylistResetException ||
                             ex is HlsPlaylistTracker.PlaylistStuckException
@@ -1351,18 +1373,15 @@ fun Media3PlayerHost(
                         else -> 1_600L
                     }
                     !isLiveTarget -> when {
-                        loadErrorInfo.errorCount <= 1 -> 300L
-                        loadErrorInfo.errorCount <= 2 -> 800L
-                        loadErrorInfo.errorCount <= 3 -> 1_500L
-                        else -> 2_200L
+                        loadErrorInfo.errorCount <= 1 -> 350L
+                        loadErrorInfo.errorCount <= 2 -> 900L
+                        else -> 1_800L
                     }
                     else -> when {
                         loadErrorInfo.errorCount <= 1 -> 250L
                         loadErrorInfo.errorCount <= 2 -> 450L
                         loadErrorInfo.errorCount <= 3 -> 750L
-                        loadErrorInfo.errorCount <= 4 -> 1_100L
-                        loadErrorInfo.errorCount <= 5 -> 1_500L
-                        else -> 2_000L
+                        else -> 1_200L
                     }
                 }
             }
@@ -1757,7 +1776,7 @@ fun Media3PlayerHost(
                                 seekBaselineFirstFrameSeq = renderedFirstFrameSeq
                                 seekBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
                                 seekSyncNonce += 1
-                                exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                                exoPlayer.setSeekParameters(vodInteractiveSeekParams)
                                 exoPlayer.volume = 0f
                                 exoPlayer.seekTo(clamped)
                                 exoPlayer.playWhenReady = true
@@ -1804,9 +1823,10 @@ fun Media3PlayerHost(
                     exoPlayer.volume = 1f
                     if (latestTargetState is PlayerTarget.Vod) {
                         val rawEndedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val observedFallback = maxOf(currentPosMs, lastObservedVodPosMsHolder[0])
                         val recentSeekTarget = lastCommittedVodSeekTargetMs.takeIf {
                             it > 3_000L && System.currentTimeMillis() - lastUserVodSeekAtMs < 45_000L
-                        } ?: resumeSeekTargetMs.takeIf { it > 3_000L } ?: 0L
+                        } ?: resumeSeekTargetMs.takeIf { it > 3_000L } ?: observedFallback.takeIf { it > 2_500L } ?: 0L
                         endedVodPositionMs = if (rawEndedPos > 2_500L) rawEndedPos else recentSeekTarget
                         endedVodRealDurationMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
                         vodEndedEventNonce += 1
@@ -2067,8 +2087,14 @@ fun Media3PlayerHost(
                     val ytVidId = vodTarget.item.youtubeVideoId.ifBlank { vodTarget.item.id }
                     YouTubeStrategyHealth.markProgressiveStalled(ytVidId)
                 }
-                val isStaleVodToken = vodTarget != null &&
-                    (blockedError || (System.currentTimeMillis() - streamResolvedAtMs) >= 8L * 60_000L)
+                val isStaleVodToken = vodTarget != null && VodSubtitleSupport.isVodStreamTokenStale(
+                    isYouTubeVod = vodTarget.item.isYouTube,
+                    blockedError = blockedError,
+                    streamAgeMs = System.currentTimeMillis() - streamResolvedAtMs,
+                    isYouTubeUrlExpiringSoon = YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(
+                        activeStreamOverrideUrl ?: resolvedStream?.url
+                    )
+                )
                 val backups = resolvedStream?.backupUrls.orEmpty()
                 val nextBackupIdx = if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                     val preferMp4OverHlsForLongVod = isLongYouTubeVod
@@ -2082,10 +2108,17 @@ fun Media3PlayerHost(
                 } else null
                 if (!isStaleVodToken && nextBackupIdx != null) {
                     if (vodTarget != null) {
+                        val failingUrl = activeStreamOverrideUrl
+                            ?: backups.getOrNull(backupIndex)?.url
+                            ?: resolvedStream?.url
+                        if (!vodTarget.item.isYouTube && !failingUrl.isNullOrBlank()) {
+                            VodMediaCache.markVodCdnHostDegraded(failingUrl)
+                            VodMediaCache.evictUrlCache(failingUrl)
+                        }
                         val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val recoveryPos = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
                             currentPosMs = curPos,
-                            lastSavedPosMs = currentPosMs,
+                            lastSavedPosMs = maxOf(currentPosMs, lastObservedVodPosMsHolder[0]),
                             resumeSeekTargetMs = resumeSeekTargetMs,
                             lastCommittedSeekTargetMs = lastCommittedVodSeekTargetMs,
                             msSinceLastUserSeek = System.currentTimeMillis() - lastUserVodSeekAtMs
@@ -2103,6 +2136,7 @@ fun Media3PlayerHost(
                         playerInstanceNonce += 1
                     }
                     DnsXResolver.clearCache(activeHost)
+                    if (vodTarget != null) DnsXResolver.evictVodConnections()
                     backupIndex = nextBackupIdx
                     return
                 }
@@ -2137,7 +2171,7 @@ fun Media3PlayerHost(
                     val errPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     resumeSeekTargetMs = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
                         currentPosMs = errPos,
-                        lastSavedPosMs = currentPosMs,
+                        lastSavedPosMs = maxOf(currentPosMs, lastObservedVodPosMsHolder[0]),
                         resumeSeekTargetMs = resumeSeekTargetMs,
                         lastCommittedSeekTargetMs = lastCommittedVodSeekTargetMs,
                         msSinceLastUserSeek = System.currentTimeMillis() - lastUserVodSeekAtMs
@@ -2146,10 +2180,14 @@ fun Media3PlayerHost(
                         ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                         ?: resolvedStream?.url
                     if (!activeUrl.isNullOrBlank()) {
+                        if (!vodTarget.item.isYouTube) {
+                            VodMediaCache.markVodCdnHostDegraded(activeUrl)
+                        }
                         VodMediaCache.evictUrlCache(activeUrl)
                     }
                     VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                     DnsXResolver.clearCache(activeHost)
+                    DnsXResolver.evictVodConnections()
                     bypassVodCache = true
                     activeStreamOverrideUrl = null
                     activeAudioOverrideUrl = null
@@ -2221,6 +2259,14 @@ fun Media3PlayerHost(
         var lastPersistedAtMs = 0L
         while (true) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (activeTarget is PlayerTarget.Vod &&
+                exoPlayer.playbackState != Player.STATE_ENDED &&
+                pos > 2_500L &&
+                !isScrubbing &&
+                resumeSeekTargetMs <= 1_000L
+            ) {
+                lastObservedVodPosMsHolder[0] = pos
+            }
             val dur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
                 playerDurationMs = exoPlayer.duration,
                 metadataDurationMinutes = vodMetadataDurationMinutes
@@ -2327,12 +2373,11 @@ fun Media3PlayerHost(
         val isYouTubeVodActive = (activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true
         val maxSyncWaitMs = when {
             isYouTubeVodActive -> 14_000L
-            isWaitingResumeSync -> 6_000L
-            else -> 5_500L
+            isWaitingResumeSync -> 12_000L
+            else -> 10_000L
         }
         var readyAtMs = -1L
         var snapRecoverTriggered = false
-        var decoderNudgeTried = false
         while ((isWaitingResumeSync || isWaitingSeekSync) && activeTarget is PlayerTarget.Vod) {
             val state = exoPlayer.playbackState
             if (state == Player.STATE_ENDED || errorMessage != null) {
@@ -2357,18 +2402,6 @@ fun Media3PlayerHost(
                 val frameDecoded = renderedFirstFrameSeq > seekBaselineFirstFrameSeq ||
                     renderedNow > seekBaselineRenderedFrames ||
                     exoPlayer.videoFormat == null
-                if (!isYouTubeVodActive &&
-                    !frameDecoded &&
-                    !decoderNudgeTried &&
-                    positionedOk &&
-                    exoPlayer.isPlaying &&
-                    exoPlayer.videoFormat != null &&
-                    postReadyElapsed >= 1_600L
-                ) {
-                    decoderNudgeTried = true
-                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                    exoPlayer.seekTo((curPos + 1_200L).coerceAtLeast(curPos))
-                }
                 val postReadyFallbackMs = when {
                     exoPlayer.videoFormat == null -> 260L
                     shouldResumePlayAfterSync -> 2_800L
@@ -2545,7 +2578,7 @@ fun Media3PlayerHost(
             if (stalledOrErrored) {
                 val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val preserved = lastCommittedVodSeekTargetMs.takeIf { it > 1000L }
-                    ?: currentPosMs.takeIf { it > 1000L }
+                    ?: maxOf(currentPosMs, lastObservedVodPosMsHolder[0]).takeIf { it > 1000L }
                     ?: resumeSeekTargetMs
                 val recoveryPos = if (curPos > 1_000L) curPos else preserved
                 if (recoveryPos > 1_000L) {
@@ -2749,12 +2782,13 @@ fun Media3PlayerHost(
 
     // Enhanced Buffering + Video-Freeze Watchdog:
     // Detects BOTH timeline stalls AND frozen video decoders where audio continues playing.
-    LaunchedEffect(activeTarget, resolvedStream, backupIndex, isResolvingStream, errorMessage) {
+    LaunchedEffect(activeTarget, resolvedStream, backupIndex, isResolvingStream, errorMessage, exoPlayer) {
         if (resolvedStream == null || isResolvingStream || errorMessage != null) return@LaunchedEffect
         var lastObservedPos = exoPlayer.currentPosition.coerceAtLeast(0L)
         var lastBufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
         var lastRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: -1
         var stalledSeconds = 0
+        var activeBufferingSeconds = 0
         var frozenBufferSeconds = 0
         var videoFreezeSeconds = 0
         var steadyAdvanceMs = 0L
@@ -2769,7 +2803,7 @@ fun Media3PlayerHost(
             val nowBufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
 
             if (state == Player.STATE_ENDED ||
-                state == Player.STATE_IDLE ||
+                (state == Player.STATE_IDLE && !wantPlay) ||
                 (!wantPlay && !playing && state == Player.STATE_READY) ||
                 isScrubbing ||
                 isWaitingResumeSync ||
@@ -2778,6 +2812,7 @@ fun Media3PlayerHost(
                 isInPlaceVodSwitch
             ) {
                 stalledSeconds = 0
+                activeBufferingSeconds = 0
                 frozenBufferSeconds = 0
                 videoFreezeSeconds = 0
                 lastObservedPos = nowPos
@@ -2801,10 +2836,11 @@ fun Media3PlayerHost(
                 !recentUserVodSeek &&
                 resumeSeekTargetMs <= 1000L &&
                 lastCommittedVodSeekTargetMs <= 1000L
+            val freezeDeltaThreshold = if (activeTarget is PlayerTarget.Vod) 400L else 150L
             if ((activeTarget is PlayerTarget.Live || canWatchVodFreeze) &&
                 state == Player.STATE_READY &&
                 playing &&
-                delta > 150L &&
+                delta > freezeDeltaThreshold &&
                 hasVideoTrack &&
                 renderedNow >= 0
             ) {
@@ -2860,15 +2896,14 @@ fun Media3PlayerHost(
                 lastObservedPos = nowPos
                 lastRenderedFrames = renderedNow
                 continue
-            } else if (activeTarget is PlayerTarget.Vod && videoFreezeSeconds >= 3) {
+            } else if (activeTarget is PlayerTarget.Vod && videoFreezeSeconds >= 7) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 val vodTarget = activeTarget as PlayerTarget.Vod
-                val nudgeTargetMs = (nowPos + 1_200L).coerceAtLeast(nowPos)
                 if (vodFreezeRecoveryCount == 0 && !vodTarget.item.isYouTube && exoPlayer.isCurrentMediaItemSeekable) {
                     vodFreezeRecoveryCount += 1
                     exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                    exoPlayer.seekTo(nudgeTargetMs)
+                    exoPlayer.seekTo(nowPos)
                     exoPlayer.playWhenReady = true
                 } else if (vodFreezeRecoveryCount < 5) {
                     vodFreezeRecoveryCount += 1
@@ -2877,7 +2912,7 @@ fun Media3PlayerHost(
                     exoPlayer.volume = 0f
                     val recoveryPos = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
                         currentPosMs = nowPos,
-                        lastSavedPosMs = currentPosMs,
+                        lastSavedPosMs = maxOf(currentPosMs, lastObservedVodPosMsHolder[0]),
                         resumeSeekTargetMs = resumeSeekTargetMs,
                         lastCommittedSeekTargetMs = lastCommittedVodSeekTargetMs,
                         msSinceLastUserSeek = System.currentTimeMillis() - lastUserVodSeekAtMs
@@ -2923,9 +2958,15 @@ fun Media3PlayerHost(
 
             if (state == Player.STATE_READY && playing && delta > 150L) {
                 stalledSeconds = 0
+                activeBufferingSeconds = 0
                 frozenBufferSeconds = 0
                 steadyAdvanceMs += delta.coerceAtMost(2_000L)
-                if (steadyAdvanceMs >= 8_000L) {
+                val shouldResetCounters = if (activeTarget is PlayerTarget.Vod) {
+                    VodSubtitleSupport.shouldResetVodRecoveryCounters(steadyAdvanceMs)
+                } else {
+                    steadyAdvanceMs >= 8_000L
+                }
+                if (shouldResetCounters) {
                     liveAutoRecoveryCount = 0
                     liveEdgeSnapCount = 0
                     vodFreezeRecoveryCount = 0
@@ -2933,11 +2974,34 @@ fun Media3PlayerHost(
                     prematureEndReconnectedKey = ""
                     prematureEndReconnectCount = 0
                 }
-            } else if (!isResolvingStream && wantPlay && (state == Player.STATE_BUFFERING || !playing || delta <= 50L)) {
-                stalledSeconds += 1
-                steadyAdvanceMs = 0L
+            } else if (!isResolvingStream && wantPlay && (state == Player.STATE_BUFFERING || state == Player.STATE_IDLE || !playing || delta <= 50L)) {
+                if (state == Player.STATE_IDLE && stalledSeconds == 3 && exoPlayer.mediaItemCount > 0) {
+                    runCatching {
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                }
                 val vodTargetNow = activeTarget as? PlayerTarget.Vod
                 val isYouTubeVod = vodTargetNow?.item?.isYouTube == true
+                if (VodSubtitleSupport.isActivelyBufferingVodDownload(
+                        isVodTarget = vodTargetNow != null,
+                        isYouTubeVod = isYouTubeVod,
+                        isBufferingState = state == Player.STATE_BUFFERING,
+                        nowBufferedPosMs = nowBufferedPos,
+                        lastBufferedPosMs = lastBufferedPos,
+                        activeBufferingSeconds = activeBufferingSeconds
+                    )
+                ) {
+                    activeBufferingSeconds += 1
+                    stalledSeconds = 0
+                    steadyAdvanceMs = 0L
+                    lastObservedPos = nowPos
+                    lastBufferedPos = nowBufferedPos
+                    lastRenderedFrames = renderedNow
+                    continue
+                }
+                stalledSeconds += 1
+                steadyAdvanceMs = 0L
                 val effectiveVodDurMs = maxOf(
                     durationMs,
                     vodTargetNow?.item?.durationMinutes?.toLong()?.times(60_000L) ?: 0L,
@@ -2968,12 +3032,15 @@ fun Media3PlayerHost(
                     frozenBufferSeconds = 0
                 }
                 val snapThreshold = if (activeTarget is PlayerTarget.Live) 15 else 8
-                val switchThreshold = when {
-                    activeTarget is PlayerTarget.Live -> 24
-                    isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
-                    isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 18
-                    isYouTubeVod -> 12
-                    else -> 8
+                val switchThreshold = if (activeTarget is PlayerTarget.Live) {
+                    24
+                } else {
+                    VodSubtitleSupport.resolveVodStallThresholdSeconds(
+                        isYouTubeVod = isYouTubeVod,
+                        isLongYouTubeVod = isLongYouTubeVod,
+                        inInitialVodPrep = inInitialVodPrep,
+                        inPostSeekGrace = inPostSeekGrace
+                    )
                 }
 
                 if (stalledSeconds == snapThreshold &&
@@ -3020,12 +3087,14 @@ fun Media3PlayerHost(
                         val ytVidId = vodTarget.item.youtubeVideoId.ifBlank { vodTarget.item.id }
                         YouTubeStrategyHealth.markProgressiveStalled(ytVidId)
                     }
-                    val isStaleVodToken = vodTarget != null && (
-                        (System.currentTimeMillis() - streamResolvedAtMs) >= 8L * 60_000L ||
-                            (vodTarget.item.isYouTube && YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(
-                                activeStreamOverrideUrl ?: resolvedStream?.url
-                            ))
+                    val isStaleVodToken = vodTarget != null && VodSubtitleSupport.isVodStreamTokenStale(
+                        isYouTubeVod = vodTarget.item.isYouTube,
+                        blockedError = false,
+                        streamAgeMs = System.currentTimeMillis() - streamResolvedAtMs,
+                        isYouTubeUrlExpiringSoon = YouTubeStrategyHealth.isStreamUrlExpiredOrExpiringSoon(
+                            activeStreamOverrideUrl ?: resolvedStream?.url
                         )
+                    )
                     val backups = resolvedStream?.backupUrls.orEmpty()
                     val nextBackupIdx = if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
                         val preferMp4OverHlsForLongVod = isLongYouTubeVod
@@ -3047,9 +3116,17 @@ fun Media3PlayerHost(
                         variantSelectionNonce += 1
                     } else if (!isStaleVodToken && nextBackupIdx != null) {
                         if (vodTarget != null) {
+                            val failingUrl = activeStreamOverrideUrl
+                                ?: backups.getOrNull(backupIndex)?.url
+                                ?: resolvedStream?.url
+                            if (!vodTarget.item.isYouTube && !failingUrl.isNullOrBlank()) {
+                                VodMediaCache.markVodCdnHostDegraded(failingUrl)
+                                VodMediaCache.evictUrlCache(failingUrl)
+                            }
+                            DnsXResolver.evictVodConnections()
                             val recoveryPos = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
                                 currentPosMs = nowPos,
-                                lastSavedPosMs = currentPosMs,
+                                lastSavedPosMs = maxOf(currentPosMs, lastObservedVodPosMsHolder[0]),
                                 resumeSeekTargetMs = resumeSeekTargetMs,
                                 lastCommittedSeekTargetMs = lastCommittedVodSeekTargetMs,
                                 msSinceLastUserSeek = System.currentTimeMillis() - lastUserVodSeekAtMs
@@ -3082,7 +3159,7 @@ fun Media3PlayerHost(
                         if (vodTarget != null) {
                             resumeSeekTargetMs = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
                                 currentPosMs = nowPos,
-                                lastSavedPosMs = currentPosMs,
+                                lastSavedPosMs = maxOf(currentPosMs, lastObservedVodPosMsHolder[0]),
                                 resumeSeekTargetMs = resumeSeekTargetMs,
                                 lastCommittedSeekTargetMs = lastCommittedVodSeekTargetMs,
                                 msSinceLastUserSeek = System.currentTimeMillis() - lastUserVodSeekAtMs
@@ -3091,9 +3168,13 @@ fun Media3PlayerHost(
                                 ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                                 ?: resolvedStream?.url
                             if (!activeUrl.isNullOrBlank()) {
+                                if (!vodTarget.item.isYouTube) {
+                                    VodMediaCache.markVodCdnHostDegraded(activeUrl)
+                                }
                                 VodMediaCache.evictUrlCache(activeUrl)
                             }
                             VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
+                            DnsXResolver.evictVodConnections()
                             bypassVodCache = true
                         }
                         activeStreamOverrideUrl = null
@@ -3255,7 +3336,8 @@ fun Media3PlayerHost(
             (isBuffering || !isPlaying || exoPlayer.playbackState != Player.STATE_READY ||
                 VodSubtitleSupport.didVodSeekSnapBack(exoPlayer.currentPosition.coerceAtLeast(0L), lastCommittedVodSeekTargetMs)) ->
             lastCommittedVodSeekTargetMs
-        currentPosMs > 2_500L && exoPlayer.currentPosition <= 2_500L -> currentPosMs
+        maxOf(currentPosMs, lastObservedVodPosMsHolder[0]) > 2_500L && exoPlayer.currentPosition <= 2_500L ->
+            maxOf(currentPosMs, lastObservedVodPosMsHolder[0])
         else -> exoPlayer.currentPosition.coerceAtLeast(0L)
     }
 

@@ -862,14 +862,26 @@ private fun YouTubeVideoCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val meta = video.cardMetadataText()
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val channelLabel = video.channelName.trim()
+                    val dateDurationLabel = video.dateAndDurationText()
+                    if (channelLabel.isNotBlank()) {
+                        Text(
+                            text = channelLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (dateDurationLabel.isNotBlank()) {
+                        Text(
+                            text = dateDurationLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (showMobileDownload && !video.isLiveStream) {

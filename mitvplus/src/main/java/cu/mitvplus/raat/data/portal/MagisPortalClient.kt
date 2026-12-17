@@ -1412,8 +1412,18 @@ class MagisPortalClient(
                 ?.optString("license", "").orEmpty().trim()
             if (license.isEmpty()) error("el portal no devolvió licencia de reproducción")
 
-            val cdns = extractVodCdns(slb)
-            if (cdns.isEmpty()) error("el portal no expuso CDN de vod libre")
+            val rawCdns = extractVodCdns(slb)
+            if (rawCdns.isEmpty()) error("el portal no expuso CDN de vod libre")
+            val cdns = rawCdns
+                .map { cdn ->
+                    val sortedBases = cdn.bases.sortedBy { base ->
+                        if (VodMediaCache.isVodCdnHostDegraded(base)) 1 else 0
+                    }
+                    cdn.copy(bases = sortedBases)
+                }
+                .sortedBy { cdn ->
+                    if (VodMediaCache.isVodCdnHostDegraded(cdn.bases.firstOrNull())) 1 else 0
+                }
 
             fun makeHeaders(auth: String) = mapOf(
                 "Content-Auth" to auth,

@@ -262,6 +262,53 @@ internal object VodSubtitleSupport {
         return settled || msSinceLastUserSeek > 45_000L
     }
 
+    fun resolveVodStallThresholdSeconds(
+        isYouTubeVod: Boolean,
+        isLongYouTubeVod: Boolean,
+        inInitialVodPrep: Boolean,
+        inPostSeekGrace: Boolean
+    ): Int = when {
+        isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
+        isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 18
+        isYouTubeVod -> 12
+        else -> 28
+    }
+
+    fun isVodStreamTokenStale(
+        isYouTubeVod: Boolean,
+        blockedError: Boolean,
+        streamAgeMs: Long,
+        isYouTubeUrlExpiringSoon: Boolean
+    ): Boolean = blockedError ||
+        (isYouTubeVod && (streamAgeMs >= 8L * 60_000L || isYouTubeUrlExpiringSoon))
+
+    fun shouldResetVodRecoveryCounters(steadyAdvanceMs: Long): Boolean =
+        steadyAdvanceMs >= 120_000L
+
+    fun isActivelyBufferingVodDownload(
+        isVodTarget: Boolean,
+        isYouTubeVod: Boolean,
+        isBufferingState: Boolean,
+        nowBufferedPosMs: Long,
+        lastBufferedPosMs: Long,
+        activeBufferingSeconds: Int = 0
+    ): Boolean = isVodTarget &&
+        !isYouTubeVod &&
+        isBufferingState &&
+        activeBufferingSeconds < 18 &&
+        nowBufferedPosMs > lastBufferedPosMs + 256L
+
+    fun resolveVodLoadRetryCount(
+        isLiveTarget: Boolean,
+        isYouTubeVod: Boolean,
+        hasBackupMirrors: Boolean
+    ): Int = when {
+        isYouTubeVod -> 4
+        !isLiveTarget && hasBackupMirrors -> 2
+        !isLiveTarget -> 3
+        else -> 4
+    }
+
     fun shouldShowPlayerLoader(
         errorMessage: String?,
         isBuffering: Boolean,
@@ -832,7 +879,7 @@ internal object VodSubtitleSupport {
                 .setTsExtractorFlags(tsFlags)
                 .setTsExtractorTimestampSearchBytes(2_000 * 1024)
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(false)
                 .setTextTrackTranscodingEnabled(true)
                 .setSubtitleParserFactory(subtitleParserFactory)
             DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
@@ -854,7 +901,7 @@ internal object VodSubtitleSupport {
             val audioHttpFactory: DataSource.Factory = YouTubeChunkedRangeDataSourceFactory(rawAudioHttpFactory)
             val audioExtractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(false)
             DefaultMediaSourceFactory(audioHttpFactory, audioExtractorsFactory)
                 .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 .createMediaSource(Media3Item.fromUri(audioStreamUrl))

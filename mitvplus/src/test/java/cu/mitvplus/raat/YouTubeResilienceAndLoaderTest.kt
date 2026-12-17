@@ -339,11 +339,13 @@ class YouTubeResilienceAndLoaderTest {
             publishedText = "2025-04-10"
         )
         assertEquals("10-04-2025", itemIso.publishedDateLabel())
-        assertEquals("Canal Demo · 10-04-2025 · (2h 30m)", itemIso.cardMetadataText())
+        assertEquals("10-04-2025 (2h 30m)", itemIso.dateAndDurationText())
+        assertEquals("Canal Demo · 10-04-2025 (2h 30m)", itemIso.cardMetadataText())
 
         val itemSpanishText = itemIso.copy(publishedText = "10 abr 2025", durationSeconds = 2_700)
         assertEquals("10-04-2025", itemSpanishText.publishedDateLabel())
-        assertEquals("Canal Demo · 10-04-2025 · (0h 45m)", itemSpanishText.cardMetadataText())
+        assertEquals("10-04-2025 (0h 45m)", itemSpanishText.dateAndDurationText())
+        assertEquals("Canal Demo · 10-04-2025 (0h 45m)", itemSpanishText.cardMetadataText())
 
         val fixedNow = 1_765_843_200_000L // 2025-12-16 00:00:00 UTC (2025-12-15 19:00 Cuba)
         val itemRelative = itemIso.copy(publishedText = "hace 2 días", durationSeconds = 9_000)
@@ -373,7 +375,8 @@ class YouTubeResilienceAndLoaderTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Canal Demo · 10-04-2025 · (2h 30m)").assertExists()
+        composeTestRule.onNodeWithText("Canal Demo").assertExists()
+        composeTestRule.onNodeWithText("10-04-2025 (2h 30m)").assertExists()
     }
 
     @Test

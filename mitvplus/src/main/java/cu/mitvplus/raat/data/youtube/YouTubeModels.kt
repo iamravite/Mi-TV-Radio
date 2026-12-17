@@ -138,15 +138,22 @@ data class YouTubeVideoItem(
     fun publishedDateLabel(nowMs: Long = System.currentTimeMillis()): String =
         YouTubeFilter.formatPublishedDateDdMmYyyy(this, nowMs)
 
-    fun cardMetadataText(nowMs: Long = System.currentTimeMillis()): String {
+    fun dateAndDurationText(nowMs: Long = System.currentTimeMillis()): String {
         val datePart = publishedDateLabel(nowMs).ifBlank {
             if (!isLive) viewCountText.trim() else ""
         }
         val durationPart = durationHoursMinutesLabel
         return buildList {
-            if (channelName.isNotBlank()) add(channelName.trim())
             if (datePart.isNotBlank()) add(datePart)
             if (durationPart.isNotBlank()) add(durationPart)
+        }.joinToString(" ")
+    }
+
+    fun cardMetadataText(nowMs: Long = System.currentTimeMillis()): String {
+        val dateAndDuration = dateAndDurationText(nowMs)
+        return buildList {
+            if (channelName.isNotBlank()) add(channelName.trim())
+            if (dateAndDuration.isNotBlank()) add(dateAndDuration)
         }.joinToString(" · ")
     }
 

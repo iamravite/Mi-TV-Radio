@@ -466,6 +466,16 @@ object DnsXResolver : Dns {
         ytVod?.dispatcher?.cancelAll()
     }
 
+    fun evictVodConnections() {
+        runCatching {
+            socketTeardownExecutor.execute {
+                if (vodPlayerClientInit.get()) {
+                    runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
+                }
+            }
+        }
+    }
+
     /**
      * Immediately cancels in-flight playback stream-resolution API calls (portal/tvplus/moviezone)
      * and active live/VOD HTTP calls while keeping warm VOD CDN sockets pooled for quick re-entry/seeks.
@@ -606,7 +616,7 @@ object DnsXResolver : Dns {
             .connectionPool(
                 ConnectionPool(
                     if (BuildConfig.IS_MOBILE) 20 else 14,
-                    180,
+                    90,
                     TimeUnit.SECONDS
                 )
             )
@@ -625,9 +635,9 @@ object DnsXResolver : Dns {
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
