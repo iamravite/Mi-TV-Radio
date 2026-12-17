@@ -785,8 +785,8 @@ fun XuperPosterCard(
                 }
             }
 
-            // Bottom title gradient overlay (always legible on hero tiles or when focused)
-            val showOverlay = isHeroTile || isFocused
+            // Bottom title gradient overlay (always legible on hero tiles, YouTube cards, or when focused)
+            val showOverlay = isHeroTile || isFocused || item.isYouTube
             if (showOverlay) {
                 val overlayModifier = if (isTv) {
                     Modifier.background(CinemaScrimDeep)
@@ -812,7 +812,7 @@ fun XuperPosterCard(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (isHeroTile || isFocused || !hasLoadedPoster) {
+                        if (isHeroTile || isFocused || item.isYouTube || !hasLoadedPoster) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (isFocused) {
@@ -824,8 +824,35 @@ fun XuperPosterCard(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
+                                val subtitleText = if (item.isYouTube) {
+                                    val ch = item.youtubeChannelName.trim().ifBlank { "YouTube" }
+                                    val dateLabel = cu.mitvplus.raat.data.youtube.YouTubeFilter.formatPublishedDateDdMmYyyy(
+                                        cu.mitvplus.raat.data.youtube.YouTubeVideoItem(
+                                            videoId = item.youtubeVideoId,
+                                            title = item.title,
+                                            channelId = item.youtubeChannelId,
+                                            channelName = ch,
+                                            thumbnailUrl = item.posterUrl,
+                                            durationSeconds = item.youtubeDurationSeconds,
+                                            publishedText = item.publishedText,
+                                            isLive = item.isYouTubeLive
+                                        )
+                                    )
+                                    val durLabel = cu.mitvplus.raat.data.youtube.YouTubeFilter.formatDurationHoursMinutes(
+                                        item.youtubeDurationSeconds,
+                                        item.isYouTubeLive
+                                    )
+                                    buildList {
+                                        add(ch)
+                                        if (dateLabel.isNotBlank()) add(dateLabel)
+                                        if (durLabel.isNotBlank()) add(durLabel)
+                                        if (item.isYouTubeLive) add("EN VIVO")
+                                    }.joinToString(" · ")
+                                } else {
+                                    "${item.year} · ${item.genres.take(2).joinToString(" · ")}"
+                                }
                                 Text(
-                                    text = "${item.year} · ${item.genres.take(2).joinToString(" · ")}",
+                                    text = subtitleText,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = TextSecondary,
                                     maxLines = 1,

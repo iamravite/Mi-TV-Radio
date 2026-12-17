@@ -681,7 +681,20 @@ fun XuperTVApp(
                             } else {
                                 val tab = uiState.activeTab
                                 val vodSnapshot = uiState.vodItems
+                                val ytVideosSnapshot = uiState.youtubeVideos
+                                val ytSubsSnapshot = preferences.youtubeSubscriptions
                                 val rails = remember(tab, vodSnapshot) { viewModel.railsForTab(tab) }
+                                val novedadesItems = remember(tab, vodSnapshot, ytVideosSnapshot, ytSubsSnapshot) {
+                                    if (tab == HomeTab.FEATURED) {
+                                        viewModel.novedadesItems(
+                                            vodItems = vodSnapshot,
+                                            youtubeVideos = ytVideosSnapshot,
+                                            youtubeSubscriptions = ytSubsSnapshot
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
                                 val tabListState = homeVodListStates.getOrPut(tab) { LazyListState() }
                                 VodCategoryHomeContent(
                                     tab = tab,
@@ -689,6 +702,7 @@ fun XuperTVApp(
                                     rails = rails,
                                     watchHistory = preferences.watchHistory,
                                     allVodItems = vodSnapshot,
+                                    novedadesItems = novedadesItems,
                                     isCompactScale = isCompactScale,
                                     listState = tabListState,
                                     rowListStates = homeVodRowStates,

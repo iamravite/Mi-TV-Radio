@@ -479,6 +479,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             initialCatalogSyncJob = viewModelScope.launch {
                 loadCatalogInternal(initialPrefs = prefs)
             }
+            viewModelScope.launch {
+                val active = _uiState.value.activeTab
+                if (active != HomeTab.FEATURED && active != HomeTab.YOUTUBE) {
+                    delay(if (BuildConfig.IS_MOBILE) 1_200L else 3_500L)
+                    awaitInitialStreamSettled()
+                }
+                loadYouTubeFeedIfNeeded(forceRefresh = false)
+            }
         }
     }
 
@@ -723,6 +731,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             loadYouTubeFeedIfNeeded(forceRefresh = false)
         } else {
             ensureVodTabLoaded(tab)
+            if (tab == HomeTab.FEATURED) {
+                loadYouTubeFeedIfNeeded(forceRefresh = false)
+            }
         }
     }
 
@@ -1441,6 +1452,19 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun railsForTab(tab: HomeTab): List<CatalogRail> = projectionForTab(tab).rails
+
+    fun novedadesItems(
+        vodItems: List<MediaItem> = _uiState.value.vodItems,
+        youtubeVideos: List<cu.mitvplus.raat.data.youtube.YouTubeVideoItem> = _uiState.value.youtubeVideos,
+        youtubeSubscriptions: List<YouTubeChannelSubscription> = preferences.value.youtubeSubscriptions
+    ): List<MediaItem> {
+        return cu.mitvplus.raat.data.NovedadesRailBuilder.build(
+            youtubeSubscriptions = youtubeSubscriptions,
+            youtubeVideos = youtubeVideos,
+            allVodItems = vodItems,
+            vodByTab = vodByTab.toMap()
+        )
+    }
 
     fun findMediaById(mediaId: String): MediaItem? {
         return detailCache[mediaId]

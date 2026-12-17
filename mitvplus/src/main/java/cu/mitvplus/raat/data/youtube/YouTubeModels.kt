@@ -192,7 +192,7 @@ data class YouTubeVideoItem(
             youtubeChannelHandle = channelHandle,
             youtubeChannelAvatarUrl = channelAvatarUrl,
             isYouTubeLive = isLive,
-            publishedText = publishedText,
+            publishedText = publishedText.ifBlank { if (publishedTimestampMs > 0L) publishedDateLabel() else "" },
             viewCountText = viewCountText,
             youtubeDurationSeconds = durationSeconds
         )

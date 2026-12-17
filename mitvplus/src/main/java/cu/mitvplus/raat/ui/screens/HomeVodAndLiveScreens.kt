@@ -139,6 +139,7 @@ fun VodCategoryHomeContent(
     rails: List<CatalogRail>,
     watchHistory: Map<String, WatchHistoryEntry>,
     allVodItems: List<MediaItem>,
+    novedadesItems: List<MediaItem> = emptyList(),
     isCompactScale: Boolean,
     listState: LazyListState = rememberLazyListState(),
     rowListStates: MutableMap<String, LazyListState> = remember { mutableMapOf() },
@@ -221,6 +222,8 @@ fun VodCategoryHomeContent(
     val bannerCount = if (catalogState is CatalogLoadState.Loading || catalogState is CatalogLoadState.Error) 1 else 0
     val hasHistoryRow = tab == HomeTab.FEATURED && historyDisplayItems.isNotEmpty()
     val historyOffset = if (hasHistoryRow) 1 else 0
+    val hasNovedadesRow = tab == HomeTab.FEATURED && novedadesItems.isNotEmpty()
+    val novedadesOffset = if (hasNovedadesRow) 1 else 0
 
     var lastContentFocusKey by remember(tab) {
         mutableStateOf(lastFocusedKey?.takeUnless { it.startsWith("rail_") })
@@ -255,6 +258,22 @@ fun VodCategoryHomeContent(
         return true
     }
 
+    fun focusNovedadesCard(preferredCol: Int): Boolean {
+        if (!hasNovedadesRow) return false
+        val novedadesRowState = rowStateFor("novedades_${tab.name}")
+        val visStart = novedadesRowState.firstVisibleItemIndex.coerceIn(0, novedadesItems.lastIndex)
+        val targetIdx = (visStart + preferredCol).coerceIn(0, novedadesItems.lastIndex)
+        val targetKey = "home_novedades_${tab.name}_${novedadesItems[targetIdx].id}"
+        if (requestExistingFocus(targetKey)) return true
+        coroutineScope.launch {
+            runCatching { listState.scrollToItem(bannerCount + historyOffset) }
+            runCatching { novedadesRowState.scrollToItem(targetIdx) }
+            withFrameNanos { }
+            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+        }
+        return true
+    }
+
     fun focusVodRailCard(targetRailIdx: Int, preferredCol: Int): Boolean {
         if (targetRailIdx !in rails.indices) return false
         val targetRail = rails[targetRailIdx]
@@ -266,7 +285,7 @@ fun VodCategoryHomeContent(
         val targetKey = "home_rail_${tab.name}_${targetRail.title}_${preview[targetIdx].id}"
         if (requestExistingFocus(targetKey)) return true
         coroutineScope.launch {
-            runCatching { listState.scrollToItem(bannerCount + historyOffset + targetRailIdx) }
+            runCatching { listState.scrollToItem(bannerCount + historyOffset + novedadesOffset + targetRailIdx) }
             withFrameNanos { }
             val visibleRowItems = targetRowState.layoutInfo.visibleItemsInfo
             val targetItemKey = "${targetRail.title}_${preview[targetIdx].id}"
@@ -289,13 +308,21 @@ fun VodCategoryHomeContent(
                     ?.let { idx -> runCatching { rowStateFor("history_${tab.name}").scrollToItem(idx) } }
                 withFrameNanos { }
             }
+            targetKey.startsWith("home_novedades_${tab.name}_") -> {
+                val targetId = targetKey.removePrefix("home_novedades_${tab.name}_")
+                runCatching { listState.scrollToItem(bannerCount + historyOffset) }
+                novedadesItems.indexOfFirst { it.id == targetId }
+                    .takeIf { it >= 0 }
+                    ?.let { idx -> runCatching { rowStateFor("novedades_${tab.name}").scrollToItem(idx) } }
+                withFrameNanos { }
+            }
             targetKey.startsWith("home_rail_${tab.name}_") -> {
                 val rest = targetKey.removePrefix("home_rail_${tab.name}_")
                 val railIdx = rails.indexOfFirst { rest.startsWith("${it.title}_") }
                 if (railIdx >= 0) {
                     val rail = rails[railIdx]
                     val targetId = rest.removePrefix("${rail.title}_")
-                    runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
+                    runCatching { listState.scrollToItem(bannerCount + historyOffset + novedadesOffset + railIdx) }
                     withFrameNanos { }
                     val itemIdx = rail.items.indexOfFirst { it.id == targetId }
                     if (itemIdx >= 0) {
@@ -308,7 +335,7 @@ fun VodCategoryHomeContent(
                 val railTitle = targetKey.removePrefix("home_seemore_${tab.name}_")
                 val railIdx = rails.indexOfFirst { it.title == railTitle }
                 if (railIdx >= 0) {
-                    runCatching { listState.scrollToItem(bannerCount + historyOffset + railIdx) }
+                    runCatching { listState.scrollToItem(bannerCount + historyOffset + novedadesOffset + railIdx) }
                     withFrameNanos { }
                 }
             }
@@ -340,7 +367,7 @@ fun VodCategoryHomeContent(
     }
 
     // Deterministic entry focus when moving DPAD_RIGHT from the left navigation rail
-    DisposableEffect(focusBridge, tab, historyDisplayItems, rails, catalogState, lastFocusedKey, lastContentFocusKey) {
+    DisposableEffect(focusBridge, tab, historyDisplayItems, novedadesItems, rails, catalogState, lastFocusedKey, lastContentFocusKey) {
         val bridge = focusBridge
         val handler: () -> Boolean = handler@{
             val rememberedContentKey = lastFocusedKey?.takeUnless { it.startsWith("rail_") } ?: lastContentFocusKey
@@ -352,12 +379,20 @@ fun VodCategoryHomeContent(
             ) {
                 return@handler focusHistoryCard(0)
             }
+            // 1b. On Inicio, if at top and "Novedades" exists (when no history row, or user was focused on Novedades), focus first Novedades card
+            if (tab == HomeTab.FEATURED &&
+                hasNovedadesRow &&
+                listState.firstVisibleItemIndex <= (bannerCount + historyOffset) &&
+                (rememberedContentKey.isNullOrBlank() || rememberedContentKey.startsWith("home_novedades_"))
+            ) {
+                return@handler focusNovedadesCard(0)
+            }
             // 2. If a previously focused card/button on this tab is remembered, restore & scroll to it cleanly
             if (!rememberedContentKey.isNullOrBlank()) {
                 if (requestExistingFocus(rememberedContentKey)) return@handler true
                 coroutineScope.launch {
                     if (!scrollAndFocusRememberedKey(rememberedContentKey)) {
-                        val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset)
+                        val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset - novedadesOffset)
                             .coerceIn(0, (rails.lastIndex).coerceAtLeast(0))
                         if (!focusVodRailCard(visibleRailIdx, 0)) {
                             focusBridge?.requestTabFocus(tab)
@@ -369,7 +404,7 @@ fun VodCategoryHomeContent(
             // 3. Otherwise focus the currently visible rail (or first rail's first card)
             val firstNonEmptyIdx = rails.indexOfFirst { it.items.isNotEmpty() }
             if (firstNonEmptyIdx >= 0) {
-                val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset)
+                val visibleRailIdx = (listState.firstVisibleItemIndex - bannerCount - historyOffset - novedadesOffset)
                     .coerceIn(firstNonEmptyIdx, rails.lastIndex)
                 val targetRailIdx = if (rails[visibleRailIdx].items.isNotEmpty()) visibleRailIdx else firstNonEmptyIdx
                 return@handler focusVodRailCard(targetRailIdx, 0)
@@ -405,19 +440,27 @@ fun VodCategoryHomeContent(
     }
 
     val prefetchContext = LocalContext.current
-    LaunchedEffect(tab, rails, listState.firstVisibleItemIndex, isOuterScrollSettled) {
-        if (!isOuterScrollSettled || rails.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(tab, novedadesItems, rails, listState.firstVisibleItemIndex, isOuterScrollSettled) {
+        if (!isOuterScrollSettled || (rails.isEmpty() && novedadesItems.isEmpty())) return@LaunchedEffect
         delay(120L)
         val loader = coil.Coil.imageLoader(prefetchContext)
         val isTv = !BuildConfig.IS_MOBILE
         val reqW = if (isTv) 210 else 280
         val reqH = if (isTv) 310 else 412
-        val startRailIdx = (listState.firstVisibleItemIndex - historyOffset - bannerCount).coerceAtLeast(0)
+        val startRailIdx = (listState.firstVisibleItemIndex - historyOffset - novedadesOffset - bannerCount).coerceAtLeast(0)
         val upcomingUrls = buildList {
-            for (rIdx in startRailIdx..(startRailIdx + 2).coerceAtMost(rails.lastIndex)) {
-                for (item in rails[rIdx].items.take(8)) {
+            if (tab == HomeTab.FEATURED && listState.firstVisibleItemIndex <= bannerCount + historyOffset + 1) {
+                for (item in novedadesItems.take(8)) {
                     val u = item.posterUrl.ifBlank { item.backdropUrl }
                     if (u.startsWith("http", ignoreCase = true)) add(u)
+                }
+            }
+            if (rails.isNotEmpty()) {
+                for (rIdx in startRailIdx..(startRailIdx + 2).coerceAtMost(rails.lastIndex)) {
+                    for (item in rails[rIdx].items.take(8)) {
+                        val u = item.posterUrl.ifBlank { item.backdropUrl }
+                        if (u.startsWith("http", ignoreCase = true)) add(u)
+                    }
                 }
             }
         }.distinct().take(18)
@@ -580,8 +623,133 @@ fun VodCategoryHomeContent(
                                                     return@onPreviewKeyEvent true
                                                 }
                                                 KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                    val visualCol = (idx - historyRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                    when {
+                                                        hasNovedadesRow -> focusNovedadesCard(visualCol)
+                                                        rails.isNotEmpty() -> focusVodRailCard(0, visualCol)
+                                                    }
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                            }
+                                        }
+                                        false
+                                    }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (tab == HomeTab.FEATURED && novedadesItems.isNotEmpty()) {
+            item(key = "novedades_rail", contentType = "novedades") {
+                val novedadesRowState = rowStateFor("novedades_${tab.name}")
+                val isNovedadesRowVisible = "novedades_rail" in visibleRowKeys
+                val visibleNovedadesKeys by remember(novedadesRowState) {
+                    derivedStateOf {
+                        novedadesRowState.layoutInfo.visibleItemsInfo.mapTo(HashSet<Any>()) { it.key }
+                    }
+                }
+                val isNovedadesRowSettled by remember(novedadesRowState) {
+                    derivedStateOf { !novedadesRowState.isScrollInProgress }
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sidePad),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Novedades",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(XuperCrimsonDark.copy(alpha = 0.7f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${novedadesItems.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = XuperGold
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(
+                        state = novedadesRowState,
+                        modifier = Modifier
+                            .focusGroup()
+                            .testTag("novedades_rail_row"),
+                        contentPadding = PaddingValues(horizontal = sidePad),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(
+                            items = novedadesItems,
+                            key = { _, item -> "novedades_${item.id}" },
+                            contentType = { _, _ -> "poster_card" }
+                        ) { idx, item ->
+                            val focusKey = "home_novedades_${tab.name}_${item.id}"
+                            val badgeLabel = cu.mitvplus.raat.data.NovedadesRailBuilder.badgeForItem(item)
+                            XuperPosterCard(
+                                item = item,
+                                onClick = {
+                                    onRememberFocus(focusKey)
+                                    if (item.isYouTube) {
+                                        onPlayImmediate(item)
+                                    } else {
+                                        onOpenDetail(item)
+                                    }
+                                },
+                                width = cardWidth,
+                                aspectRatio = 0.68f,
+                                topLeftBadgeOverride = badgeLabel,
+                                isVisibleInViewport = isNovedadesRowVisible && ("novedades_${item.id}" in visibleNovedadesKeys),
+                                isScrollSettled = isOuterScrollSettled && isNovedadesRowSettled,
+                                testTag = "novedades_card_${item.id}",
+                                modifier = Modifier
+                                    .focusRequester(requesterFor(focusKey))
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onRememberFocus(focusKey)
+                                            if (!item.isYouTube) {
+                                                onFocusVodItem(item)
+                                            }
+                                        }
+                                    }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                            when (keyEvent.nativeKeyEvent.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> if (idx == 0) {
+                                                    focusBridge?.requestTabFocus(tab)
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx == novedadesItems.lastIndex) {
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                                    val visualCol = (idx - novedadesRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                    when {
+                                                        hasHistoryRow -> focusHistoryCard(visualCol)
+                                                        catalogState is CatalogLoadState.Error -> runCatching { retryFocusRequester.requestFocus() }
+                                                    }
+                                                    return@onPreviewKeyEvent true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
                                                     if (rails.isNotEmpty()) {
-                                                        val visualCol = (idx - historyRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                        val visualCol = (idx - novedadesRowState.firstVisibleItemIndex).coerceAtLeast(0)
                                                         focusVodRailCard(0, visualCol)
                                                     }
                                                     return@onPreviewKeyEvent true
@@ -654,6 +822,7 @@ fun VodCategoryHomeContent(
                                         KeyEvent.KEYCODE_DPAD_UP -> {
                                             when {
                                                 railIdx > 0 -> focusVodRailCard(railIdx - 1, 0)
+                                                hasNovedadesRow -> focusNovedadesCard(0)
                                                 hasHistoryRow -> focusHistoryCard(0)
                                                 catalogState is CatalogLoadState.Error -> runCatching { retryFocusRequester.requestFocus() }
                                             }
@@ -723,6 +892,10 @@ fun VodCategoryHomeContent(
                                                 when {
                                                     railIdx > 0 -> {
                                                         focusVodRailCard(railIdx - 1, visualCol)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    hasNovedadesRow -> {
+                                                        focusNovedadesCard(visualCol)
                                                         return@onPreviewKeyEvent true
                                                     }
                                                     hasHistoryRow -> {
