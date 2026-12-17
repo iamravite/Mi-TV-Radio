@@ -1817,8 +1817,11 @@ class MagisPortalClient(
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
                 val slb = getSlbInfo(forceRefresh = force)
-                val liveCdns = extractLiveCdns(slb)
-                if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
+                val rawLiveCdns = extractLiveCdns(slb)
+                if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
+                val liveCdns = rawLiveCdns.sortedBy { cdn ->
+                    if (VodMediaCache.isVodCdnHostDegraded("http://${cdn.cflHost}/")) 1 else 0
+                }
                 DnsXResolver.prewarmHostsAsync(liveCdns.map { it.cflHost })
 
                 val primary = liveCdns.first()

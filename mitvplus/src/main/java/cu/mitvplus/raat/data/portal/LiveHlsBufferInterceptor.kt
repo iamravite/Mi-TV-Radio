@@ -195,13 +195,13 @@ object LiveHlsBufferInterceptor : Interceptor {
         }
 
         // 2. Ensure a generous #EXT-X-START cushion on sliding live windows so 720p/1080p streams
-        // never enter near the live edge and stall after 10-15 seconds.
+        // absorb ~15s Starlink Mini satellite handovers without draining against the live edge.
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
         if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
             val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
-            val safeOffset = (totalWindowSec * 0.45)
+            val safeOffset = (totalWindowSec * 0.50)
                 .coerceIn(4.5, maxSafe)
-                .coerceAtMost(14.0)
+                .coerceAtMost(22.0)
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             if (!hasStartTag) {
                 val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
@@ -209,7 +209,7 @@ object LiveHlsBufferInterceptor : Interceptor {
             } else if (
                 startTagIdx in lines.indices &&
                 existingStartOffsetSec != null &&
-                existingStartOffsetSec in -5.5..-0.01 &&
+                existingStartOffsetSec in -6.5..-0.01 &&
                 totalWindowSec >= 18.0
             ) {
                 lines[startTagIdx] = startLine
@@ -222,7 +222,7 @@ object LiveHlsBufferInterceptor : Interceptor {
         )
     }
 
-    private fun canonicalSegmentKey(uri: String): String {
+    internal fun canonicalSegmentKey(uri: String): String {
         val qIdx = uri.indexOf('?')
         if (qIdx < 0) return uri
         val base = uri.substring(0, qIdx)

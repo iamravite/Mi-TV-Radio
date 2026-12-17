@@ -5,6 +5,10 @@ import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
+import cu.mitvplus.raat.data.portal.LiveMirrorEndpoint
+import cu.mitvplus.raat.data.portal.LiveResilientDataSourceFactory
+import cu.mitvplus.raat.data.portal.LiveSegmentMemoryCache
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.portal.VodMirrorEndpoint
 import cu.mitvplus.raat.data.portal.VodResilientDataSourceFactory
@@ -29,14 +33,18 @@ class VodResilientPlaybackAndSeekTest {
     @After
     fun tearDown() {
         VodMediaCache.clearDegradedVodCdnHosts()
+        LiveSegmentMemoryCache.clear()
+        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
     }
 
     private class FakeRangeHttpDataSource(
         private val payload: ByteArray,
         private val supportRange: Boolean = true,
         private val failMidReadAtByte: Int? = null,
+        private val failOnOpenWith503: Boolean = false,
         private val recordedRanges: MutableList<Pair<Long, Long>>? = null,
-        private val recordedAuthHeaders: MutableList<String?>? = null
+        private val recordedAuthHeaders: MutableList<String?>? = null,
+        private val recordedHosts: MutableList<String?>? = null
     ) : BaseDataSource(true), HttpDataSource {
 
         private var activeUri: Uri? = null
@@ -49,6 +57,18 @@ class VodResilientPlaybackAndSeekTest {
             activeUri = dataSpec.uri
             recordedRanges?.add(dataSpec.position to dataSpec.length)
             recordedAuthHeaders?.add(dataSpec.httpRequestHeaders["Content-Auth"])
+            recordedHosts?.add(dataSpec.uri.host)
+
+            if (failOnOpenWith503) {
+                throw HttpDataSource.InvalidResponseCodeException(
+                    503,
+                    "Service Unavailable",
+                    null,
+                    emptyMap(),
+                    dataSpec,
+                    ByteArray(0)
+                )
+            }
 
             val start = dataSpec.position.coerceAtLeast(0L).toInt()
             if (start >= payload.size) {
@@ -155,7 +175,7 @@ class VodResilientPlaybackAndSeekTest {
                         FakeRangeHttpDataSource(
                             payload = fullPayload,
                             supportRange = true,
-                            failMidReadAtByte = 384, // Drop connection cleanly mid-2nd chunk
+                            failMidReadAtByte = 384,
                             recordedRanges = primaryRanges,
                             recordedAuthHeaders = primaryAuths
                         )
@@ -180,7 +200,7 @@ class VodResilientPlaybackAndSeekTest {
         assertEquals(Uri.parse(primaryUrl), ds.uri)
 
         val out = ByteArrayOutputStream()
-        val buf = ByteArray(113) // Odd buffer size to stress chunk boundaries
+        val buf = ByteArray(113)
         while (true) {
             val read = ds.read(buf, 0, buf.size)
             if (read == C.RESULT_END_OF_INPUT) break
@@ -194,7 +214,6 @@ class VodResilientPlaybackAndSeekTest {
         assertTrue(backupRanges.isNotEmpty())
         assertTrue(primaryAuths.all { it == "auth_primary" })
         assertTrue(backupAuths.all { it == "auth_backup" })
-        // Root URI must remain stable across mirror failover so SimpleCache writes cleanly
         assertTrue(VodMediaCache.isVodCdnHostDegraded(primaryUrl))
     }
 
@@ -205,7 +224,6 @@ class VodResilientPlaybackAndSeekTest {
         val rangeCalls = mutableListOf<Pair<Long, Long>>()
         val streamUrl = "https://cdn.example.com/vod/tcms_ep1.mp4"
 
-        // Seek directly to byte 200 and verify remaining 440 bytes
         val seekFactory = VodResilientDataSourceFactory(
             mirrors = listOf(VodMirrorEndpoint(url = streamUrl)),
             chunkSizeBytes = 128L,
@@ -233,7 +251,6 @@ class VodResilientPlaybackAndSeekTest {
         assertArrayEquals(fullPayload.copyOfRange(200, totalBytes), readOut.toByteArray())
         assertEquals(200L, rangeCalls.first().first)
 
-        // Unrangeable HTTP 200 full stream from byte 0 disables chunking with single upstream open
         val fullCalls = mutableListOf<Pair<Long, Long>>()
         val unrangeableFactory = VodResilientDataSourceFactory(
             mirrors = listOf(VodMirrorEndpoint(url = streamUrl)),
@@ -276,7 +293,6 @@ class VodResilientPlaybackAndSeekTest {
 
     @Test
     fun `seek drift protection catches 1 minute jump and rejects clearing committed seek target until settled`() {
-        // Seeked to 10:00 (600s), player jumps +1m ahead to 11:00 (660s)
         assertTrue(VodSubtitleSupport.didVodSeekDrift(currentPosMs = 660_000L, targetSeekMs = 600_000L))
         assertFalse(VodSubtitleSupport.didVodSeekDrift(currentPosMs = 605_000L, targetSeekMs = 600_000L))
 
@@ -289,7 +305,6 @@ class VodResilientPlaybackAndSeekTest {
         )
         assertEquals(600_000L, preserved)
 
-        // Must NOT clear committed seek when player landed 60s off target!
         assertFalse(
             VodSubtitleSupport.shouldClearCommittedVodSeek(
                 isResolvingStream = false,
@@ -301,7 +316,6 @@ class VodResilientPlaybackAndSeekTest {
                 msSinceLastUserSeek = 2_000L
             )
         )
-        // Clears once playback actually stabilizes near target (within 12s)
         assertTrue(
             VodSubtitleSupport.shouldClearCommittedVodSeek(
                 isResolvingStream = false,
@@ -313,5 +327,120 @@ class VodResilientPlaybackAndSeekTest {
                 msSinceLastUserSeek = 2_000L
             )
         )
+    }
+
+    @Test
+    fun `live resilient data source fails over across cdn mirrors mid segment caches segments in ram and keeps subsequent segments on healthy edge`() {
+        val segPayload = ByteArray(512) { i -> ((i * 17 + 3) and 0xFF).toByte() }
+        val playlistText = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MEDIA-SEQUENCE:100
+            #EXTINF:6.0,
+            seg_100.ts
+        """.trimIndent().toByteArray()
+
+        val primaryLiveUrl = "http://live-edge1.example.com/live/ch10.m3u8"
+        val backupLiveUrl = "http://live-edge2.example.com/live/ch10.m3u8"
+        val hostsHit = mutableListOf<String?>()
+        val authsSent = mutableListOf<String?>()
+
+        val factory = LiveResilientDataSourceFactory(
+            mirrors = listOf(
+                LiveMirrorEndpoint(url = primaryLiveUrl, headers = mapOf("Content-Auth" to "live_auth_1")),
+                LiveMirrorEndpoint(url = backupLiveUrl, headers = mapOf("Content-Auth" to "live_auth_2"))
+            ),
+            enableSegmentCache = true,
+            endpointFactoryProvider = { mirror ->
+                if (mirror.url == primaryLiveUrl) {
+                    fakeHttpFactory {
+                        FakeRangeHttpDataSource(
+                            payload = playlistText,
+                            supportRange = false,
+                            failOnOpenWith503 = true,
+                            recordedHosts = hostsHit,
+                            recordedAuthHeaders = authsSent
+                        )
+                    }
+                } else {
+                    fakeHttpFactory {
+                        FakeRangeHttpDataSource(
+                            payload = segPayload,
+                            supportRange = true,
+                            recordedHosts = hostsHit,
+                            recordedAuthHeaders = authsSent
+                        )
+                    }
+                }
+            }
+        )
+
+        // 1. Segment download opens on edge1 -> 503 -> transparently rewrites host & auth to edge2
+        val ds1 = factory.createDataSource()
+        val segUrlEdge1 = Uri.parse("http://live-edge1.example.com/live/seg_100.ts?token=abc")
+        ds1.open(DataSpec(segUrlEdge1))
+        assertEquals("live-edge2.example.com", ds1.uri?.host)
+        val out1 = ByteArrayOutputStream()
+        val buf = ByteArray(128)
+        while (true) {
+            val r = ds1.read(buf, 0, buf.size)
+            if (r == C.RESULT_END_OF_INPUT) break
+            out1.write(buf, 0, r)
+        }
+        ds1.close()
+        assertArrayEquals(segPayload, out1.toByteArray())
+        assertTrue(VodMediaCache.isVodCdnHostDegraded(primaryLiveUrl))
+        assertTrue(LiveSegmentMemoryCache.currentSizeBytes() >= segPayload.size)
+
+        // 2. Subsequent segment/re-anchor with a rotated token hits RAM cache cleanly with zero network calls!
+        val callsBefore = hostsHit.size
+        val ds2 = factory.createDataSource()
+        val segUrlRotatedToken = Uri.parse("http://live-edge2.example.com/live/seg_100.ts?token=xyz999&sign2=def")
+        ds2.open(DataSpec(segUrlRotatedToken))
+        val out2 = ByteArrayOutputStream()
+        while (true) {
+            val r = ds2.read(buf, 0, buf.size)
+            if (r == C.RESULT_END_OF_INPUT) break
+            out2.write(buf, 0, r)
+        }
+        ds2.close()
+        assertArrayEquals(segPayload, out2.toByteArray())
+        assertEquals(callsBefore, hostsHit.size)
+    }
+
+    @Test
+    fun `live hls buffer interceptor grants deeper start cushion for wide sliding windows over starlink`() {
+        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+        val widePlaylist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MEDIA-SEQUENCE:500
+            #EXTINF:6.0,
+            s1.ts
+            #EXTINF:6.0,
+            s2.ts
+            #EXTINF:6.0,
+            s3.ts
+            #EXTINF:6.0,
+            s4.ts
+            #EXTINF:6.0,
+            s5.ts
+            #EXTINF:6.0,
+            s6.ts
+            #EXTINF:6.0,
+            s7.ts
+        """.trimIndent()
+        val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = widePlaylist,
+            streamKey = "live_wide_test",
+            baseUrl = null
+        )
+        // 42s sliding window -> 50% capped at -21.0s/-22.0s cushion (> old 14s ceiling)
+        val match = Regex("""#EXT-X-START:TIME-OFFSET=-(\d+(?:\.\d+)?)""").find(processed.manifestText)
+        assertTrue(match != null)
+        val offsetSec = match!!.groupValues[1].toDouble()
+        assertTrue("Expected deeper >=18s cushion for 42s window, got $offsetSec", offsetSec >= 18.0)
     }
 }

@@ -28,7 +28,7 @@ data class VodMirrorEndpoint(
  * Resilient HTTP Range chunked [DataSource.Factory] modeled after `XUPER-HYDRA-PORT-WEBOS`'s
  * Range-forwarding proxy and hardened for Starlink Mini handovers + FireTV playback:
  *
- * - Reads progressive VOD files (`.mp4`, `.mkv`, `.ts`) in bounded 4 MB Range bursts on
+ * - Reads progressive VOD files (`.mp4`, `.mkv`, `.ts`) in bounded 3 MB Range bursts on
  *   HTTP/1.1 keep-alive connections so CDN edge nodes never throttle or drop 1–3h long sockets.
  * - Retries transient Starlink packet loss / timeouts / socket resets at the exact byte offset
  *   without throwing errors up to ExoPlayer's `ProgressiveMediaPeriod` (which would otherwise
@@ -295,8 +295,6 @@ internal class VodResilientDataSource(
                 }
                 bytesTransferred(readCount)
 
-                // If active edge CDN throttles severely (< 40 KB/s after > 6s), close cleanly and
-                // step to next healthy mirror or fresh socket on next read.
                 val elapsedMs = (System.nanoTime() - chunkOpenedNanoTime) / 1_000_000L
                 if (!slowChunkRotatedOnce &&
                     chunkBytesRemaining > 128 * 1024L &&
@@ -382,7 +380,6 @@ internal class VodResilientDataSource(
         if (reqLen <= 0L) return false
 
         val mirrorCount = mirrors.size.coerceAtLeast(1)
-        // Give current host 1 immediate retry on transient socket drop (Starlink handover), then cycle mirrors
         val maxAttempts = if (initial) maxOf(3, mirrorCount + 1) else maxOf(4, mirrorCount * 2)
         var lastErr: IOException? = null
         var attempt = 0
@@ -417,8 +414,6 @@ internal class VodResilientDataSource(
                 val hasContentRange = headers.keys.any { it.equals("Content-Range", ignoreCase = true) }
 
                 if (!hasContentRange && currentPosition == 0L) {
-                    // Origin returned HTTP 200 full stream instead of 206 Partial Content; disable chunking so
-                    // we don't mistakenly close & jump on an un-rangeable stream or re-open tiny files.
                     unrangeableFullStream = true
                     chunkingEnabled = false
                     if (openedLen > 0L) {
@@ -440,8 +435,6 @@ internal class VodResilientDataSource(
                     if (knownTotalLength > 0L && currentPosition >= knownTotalLength) {
                         throw EndOfStreamRangeException()
                     }
-                    // If a mirror rejects Range (416) and another mirror hasn't been tried yet, try rotating once;
-                    // otherwise end of stream was reached cleanly.
                     if (mirrorCount > 1 && attempt + 1 < mirrorCount) {
                         VodMediaCache.markVodCdnHostDegraded(mirror.url)
                         currentMirrorIdx = (currentMirrorIdx + 1) % mirrorCount
@@ -466,7 +459,6 @@ internal class VodResilientDataSource(
                 lastErr = io
                 clearDnsForUrl(mirror.url)
                 if (!retriedSameHost) {
-                    // Quick same-mirror retry first (handles brief Starlink satellite handover smoothly)
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
                     VodMediaCache.markVodCdnHostDegraded(mirror.url)

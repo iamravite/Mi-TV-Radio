@@ -1113,6 +1113,9 @@ fun XuperTVApp(
                 onResolvePlayback = { playTarget, prefHeight, trackIdx, force ->
                     viewModel.resolvePlayback(playTarget, prefHeight, trackIdx, force)
                 },
+                onPrewarmAdjacentLiveChannels = { currentCh, visibleChs ->
+                    viewModel.prewarmAdjacentLiveChannels(currentCh, visibleChs)
+                },
                 onRecoverBlockedPlayback = { playTarget, prefHeight, trackIdx ->
                     viewModel.resolvePlayback(
                         target = playTarget,

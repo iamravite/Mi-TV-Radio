@@ -236,6 +236,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     private val vodDownloadResolveJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var focusedVodPrewarmJob: Job? = null
+    private var adjacentLivePrewarmJob: Job? = null
     private var lastUpdateCheckMs: Long = 0L
     private var lastInstallerLaunchMs: Long = 0L
     private val isPlaybackActiveFlow = MutableStateFlow(false)
@@ -298,6 +299,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         liveProjectionJob = null
         focusedVodPrewarmJob?.cancel()
         focusedVodPrewarmJob = null
+        adjacentLivePrewarmJob?.cancel()
+        adjacentLivePrewarmJob = null
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
@@ -1722,6 +1725,42 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 force = force,
                 autoResetOnBlock = autoResetOnBlock
             )
+        }
+    }
+
+    fun prewarmAdjacentLiveChannels(
+        currentChannel: LiveChannel,
+        visibleChannels: List<LiveChannel>
+    ) {
+        if (visibleChannels.size <= 1) return
+        val curIdx = visibleChannels.indexOfFirst { it.id == currentChannel.id }
+        if (curIdx < 0) return
+        val nextChannel = visibleChannels[(curIdx + 1) % visibleChannels.size]
+        val prevChannel = visibleChannels[(curIdx - 1 + visibleChannels.size) % visibleChannels.size]
+        val candidates = listOf(nextChannel, prevChannel).distinctBy { it.id }.filter { it.id != currentChannel.id }
+        if (candidates.isEmpty()) return
+
+        adjacentLivePrewarmJob?.cancel()
+        adjacentLivePrewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(2_200L)
+            for (candidate in candidates) {
+                if (!isPlaybackActiveFlow.value) break
+                val directHost = candidate.streamUrl
+                    .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                    ?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
+                if (!directHost.isNullOrBlank()) {
+                    DnsXResolver.prewarmHostsAsync(listOf(directHost))
+                }
+                val prefHeight = effectiveResolutionForChannel(candidate.id)
+                runCatching {
+                    networkRepo.resolveLiveStream(
+                        channel = candidate,
+                        preferredHeight = prefHeight,
+                        trackIndex = null,
+                        force = false
+                    )
+                }
+            }
         }
     }
 

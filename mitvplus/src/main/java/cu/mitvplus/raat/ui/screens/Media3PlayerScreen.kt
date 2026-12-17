@@ -202,6 +202,7 @@ import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.LiveHlsPlaylistParserFactory
+import cu.mitvplus.raat.data.portal.LiveResilientDataSourceFactory
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
@@ -289,6 +290,7 @@ fun Media3PlayerHost(
         onUpdateAudioAndSubs(audio, subEnabled, subLang, subSize, subColor, subBg)
     },
     onResolvePlayback: suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?, force: Boolean) -> Result<ResolvedStream>,
+    onPrewarmAdjacentLiveChannels: (currentChannel: LiveChannel, visibleChannels: List<LiveChannel>) -> Unit = { _, _ -> },
     onRecoverBlockedPlayback: (suspend (target: PlayerTarget, preferredHeight: Int, trackIndex: Int?) -> Result<ResolvedStream>)? = null,
     onResolveSeekableFallback: (suspend (target: PlayerTarget.Vod, excludedUrls: Set<String>) -> Result<ResolvedStream>)? = null,
     onToggleChannelFavorite: (String) -> Unit,
@@ -565,9 +567,9 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(30_000, 90_000, 2_000, 3_500)
+                .setBufferDurationsMs(35_000, 120_000, 1_500, 2_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(15_000, false)
+                .setBackBuffer(35_000, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -649,10 +651,10 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(0.95f)
-                            .setFallbackMaxPlaybackSpeed(1.01f)
+                            .setFallbackMinPlaybackSpeed(0.93f)
+                            .setFallbackMaxPlaybackSpeed(1.02f)
                             .setMinPossibleLiveOffsetSmoothingFactor(0.999f)
-                            .setProportionalControlFactor(0.08f)
+                            .setProportionalControlFactor(0.06f)
                             .build()
                     )
                 }
@@ -1301,6 +1303,14 @@ fun Media3PlayerHost(
         } else {
             emptyList()
         }
+        val activeMirrorsForLive = if (activeTarget is PlayerTarget.Live &&
+            !isYouTubeVodTarget &&
+            activeStreamOverrideUrl == null
+        ) {
+            if (backupIndex < 0) stream.backupUrls else stream.backupUrls.drop(backupIndex + 1)
+        } else {
+            emptyList()
+        }
         val dataSourceFactory = if (activeTarget is PlayerTarget.Vod) {
             VodMediaCache.buildVodDataSourceFactory(
                 context = context,
@@ -1314,6 +1324,36 @@ fun Media3PlayerHost(
                 userAgent = streamUserAgent,
                 transferListener = bandwidthMeter
             )
+        } else if (!isYouTubeVodTarget &&
+            (targetUrl.startsWith("http://", ignoreCase = true) ||
+                targetUrl.startsWith("https://", ignoreCase = true))
+        ) {
+            val orderedLiveMirrors = LiveResilientDataSourceFactory.buildOrderedMirrors(
+                primaryUrl = targetUrl,
+                primaryHeaders = targetHeaders,
+                backupUrls = activeMirrorsForLive
+            )
+            val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
+                mirrors = orderedLiveMirrors,
+                enableSegmentCache = looksLikeHls,
+                endpointFactoryProvider = { mirror ->
+                    if (mirror.url == targetUrl.trim() && activeMirrorsForLive.isEmpty()) {
+                        rawHttpDataSourceFactory
+                    } else {
+                        val mUa = mirror.headers.entries
+                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                            ?: streamUserAgent
+                        OkHttpDataSource.Factory(httpClient).apply {
+                            setUserAgent(mUa)
+                            setTransferListener(bandwidthMeter)
+                            if (mirror.headers.isNotEmpty()) {
+                                setDefaultRequestProperties(mirror.headers)
+                            }
+                        }
+                    }
+                }
+            )
+            DefaultDataSource.Factory(context, resilientLiveHttpFactory)
         } else {
             DefaultDataSource.Factory(context, httpDataSourceFactory)
         }
@@ -1323,15 +1363,15 @@ fun Media3PlayerHost(
             mediaItemBuilder.setMimeType(inferredMime)
         }
         if (activeTarget is PlayerTarget.Live) {
-            // Keep a deep 12s live cushion and gently adapt playback speed (0.95x-1.01x)
-            // so high-bitrate 720p/1080p HLS streams never starve at the live edge.
+            // Keep a deep 15s live cushion (up to 60s max offset) and gently stretch speed
+            // (0.93x-1.02x) to ride out Starlink Mini ~15s handovers without rebuffering.
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(12_000L)
-                    .setMinOffsetMs(6_000L)
-                    .setMaxOffsetMs(45_000L)
-                    .setMinPlaybackSpeed(0.95f)
-                    .setMaxPlaybackSpeed(1.01f)
+                    .setTargetOffsetMs(15_000L)
+                    .setMinOffsetMs(8_000L)
+                    .setMaxOffsetMs(60_000L)
+                    .setMinPlaybackSpeed(0.93f)
+                    .setMaxPlaybackSpeed(1.02f)
                     .build()
             )
         }
@@ -2128,7 +2168,16 @@ fun Media3PlayerHost(
                     selectedCandidate ?: (backupIndex + 1)
                 } else null
                 val isOutOfRangeError = error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
-                if (!isStaleVodToken && nextBackupIdx != null) {
+                val isStaleLiveToken = latestTargetState is PlayerTarget.Live &&
+                    (blockedError || (System.currentTimeMillis() - streamResolvedAtMs) >= 75L * 60_000L)
+                val isDecoderOrRendererError = error.errorCode in setOf(
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
+                )
+                if (!isStaleVodToken && !isStaleLiveToken && nextBackupIdx != null) {
                     if (vodTarget != null) {
                         val failingUrl = activeStreamOverrideUrl
                             ?: backups.getOrNull(backupIndex)?.url
@@ -2152,12 +2201,20 @@ fun Media3PlayerHost(
                             resumeSeekTargetMs = recoveryPos
                         }
                     } else if (latestTargetState is PlayerTarget.Live) {
-                        liveDecoderPossiblyWedged = true
-                        hasRenderedCurrentStreamFrame = false
-                        liveRebufferBaselineFrames = -1
+                        val failingLiveUrl = activeStreamOverrideUrl
+                            ?: backups.getOrNull(backupIndex)?.url
+                            ?: resolvedStream?.url
+                        if (!failingLiveUrl.isNullOrBlank()) {
+                            VodMediaCache.markVodCdnHostDegraded(failingLiveUrl)
+                        }
                         isBuffering = true
-                        exoPlayer.volume = 0f
-                        playerInstanceNonce += 1
+                        if (isDecoderOrRendererError || liveAutoRecoveryCount >= 1) {
+                            liveDecoderPossiblyWedged = true
+                            hasRenderedCurrentStreamFrame = false
+                            liveRebufferBaselineFrames = -1
+                            exoPlayer.volume = 0f
+                            playerInstanceNonce += 1
+                        }
                     }
                     DnsXResolver.clearCache(activeHost)
                     if (vodTarget != null) DnsXResolver.evictVodConnections()
@@ -2165,15 +2222,23 @@ fun Media3PlayerHost(
                     return
                 }
                 if (latestTargetState is PlayerTarget.Live && liveAutoRecoveryCount < 4) {
+                    val failingLiveUrl = activeStreamOverrideUrl
+                        ?: backups.getOrNull(backupIndex)?.url
+                        ?: resolvedStream?.url
+                    if (!failingLiveUrl.isNullOrBlank()) {
+                        VodMediaCache.markVodCdnHostDegraded(failingLiveUrl)
+                    }
                     if (blockedError || liveAutoRecoveryCount >= 1) {
                         autoResetNextRetry = true
                     }
-                    liveDecoderPossiblyWedged = true
-                    hasRenderedCurrentStreamFrame = false
-                    liveRebufferBaselineFrames = -1
                     isBuffering = true
-                    exoPlayer.volume = 0f
-                    playerInstanceNonce += 1
+                    if (isDecoderOrRendererError || liveAutoRecoveryCount >= 1) {
+                        liveDecoderPossiblyWedged = true
+                        hasRenderedCurrentStreamFrame = false
+                        liveRebufferBaselineFrames = -1
+                        exoPlayer.volume = 0f
+                        playerInstanceNonce += 1
+                    }
                     liveAutoRecoveryCount += 1
                     DnsXResolver.clearCache(activeHost)
                     activeStreamOverrideUrl = null
@@ -2577,6 +2642,9 @@ fun Media3PlayerHost(
                 liveRebufferBaselineFrames = -1
                 liveDecoderPossiblyWedged = false
                 isBuffering = false
+                (activeTarget as? PlayerTarget.Live)?.let { liveNow ->
+                    onPrewarmAdjacentLiveChannels(liveNow.channel, allLiveChannels)
+                }
             }
         }
     }
@@ -2878,13 +2946,16 @@ fun Media3PlayerHost(
                 playing &&
                 delta > freezeDeltaThreshold &&
                 hasVideoTrack &&
-                renderedNow >= 0
+                VodSubtitleSupport.isVodVideoDecoderActuallyFrozen(
+                    renderedNow = renderedNow,
+                    lastRenderedFrames = lastRenderedFrames,
+                    droppedNow = droppedNow,
+                    lastDroppedFrames = lastDroppedFrames,
+                    skippedNow = skippedNow,
+                    lastSkippedFrames = lastSkippedFrames
+                )
             ) {
-                if (renderedNow == lastRenderedFrames) {
-                    videoFreezeSeconds += 1
-                } else {
-                    videoFreezeSeconds = 0
-                }
+                videoFreezeSeconds += 1
             } else if (canWatchVodFreeze &&
                 state == Player.STATE_READY &&
                 playing &&
@@ -2916,7 +2987,7 @@ fun Media3PlayerHost(
                 isBuffering = false
             }
 
-            if (activeTarget is PlayerTarget.Live && videoFreezeSeconds >= 3) {
+            if (activeTarget is PlayerTarget.Live && videoFreezeSeconds >= 6) {
                 videoFreezeSeconds = 0
                 stalledSeconds = 0
                 liveDecoderPossiblyWedged = true
@@ -2925,24 +2996,36 @@ fun Media3PlayerHost(
                 isBuffering = true
                 exoPlayer.volume = 0f
                 LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
-                DnsXResolver.clearCache(runCatching { Uri.parse(activeStreamOverrideUrl ?: resolvedStream?.url ?: "").host }.getOrNull())
+                val failingLiveUrl = activeStreamOverrideUrl
+                    ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                    ?: resolvedStream?.url
+                    ?: ""
+                if (failingLiveUrl.isNotBlank()) {
+                    VodMediaCache.markVodCdnHostDegraded(failingLiveUrl)
+                }
+                DnsXResolver.clearCache(runCatching { Uri.parse(failingLiveUrl).host }.getOrNull())
                 val backups = resolvedStream?.backupUrls.orEmpty()
-                playerInstanceNonce += 1
-                if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
-                    backupIndex += 1
-                } else if (liveAutoRecoveryCount < 4) {
-                    if (liveAutoRecoveryCount >= 1) {
-                        autoResetNextRetry = true
-                    }
+                if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size && liveAutoRecoveryCount == 0) {
                     liveAutoRecoveryCount += 1
-                    activeStreamOverrideUrl = null
-                    activeVariantHeaders = null
-                    retryCounter += 1
+                    backupIndex += 1
                 } else {
-                    isBuffering = false
-                    exoPlayer.volume = 1f
-                    errorMessage = "La imagen se detuvo. Pulsa Reintentar o cambia de canal."
-                    showOsd = true
+                    playerInstanceNonce += 1
+                    if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
+                        backupIndex += 1
+                    } else if (liveAutoRecoveryCount < 4) {
+                        if (liveAutoRecoveryCount >= 1) {
+                            autoResetNextRetry = true
+                        }
+                        liveAutoRecoveryCount += 1
+                        activeStreamOverrideUrl = null
+                        activeVariantHeaders = null
+                        retryCounter += 1
+                    } else {
+                        isBuffering = false
+                        exoPlayer.volume = 1f
+                        errorMessage = "La imagen se detuvo. Pulsa Reintentar o cambia de canal."
+                        showOsd = true
+                    }
                 }
                 lastObservedPos = nowPos
                 lastRenderedFrames = renderedNow
@@ -3150,6 +3233,8 @@ fun Media3PlayerHost(
                         } else null
                         selectedCandidate ?: (backupIndex + 1)
                     } else null
+                    val isStaleLiveToken = activeTarget is PlayerTarget.Live &&
+                        (System.currentTimeMillis() - streamResolvedAtMs) >= 75L * 60_000L
                     if (lowerVariantEntry != null) {
                         liveAutoRecoveryCount += 1
                         pendingExplicitPrefHeight = lowerVariantEntry.value.heightPx
@@ -3158,7 +3243,7 @@ fun Media3PlayerHost(
                         activeVariantHeaders = lowerVariantEntry.value.headers.takeIf { it.isNotEmpty() }
                         activeStreamOverrideUrl = lowerVariantEntry.value.streamUrl
                         variantSelectionNonce += 1
-                    } else if (!isStaleVodToken && nextBackupIdx != null) {
+                    } else if (!isStaleVodToken && !isStaleLiveToken && nextBackupIdx != null) {
                         if (vodTarget != null) {
                             val failingUrl = activeStreamOverrideUrl
                                 ?: backups.getOrNull(backupIndex)?.url
@@ -3180,6 +3265,13 @@ fun Media3PlayerHost(
                             if (vodTarget.item.isYouTube) {
                                 hasRenderedCurrentStreamFrame = false
                                 playerInstanceNonce += 1
+                            }
+                        } else if (activeTarget is PlayerTarget.Live) {
+                            val failingLiveUrl = activeStreamOverrideUrl
+                                ?: backups.getOrNull(backupIndex)?.url
+                                ?: resolvedStream?.url
+                            if (!failingLiveUrl.isNullOrBlank()) {
+                                VodMediaCache.markVodCdnHostDegraded(failingLiveUrl)
                             }
                         }
                         backupIndex = nextBackupIdx
@@ -3216,6 +3308,13 @@ fun Media3PlayerHost(
                             DnsXResolver.evictVodConnections()
                             if (isStaleVodToken) {
                                 bypassVodCache = true
+                            }
+                        } else if (activeTarget is PlayerTarget.Live) {
+                            val activeUrl = activeStreamOverrideUrl
+                                ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                                ?: resolvedStream?.url
+                            if (!activeUrl.isNullOrBlank()) {
+                                VodMediaCache.markVodCdnHostDegraded(activeUrl)
                             }
                         }
                         activeStreamOverrideUrl = null
