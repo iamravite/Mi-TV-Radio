@@ -41,7 +41,10 @@ import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.SubtitleTrackInfo
+import cu.mitvplus.raat.data.portal.VodMirrorEndpoint
+import cu.mitvplus.raat.data.portal.VodResilientDataSourceFactory
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
+import cu.mitvplus.raat.data.youtube.YouTubeStrategyHealth
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
 import cu.mitvplus.raat.ui.theme.SubtitleLime
@@ -217,6 +220,19 @@ internal object VodSubtitleSupport {
             (targetSeekMs - currentPosMs) > 20_000L
     }
 
+    /**
+     * Detects when a seek landed far off its requested timestamp (e.g., 30s-90s CBR/keyframe jump)
+     * without snapping all the way back to 0:00.
+     */
+    fun didVodSeekDrift(
+        currentPosMs: Long,
+        targetSeekMs: Long
+    ): Boolean {
+        if (targetSeekMs <= 10_000L) return false
+        if (didVodSeekSnapBack(currentPosMs, targetSeekMs)) return false
+        return kotlin.math.abs(currentPosMs - targetSeekMs) > 12_000L
+    }
+
     fun preserveVodSeekRecoveryPositionMs(
         currentPosMs: Long,
         lastSavedPosMs: Long,
@@ -225,7 +241,10 @@ internal object VodSubtitleSupport {
         msSinceLastUserSeek: Long
     ): Long {
         val hasRecentCommittedSeek = lastCommittedSeekTargetMs > 3_000L && msSinceLastUserSeek in 0L..45_000L
-        if (hasRecentCommittedSeek && didVodSeekSnapBack(currentPosMs, lastCommittedSeekTargetMs)) {
+        if (hasRecentCommittedSeek &&
+            (didVodSeekSnapBack(currentPosMs, lastCommittedSeekTargetMs) ||
+                didVodSeekDrift(currentPosMs, lastCommittedSeekTargetMs))
+        ) {
             return lastCommittedSeekTargetMs
         }
         if (currentPosMs > 2_500L) return currentPosMs
@@ -247,11 +266,11 @@ internal object VodSubtitleSupport {
         val nearTarget = when {
             lastCommittedSeekTargetMs <= 2_500L -> true
             lastCommittedSeekTargetMs <= 20_000L -> {
-                currentPosMs >= (lastCommittedSeekTargetMs - 5_000L).coerceAtLeast(2_000L)
+                currentPosMs >= (lastCommittedSeekTargetMs - 5_000L).coerceAtLeast(2_000L) &&
+                    currentPosMs <= lastCommittedSeekTargetMs + 12_000L
             }
             else -> {
-                kotlin.math.abs(currentPosMs - lastCommittedSeekTargetMs) <= 60_000L ||
-                    currentPosMs >= (lastCommittedSeekTargetMs * 0.65).toLong()
+                kotlin.math.abs(currentPosMs - lastCommittedSeekTargetMs) <= 12_000L
             }
         }
         val settled = !isResolvingStream &&
@@ -910,7 +929,14 @@ internal object VodSubtitleSupport {
                     setDefaultRequestProperties(mergedAudioHeaders)
                 }
             }
-            val audioHttpFactory: DataSource.Factory = YouTubeChunkedRangeDataSourceFactory(rawAudioHttpFactory)
+            val audioHttpFactory: DataSource.Factory = if (YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(audioStreamUrl)) {
+                YouTubeChunkedRangeDataSourceFactory(rawAudioHttpFactory)
+            } else {
+                VodResilientDataSourceFactory(
+                    mirrors = listOf(VodMirrorEndpoint(url = audioStreamUrl, headers = mergedAudioHeaders)),
+                    endpointFactoryProvider = { rawAudioHttpFactory }
+                )
+            }
             val audioExtractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setConstantBitrateSeekingAlwaysEnabled(false)

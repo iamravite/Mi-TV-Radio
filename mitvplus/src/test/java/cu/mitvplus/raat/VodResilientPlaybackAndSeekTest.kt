@@ -1,0 +1,317 @@
+package cu.mitvplus.raat
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import cu.mitvplus.raat.data.portal.VodMediaCache
+import cu.mitvplus.raat.data.portal.VodMirrorEndpoint
+import cu.mitvplus.raat.data.portal.VodResilientDataSourceFactory
+import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.net.SocketTimeoutException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class VodResilientPlaybackAndSeekTest {
+
+    @After
+    fun tearDown() {
+        VodMediaCache.clearDegradedVodCdnHosts()
+    }
+
+    private class FakeRangeHttpDataSource(
+        private val payload: ByteArray,
+        private val supportRange: Boolean = true,
+        private val failMidReadAtByte: Int? = null,
+        private val recordedRanges: MutableList<Pair<Long, Long>>? = null,
+        private val recordedAuthHeaders: MutableList<String?>? = null
+    ) : BaseDataSource(true), HttpDataSource {
+
+        private var activeUri: Uri? = null
+        private var respHeaders: Map<String, List<String>> = emptyMap()
+        private var pos = 0
+        private var endExclusive = 0
+        private var failedOnce = false
+
+        override fun open(dataSpec: DataSpec): Long {
+            activeUri = dataSpec.uri
+            recordedRanges?.add(dataSpec.position to dataSpec.length)
+            recordedAuthHeaders?.add(dataSpec.httpRequestHeaders["Content-Auth"])
+
+            val start = dataSpec.position.coerceAtLeast(0L).toInt()
+            if (start >= payload.size) {
+                throw HttpDataSource.InvalidResponseCodeException(
+                    416,
+                    "Range Not Satisfiable",
+                    null,
+                    emptyMap(),
+                    dataSpec,
+                    ByteArray(0)
+                )
+            }
+
+            if (!supportRange) {
+                pos = start
+                endExclusive = payload.size
+                respHeaders = emptyMap()
+                transferInitializing(dataSpec)
+                transferStarted(dataSpec)
+                return (payload.size - start).toLong()
+            }
+
+            val reqLen = if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > 0L) {
+                dataSpec.length.toInt()
+            } else {
+                payload.size - start
+            }
+            val actualLen = minOf(reqLen, payload.size - start)
+            pos = start
+            endExclusive = start + actualLen
+            respHeaders = mapOf(
+                "Content-Range" to listOf("bytes $start-${endExclusive - 1}/${payload.size}")
+            )
+            transferInitializing(dataSpec)
+            transferStarted(dataSpec)
+            return actualLen.toLong()
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            if (pos >= endExclusive) return C.RESULT_END_OF_INPUT
+            val failPoint = failMidReadAtByte
+            if (failPoint != null && !failedOnce && pos >= failPoint) {
+                failedOnce = true
+                throw SocketTimeoutException("Simulated Starlink handover stall at byte $pos")
+            }
+            val toCopy = minOf(length, endExclusive - pos)
+            System.arraycopy(payload, pos, buffer, offset, toCopy)
+            pos += toCopy
+            bytesTransferred(toCopy)
+            return toCopy
+        }
+
+        override fun getUri(): Uri? = activeUri
+
+        override fun close() {
+            activeUri = null
+        }
+
+        override fun getResponseCode(): Int = if (supportRange) 206 else 200
+
+        override fun getResponseHeaders(): Map<String, List<String>> = respHeaders
+
+        override fun setRequestProperty(name: String, value: String) = Unit
+
+        override fun clearRequestProperty(name: String) = Unit
+
+        override fun clearAllRequestProperties() = Unit
+    }
+
+    private fun fakeHttpFactory(block: () -> HttpDataSource): HttpDataSource.Factory =
+        object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource = block()
+            override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory = this
+        }
+
+    @Test
+    fun `chunked vod data source splits large progressive reads and recovers across mirrors without losing bytes`() {
+        val totalBytes = 1024
+        val fullPayload = ByteArray(totalBytes) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val primaryRanges = mutableListOf<Pair<Long, Long>>()
+        val backupRanges = mutableListOf<Pair<Long, Long>>()
+        val primaryAuths = mutableListOf<String?>()
+        val backupAuths = mutableListOf<String?>()
+
+        val primaryUrl = "https://cdn-primary.example.com/vod/inuyasha_1080.mp4?token=abc"
+        val backupUrl = "https://cdn-backup.example.com/vod/inuyasha_1080.mp4?token=xyz"
+
+        val factory = VodResilientDataSourceFactory(
+            mirrors = listOf(
+                VodMirrorEndpoint(
+                    url = primaryUrl,
+                    headers = mapOf("Content-Auth" to "auth_primary")
+                ),
+                VodMirrorEndpoint(
+                    url = backupUrl,
+                    headers = mapOf("Content-Auth" to "auth_backup")
+                )
+            ),
+            chunkSizeBytes = 256L,
+            endpointFactoryProvider = { mirror ->
+                if (mirror.url == primaryUrl) {
+                    fakeHttpFactory {
+                        FakeRangeHttpDataSource(
+                            payload = fullPayload,
+                            supportRange = true,
+                            failMidReadAtByte = 384, // Drop connection cleanly mid-2nd chunk
+                            recordedRanges = primaryRanges,
+                            recordedAuthHeaders = primaryAuths
+                        )
+                    }
+                } else {
+                    fakeHttpFactory {
+                        FakeRangeHttpDataSource(
+                            payload = fullPayload,
+                            supportRange = true,
+                            failMidReadAtByte = null,
+                            recordedRanges = backupRanges,
+                            recordedAuthHeaders = backupAuths
+                        )
+                    }
+                }
+            }
+        )
+
+        val ds = factory.createDataSource()
+        val reportedLength = ds.open(DataSpec(Uri.parse(primaryUrl), 0L, C.LENGTH_UNSET.toLong()))
+        assertEquals(totalBytes.toLong(), reportedLength)
+        assertEquals(Uri.parse(primaryUrl), ds.uri)
+
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(113) // Odd buffer size to stress chunk boundaries
+        while (true) {
+            val read = ds.read(buf, 0, buf.size)
+            if (read == C.RESULT_END_OF_INPUT) break
+            out.write(buf, 0, read)
+        }
+        ds.close()
+
+        assertArrayEquals(fullPayload, out.toByteArray())
+        assertTrue(primaryRanges.all { it.second <= 256L })
+        assertTrue(primaryRanges.isNotEmpty())
+        assertTrue(backupRanges.isNotEmpty())
+        assertTrue(primaryAuths.all { it == "auth_primary" })
+        assertTrue(backupAuths.all { it == "auth_backup" })
+        // Root URI must remain stable across mirror failover so SimpleCache writes cleanly
+        assertTrue(VodMediaCache.isVodCdnHostDegraded(primaryUrl))
+    }
+
+    @Test
+    fun `chunked vod data source starts accurately from arbitrary seek offset and handles unrangeable 200 ok streams`() {
+        val totalBytes = 640
+        val fullPayload = ByteArray(totalBytes) { i -> (i and 0xFF).toByte() }
+        val rangeCalls = mutableListOf<Pair<Long, Long>>()
+        val streamUrl = "https://cdn.example.com/vod/tcms_ep1.mp4"
+
+        // Seek directly to byte 200 and verify remaining 440 bytes
+        val seekFactory = VodResilientDataSourceFactory(
+            mirrors = listOf(VodMirrorEndpoint(url = streamUrl)),
+            chunkSizeBytes = 128L,
+            endpointFactoryProvider = {
+                fakeHttpFactory {
+                    FakeRangeHttpDataSource(
+                        payload = fullPayload,
+                        supportRange = true,
+                        recordedRanges = rangeCalls
+                    )
+                }
+            }
+        )
+        val ds = seekFactory.createDataSource()
+        val remainingLen = ds.open(DataSpec(Uri.parse(streamUrl), 200L, C.LENGTH_UNSET.toLong()))
+        assertEquals(440L, remainingLen)
+        val readOut = ByteArrayOutputStream()
+        val buf = ByteArray(64)
+        while (true) {
+            val n = ds.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            readOut.write(buf, 0, n)
+        }
+        ds.close()
+        assertArrayEquals(fullPayload.copyOfRange(200, totalBytes), readOut.toByteArray())
+        assertEquals(200L, rangeCalls.first().first)
+
+        // Unrangeable HTTP 200 full stream from byte 0 disables chunking with single upstream open
+        val fullCalls = mutableListOf<Pair<Long, Long>>()
+        val unrangeableFactory = VodResilientDataSourceFactory(
+            mirrors = listOf(VodMirrorEndpoint(url = streamUrl)),
+            chunkSizeBytes = 128L,
+            endpointFactoryProvider = {
+                fakeHttpFactory {
+                    FakeRangeHttpDataSource(
+                        payload = fullPayload,
+                        supportRange = false,
+                        recordedRanges = fullCalls
+                    )
+                }
+            }
+        )
+        val ds2 = unrangeableFactory.createDataSource()
+        assertEquals(totalBytes.toLong(), ds2.open(DataSpec(Uri.parse(streamUrl), 0L, C.LENGTH_UNSET.toLong())))
+        val out2 = ByteArrayOutputStream()
+        while (true) {
+            val n = ds2.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out2.write(buf, 0, n)
+        }
+        ds2.close()
+        assertArrayEquals(fullPayload, out2.toByteArray())
+        assertEquals(1, fullCalls.size)
+    }
+
+    @Test
+    fun `canonical vod cache key shares bytes across cdn mirrors and tokens while separating qualities and youtube`() {
+        val mirrorA = Uri.parse("https://edge1.magiscdn.com/vod/inuyasha_peli1_1080p.mp4?token=tok1&expires=1799000")
+        val mirrorB = Uri.parse("https://edge9.backupcdn.net/vod/inuyasha_peli1_1080p.mp4?auth=tok2&sig=zzz")
+        val lowerRes = Uri.parse("https://edge1.magiscdn.com/vod/inuyasha_peli1_720p.mp4?token=tok1")
+        assertEquals(VodMediaCache.canonicalVodCacheKey(mirrorA), VodMediaCache.canonicalVodCacheKey(mirrorB))
+        assertNotEquals(VodMediaCache.canonicalVodCacheKey(mirrorA), VodMediaCache.canonicalVodCacheKey(lowerRes))
+
+        val ytA = Uri.parse("https://rr1---sn.googlevideo.com/videoplayback?id=a&itag=18")
+        val ytB = Uri.parse("https://rr2---sn.googlevideo.com/videoplayback?id=a&itag=22")
+        assertNotEquals(VodMediaCache.canonicalVodCacheKey(ytA), VodMediaCache.canonicalVodCacheKey(ytB))
+    }
+
+    @Test
+    fun `seek drift protection catches 1 minute jump and rejects clearing committed seek target until settled`() {
+        // Seeked to 10:00 (600s), player jumps +1m ahead to 11:00 (660s)
+        assertTrue(VodSubtitleSupport.didVodSeekDrift(currentPosMs = 660_000L, targetSeekMs = 600_000L))
+        assertFalse(VodSubtitleSupport.didVodSeekDrift(currentPosMs = 605_000L, targetSeekMs = 600_000L))
+
+        val preserved = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
+            currentPosMs = 660_000L,
+            lastSavedPosMs = 660_000L,
+            resumeSeekTargetMs = 0L,
+            lastCommittedSeekTargetMs = 600_000L,
+            msSinceLastUserSeek = 3_000L
+        )
+        assertEquals(600_000L, preserved)
+
+        // Must NOT clear committed seek when player landed 60s off target!
+        assertFalse(
+            VodSubtitleSupport.shouldClearCommittedVodSeek(
+                isResolvingStream = false,
+                isBuffering = false,
+                isPlaying = true,
+                isReadyState = true,
+                currentPosMs = 660_000L,
+                lastCommittedSeekTargetMs = 600_000L,
+                msSinceLastUserSeek = 2_000L
+            )
+        )
+        // Clears once playback actually stabilizes near target (within 12s)
+        assertTrue(
+            VodSubtitleSupport.shouldClearCommittedVodSeek(
+                isResolvingStream = false,
+                isBuffering = false,
+                isPlaying = true,
+                isReadyState = true,
+                currentPosMs = 602_500L,
+                lastCommittedSeekTargetMs = 600_000L,
+                msSinceLastUserSeek = 2_000L
+            )
+        )
+    }
+}

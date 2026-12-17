@@ -907,11 +907,21 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 prefs.preferredResolutionHeight
             }
+            val effectiveEstimatedDurMs = when {
+                entry.durationMs > 30_000L -> entry.durationMs
+                initialEpisode != null && initialEpisode.durationMinutes > 0 -> initialEpisode.durationMinutes.toLong() * 60_000L
+                media.durationMinutes > 0 -> media.durationMinutes.toLong() * 60_000L
+                entry.durationMinutes > 0 -> entry.durationMinutes.toLong() * 60_000L
+                else -> 0L
+            }
+            val effectiveResumePosMs = WatchHistoryHelper.resolveResumePositionMs(entry, initialEpisode)
             VodMediaCache.PrewarmCandidate(
                 mediaId = media.id,
                 episodeId = initialEpisode?.id,
                 preferredHeight = effectivePrefHeight,
-                preferredAudioLanguage = effectiveAudio
+                preferredAudioLanguage = effectiveAudio,
+                resumePositionMs = effectiveResumePosMs,
+                estimatedDurationMs = effectiveEstimatedDurMs
             ) {
                 val itemForResolve = if (needsSeasonsBeforeResolve) {
                     val latestCached = detailCache[media.id]
@@ -1449,13 +1459,23 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             preferences.value.preferredResolutionHeight
         }
+        val historyEntry = preferences.value.watchHistory[item.id]
+        val resumePosMs = WatchHistoryHelper.resolveResumePositionMs(historyEntry, episode)
+        val estimatedDurMs = when {
+            historyEntry != null && historyEntry.durationMs > 30_000L -> historyEntry.durationMs
+            episode != null && episode.durationMinutes > 0 -> episode.durationMinutes.toLong() * 60_000L
+            item.durationMinutes > 0 -> item.durationMinutes.toLong() * 60_000L
+            else -> 0L
+        }
         val prefAudio = preferences.value.effectivePreferencesForVod(item.id).audioLanguage
         VodMediaCache.prewarmVodStreamAsync(
             context = appContext,
             mediaId = item.id,
             episodeId = episode?.id,
             preferredHeight = prefHeight,
-            preferredAudioLanguage = prefAudio
+            preferredAudioLanguage = prefAudio,
+            resumePositionMs = resumePosMs,
+            estimatedDurationMs = estimatedDurMs
         ) {
             if (item.isYouTube) {
                 val ytStream = youtubeRepo.resolvePlayback(item, prefHeight)

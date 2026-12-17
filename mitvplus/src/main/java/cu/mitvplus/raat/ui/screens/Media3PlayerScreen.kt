@@ -391,7 +391,7 @@ fun Media3PlayerHost(
     var lastAutoAdvanceAtMs by remember { mutableLongStateOf(0L) }
     var episodeLoadedAtMs by remember(activeTarget) { mutableLongStateOf(System.currentTimeMillis()) }
     var vodFreezeRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
-    val vodInteractiveSeekParams = remember { SeekParameters(4_000_000L, 500_000L) }
+    val vodInteractiveSeekParams = remember { SeekParameters.EXACT }
     val lastObservedVodPosMsHolder = remember(activeTarget) { longArrayOf(0L) }
 
     val effectiveVodItem = remember(activeTarget, hydratedVodItem) {
@@ -573,9 +573,9 @@ fun Media3PlayerHost(
         } else {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(30_000, 180_000, 1_500, 3_000)
+                .setBufferDurationsMs(45_000, 300_000, 1_200, 2_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(60_000, false)
+                .setBackBuffer(120_000, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }
@@ -812,13 +812,12 @@ fun Media3PlayerHost(
     fun closePlayerCleanly() {
         saveVodProgressSnapshot()
         val closingVod = activeTarget as? PlayerTarget.Vod
-        if (closingVod != null && !closingVod.item.isYouTube && (isBuffering || errorMessage != null)) {
+        if (closingVod != null && !closingVod.item.isYouTube && errorMessage != null) {
             val activeUrl = activeStreamOverrideUrl
                 ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                 ?: resolvedStream?.url
             if (!activeUrl.isNullOrBlank()) {
                 VodMediaCache.markVodCdnHostDegraded(activeUrl)
-                VodMediaCache.evictUrlCache(activeUrl)
             }
             VodMediaCache.invalidateResolvedStream(closingVod.item.id, closingVod.episode?.id)
             DnsXResolver.evictVodConnections()
@@ -1294,13 +1293,26 @@ fun Media3PlayerHost(
         } else {
             rawHttpDataSourceFactory
         }
+        val activeMirrorsForVod = if (activeTarget is PlayerTarget.Vod &&
+            !isYouTubeVodTarget &&
+            activeStreamOverrideUrl == null
+        ) {
+            if (backupIndex < 0) stream.backupUrls else stream.backupUrls.drop(backupIndex + 1)
+        } else {
+            emptyList()
+        }
         val dataSourceFactory = if (activeTarget is PlayerTarget.Vod) {
             VodMediaCache.buildVodDataSourceFactory(
                 context = context,
                 httpDataSourceFactory = httpDataSourceFactory,
                 targetUrl = targetUrl,
                 isHls = looksLikeHls,
-                bypassCache = bypassVodCache
+                bypassCache = bypassVodCache,
+                targetHeaders = targetHeaders,
+                backupMirrors = activeMirrorsForVod,
+                resilientHttpClient = httpClient,
+                userAgent = streamUserAgent,
+                transferListener = bandwidthMeter
             )
         } else {
             DefaultDataSource.Factory(context, httpDataSourceFactory)
@@ -1444,7 +1456,11 @@ fun Media3PlayerHost(
             lastCommittedVodSeekTargetMs > 3_000L &&
             System.currentTimeMillis() - lastUserVodSeekAtMs < 45_000L
         ) {
-            lastCommittedVodSeekTargetMs
+            if (lastObservedVodPosMsHolder[0] > lastCommittedVodSeekTargetMs + 15_000L) {
+                lastObservedVodPosMsHolder[0]
+            } else {
+                lastCommittedVodSeekTargetMs
+            }
         } else {
             0L
         }
@@ -1512,29 +1528,8 @@ fun Media3PlayerHost(
         )
         val clamped = if (readyDur > 2_000L) rawTargetMs.coerceAtMost(readyDur - 2_000L) else rawTargetMs
         if (clamped <= 3_000L) return false
-        val activeUrl = (activeStreamOverrideUrl
-            ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
-            ?: resolvedStream?.url)?.trim().orEmpty()
-        if (activeUrl.isNotBlank() && activeUrl !in unseekableVodUrls) {
-            unseekableVodUrls.add(activeUrl)
-        }
-        val activeHost = activeUrl.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-        if (activeUrl.isNotBlank()) {
-            VodMediaCache.evictUrlCache(activeUrl)
-        }
-        if (!bypassVodCache) {
-            vodSeekSnapRetryCount += 1
-            bypassVodCache = true
-            resumeSeekTargetMs = clamped
-            lastCommittedVodSeekTargetMs = clamped
-            resumeSeekAttempts = 0
-            currentPosMs = clamped
-            isWaitingResumeSync = true
-            seekSyncNonce += 1
-            isBuffering = true
-            return true
-        }
-        if (vodSeekSnapRetryCount <= 1 && exoPlayer.isCurrentMediaItemSeekable) {
+        val isCurrentSeekable = runCatching { exoPlayer.isCurrentMediaItemSeekable }.getOrDefault(false)
+        if (vodSeekSnapRetryCount == 0 && isCurrentSeekable) {
             vodSeekSnapRetryCount += 1
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
             pendingVodSeekTargetMs = clamped
@@ -1545,6 +1540,29 @@ fun Media3PlayerHost(
             exoPlayer.seekTo(clamped)
             exoPlayer.playWhenReady = true
             currentPosMs = clamped
+            return true
+        }
+        val activeUrl = (activeStreamOverrideUrl
+            ?: resolvedStream?.let { s ->
+                if (backupIndex >= 0 && backupIndex < s.backupUrls.size) s.backupUrls[backupIndex].url else s.url
+            }).orEmpty().trim()
+        if (activeUrl.isNotBlank() && activeUrl !in unseekableVodUrls) {
+            unseekableVodUrls.add(activeUrl)
+        }
+        val activeHost = activeUrl.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+        if (!isCurrentSeekable && activeUrl.isNotBlank()) {
+            VodMediaCache.evictUrlCache(activeUrl)
+        }
+        if (!bypassVodCache && !isCurrentSeekable) {
+            vodSeekSnapRetryCount += 1
+            bypassVodCache = true
+            resumeSeekTargetMs = clamped
+            lastCommittedVodSeekTargetMs = clamped
+            resumeSeekAttempts = 0
+            currentPosMs = clamped
+            isWaitingResumeSync = true
+            seekSyncNonce += 1
+            isBuffering = true
             return true
         }
         val variants = resolvedStream?.qualityVariants.orEmpty()
@@ -1743,9 +1761,11 @@ fun Media3PlayerHost(
                             }
                             val curVodPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                             val missedInitialSeek = clamped > 3_000L &&
-                                VodSubtitleSupport.didVodSeekSnapBack(curVodPos, clamped)
+                                (VodSubtitleSupport.didVodSeekSnapBack(curVodPos, clamped) ||
+                                    VodSubtitleSupport.didVodSeekDrift(curVodPos, clamped))
                             if (!missedInitialSeek) {
                                 currentPosMs = curVodPos
+                                lastObservedVodPosMsHolder[0] = curVodPos
                                 resumeSeekTargetMs = 0L
                                 exoPlayer.setSeekParameters(vodInteractiveSeekParams)
                                 val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
@@ -1788,13 +1808,19 @@ fun Media3PlayerHost(
                         }
                     } else if (latestTargetState is PlayerTarget.Vod &&
                         lastCommittedVodSeekTargetMs > 3_000L &&
-                        System.currentTimeMillis() - lastUserVodSeekAtMs < 45_000L &&
-                        VodSubtitleSupport.didVodSeekSnapBack(
-                            exoPlayer.currentPosition.coerceAtLeast(0L),
-                            lastCommittedVodSeekTargetMs
-                        )
+                        System.currentTimeMillis() - lastUserVodSeekAtMs < 45_000L
                     ) {
-                        recoverVodSeekSnap(lastCommittedVodSeekTargetMs)
+                        val curVodPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        if (VodSubtitleSupport.didVodSeekSnapBack(curVodPos, lastCommittedVodSeekTargetMs) ||
+                            (VodSubtitleSupport.didVodSeekDrift(curVodPos, lastCommittedVodSeekTargetMs) && vodSeekSnapRetryCount == 0)
+                        ) {
+                            recoverVodSeekSnap(lastCommittedVodSeekTargetMs)
+                        } else if (!VodSubtitleSupport.didVodSeekDrift(curVodPos, lastCommittedVodSeekTargetMs) &&
+                            !isWaitingSeekSync &&
+                            !isWaitingResumeSync
+                        ) {
+                            lastCommittedVodSeekTargetMs = -1L
+                        }
                     }
                     if (isInPlaceAudioSwitch) {
                         isInPlaceAudioSwitch = false
@@ -2101,6 +2127,7 @@ fun Media3PlayerHost(
                     } else null
                     selectedCandidate ?: (backupIndex + 1)
                 } else null
+                val isOutOfRangeError = error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
                 if (!isStaleVodToken && nextBackupIdx != null) {
                     if (vodTarget != null) {
                         val failingUrl = activeStreamOverrideUrl
@@ -2108,7 +2135,10 @@ fun Media3PlayerHost(
                             ?: resolvedStream?.url
                         if (!vodTarget.item.isYouTube && !failingUrl.isNullOrBlank()) {
                             VodMediaCache.markVodCdnHostDegraded(failingUrl)
-                            VodMediaCache.evictUrlCache(failingUrl)
+                            if (isOutOfRangeError) {
+                                VodMediaCache.evictUrlCache(failingUrl)
+                                bypassVodCache = true
+                            }
                         }
                         val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val recoveryPos = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
@@ -2121,7 +2151,6 @@ fun Media3PlayerHost(
                         if (recoveryPos > 1000L) {
                             resumeSeekTargetMs = recoveryPos
                         }
-                        bypassVodCache = true
                     } else if (latestTargetState is PlayerTarget.Live) {
                         liveDecoderPossiblyWedged = true
                         hasRenderedCurrentStreamFrame = false
@@ -2174,15 +2203,19 @@ fun Media3PlayerHost(
                     val activeUrl = activeStreamOverrideUrl
                         ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                         ?: resolvedStream?.url
-                    if (!activeUrl.isNullOrBlank() && (blockedError || isStaleVodToken)) {
+                    if (!activeUrl.isNullOrBlank() && (blockedError || isStaleVodToken || isOutOfRangeError)) {
                         if (!vodTarget.item.isYouTube) {
                             VodMediaCache.markVodCdnHostDegraded(activeUrl)
                         }
-                        VodMediaCache.evictUrlCache(activeUrl)
+                        if (isOutOfRangeError) {
+                            VodMediaCache.evictUrlCache(activeUrl)
+                        }
                     }
-                    if (blockedError || isStaleVodToken) {
+                    if (blockedError || isStaleVodToken || isOutOfRangeError) {
                         VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
-                        bypassVodCache = true
+                        if (isOutOfRangeError) {
+                            bypassVodCache = true
+                        }
                     }
                     DnsXResolver.clearCache(activeHost)
                     DnsXResolver.evictVodConnections()
@@ -2194,11 +2227,13 @@ fun Media3PlayerHost(
                     return
                 }
                 if (vodTarget != null) {
-                    val activeUrl = activeStreamOverrideUrl
-                        ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
-                        ?: resolvedStream?.url
-                    if (!activeUrl.isNullOrBlank()) {
-                        VodMediaCache.evictUrlCache(activeUrl)
+                    if (isOutOfRangeError) {
+                        val activeUrl = activeStreamOverrideUrl
+                            ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
+                            ?: resolvedStream?.url
+                        if (!activeUrl.isNullOrBlank()) {
+                            VodMediaCache.evictUrlCache(activeUrl)
+                        }
                     }
                     VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                 }
@@ -2260,7 +2295,8 @@ fun Media3PlayerHost(
                 exoPlayer.playbackState != Player.STATE_ENDED &&
                 pos > 2_500L &&
                 !isScrubbing &&
-                resumeSeekTargetMs <= 1_000L
+                resumeSeekTargetMs <= 1_000L &&
+                lastCommittedVodSeekTargetMs <= 1_000L
             ) {
                 lastObservedVodPosMsHolder[0] = pos
             }
@@ -2289,14 +2325,18 @@ fun Media3PlayerHost(
                     currentPosMs = if (dur > 2000L) resumeSeekTargetMs.coerceAtMost(dur - 2000L) else resumeSeekTargetMs
                 }
             } else if (lastCommittedVodSeekTargetMs > 1000L) {
-                val snappedBackToStart = activeTarget is PlayerTarget.Vod &&
+                val snappedOrDrifted = activeTarget is PlayerTarget.Vod &&
                     lastCommittedVodSeekTargetMs > 3_000L &&
                     !isResolvingStream &&
                     seekableRescuePendingTargetMs <= 0L &&
                     exoPlayer.playbackState == Player.STATE_READY &&
-                    VodSubtitleSupport.didVodSeekSnapBack(pos, lastCommittedVodSeekTargetMs) &&
-                    seekGraceElapsed in 350L..45_000L
-                if (snappedBackToStart && recoverVodSeekSnap(lastCommittedVodSeekTargetMs)) {
+                    seekGraceElapsed in 350L..45_000L &&
+                    (VodSubtitleSupport.didVodSeekSnapBack(pos, lastCommittedVodSeekTargetMs) ||
+                        (VodSubtitleSupport.didVodSeekDrift(pos, lastCommittedVodSeekTargetMs) &&
+                            !isBuffering &&
+                            vodSeekSnapRetryCount == 0 &&
+                            seekGraceElapsed >= 1_000L))
+                if (snappedOrDrifted && recoverVodSeekSnap(lastCommittedVodSeekTargetMs)) {
                     if (showOsd || isScrubbing) {
                         currentPosMs = if (dur > 2000L) lastCommittedVodSeekTargetMs.coerceAtMost(dur - 2000L) else lastCommittedVodSeekTargetMs
                     }
@@ -2672,19 +2712,11 @@ fun Media3PlayerHost(
                 playerInstanceNonce += 1
                 if (vodFreezeRecoveryCount < 4) {
                     vodFreezeRecoveryCount += 1
-                    val activeUrl = activeStreamOverrideUrl
-                        ?: backups.getOrNull(backupIndex)?.url
-                        ?: resolvedStream?.url
-                    if (!activeUrl.isNullOrBlank()) {
-                        VodMediaCache.evictUrlCache(activeUrl)
-                    }
                     if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size) {
-                        bypassVodCache = true
                         backupIndex += 1
                     } else {
                         VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                         autoResetNextRetry = true
-                        bypassVodCache = true
                         activeStreamOverrideUrl = null
                         activeAudioOverrideUrl = null
                         activeAudioOverrideHeaders = null
@@ -2937,19 +2969,11 @@ fun Media3PlayerHost(
                     resumeSeekAttempts = 0
                     playerInstanceNonce += 1
                     val backups = resolvedStream?.backupUrls.orEmpty()
-                    val activeUrl = activeStreamOverrideUrl
-                        ?: backups.getOrNull(backupIndex)?.url
-                        ?: resolvedStream?.url
-                    if (!activeUrl.isNullOrBlank()) {
-                        VodMediaCache.evictUrlCache(activeUrl)
-                    }
                     if (activeStreamOverrideUrl == null && backupIndex + 1 < backups.size && vodFreezeRecoveryCount <= 2) {
-                        bypassVodCache = true
                         backupIndex += 1
                     } else {
                         VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                         autoResetNextRetry = true
-                        bypassVodCache = true
                         activeStreamOverrideUrl = null
                         activeAudioOverrideUrl = null
                         activeAudioOverrideHeaders = null
@@ -3141,7 +3165,6 @@ fun Media3PlayerHost(
                                 ?: resolvedStream?.url
                             if (!vodTarget.item.isYouTube && !failingUrl.isNullOrBlank()) {
                                 VodMediaCache.markVodCdnHostDegraded(failingUrl)
-                                VodMediaCache.evictUrlCache(failingUrl)
                             }
                             DnsXResolver.evictVodConnections()
                             val recoveryPos = VodSubtitleSupport.preserveVodSeekRecoveryPositionMs(
@@ -3158,7 +3181,6 @@ fun Media3PlayerHost(
                                 hasRenderedCurrentStreamFrame = false
                                 playerInstanceNonce += 1
                             }
-                            bypassVodCache = true
                         }
                         backupIndex = nextBackupIdx
                     } else if (liveAutoRecoveryCount < 4) {
@@ -3187,15 +3209,14 @@ fun Media3PlayerHost(
                             val activeUrl = activeStreamOverrideUrl
                                 ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                                 ?: resolvedStream?.url
-                            if (!activeUrl.isNullOrBlank()) {
-                                if (!vodTarget.item.isYouTube) {
-                                    VodMediaCache.markVodCdnHostDegraded(activeUrl)
-                                }
-                                VodMediaCache.evictUrlCache(activeUrl)
+                            if (!activeUrl.isNullOrBlank() && !vodTarget.item.isYouTube) {
+                                VodMediaCache.markVodCdnHostDegraded(activeUrl)
                             }
                             VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                             DnsXResolver.evictVodConnections()
-                            bypassVodCache = true
+                            if (isStaleVodToken) {
+                                bypassVodCache = true
+                            }
                         }
                         activeStreamOverrideUrl = null
                         activeAudioOverrideUrl = null
@@ -3204,12 +3225,6 @@ fun Media3PlayerHost(
                         retryCounter += 1
                     } else {
                         if (vodTarget != null) {
-                            val activeUrl = activeStreamOverrideUrl
-                                ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
-                                ?: resolvedStream?.url
-                            if (!activeUrl.isNullOrBlank()) {
-                                VodMediaCache.evictUrlCache(activeUrl)
-                            }
                             VodMediaCache.invalidateResolvedStream(vodTarget.item.id, vodTarget.episode?.id)
                         }
                         isBuffering = false
@@ -3302,7 +3317,7 @@ fun Media3PlayerHost(
                 seekBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
             } else {
                 val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val backBufStart = (curPos - 55_000L).coerceAtLeast(0L)
+                val backBufStart = (curPos - 110_000L).coerceAtLeast(0L)
                 val inRamBuffer = didSeekVod &&
                     exoPlayer.playbackState == Player.STATE_READY &&
                     targetMs in backBufStart..exoPlayer.bufferedPosition
@@ -3332,6 +3347,9 @@ fun Media3PlayerHost(
                 if (playAfter) {
                     exoPlayer.play()
                 }
+            }
+            if (didSeekVod) {
+                lastObservedVodPosMsHolder[0] = targetMs
             }
             currentPosMs = targetMs
             saveVodProgressSnapshot(targetMs, forceOnSeek = true)
@@ -3400,7 +3418,7 @@ fun Media3PlayerHost(
             seekBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
         } else {
             val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val backBufStart = (curPos - 55_000L).coerceAtLeast(0L)
+            val backBufStart = (curPos - 110_000L).coerceAtLeast(0L)
             val inRamBuffer = exoPlayer.playbackState == Player.STATE_READY &&
                 targetMs in backBufStart..exoPlayer.bufferedPosition
             val needVodSeekShield = exoPlayer.playbackState != Player.STATE_ENDED &&
@@ -3427,6 +3445,7 @@ fun Media3PlayerHost(
                 exoPlayer.playWhenReady = true
             }
         }
+        lastObservedVodPosMsHolder[0] = targetMs
         currentPosMs = targetMs
         saveVodProgressSnapshot(targetMs, forceOnSeek = true)
         if (revealFullOsd) {

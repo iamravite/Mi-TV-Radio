@@ -8,16 +8,21 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.model.BackupStreamUrl
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.youtube.YouTubeStrategyHealth
 import cu.mitvplus.raat.ui.screens.VodSubtitleSupport
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -51,14 +56,22 @@ object VodMediaCache {
     private const val RESOLVED_TTL_MS = 15L * 60_000L
     private const val PREWARM_RANGE_END_BYTE = 524_287L
     private const val PREWARM_TAIL_BYTES = 262_144L
+    private const val PREWARM_RESUME_WINDOW_BYTES = 1_572_864L // 1.5 MB around saved resume offset
+    private const val PREWARM_RESUME_BACKTRACK_BYTES = 262_144L
     private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 96L * 1024L * 1024L
+
+    private val TRANSIENT_QUERY_PARAMS = setOf(
+        "token", "auth", "expires", "exp", "sign", "sig", "hdnea", "st", "e", "md5", "t"
+    )
 
     data class PrewarmCandidate(
         val mediaId: String,
         val episodeId: String?,
         val preferredHeight: Int,
         val preferredAudioLanguage: String,
+        val resumePositionMs: Long = 0L,
+        val estimatedDurationMs: Long = 0L,
         val resolveBlock: suspend () -> Result<ResolvedStream>
     )
 
@@ -315,32 +328,134 @@ object VodMediaCache {
         }
     }
 
+    fun canonicalVodCacheKey(uri: Uri?): String {
+        uri ?: return ""
+        val raw = uri.toString().trim()
+        if (raw.isEmpty()) return ""
+        val lower = raw.lowercase()
+        if (lower.startsWith("file://") ||
+            lower.startsWith("content://") ||
+            ".m3u8" in lower ||
+            YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(raw)
+        ) {
+            return raw
+        }
+        val path = uri.encodedPath?.trim().orEmpty()
+        val vodIdx = path.indexOf("/vod/", ignoreCase = true)
+        if (vodIdx >= 0) {
+            val vodPath = path.substring(vodIdx)
+            if (vodPath.length > 5) {
+                return "vod_cdn:$vodPath"
+            }
+        }
+        val queryNames = runCatching { uri.queryParameterNames }.getOrNull().orEmpty()
+        val hasTransientParam = queryNames.any { it.lowercase() in TRANSIENT_QUERY_PARAMS }
+        if (!hasTransientParam) return raw
+
+        val stableParams = queryNames
+            .filter { it.lowercase() !in TRANSIENT_QUERY_PARAMS }
+            .sorted()
+            .mapNotNull { name ->
+                uri.getQueryParameter(name)?.let { value -> "$name=$value" }
+            }
+        val base = buildString {
+            append(uri.scheme?.lowercase().orEmpty())
+            append("://")
+            append(uri.host?.lowercase().orEmpty())
+            if (uri.port > 0) append(':').append(uri.port)
+            append(path)
+            if (stableParams.isNotEmpty()) {
+                append('?')
+                append(stableParams.joinToString("&"))
+            }
+        }
+        return base.ifBlank { raw }
+    }
+
+    private val vodCacheKeyFactory = CacheKeyFactory { dataSpec ->
+        dataSpec.key ?: canonicalVodCacheKey(dataSpec.uri)
+    }
+
     fun evictUrlCache(url: String) {
         val clean = url.trim()
         if (clean.isBlank()) return
         runCatching {
             simpleCache?.removeResource(clean)
+            val canonical = runCatching { canonicalVodCacheKey(Uri.parse(clean)) }.getOrNull()
+            if (!canonical.isNullOrBlank() && canonical != clean) {
+                simpleCache?.removeResource(canonical)
+            }
         }
     }
 
     /**
-     * Wraps [httpDataSourceFactory] in a read/write [CacheDataSource.Factory] during active VOD
-     * playback so downloaded segments stay cached for instant rewinds and seamless recovery.
+     * Wraps [httpDataSourceFactory] with [VodResilientDataSourceFactory] (3 MB HTTP Range bursts +
+     * transparent multi-mirror failover) and a read/write [CacheDataSource.Factory] keyed canonically
+     * across CDN mirrors so downloaded segments stay cached for instant seeks & recovery.
      */
     fun buildVodDataSourceFactory(
         context: Context,
         httpDataSourceFactory: DataSource.Factory,
         targetUrl: String,
         isHls: Boolean = false,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        targetHeaders: Map<String, String> = emptyMap(),
+        backupMirrors: List<BackupStreamUrl> = emptyList(),
+        resilientHttpClient: OkHttpClient? = null,
+        userAgent: String = "",
+        transferListener: TransferListener? = null
     ): DataSource.Factory {
-        val defaultUpstream = DefaultDataSource.Factory(context, httpDataSourceFactory)
-        val isLocalOrHls = bypassCache ||
-            isHls ||
-            targetUrl.startsWith("file://", ignoreCase = true) ||
-            targetUrl.startsWith("content://", ignoreCase = true) ||
+        val isYouTube = YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(targetUrl)
+        val isHttpTarget = targetUrl.startsWith("http://", ignoreCase = true) ||
+            targetUrl.startsWith("https://", ignoreCase = true)
+        val looksLikeHls = isHls ||
             targetUrl.contains(".m3u8", ignoreCase = true) ||
             Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
+
+        val effectiveHttpFactory: DataSource.Factory = if (!looksLikeHls &&
+            !isYouTube &&
+            isHttpTarget &&
+            httpDataSourceFactory is HttpDataSource.Factory
+        ) {
+            val orderedMirrors = VodResilientDataSourceFactory.buildOrderedMirrors(
+                primaryUrl = targetUrl,
+                primaryHeaders = targetHeaders,
+                backupUrls = backupMirrors
+            )
+            val fallbackClient = resilientHttpClient ?: DnsXResolver.playerVodStreamOkHttpClient()
+            val resolvedUa = userAgent.ifBlank {
+                if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
+            }
+            VodResilientDataSourceFactory(
+                mirrors = orderedMirrors,
+                endpointFactoryProvider = { mirror ->
+                    if (mirror.url == targetUrl.trim() && backupMirrors.isEmpty()) {
+                        httpDataSourceFactory
+                    } else {
+                        val mUa = mirror.headers.entries
+                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                            ?: resolvedUa
+                        OkHttpDataSource.Factory(fallbackClient).apply {
+                            setUserAgent(mUa)
+                            if (transferListener != null) {
+                                setTransferListener(transferListener)
+                            }
+                            if (mirror.headers.isNotEmpty()) {
+                                setDefaultRequestProperties(mirror.headers)
+                            }
+                        }
+                    }
+                }
+            )
+        } else {
+            httpDataSourceFactory
+        }
+
+        val defaultUpstream = DefaultDataSource.Factory(context, effectiveHttpFactory)
+        val isLocalOrHls = bypassCache ||
+            looksLikeHls ||
+            targetUrl.startsWith("file://", ignoreCase = true) ||
+            targetUrl.startsWith("content://", ignoreCase = true)
         if (isLocalOrHls) return defaultUpstream
 
         val cache = getOrCreateCache(context) ?: return defaultUpstream
@@ -349,6 +464,7 @@ object VodMediaCache {
             .setFragmentSize(CACHE_FRAGMENT_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
+            .setCacheKeyFactory(vodCacheKeyFactory)
             .setUpstreamDataSourceFactory(defaultUpstream)
             .setCacheWriteDataSinkFactory(cacheSinkFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -365,6 +481,7 @@ object VodMediaCache {
             .setFragmentSize(CACHE_FRAGMENT_BYTES)
         return CacheDataSource.Factory()
             .setCache(cache)
+            .setCacheKeyFactory(vodCacheKeyFactory)
             .setUpstreamDataSourceFactory(defaultUpstream)
             .setCacheWriteDataSinkFactory(cacheSinkFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
@@ -428,6 +545,8 @@ object VodMediaCache {
         episodeId: String?,
         preferredHeight: Int,
         preferredAudioLanguage: String,
+        resumePositionMs: Long = 0L,
+        estimatedDurationMs: Long = 0L,
         resolveBlock: suspend () -> Result<ResolvedStream>
     ) {
         val cached = getCachedResolvedStream(
@@ -475,11 +594,34 @@ object VodMediaCache {
 
         val isHls = targetUrl.contains(".m3u8", ignoreCase = true)
         if (!isHls && context != null) {
-            val httpFactory = OkHttpDataSource.Factory(httpClient).apply {
-                setUserAgent(userAgent)
-                if (targetHeaders.isNotEmpty()) {
-                    setDefaultRequestProperties(targetHeaders)
+            val backupMirrors = if (targetUrl == stream.url) stream.backupUrls else emptyList()
+            val orderedMirrors = VodResilientDataSourceFactory.buildOrderedMirrors(
+                primaryUrl = targetUrl,
+                primaryHeaders = targetHeaders,
+                backupUrls = backupMirrors
+            )
+            val httpFactory: DataSource.Factory = if (YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(targetUrl) || orderedMirrors.isEmpty()) {
+                OkHttpDataSource.Factory(httpClient).apply {
+                    setUserAgent(userAgent)
+                    if (targetHeaders.isNotEmpty()) {
+                        setDefaultRequestProperties(targetHeaders)
+                    }
                 }
+            } else {
+                VodResilientDataSourceFactory(
+                    mirrors = orderedMirrors,
+                    endpointFactoryProvider = { mirror ->
+                        val mUa = mirror.headers.entries
+                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                            ?: userAgent
+                        OkHttpDataSource.Factory(httpClient).apply {
+                            setUserAgent(mUa)
+                            if (mirror.headers.isNotEmpty()) {
+                                setDefaultRequestProperties(mirror.headers)
+                            }
+                        }
+                    }
+                )
             }
             val dataSourceFactory = buildPrewarmWriteDataSourceFactory(
                 context = context,
@@ -514,7 +656,6 @@ object VodMediaCache {
                     runCatching { ds.close() }
                 }
                 if (totalLengthBytes == null || totalLengthBytes <= 0L) {
-                    evictUrlCache(targetUrl)
                     return@runCatching true
                 }
                 currentCoroutineContext().ensureActive()
@@ -542,6 +683,41 @@ object VodMediaCache {
                             }
                         } finally {
                             runCatching { tailDs.close() }
+                        }
+                    }
+                }
+                // For Continue Watching titles with saved timestamp, also cache ~1.5 MB near estimated byte offset
+                if (resumePositionMs > 15_000L &&
+                    estimatedDurationMs > 30_000L &&
+                    totalLengthBytes > 8L * 1024L * 1024L &&
+                    resumePositionMs < estimatedDurationMs - 15_000L
+                ) {
+                    currentCoroutineContext().ensureActive()
+                    val ratio = (resumePositionMs.toDouble() / estimatedDurationMs.toDouble()).coerceIn(0.01, 0.98)
+                    val approxStart = ((totalLengthBytes.toDouble() * ratio).toLong() - PREWARM_RESUME_BACKTRACK_BYTES)
+                        .coerceIn(PREWARM_RANGE_END_BYTE + 1L, (totalLengthBytes - PREWARM_TAIL_BYTES - 1L).coerceAtLeast(0L))
+                    val approxLen = minOf(PREWARM_RESUME_WINDOW_BYTES, (totalLengthBytes - approxStart).coerceAtLeast(0L))
+                    if (approxLen > 65_536L) {
+                        val resumeDs = dataSourceFactory.createDataSource()
+                        val resumeSpec = DataSpec.Builder()
+                            .setUri(targetUrl)
+                            .setPosition(approxStart)
+                            .setLength(approxLen)
+                            .build()
+                        runCatching {
+                            try {
+                                resumeDs.open(resumeSpec)
+                                val buf = ByteArray(16 * 1024)
+                                var resumeRead = 0L
+                                while (resumeRead < approxLen) {
+                                    currentCoroutineContext().ensureActive()
+                                    val r = resumeDs.read(buf, 0, buf.size)
+                                    if (r <= 0) break
+                                    resumeRead += r.toLong()
+                                }
+                            } finally {
+                                runCatching { resumeDs.close() }
+                            }
                         }
                     }
                 }
@@ -579,7 +755,7 @@ object VodMediaCache {
     }
 
     /**
-     * Resolves and pre-warms DNS, HTTP/1.1 keep-alive TLS socket, and head/moov bytes in [SimpleCache]
+     * Resolves and pre-warms DNS, HTTP/1.1 keep-alive TLS socket, and head/moov/resume bytes in [SimpleCache]
      * while the user browses [VodDetailScreen].
      */
     fun prewarmVodStreamAsync(
@@ -588,6 +764,8 @@ object VodMediaCache {
         episodeId: String?,
         preferredHeight: Int,
         preferredAudioLanguage: String,
+        resumePositionMs: Long = 0L,
+        estimatedDurationMs: Long = 0L,
         resolveBlock: suspend () -> Result<ResolvedStream>
     ) {
         val key = resolutionKey(mediaId, episodeId, preferredHeight)
@@ -604,6 +782,8 @@ object VodMediaCache {
                         episodeId = episodeId,
                         preferredHeight = preferredHeight,
                         preferredAudioLanguage = preferredAudioLanguage,
+                        resumePositionMs = resumePositionMs,
+                        estimatedDurationMs = estimatedDurationMs,
                         resolveBlock = resolveBlock
                     )
                 }
@@ -647,13 +827,13 @@ object VodMediaCache {
 
     /**
      * Batch-prewarms all "Continuar viendo" VOD entries concurrently (bounded) during the splash
-     * loader so resuming directly from Home hits a resolved stream, cached head bytes, and warm socket.
+     * loader so resuming directly from Home hits a resolved stream, cached head/moov/resume bytes, and warm socket.
      */
     fun startBatchPrewarmAsync(
         context: Context,
         candidates: List<PrewarmCandidate>,
         maxConcurrency: Int = if (BuildConfig.IS_MOBILE) 5 else 4,
-        perItemTimeoutMs: Long = 6_000L,
+        perItemTimeoutMs: Long = 8_000L,
         onPrepare: (suspend () -> Unit)? = null
     ): Job {
         activeBatchPrewarmJob?.cancel()
@@ -682,6 +862,8 @@ object VodMediaCache {
                                         episodeId = candidate.episodeId,
                                         preferredHeight = candidate.preferredHeight,
                                         preferredAudioLanguage = candidate.preferredAudioLanguage,
+                                        resumePositionMs = candidate.resumePositionMs,
+                                        estimatedDurationMs = candidate.estimatedDurationMs,
                                         resolveBlock = candidate.resolveBlock
                                     )
                                 }
