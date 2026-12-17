@@ -201,7 +201,9 @@ data class MediaItem(
     val isYouTubeLive: Boolean = false,
     val publishedText: String = "",
     val viewCountText: String = "",
-    val youtubeDurationSeconds: Int = 0
+    val youtubeDurationSeconds: Int = 0,
+    val releaseDateMs: Long = 0L,
+    val catalogPublishedAtMs: Long = 0L
 ) {
     val effectiveRailNames: List<String>
         get() = railNames.ifEmpty { listOfNotNull(railName.takeIf { it.isNotBlank() }) }

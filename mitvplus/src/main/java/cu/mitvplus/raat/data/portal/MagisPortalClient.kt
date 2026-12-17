@@ -2403,6 +2403,25 @@ class MagisPortalClient(
         val year = parsedAssetYear
             ?: Regex("""(202[4-7])""").find(rowName)?.value?.toIntOrNull()
             ?: 0
+        val releaseDateMs = listOf(
+            asset.optString("releaseTime"),
+            asset.optString("releaseDate"),
+            asset.optString("premiered"),
+            asset.optString("datePublished")
+        ).firstNotNullOfOrNull { raw ->
+            cu.mitvplus.raat.data.M3uAndCatalogParser.parseCatalogDateMs(raw).takeIf { it > 0L }
+        } ?: 0L
+        val catalogPublishedAtMs = listOf(
+            asset.optString("publishTime"),
+            asset.optString("onlineTime"),
+            asset.optString("createTime"),
+            asset.optString("updateTime"),
+            asset.optString("addTime"),
+            asset.optString("createdAt"),
+            asset.optString("updatedAt")
+        ).firstNotNullOfOrNull { raw ->
+            cu.mitvplus.raat.data.M3uAndCatalogParser.parseCatalogDateMs(raw).takeIf { it > 0L }
+        } ?: 0L
 
         val rating = asset.optString("score", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 7.5
         val durationMin = parseDurationMinutes(asset.optString("duration", ""))
@@ -2511,7 +2530,9 @@ class MagisPortalClient(
                 alias = alias,
                 country = country,
                 railNames = listOf(cleanRailName),
-                landscapeUrl = primaryLandscape
+                landscapeUrl = primaryLandscape,
+                releaseDateMs = releaseDateMs,
+                catalogPublishedAtMs = catalogPublishedAtMs
             )
         )
     }

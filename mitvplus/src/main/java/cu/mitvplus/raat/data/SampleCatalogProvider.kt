@@ -556,6 +556,13 @@ object SampleCatalogProvider {
             val country = M3uAndCatalogParser.normalizeCountryName(rawCountry)
                 .ifEmpty { M3uAndCatalogParser.inferCountryFromHint(rowName, genres) }
 
+            val releaseDateMs = M3uAndCatalogParser.parseCatalogDateMs(
+                obj.optString("releaseTime").ifBlank { obj.optString("releaseDate") }
+            )
+            val catalogPublishedAtMs = M3uAndCatalogParser.parseCatalogDateMs(
+                obj.optString("publishTime").ifBlank { obj.optString("createTime").ifBlank { obj.optString("updateTime") } }
+            )
+
             out += MediaItem(
                 id = id,
                 title = title,
@@ -581,7 +588,9 @@ object SampleCatalogProvider {
                 alias = alias,
                 country = country,
                 railNames = listOf(rowName),
-                landscapeUrl = landscape
+                landscapeUrl = landscape,
+                releaseDateMs = releaseDateMs,
+                catalogPublishedAtMs = catalogPublishedAtMs
             )
         }
         return M3uAndCatalogParser.normalizeCatalogItems(out)

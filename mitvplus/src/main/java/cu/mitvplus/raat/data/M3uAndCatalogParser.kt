@@ -544,6 +544,8 @@ object M3uAndCatalogParser {
             obj.put("isMovieZone", item.isMovieZone)
             obj.put("alias", item.alias)
             obj.put("country", item.country)
+            obj.put("releaseDateMs", item.releaseDateMs)
+            obj.put("catalogPublishedAtMs", item.catalogPublishedAtMs)
             arr.put(obj)
         }
         return arr.toString()
@@ -605,10 +607,49 @@ object M3uAndCatalogParser {
                 alias = obj.optString("alias", ""),
                 country = country,
                 railNames = parsedRailNames,
-                landscapeUrl = obj.optString("landscapeUrl", "")
+                landscapeUrl = obj.optString("landscapeUrl", ""),
+                releaseDateMs = obj.optLong("releaseDateMs", 0L),
+                catalogPublishedAtMs = obj.optLong("catalogPublishedAtMs", 0L)
             )
         }
         return normalizeCatalogItems(out)
+    }
+
+    fun parseCatalogDateMs(raw: String): Long {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean == "—" || clean.equals("null", ignoreCase = true)) return 0L
+        clean.toLongOrNull()?.let { num ->
+            return when {
+                num >= 1_000_000_000_000L -> num
+                num in 100_000_000L..9_999_999_999L -> num * 1000L
+                else -> 0L
+            }
+        }
+        val tz = java.util.TimeZone.getTimeZone("America/Havana")
+        val ymd = Regex("""(19\d{2}|20\d{2})[-/](\d{1,2})(?:[-/](\d{1,2}))?""").find(clean)
+        if (ymd != null) {
+            val y = ymd.groupValues[1].toIntOrNull() ?: return 0L
+            val m = (ymd.groupValues[2].toIntOrNull() ?: 1).coerceIn(1, 12)
+            val d = (ymd.groupValues[3].toIntOrNull() ?: 1).coerceIn(1, 31)
+            val hms = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""").find(clean)
+            val cal = java.util.Calendar.getInstance(tz).apply {
+                clear()
+                set(y, m - 1, d, hms?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0, hms?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0, hms?.groupValues?.getOrNull(3)?.toIntOrNull() ?: 0)
+            }
+            return cal.timeInMillis
+        }
+        val dmy = Regex("""(\d{1,2})[-/](\d{1,2})[-/](19\d{2}|20\d{2})""").find(clean)
+        if (dmy != null) {
+            val d = (dmy.groupValues[1].toIntOrNull() ?: 1).coerceIn(1, 31)
+            val m = (dmy.groupValues[2].toIntOrNull() ?: 1).coerceIn(1, 12)
+            val y = dmy.groupValues[3].toIntOrNull() ?: return 0L
+            val cal = java.util.Calendar.getInstance(tz).apply {
+                clear()
+                set(y, m - 1, d, 0, 0, 0)
+            }
+            return cal.timeInMillis
+        }
+        return 0L
     }
 
     private val SERIES_PORTAL_TYPES = setOf(
@@ -759,6 +800,10 @@ object M3uAndCatalogParser {
                     .distinct()
                 seen[item.id] = ensureConsistentMediaClassification(
                     existing.copy(
+                        year = maxOf(existing.year, item.year),
+                        is2026Release = existing.is2026Release || item.is2026Release,
+                        releaseDateMs = maxOf(existing.releaseDateMs, item.releaseDateMs),
+                        catalogPublishedAtMs = maxOf(existing.catalogPublishedAtMs, item.catalogPublishedAtMs),
                         sections = mergedSections,
                         portalType = if (mergedIsSeries) "teleplay" else existing.portalType,
                         seasons = existing.seasons.ifEmpty { item.seasons },

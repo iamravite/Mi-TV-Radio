@@ -54,7 +54,12 @@ class NovedadesRailTest {
         tab: HomeTab,
         railName: String = "Catálogo",
         rating: Double = 7.5,
-        is2026Release: Boolean = year >= 2026
+        is2026Release: Boolean = year >= 2026,
+        genres: List<String> = listOf(tab.label),
+        country: String = "",
+        seasons: List<cu.mitvplus.raat.data.model.SeasonInfo> = emptyList(),
+        releaseDateMs: Long = 0L,
+        catalogPublishedAtMs: Long = 0L
     ) = MediaItem(
         id = id,
         title = title,
@@ -64,16 +69,20 @@ class NovedadesRailTest {
         kind = kind,
         sections = setOf(tab),
         railName = railName,
-        genres = listOf(tab.label),
+        genres = genres,
         director = "Director",
         cast = emptyList(),
         synopsis = "Sinopsis",
         posterUrl = "https://example.com/$id.jpg",
         backdropUrl = "https://example.com/${id}_bg.jpg",
         streamUrl = "portal:$id",
+        seasons = seasons,
         is2026Release = is2026Release,
-        portalType = if (kind == MediaKind.SERIES || kind == MediaKind.NOVELA) "teleplay" else "movie",
-        isPortal = true
+        portalType = if (kind == MediaKind.SERIES || kind == MediaKind.NOVELA || seasons.isNotEmpty()) "teleplay" else "movie",
+        isPortal = true,
+        country = country,
+        releaseDateMs = releaseDateMs,
+        catalogPublishedAtMs = catalogPublishedAtMs
     )
 
     @Test
@@ -175,6 +184,206 @@ class NovedadesRailTest {
         )
         assertEquals(expectedIds, result.map { it.id })
         assertFalse(result.any { it.id == "kid_classic" || it.id == "kid_2001" })
+    }
+
+    @Test
+    fun `novedades excludes animation from movie and series slots, prefers last published 2026 item, uses 2026 latest season for shows, and picks kids movies over kids series`() {
+        val nov2026Early = 1_772_323_200_000L // 2026-03-01
+        val nov2026Mid = 1_785_542_400_000L   // 2026-08-01
+        val nov2026Late = 1_797_292_800_000L  // 2026-12-15
+
+        val moviesTab = listOf(
+            // Animated movie sitting inside Movies 2026 with higher rating — MUST NOT win Movie slot
+            sampleVod(
+                id = "mv_anim_leak",
+                title = "Chainsaw Man - La película: El arco de Reze",
+                year = 2026,
+                kind = MediaKind.MOVIE,
+                tab = HomeTab.MOVIES,
+                railName = "2026 Peliculas teatrales",
+                rating = 9.4,
+                genres = listOf("Animation", "Action", "Fantasy"),
+                country = "Japan",
+                catalogPublishedAtMs = nov2026Late
+            ),
+            sampleVod(
+                id = "mv_live_early",
+                title = "Peli Acción Marzo 2026",
+                year = 2026,
+                kind = MediaKind.MOVIE,
+                tab = HomeTab.MOVIES,
+                railName = "2026",
+                rating = 9.1,
+                genres = listOf("Action", "Thriller"),
+                catalogPublishedAtMs = nov2026Early
+            ),
+            sampleVod(
+                id = "mv_live_latest",
+                title = "Peli Drama Diciembre 2026",
+                year = 2026,
+                kind = MediaKind.MOVIE,
+                tab = HomeTab.MOVIES,
+                railName = "2026",
+                rating = 7.2,
+                genres = listOf("Drama", "Mystery"),
+                catalogPublishedAtMs = nov2026Late
+            )
+        )
+
+        val seriesTab = listOf(
+            // Anime sitting inside Series 2026 with Animation genre & higher rating — MUST NOT win Serie slot
+            sampleVod(
+                id = "ser_anime_leak",
+                title = "Tensei shita Daiseijo T1",
+                year = 2026,
+                kind = MediaKind.SERIES,
+                tab = HomeTab.SERIES,
+                railName = "2026",
+                rating = 9.2,
+                genres = listOf("Animation", "Fantasy"),
+                country = "Japan",
+                catalogPublishedAtMs = nov2026Late
+            ),
+            // Multi-season live-action show started in 2020 whose latest season aired in 2026
+            sampleVod(
+                id = "ser_live_season_2026",
+                title = "Gran Serie T5",
+                year = 2020,
+                kind = MediaKind.SERIES,
+                tab = HomeTab.SERIES,
+                railName = "Series Populares",
+                rating = 8.1,
+                is2026Release = false,
+                genres = listOf("Drama", "Crime"),
+                seasons = listOf(
+                    cu.mitvplus.raat.data.model.SeasonInfo(1, "Temporada 1", emptyList(), year = 2020),
+                    cu.mitvplus.raat.data.model.SeasonInfo(5, "Temporada 5", emptyList(), year = 2026)
+                ),
+                catalogPublishedAtMs = nov2026Late
+            ),
+            sampleVod(
+                id = "ser_live_early",
+                title = "Salario Minimo T1",
+                year = 2026,
+                kind = MediaKind.SERIES,
+                tab = HomeTab.SERIES,
+                railName = "2026",
+                rating = 8.9,
+                genres = listOf("Comedy"),
+                catalogPublishedAtMs = nov2026Early
+            )
+        )
+
+        val kidsTab = listOf(
+            // Kids TV series in 2026 must NOT win "Película Kids"
+            sampleVod(
+                id = "kid_series_2026",
+                title = "Serie Infantil T3",
+                year = 2026,
+                kind = MediaKind.KIDS,
+                tab = HomeTab.KIDS,
+                railName = "2026",
+                genres = listOf("Animation", "Family"),
+                seasons = listOf(
+                    cu.mitvplus.raat.data.model.SeasonInfo(3, "Temporada 3", emptyList(), year = 2026)
+                ),
+                catalogPublishedAtMs = nov2026Late
+            ),
+            sampleVod(
+                id = "kid_movie_early",
+                title = "Aventura Kids Marzo 2026",
+                year = 2026,
+                kind = MediaKind.KIDS,
+                tab = HomeTab.KIDS,
+                railName = "Infantil",
+                genres = listOf("Animation", "Family"),
+                catalogPublishedAtMs = nov2026Early
+            ),
+            sampleVod(
+                id = "kid_movie_latest",
+                title = "Película Kids Diciembre 2026",
+                year = 2026,
+                kind = MediaKind.KIDS,
+                tab = HomeTab.KIDS,
+                railName = "Infantil",
+                genres = listOf("Animation", "Family", "Comedy"),
+                catalogPublishedAtMs = nov2026Mid
+            )
+        )
+
+        val animeTab = listOf(
+            sampleVod(
+                id = "ani_2026_early",
+                title = "Anime Marzo 2026",
+                year = 2026,
+                kind = MediaKind.ANIME,
+                tab = HomeTab.ANIME,
+                railName = "2026",
+                genres = listOf("Anime", "Action"),
+                catalogPublishedAtMs = nov2026Early
+            ),
+            sampleVod(
+                id = "ani_2026_latest",
+                title = "Anime Diciembre 2026",
+                year = 2026,
+                kind = MediaKind.ANIME,
+                tab = HomeTab.ANIME,
+                railName = "2026",
+                genres = listOf("Anime", "Adventure"),
+                catalogPublishedAtMs = nov2026Late
+            )
+        )
+
+        val novelasTab = listOf(
+            sampleVod(
+                id = "nov_2026_early",
+                title = "Novela Marzo 2026",
+                year = 2026,
+                kind = MediaKind.NOVELA,
+                tab = HomeTab.NOVELAS,
+                railName = "Telenovelas",
+                genres = listOf("Drama", "Romance"),
+                catalogPublishedAtMs = nov2026Early
+            ),
+            sampleVod(
+                id = "nov_2026_latest",
+                title = "Novela Diciembre 2026",
+                year = 2026,
+                kind = MediaKind.NOVELA,
+                tab = HomeTab.NOVELAS,
+                railName = "Telenovelas",
+                genres = listOf("Drama", "Romance"),
+                catalogPublishedAtMs = nov2026Late
+            )
+        )
+
+        val vodByTab = mapOf(
+            HomeTab.MOVIES to moviesTab,
+            HomeTab.SERIES to seriesTab,
+            HomeTab.KIDS to kidsTab,
+            HomeTab.ANIME to animeTab,
+            HomeTab.NOVELAS to novelasTab
+        )
+        val combined = moviesTab + seriesTab + kidsTab + animeTab + novelasTab
+
+        val result = NovedadesRailBuilder.build(
+            youtubeSubscriptions = emptyList(),
+            youtubeVideos = emptyList(),
+            allVodItems = combined,
+            vodByTab = vodByTab,
+            nowMs = nov2026Late
+        )
+
+        assertEquals(
+            listOf(
+                "mv_live_latest",
+                "ser_live_season_2026",
+                "kid_movie_latest",
+                "ani_2026_latest",
+                "nov_2026_latest"
+            ),
+            result.map { it.id }
+        )
     }
 
     @Test

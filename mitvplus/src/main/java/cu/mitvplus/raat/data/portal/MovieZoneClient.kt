@@ -544,6 +544,14 @@ class MovieZoneClient(
             ?: Regex("""\((\d{4})\)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: Regex("""(202[4-7])""").find(fallbackRow)?.value?.toIntOrNull()
             ?: 0
+        val releaseDateMs = M3uAndCatalogParser.parseCatalogDateMs(relDate)
+        val catalogPublishedAtMs = listOf(
+            post.optString("date", ""),
+            post.optString("date_gmt", ""),
+            post.optString("modified", "")
+        ).firstNotNullOfOrNull { raw ->
+            M3uAndCatalogParser.parseCatalogDateMs(raw).takeIf { it > 0L }
+        } ?: 0L
 
         var poster = ""
         var backdrop = ""
@@ -661,7 +669,9 @@ class MovieZoneClient(
                 isPortal = false,
                 isMovieZone = true,
                 country = country,
-                railNames = listOf(fallbackRow)
+                railNames = listOf(fallbackRow),
+                releaseDateMs = releaseDateMs,
+                catalogPublishedAtMs = catalogPublishedAtMs
             )
         )
     }
