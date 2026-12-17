@@ -5,6 +5,9 @@ import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import cu.mitvplus.raat.data.model.BackupStreamUrl
+import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.LiveMirrorEndpoint
 import cu.mitvplus.raat.data.portal.LiveResilientDataSourceFactory
@@ -458,5 +461,115 @@ class VodResilientPlaybackAndSeekTest {
         assertTrue(match != null)
         val offsetSec = match!!.groupValues[1].toDouble()
         assertTrue("Expected safe bounded cushion in 10s..14.5s for 42s window, got $offsetSec", offsetSec in 10.0..14.5)
+    }
+
+    @Test
+    fun `live hls buffer interceptor avoids aggressive start offset on tight 3 segment windows`() {
+        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+        val tight12s = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:4
+            #EXT-X-MEDIA-SEQUENCE:200
+            #EXTINF:4.0,
+            s1.ts
+            #EXTINF:4.0,
+            s2.ts
+            #EXTINF:4.0,
+            s3.ts
+        """.trimIndent()
+        val processed12s = LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = tight12s,
+            streamKey = "live_tight_12s",
+            baseUrl = null
+        )
+        assertFalse(
+            "Tight 12s 3-segment sliding window must not inject aggressive #EXT-X-START near eviction edge",
+            processed12s.manifestText.contains("#EXT-X-START:")
+        )
+
+        val tight15s = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:5
+            #EXT-X-MEDIA-SEQUENCE:300
+            #EXTINF:5.0,
+            a1.ts
+            #EXTINF:5.0,
+            a2.ts
+            #EXTINF:5.0,
+            a3.ts
+        """.trimIndent()
+        val processed15s = LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = tight15s,
+            streamKey = "live_tight_15s",
+            baseUrl = null
+        )
+        val match15s = Regex("""#EXT-X-START:TIME-OFFSET=-(\d+(?:\.\d+)?)""").find(processed15s.manifestText)
+        assertTrue(match15s != null)
+        val offset15s = match15s!!.groupValues[1].toDouble()
+        assertTrue("Expected bounded <= 5.0s offset for 15s 3-segment window, got $offset15s", offset15s in 3.0..5.0)
+    }
+
+    @Test
+    fun `vodSubtitleSupport picks untried live h264 variant and rewrites cdn backup urls`() {
+        val variants = listOf(
+            StreamQualityVariant(
+                label = "720p · H265",
+                heightPx = 720,
+                streamUrl = "http://cdn1.example.com/live/ch_720_hevc.m3u8",
+                headers = mapOf("Content-Auth" to "a1", "Content-License" to "lic_hevc"),
+                trackIndex = 0,
+                codec = "H265"
+            ),
+            StreamQualityVariant(
+                label = "1080p · H264",
+                heightPx = 1080,
+                streamUrl = "http://cdn1.example.com/live/ch_1080_h264.m3u8",
+                headers = mapOf("Content-Auth" to "a1", "Content-License" to "lic_h264"),
+                trackIndex = 1,
+                codec = "H264"
+            ),
+            StreamQualityVariant(
+                label = "480p · H265",
+                heightPx = 480,
+                streamUrl = "http://cdn1.example.com/live/ch_480_hevc.m3u8",
+                headers = mapOf("Content-Auth" to "a1", "Content-License" to "lic_sd"),
+                trackIndex = 2,
+                codec = "H265"
+            )
+        )
+        val nextIdx = VodSubtitleSupport.pickNextUntriedLiveVariantIndex(
+            variants = variants,
+            triedIndices = setOf(0),
+            currentIdx = 0
+        )
+        assertEquals(1, nextIdx)
+
+        val rewritten = VodSubtitleSupport.rewriteLiveBackupsForVariant(
+            primaryUrl = variants[0].streamUrl,
+            variantUrl = variants[1].streamUrl,
+            variantHeaders = variants[1].headers,
+            originalBackups = listOf(
+                BackupStreamUrl("http://cdn2.example.com/live/ch_720_hevc.m3u8", mapOf("Content-Auth" to "a2", "Content-License" to "lic_hevc")),
+                BackupStreamUrl("https://cdn1.example.com/live/ch_720_hevc.m3u8", mapOf("Content-Auth" to "a1", "Content-License" to "lic_hevc"))
+            )
+        )
+        assertEquals(
+            listOf(
+                "http://cdn2.example.com/live/ch_1080_h264.m3u8",
+                "https://cdn1.example.com/live/ch_1080_h264.m3u8"
+            ),
+            rewritten.map { it.url }
+        )
+        assertEquals("a2", rewritten[0].headers["Content-Auth"])
+        assertEquals("lic_h264", rewritten[0].headers["Content-License"])
+    }
+
+    @Test
+    fun `dnsXResolver falls back to system dns for localhost when doh unavailable`() {
+        val addrs = DnsXResolver.lookup("localhost")
+        assertTrue("Expected system DNS fallback to resolve localhost", addrs.isNotEmpty())
+        assertTrue(addrs.any { it.hostAddress == "127.0.0.1" })
     }
 }

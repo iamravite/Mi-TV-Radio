@@ -390,7 +390,7 @@ internal class LiveResilientDataSource(
             }
         }
 
-        val maxAttempts = if (mirrorCount > 1) mirrorCount * 2 else 2
+        val maxAttempts = if (mirrorCount > 1) maxOf(2, minOf(mirrorCount + 1, 6)) else 2
         var lastErr: IOException? = null
         var retriedSameHost = false
         var attempt = 0
@@ -414,7 +414,9 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
-                VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
+                if (e.responseCode != 404 && e.responseCode != 410) {
+                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
+                }
                 if (mirrorCount > 1) {
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
@@ -425,7 +427,7 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                if (!retriedSameHost && !isRetry) {
+                if (!retriedSameHost && !isRetry && mirrorCount <= 2) {
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
                     clearDnsForUrl(mirror.url)

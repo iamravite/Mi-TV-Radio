@@ -17,9 +17,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import cu.mitvplus.raat.data.model.BackupStreamUrl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -1357,5 +1360,85 @@ internal object VodSubtitleSupport {
         } else {
             VodEndAction.SeriesCompleted
         }
+    }
+
+    fun pickNextUntriedLiveVariantIndex(
+        variants: List<StreamQualityVariant>,
+        triedIndices: Set<Int>,
+        currentIdx: Int?
+    ): Int? {
+        if (variants.size <= 1) return null
+        fun codecRank(codec: String): Int {
+            val norm = codec.lowercase().replace(Regex("[^a-z0-9]"), "")
+            return when {
+                "h264" in norm || "avc" in norm -> 0
+                norm.isEmpty() -> 1
+                "h265" in norm || "hevc" in norm -> 2
+                else -> 1
+            }
+        }
+        fun heightRank(h: Int): Int = when {
+            h in 680..760 -> 0
+            h in 900..1120 -> 1
+            h in 440..679 -> 2
+            h <= 0 -> 3
+            else -> 4
+        }
+        return variants.withIndex()
+            .filter { (idx, v) ->
+                idx != currentIdx && idx !in triedIndices && v.streamUrl.isNotBlank()
+            }
+            .minByOrNull { (_, v) -> codecRank(v.codec) * 10 + heightRank(v.heightPx) }
+            ?.index
+    }
+
+    fun rewriteLiveBackupsForVariant(
+        primaryUrl: String,
+        variantUrl: String,
+        variantHeaders: Map<String, String>,
+        originalBackups: List<BackupStreamUrl>
+    ): List<BackupStreamUrl> {
+        if (originalBackups.isEmpty()) return emptyList()
+        val oldPlayCode = primaryUrl.substringAfterLast("/live/", "").substringBefore(".m3u8")
+        val newPlayCode = variantUrl.substringAfterLast("/live/", "").substringBefore(".m3u8")
+        if (oldPlayCode.isEmpty() || newPlayCode.isEmpty()) return emptyList()
+        val oldSuffix = "/live/$oldPlayCode.m3u8"
+        val newSuffix = "/live/$newPlayCode.m3u8"
+        val licenseOverride = variantHeaders.entries
+            .firstOrNull { it.key.equals("Content-License", ignoreCase = true) }
+            ?.value
+        return buildList {
+            val seen = hashSetOf(variantUrl.trim())
+            originalBackups.forEach { backup ->
+                if (oldSuffix in backup.url) {
+                    val rewrittenUrl = backup.url.replace(oldSuffix, newSuffix).trim()
+                    if (seen.add(rewrittenUrl)) {
+                        val mergedHeaders = if (!licenseOverride.isNullOrBlank()) {
+                            LinkedHashMap(backup.headers).apply {
+                                put("Content-License", licenseOverride)
+                            }
+                        } else {
+                            backup.headers
+                        }
+                        add(BackupStreamUrl(url = rewrittenUrl, headers = mergedHeaders))
+                    }
+                }
+            }
+        }
+    }
+
+    fun isNotFoundHttpPlaybackError(error: PlaybackException): Boolean {
+        var cur: Throwable? = error.cause
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is HttpDataSource.InvalidResponseCodeException &&
+                (cur.responseCode == 404 || cur.responseCode == 410)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 }
