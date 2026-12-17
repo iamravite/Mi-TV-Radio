@@ -39,11 +39,13 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
@@ -154,7 +156,8 @@ fun VodCategoryHomeContent(
     onOpenDetail: (MediaItem) -> Unit,
     onPlayImmediate: (MediaItem) -> Unit,
     onExploreSection: (HomeTab, String?) -> Unit,
-    onFocusVodItem: (MediaItem) -> Unit = {}
+    onFocusVodItem: (MediaItem) -> Unit = {},
+    onRemoveContinueWatching: (MediaItem) -> Unit = {}
 ) {
     val isMobile = BuildConfig.IS_MOBILE
     val coroutineScope = rememberCoroutineScope()
@@ -234,6 +237,17 @@ fun VodCategoryHomeContent(
         }
     }
 
+    var activeHistoryDeleteId by remember(tab) { mutableStateOf<String?>(null) }
+    var pendingFocusHistoryDeleteId by remember(tab) { mutableStateOf<String?>(null) }
+    LaunchedEffect(historyDisplayItems) {
+        if (activeHistoryDeleteId != null && historyDisplayItems.none { it.first.id == activeHistoryDeleteId }) {
+            activeHistoryDeleteId = null
+        }
+        if (pendingFocusHistoryDeleteId != null && historyDisplayItems.none { it.first.id == pendingFocusHistoryDeleteId }) {
+            pendingFocusHistoryDeleteId = null
+        }
+    }
+
     fun requestExistingFocus(key: String): Boolean {
         val req = focusRequesters[key] ?: return false
         return runCatching {
@@ -242,16 +256,46 @@ fun VodCategoryHomeContent(
         }.getOrDefault(false)
     }
 
+    fun focusHistoryIndex(targetIdx: Int): Boolean {
+        if (!hasHistoryRow) return false
+        val historyRowState = rowStateFor("history_${tab.name}")
+        val coercedIdx = targetIdx.coerceIn(0, historyDisplayItems.lastIndex)
+        val targetKey = "home_history_${tab.name}_${historyDisplayItems[coercedIdx].first.id}"
+        val visibleInfo = historyRowState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == coercedIdx }
+        if (visibleInfo != null && visibleInfo.offset >= 0 && requestExistingFocus(targetKey)) {
+            return true
+        }
+        coroutineScope.launch {
+            runCatching { listState.scrollToItem(bannerCount) }
+            runCatching { historyRowState.scrollToItem(coercedIdx) }
+            withFrameNanos { }
+            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
+        }
+        return true
+    }
+
     fun focusHistoryCard(preferredCol: Int): Boolean {
         if (!hasHistoryRow) return false
         val historyRowState = rowStateFor("history_${tab.name}")
         val visStart = historyRowState.firstVisibleItemIndex.coerceIn(0, historyDisplayItems.lastIndex)
         val targetIdx = (visStart + preferredCol).coerceIn(0, historyDisplayItems.lastIndex)
-        val targetKey = "home_history_${tab.name}_${historyDisplayItems[targetIdx].first.id}"
-        if (requestExistingFocus(targetKey)) return true
+        return focusHistoryIndex(targetIdx)
+    }
+
+    fun focusNovedadesIndex(targetIdx: Int): Boolean {
+        if (!hasNovedadesRow) return false
+        val novedadesRowState = rowStateFor("novedades_${tab.name}")
+        val coercedIdx = targetIdx.coerceIn(0, novedadesItems.lastIndex)
+        val targetKey = "home_novedades_${tab.name}_${novedadesItems[coercedIdx].id}"
+        val visibleInfo = novedadesRowState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == coercedIdx }
+        if (visibleInfo != null && visibleInfo.offset >= 0 && requestExistingFocus(targetKey)) {
+            return true
+        }
         coroutineScope.launch {
-            runCatching { listState.scrollToItem(bannerCount) }
-            runCatching { historyRowState.scrollToItem(targetIdx) }
+            runCatching { listState.scrollToItem(bannerCount + historyOffset) }
+            runCatching { novedadesRowState.scrollToItem(coercedIdx) }
             withFrameNanos { }
             requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
         }
@@ -263,15 +307,7 @@ fun VodCategoryHomeContent(
         val novedadesRowState = rowStateFor("novedades_${tab.name}")
         val visStart = novedadesRowState.firstVisibleItemIndex.coerceIn(0, novedadesItems.lastIndex)
         val targetIdx = (visStart + preferredCol).coerceIn(0, novedadesItems.lastIndex)
-        val targetKey = "home_novedades_${tab.name}_${novedadesItems[targetIdx].id}"
-        if (requestExistingFocus(targetKey)) return true
-        coroutineScope.launch {
-            runCatching { listState.scrollToItem(bannerCount + historyOffset) }
-            runCatching { novedadesRowState.scrollToItem(targetIdx) }
-            withFrameNanos { }
-            requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
-        }
-        return true
+        return focusNovedadesIndex(targetIdx)
     }
 
     fun focusVodRailCard(targetRailIdx: Int, preferredCol: Int): Boolean {
@@ -296,6 +332,35 @@ fun VodCategoryHomeContent(
             requesterFor(targetKey).requestFocusReliable(maxAttempts = 6)
         }
         return true
+    }
+
+    fun performRemoveHistory(idx: Int, item: MediaItem) {
+        activeHistoryDeleteId = null
+        pendingFocusHistoryDeleteId = null
+        val nextFallbackId = when {
+            historyDisplayItems.size <= 1 -> null
+            idx < historyDisplayItems.lastIndex -> historyDisplayItems[idx + 1].first.id
+            else -> historyDisplayItems[idx - 1].first.id
+        }
+        onRemoveContinueWatching(item)
+        if (!isMobile) {
+            coroutineScope.launch {
+                withFrameNanos { }
+                withFrameNanos { }
+                if (nextFallbackId != null) {
+                    val nextKey = "home_history_${tab.name}_$nextFallbackId"
+                    if (!requesterFor(nextKey).requestFocusReliable(maxAttempts = 6)) {
+                        focusBridge?.requestTabFocus(tab)
+                    }
+                } else {
+                    when {
+                        hasNovedadesRow -> focusNovedadesCard(0)
+                        rails.isNotEmpty() -> focusVodRailCard(0, 0)
+                        else -> focusBridge?.requestTabFocus(tab)
+                    }
+                }
+            }
+        }
     }
 
     suspend fun scrollAndFocusRememberedKey(targetKey: String): Boolean {
@@ -583,58 +648,193 @@ fun VodCategoryHomeContent(
                             items = historyDisplayItems,
                             key = { _, entry -> "history_${entry.first.id}" },
                             contentType = { _, _ -> "poster_card" }
-                        ) { idx, (item, progress, epBadge) ->
+                        ) { idx, (item, progress, _) ->
                             val focusKey = "home_history_${tab.name}_${item.id}"
-                            XuperPosterCard(
-                                item = item,
-                                onClick = {
-                                    onRememberFocus(focusKey)
-                                    onPlayImmediate(item)
-                                },
-                                width = cardWidth,
-                                aspectRatio = 0.68f,
-                                progressFraction = progress,
-                                topLeftBadgeOverride = epBadge,
-                                isVisibleInViewport = isHistoryRowVisible && ("history_${item.id}" in visibleHistoryKeys),
-                                isScrollSettled = isOuterScrollSettled && isHistoryRowSettled,
-                                testTag = "history_card_${item.id}",
-                                modifier = Modifier
-                                    .focusRequester(requesterFor(focusKey))
-                                    .onFocusChanged {
-                                        if (it.isFocused) {
-                                            onRememberFocus(focusKey)
-                                            onFocusVodItem(item)
-                                        }
-                                    }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                                            when (keyEvent.nativeKeyEvent.keyCode) {
-                                                KeyEvent.KEYCODE_DPAD_LEFT -> if (idx == 0) {
-                                                    focusBridge?.requestTabFocus(tab)
-                                                    return@onPreviewKeyEvent true
+                            val delKey = "home_history_del_${tab.name}_${item.id}"
+                            val showDeleteButton = isMobile || activeHistoryDeleteId == item.id
+                            Box(modifier = Modifier.width(cardWidth)) {
+                                XuperPosterCard(
+                                    item = item,
+                                    onClick = {
+                                        onRememberFocus(focusKey)
+                                        onPlayImmediate(item)
+                                    },
+                                    width = cardWidth,
+                                    aspectRatio = 0.68f,
+                                    progressFraction = progress,
+                                    showTopLeftBadge = false,
+                                    isVisibleInViewport = isHistoryRowVisible && ("history_${item.id}" in visibleHistoryKeys),
+                                    isScrollSettled = isOuterScrollSettled && isHistoryRowSettled,
+                                    testTag = "history_card_${item.id}",
+                                    modifier = Modifier
+                                        .focusRequester(requesterFor(focusKey))
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                if (activeHistoryDeleteId != null && activeHistoryDeleteId != item.id) {
+                                                    activeHistoryDeleteId = null
+                                                    pendingFocusHistoryDeleteId = null
                                                 }
-                                                KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx == historyDisplayItems.lastIndex) {
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                KeyEvent.KEYCODE_DPAD_UP -> {
-                                                    if (catalogState is CatalogLoadState.Error) {
-                                                        runCatching { retryFocusRequester.requestFocus() }
-                                                    }
-                                                    return@onPreviewKeyEvent true
-                                                }
-                                                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                                    val visualCol = (idx - historyRowState.firstVisibleItemIndex).coerceAtLeast(0)
-                                                    when {
-                                                        hasNovedadesRow -> focusNovedadesCard(visualCol)
-                                                        rails.isNotEmpty() -> focusVodRailCard(0, visualCol)
-                                                    }
-                                                    return@onPreviewKeyEvent true
-                                                }
+                                                onRememberFocus(focusKey)
+                                                onFocusVodItem(item)
                                             }
                                         }
-                                        false
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                        if (idx == 0) {
+                                                            focusBridge?.requestTabFocus(tab)
+                                                        } else {
+                                                            focusHistoryIndex(idx - 1)
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                        if (idx < historyDisplayItems.lastIndex) {
+                                                            focusHistoryIndex(idx + 1)
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                                        activeHistoryDeleteId = item.id
+                                                        pendingFocusHistoryDeleteId = item.id
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                        activeHistoryDeleteId = null
+                                                        pendingFocusHistoryDeleteId = null
+                                                        val visualCol = (idx - historyRowState.firstVisibleItemIndex).coerceAtLeast(0)
+                                                        when {
+                                                            hasNovedadesRow -> focusNovedadesCard(visualCol)
+                                                            rails.isNotEmpty() -> focusVodRailCard(0, visualCol)
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                }
+                                            }
+                                            false
+                                        }
+                                )
+                                if (showDeleteButton) {
+                                    var isDeleteFocused by remember(item.id) { mutableStateOf(false) }
+                                    val removeDesc = stringResource(R.string.history_remove_card, item.title)
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .zIndex(5f)
+                                            .size(48.dp)
+                                            .testTag("history_delete_${item.id}")
+                                            .then(
+                                                if (!isMobile) {
+                                                    Modifier
+                                                        .focusRequester(requesterFor(delKey))
+                                                        .onFocusChanged { focusState ->
+                                                            isDeleteFocused = focusState.isFocused
+                                                        }
+                                                        .onPreviewKeyEvent { keyEvent ->
+                                                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                                                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                                        activeHistoryDeleteId = null
+                                                                        pendingFocusHistoryDeleteId = null
+                                                                        if (!requestExistingFocus(focusKey)) {
+                                                                            focusHistoryIndex(idx)
+                                                                        }
+                                                                        return@onPreviewKeyEvent true
+                                                                    }
+                                                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                                                        if (catalogState is CatalogLoadState.Error) {
+                                                                            activeHistoryDeleteId = null
+                                                                            pendingFocusHistoryDeleteId = null
+                                                                            runCatching { retryFocusRequester.requestFocus() }
+                                                                        }
+                                                                        return@onPreviewKeyEvent true
+                                                                    }
+                                                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                                        activeHistoryDeleteId = null
+                                                                        pendingFocusHistoryDeleteId = null
+                                                                        if (idx == 0) {
+                                                                            focusBridge?.requestTabFocus(tab)
+                                                                        } else {
+                                                                            focusHistoryIndex(idx - 1)
+                                                                        }
+                                                                        return@onPreviewKeyEvent true
+                                                                    }
+                                                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                                        activeHistoryDeleteId = null
+                                                                        pendingFocusHistoryDeleteId = null
+                                                                        if (idx < historyDisplayItems.lastIndex) {
+                                                                            focusHistoryIndex(idx + 1)
+                                                                        }
+                                                                        return@onPreviewKeyEvent true
+                                                                    }
+                                                                    KeyEvent.KEYCODE_BACK,
+                                                                    KeyEvent.KEYCODE_ESCAPE -> {
+                                                                        activeHistoryDeleteId = null
+                                                                        pendingFocusHistoryDeleteId = null
+                                                                        if (!requestExistingFocus(focusKey)) {
+                                                                            focusHistoryIndex(idx)
+                                                                        }
+                                                                        return@onPreviewKeyEvent true
+                                                                    }
+                                                                }
+                                                            }
+                                                            false
+                                                        }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                onClickLabel = removeDesc,
+                                                onClick = { performRemoveHistory(idx, item) }
+                                            ),
+                                        contentAlignment = Alignment.TopEnd
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, end = 6.dp)
+                                                .size(if (isMobile) 28.dp else 32.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isDeleteFocused) {
+                                                        XuperCrimsonBright
+                                                    } else {
+                                                        CinemaScrimDeep.copy(alpha = 0.9f)
+                                                    }
+                                                )
+                                                .border(
+                                                    width = if (isDeleteFocused) 2.5.dp else 1.dp,
+                                                    color = if (isDeleteFocused) {
+                                                        FocusRingWhite
+                                                    } else {
+                                                        XuperGold.copy(alpha = 0.75f)
+                                                    },
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Delete,
+                                                contentDescription = removeDesc,
+                                                tint = TextPrimary,
+                                                modifier = Modifier.size(if (isMobile) 16.dp else 18.dp)
+                                            )
+                                        }
                                     }
-                            )
+                                    if (!isMobile && pendingFocusHistoryDeleteId == item.id) {
+                                        LaunchedEffect(item.id, pendingFocusHistoryDeleteId) {
+                                            if (pendingFocusHistoryDeleteId == item.id) {
+                                                withFrameNanos { }
+                                                requesterFor(delKey).requestFocusReliable(maxAttempts = 6)
+                                                pendingFocusHistoryDeleteId = null
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -702,7 +902,6 @@ fun VodCategoryHomeContent(
                             contentType = { _, _ -> "poster_card" }
                         ) { idx, item ->
                             val focusKey = "home_novedades_${tab.name}_${item.id}"
-                            val badgeLabel = cu.mitvplus.raat.data.NovedadesRailBuilder.badgeForItem(item)
                             XuperPosterCard(
                                 item = item,
                                 onClick = {
@@ -715,7 +914,7 @@ fun VodCategoryHomeContent(
                                 },
                                 width = cardWidth,
                                 aspectRatio = 0.68f,
-                                topLeftBadgeOverride = badgeLabel,
+                                showTopLeftBadge = false,
                                 isVisibleInViewport = isNovedadesRowVisible && ("novedades_${item.id}" in visibleNovedadesKeys),
                                 isScrollSettled = isOuterScrollSettled && isNovedadesRowSettled,
                                 testTag = "novedades_card_${item.id}",
@@ -723,6 +922,10 @@ fun VodCategoryHomeContent(
                                     .focusRequester(requesterFor(focusKey))
                                     .onFocusChanged {
                                         if (it.isFocused) {
+                                            if (activeHistoryDeleteId != null) {
+                                                activeHistoryDeleteId = null
+                                                pendingFocusHistoryDeleteId = null
+                                            }
                                             onRememberFocus(focusKey)
                                             if (!item.isYouTube) {
                                                 onFocusVodItem(item)
@@ -732,11 +935,18 @@ fun VodCategoryHomeContent(
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (!isMobile && keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                                             when (keyEvent.nativeKeyEvent.keyCode) {
-                                                KeyEvent.KEYCODE_DPAD_LEFT -> if (idx == 0) {
-                                                    focusBridge?.requestTabFocus(tab)
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    if (idx == 0) {
+                                                        focusBridge?.requestTabFocus(tab)
+                                                    } else {
+                                                        focusNovedadesIndex(idx - 1)
+                                                    }
                                                     return@onPreviewKeyEvent true
                                                 }
-                                                KeyEvent.KEYCODE_DPAD_RIGHT -> if (idx == novedadesItems.lastIndex) {
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    if (idx < novedadesItems.lastIndex) {
+                                                        focusNovedadesIndex(idx + 1)
+                                                    }
                                                     return@onPreviewKeyEvent true
                                                 }
                                                 KeyEvent.KEYCODE_DPAD_UP -> {

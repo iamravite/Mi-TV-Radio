@@ -723,7 +723,8 @@ fun XuperTVApp(
                                     onExploreSection = { targetTab, rail ->
                                         viewModel.navigateTo(AppScreen.SectionExplorer(targetTab, rail))
                                     },
-                                    onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) }
+                                    onFocusVodItem = { item -> viewModel.prewarmFocusedVodItem(item) },
+                                    onRemoveContinueWatching = { item -> viewModel.removeWatchProgress(item.id) }
                                 )
                             }
                         }

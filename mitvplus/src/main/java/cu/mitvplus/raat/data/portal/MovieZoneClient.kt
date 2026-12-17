@@ -542,7 +542,8 @@ class MovieZoneClient(
         val relDate = post.optString("release_date", "")
         val year = relDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
             ?: Regex("""\((\d{4})\)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: 2025
+            ?: Regex("""(202[4-7])""").find(fallbackRow)?.value?.toIntOrNull()
+            ?: 0
 
         var poster = ""
         var backdrop = ""

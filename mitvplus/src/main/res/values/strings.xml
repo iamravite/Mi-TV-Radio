@@ -51,4 +51,5 @@
     <string name="download_manager_empty_hint">Descarga cualquier película o episodio en la resolución que prefieras para verlo sin conexión.</string>
     <string name="no_poster_available">Imagen no disponible</string>
     <string name="exit_press_back_again">Presiona atrás otra vez para salir</string>
+    <string name="history_remove_card">Quitar %1$s de Continuar viendo</string>
 </resources>

@@ -616,7 +616,7 @@ object SampleCatalogProvider {
     private fun parseSnapshotYear(rawYear: String, rowName: String): Int {
         Regex("""(19\d{2}|20\d{2})""").find(rawYear)?.value?.toIntOrNull()?.let { return it }
         Regex("""(202[4-7])""").find(rowName)?.value?.toIntOrNull()?.let { return it }
-        return 2025
+        return 0
     }
 
     private fun parseSnapshotDuration(raw: String, isSeries: Boolean): Int {

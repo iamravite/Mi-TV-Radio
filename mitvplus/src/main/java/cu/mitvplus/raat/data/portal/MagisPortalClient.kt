@@ -2389,9 +2389,20 @@ class MagisPortalClient(
         }
         val primaryBackdrop = stageUrl.ifEmpty { primaryLandscape.ifEmpty { posterUrl.ifEmpty { iconUrl } } }
 
-        val rawDate = asset.optString("releaseTime").ifBlank { asset.optString("releaseDate") }.trim()
-        val year = rawDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
-            ?: if (rowName.contains("2026")) 2026 else if (rowName.contains("2025")) 2025 else 2025
+        val rawDateCandidates = listOf(
+            asset.optString("releaseTime"),
+            asset.optString("releaseDate"),
+            asset.optString("releaseYear"),
+            asset.optString("publishYear"),
+            asset.optString("year"),
+            asset.optString("premiered")
+        )
+        val parsedAssetYear = rawDateCandidates.firstNotNullOfOrNull { raw ->
+            Regex("""(19\d{2}|20\d{2})""").find(raw.trim())?.value?.toIntOrNull()?.takeIf { it in 1900..2100 }
+        }
+        val year = parsedAssetYear
+            ?: Regex("""(202[4-7])""").find(rowName)?.value?.toIntOrNull()
+            ?: 0
 
         val rating = asset.optString("score", "").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 7.5
         val durationMin = parseDurationMinutes(asset.optString("duration", ""))

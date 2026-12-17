@@ -700,6 +700,7 @@ fun XuperPosterCard(
     useGoldBorderOnFocus: Boolean = false,
     progressFraction: Float? = null,
     topLeftBadgeOverride: String? = null,
+    showTopLeftBadge: Boolean = true,
     isVisibleInViewport: Boolean = true,
     isScrollSettled: Boolean = true,
     testTag: String
@@ -760,7 +761,11 @@ fun XuperPosterCard(
             )
 
             // Top badges (e.g. 2026 release)
-            val topLeftLabel = topLeftBadgeOverride ?: if (item.is2026Release) "2026" else null
+            val topLeftLabel = if (showTopLeftBadge) {
+                topLeftBadgeOverride ?: if (item.is2026Release) "2026" else null
+            } else {
+                null
+            }
             val badgeTextStyle = if (isTv) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
             if (topLeftLabel != null) {
                 Box(
@@ -849,7 +854,10 @@ fun XuperPosterCard(
                                         if (item.isYouTubeLive) add("EN VIVO")
                                     }.joinToString(" · ")
                                 } else {
-                                    "${item.year} · ${item.genres.take(2).joinToString(" · ")}"
+                                    listOfNotNull(
+                                        item.year.takeIf { it in 1900..2100 }?.toString(),
+                                        item.genres.take(2).joinToString(" · ").takeIf { it.isNotBlank() }
+                                    ).joinToString(" · ")
                                 }
                                 Text(
                                     text = subtitleText,

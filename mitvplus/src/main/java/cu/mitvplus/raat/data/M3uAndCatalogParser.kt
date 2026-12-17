@@ -585,7 +585,7 @@ object M3uAndCatalogParser {
             out += MediaItem(
                 id = id,
                 title = title,
-                year = obj.optInt("year", 2025),
+                year = obj.optInt("year", 0),
                 rating = obj.optDouble("rating", 7.5),
                 durationMinutes = obj.optInt("durationMinutes", 95).coerceAtLeast(1),
                 kind = kind,

@@ -677,7 +677,7 @@ object PosterRescueResolver {
 
         var bestMatch: ImdbSuggestionMatch? = null
         var bestScore = Double.NEGATIVE_INFINITY
-        val suspiciousFallbackYear = item.year == 2025 &&
+        val suspiciousFallbackYear = (item.year <= 0 || item.year == 2025) &&
             !item.is2026Release &&
             !item.railName.contains("2025")
 
