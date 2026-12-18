@@ -2204,6 +2204,15 @@ class MagisPortalClient(
                     error("No se pudo conectar con TV")
                 }
 
+                coroutineScope {
+                    val slbDeferred = if (!quickProbe) {
+                        async(Dispatchers.IO) {
+                            runCatching { getSlbInfo(forceRefresh = false) }
+                        }
+                    } else {
+                        null
+                    }
+                    try {
                 val triedSeeds = mutableSetOf<String>()
                 if (usesSeed && activeSeed != null) {
                     triedSeeds += activeSeed!!.identity()
@@ -2378,11 +2387,36 @@ class MagisPortalClient(
                 val firstLicense = firstAddr?.optString("license", "")?.trim().orEmpty()
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
-                val slb = getSlbInfo(forceRefresh = force)
-                val liveCdns = extractLiveCdns(slb)
+                val initialSlb = slbDeferred?.await()?.getOrNull() ?: getSlbInfo(forceRefresh = false)
+                var liveCdns = extractLiveCdns(initialSlb)
+                if (liveCdns.isEmpty()) {
+                    liveCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
+                }
                 if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 
+                if (!quickProbe && liveCdns.size > 1) {
+                    val hostPortMap = HashMap<String, Int>(liveCdns.size)
+                    for (cdn in liveCdns) {
+                        val rawHost = cdn.cflHost.trim()
+                        val hostOnly = rawHost.substringBefore(':').lowercase()
+                        val explicitPort = rawHost.substringAfter(':', "").toIntOrNull()
+                        val port = explicitPort ?: if (liveCdnSchemeFor(rawHost) == "https") 443 else 80
+                        if (hostOnly.isNotEmpty()) hostPortMap[hostOnly] = port
+                    }
+                    DnsXResolver.probeLiveHostsIfNeeded(
+                        hosts = hostPortMap.keys.toList(),
+                        portForHost = { h -> hostPortMap[h] ?: 80 },
+                        maxWaitMs = 1_500L
+                    )
+                    val orderedHosts = DnsXResolver.orderLiveHosts(liveCdns.map { it.cflHost.substringBefore(':').lowercase() })
+                    val rankMap = orderedHosts.withIndex().associate { (i, h) -> h to i }
+                    liveCdns = liveCdns.sortedBy { cdn -> rankMap[cdn.cflHost.substringBefore(':').lowercase()] ?: Int.MAX_VALUE }
+                }
+
                 val primary = liveCdns.first()
+                for (cdn in liveCdns.drop(1)) {
+                    DnsXResolver.prewarmMediaHostAsync(cdn.cflHost.substringBefore(':'))
+                }
                 val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)
                 val tokenHex = tokenMatch?.groupValues?.getOrNull(1).orEmpty()
                 val startMoment = System.currentTimeMillis()
@@ -2463,7 +2497,7 @@ class MagisPortalClient(
                     .ifEmpty { cleanCode }
                 val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
 
-                val backups = liveCdns.drop(1).map { cdn ->
+                val cdnBackups = liveCdns.drop(1).map { cdn ->
                     val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
                     val bAuth = if (bToken.isNotEmpty() && cdn.authBase != primary.authBase) {
                         val bSig = signO3(bToken, startMoment)
@@ -2476,6 +2510,14 @@ class MagisPortalClient(
                         headers = makeHeaders(bAuth, chosenLicense)
                     )
                 }
+                val seenBackupUrls = HashSet<String>().apply {
+                    add(chosenVariant.streamUrl)
+                    cdnBackups.forEach { add(it.url) }
+                }
+                val variantBackups = variants
+                    .filterIndexed { idx, v -> idx != chosenIdx && v.streamUrl.isNotBlank() && seenBackupUrls.add(v.streamUrl) }
+                    .map { v -> BackupStreamUrl(url = v.streamUrl, headers = v.headers) }
+                val backups = cdnBackups + variantBackups
 
                 val resolved = ResolvedStream(
                     url = chosenVariant.streamUrl,
@@ -2488,6 +2530,10 @@ class MagisPortalClient(
                 )
                 liveResolveCache[cacheKey] = CachedValue(System.currentTimeMillis(), resolved)
                 resolved
+                    } finally {
+                        slbDeferred?.cancel()
+                    }
+                }
             }.also {
                 if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
             }

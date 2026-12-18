@@ -203,6 +203,7 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveLocalProxyServer
+import cu.mitvplus.raat.data.portal.MagisPortalClient
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
@@ -310,8 +311,7 @@ fun Media3PlayerHost(
     var activeTarget by remember { mutableStateOf(externalTarget) }
     val isLiveSession = activeTarget is PlayerTarget.Live
     val currentEffectivePref = when (val t = activeTarget) {
-        is PlayerTarget.Live -> preferences.perChannelResolutionHeight[t.channel.id]
-            ?: preferences.preferredResolutionHeight
+        is PlayerTarget.Live -> 0
         is PlayerTarget.Vod -> if (t.item.isYouTube) {
             effectiveResolutionHeight
         } else {
@@ -567,9 +567,9 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(20_000, 60_000, 1_500, 3_000)
+                .setBufferDurationsMs(45_000, 300_000, 1_500, 3_000)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(15_000, false)
+                .setBackBuffer(30_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -703,7 +703,7 @@ fun Media3PlayerHost(
                 } else {
                     paramsBuilder.setPreferredAudioLanguages()
                 }
-                if (effectiveResolutionHeight > 0) {
+                if (externalTarget !is PlayerTarget.Live && effectiveResolutionHeight > 0) {
                     paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
                 }
                 trackSelectionParameters = paramsBuilder.build()
@@ -1196,9 +1196,10 @@ fun Media3PlayerHost(
             onFailure = { err ->
                 if (err is CancellationException) throw err
                 val rawErr = err.message.orEmpty()
+                val portalCode = (err as? MagisPortalClient.PortalException)?.portalCode.orEmpty()
                 if (activeTarget is PlayerTarget.Live &&
                     !liveRetrying200001 &&
-                    Regex("""200001|portal200001|版本已停止使用""").containsMatchIn(rawErr)
+                    Regex("""200001|portal200001|版本已停止使用""").containsMatchIn("$portalCode $rawErr")
                 ) {
                     liveRetrying200001 = true
                     isResolvingStream = false
@@ -1409,9 +1410,9 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(12_000L)
+                    .setTargetOffsetMs(15_000L)
                     .setMinOffsetMs(8_000L)
-                    .setMaxOffsetMs(45_000L)
+                    .setMaxOffsetMs(120_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()

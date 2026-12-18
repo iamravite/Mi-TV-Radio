@@ -57,6 +57,18 @@ object DnsXResolver : Dns {
     private const val STATIC_TTL_MS = 90_000L // 9e4
     private const val DOH_INITIAL_BATCH = 6
     private const val DOH_SPILLOVER_DELAY_MS = 600L
+    private const val LIVE_HEALTH_QUARANTINE_MS = 5 * 60_000L
+    private const val LIVE_HEALTH_TTL_MS = 10 * 60_000L
+    private const val LIVE_PROBE_TIMEOUT_MS = 1_500
+
+    private data class LiveEndpointHealth(
+        val quarantinedUntilMs: Long = 0L,
+        val lastSuccessMs: Long = 0L,
+        val lastRttMs: Long = Long.MAX_VALUE,
+        val consecutiveFailures: Int = 0
+    )
+
+    private val liveEndpointHealth = ConcurrentHashMap<String, LiveEndpointHealth>()
 
     const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
     const val CATALOG_SYNC_TAG = "catalog_sync"
@@ -260,6 +272,139 @@ object DnsXResolver : Dns {
             dial(clean, existing.ips)
         } else {
             cache.remove(clean)
+        }
+    }
+
+    fun markLiveEndpointSuccess(hostOrIp: String?, rttMs: Long = 0L) {
+        val key = hostOrIp?.trim()?.lowercase().orEmpty()
+        if (key.isEmpty()) return
+        val t = now()
+        liveEndpointHealth[key] = LiveEndpointHealth(
+            quarantinedUntilMs = 0L,
+            lastSuccessMs = t,
+            lastRttMs = if (rttMs > 0L) rttMs else (liveEndpointHealth[key]?.lastRttMs ?: 100L),
+            consecutiveFailures = 0
+        )
+    }
+
+    fun markLiveEndpointFailure(hostOrIp: String?) {
+        val key = hostOrIp?.trim()?.lowercase().orEmpty()
+        if (key.isEmpty()) return
+        val t = now()
+        val prev = liveEndpointHealth[key]
+        val fails = (prev?.consecutiveFailures ?: 0) + 1
+        val cooldown = if (fails >= 2) LIVE_HEALTH_QUARANTINE_MS else LIVE_HEALTH_QUARANTINE_MS / 2
+        liveEndpointHealth[key] = LiveEndpointHealth(
+            quarantinedUntilMs = t + cooldown,
+            lastSuccessMs = prev?.lastSuccessMs ?: 0L,
+            lastRttMs = Long.MAX_VALUE,
+            consecutiveFailures = fails
+        )
+    }
+
+    fun isLiveEndpointQuarantined(hostOrIp: String?): Boolean {
+        val key = hostOrIp?.trim()?.lowercase().orEmpty()
+        if (key.isEmpty()) return false
+        val h = liveEndpointHealth[key] ?: return false
+        return now() < h.quarantinedUntilMs
+    }
+
+    fun pickPreferredLiveIp(host: String?, ips: List<String>, excludeIp: String = ""): String {
+        if (ips.isEmpty()) return ""
+        val candidates = if (excludeIp.isNotEmpty() && ips.size > 1) {
+            ips.filter { it != excludeIp }.ifEmpty { ips }
+        } else {
+            ips
+        }
+        val t = now()
+        val healthy = candidates.filter { ip ->
+            val h = liveEndpointHealth[ip]
+            h == null || t >= h.quarantinedUntilMs
+        }
+        val pool = healthy.ifEmpty { candidates }
+        return pool.minByOrNull { ip ->
+            val h = liveEndpointHealth[ip]
+            when {
+                h != null && t < h.quarantinedUntilMs -> 2_000_000_000L + h.quarantinedUntilMs
+                h != null && h.lastSuccessMs > 0L && t - h.lastSuccessMs < LIVE_HEALTH_TTL_MS -> h.lastRttMs
+                else -> 1_000_000_000L
+            }
+        } ?: dial(host, pool)
+    }
+
+    fun orderLiveHosts(hosts: List<String>): List<String> {
+        if (hosts.size <= 1) return hosts
+        val t = now()
+        return hosts.withIndex()
+            .sortedBy { (idx, rawHost) ->
+                val key = rawHost.trim().lowercase()
+                val h = liveEndpointHealth[key]
+                val tier = when {
+                    h != null && t < h.quarantinedUntilMs -> 2
+                    h != null && h.lastSuccessMs > 0L && t - h.lastSuccessMs < LIVE_HEALTH_TTL_MS -> 0
+                    else -> 1
+                }
+                val rtt = if (tier == 0 && h != null) h.lastRttMs.coerceIn(0L, 999_999L) else 500_000L
+                tier * 10_000_000L + rtt * 10L + idx
+            }
+            .map { it.value }
+    }
+
+    /**
+     * Probes live CDN hosts in parallel (short TCP check, no media download) only when a host lacks
+     * recent health information or its quarantine window expired, updating health rankings.
+     */
+    fun probeLiveHostsIfNeeded(
+        hosts: List<String>,
+        portForHost: (String) -> Int,
+        maxWaitMs: Long = 1_800L
+    ) {
+        val t = now()
+        val toProbe = hosts
+            .map { it.trim().lowercase() }
+            .distinct()
+            .filter { host ->
+                host.isNotEmpty() && run {
+                    val h = liveEndpointHealth[host]
+                    h == null ||
+                        (t >= h.quarantinedUntilMs && (h.lastSuccessMs == 0L || t - h.lastSuccessMs >= LIVE_HEALTH_TTL_MS))
+                }
+            }
+        if (toProbe.isEmpty()) return
+        val latch = java.util.concurrent.CountDownLatch(toProbe.size)
+        for (host in toProbe) {
+            dohExecutor.execute {
+                try {
+                    val resolvedIp = cachedIpsFor(host).firstOrNull()
+                        ?: resolveMediaHost(host).getOrNull()?.ips?.firstOrNull()
+                    val target = resolvedIp ?: host
+                    val port = portForHost(host)
+                    val start = now()
+                    val ok = try {
+                        Socket().use { sock ->
+                            sock.connect(InetSocketAddress(target, port), LIVE_PROBE_TIMEOUT_MS)
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val rtt = (now() - start).coerceAtLeast(1L)
+                    if (ok) {
+                        markLiveEndpointSuccess(host, rtt)
+                        if (!resolvedIp.isNullOrEmpty()) markLiveEndpointSuccess(resolvedIp, rtt)
+                    } else {
+                        markLiveEndpointFailure(host)
+                        if (!resolvedIp.isNullOrEmpty()) markLiveEndpointFailure(resolvedIp)
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            latch.await(maxWaitMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
     }
 
@@ -705,6 +850,7 @@ object DnsXResolver : Dns {
     fun onNetworkChanged(@Suppress("UNUSED_PARAMETER") prewarmHosts: Collection<String> = emptyList()) {
         clearCache()
         providerDown.clear()
+        liveEndpointHealth.clear()
         dohDownUntil = 0L
         cancelPlayerStreamCalls()
         LiveLocalProxyServer.abortMedia()

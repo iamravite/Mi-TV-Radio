@@ -38,8 +38,8 @@ import kotlin.math.ceil
 object LiveLocalProxyServer {
 
     private const val MAX_TOKENS = 6
-    private const val UPSTREAM_CONNECT_TIMEOUT_MS = 6_000L
-    private const val UPSTREAM_READ_TIMEOUT_MS = 12_000L
+    private const val UPSTREAM_CONNECT_TIMEOUT_MS = 10_000L
+    private const val UPSTREAM_READ_TIMEOUT_MS = 30_000L
     private const val MAX_FORWARD_ATTEMPTS = 8
 
     private val RNG = SecureRandom()
@@ -594,7 +594,7 @@ object LiveLocalProxyServer {
                     if (pinnedIp.isEmpty()) {
                         val cd = DnsXResolver.cached(childHost)
                         if (cd != null && cd.ips.isNotEmpty()) {
-                            pinnedIp = cd.ips[0]
+                            pinnedIp = DnsXResolver.pickPreferredLiveIp(childHost, cd.ips)
                             s.childIps[childHost] = pinnedIp
                         }
                     }
@@ -730,13 +730,16 @@ object LiveLocalProxyServer {
                 val call = client.newCall(reqBuilder.build())
                 conn.call = call
 
+                val reqStartMs = System.currentTimeMillis()
                 val response: Response = try {
                     call.execute()
                 } catch (_: Exception) {
                     if (activeToken != token || clientSocket.isClosed) return
+                    DnsXResolver.markLiveEndpointFailure(targetIp)
                     if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                         continue
                     }
+                    DnsXResolver.markLiveEndpointFailure(origHost)
                     send502(out)
                     return
                 }
@@ -767,9 +770,19 @@ object LiveLocalProxyServer {
                         (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
                             statusCode == 429 || statusCode == 451 || statusCode >= 500)
                     ) {
+                        DnsXResolver.markLiveEndpointFailure(targetIp)
                         if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                             shouldRetry = true
                             return@use
+                        }
+                        DnsXResolver.markLiveEndpointFailure(origHost)
+                    } else if (statusCode in 200..299) {
+                        val rttMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
+                        DnsXResolver.markLiveEndpointSuccess(origHost, rttMs)
+                        if (targetIp.isNotEmpty() && targetIp != origHost) {
+                            DnsXResolver.markLiveEndpointSuccess(targetIp, rttMs)
+                            rec.resolvedIp = targetIp
+                            rec.parentRef?.childIps?.put(origHost, targetIp)
                         }
                     }
 
@@ -930,7 +943,7 @@ object LiveLocalProxyServer {
             val cached = DnsXResolver.cached(host)
             if (cached != null && cached.ips.size > 1 && rec.ipRotations < cached.ips.size - 1) {
                 rec.ipRotations += 1
-                rec.resolvedIp = DnsXResolver.dial(host, cached.ips)
+                rec.resolvedIp = DnsXResolver.pickPreferredLiveIp(host, cached.ips, excludeIp = lastIp)
                 return true
             }
         }
