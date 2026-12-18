@@ -18,14 +18,19 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
 
 /**
  * Stabilizes Live HLS playback across multi-origin IPTV/CDN edges without background prefetching
  * or segment RAM caching:
  * 1. Normalizes #EXT-X-MEDIA-SEQUENCE monotonically per canonical segment URI so CDN replica
  *    sequence jumps (-43 / +47) never reset ExoPlayer's playlist tracker every 10-15s.
- * 2. Injects or widens #EXT-X-START on sliding live windows so high-bitrate 720p/1080p playback
+ * 2. Trims leading edge segments on sliding 24/7 channels while preserving #EXT-X-KEY, #EXT-X-MAP,
+ *    and #EXT-X-DISCONTINUITY-SEQUENCE alignment to prevent short-window stalls/jumps.
+ * 3. Injects or widens #EXT-X-START on sliding live windows so high-bitrate 720p/1080p playback
  *    starts with a healthy multi-segment cushion instead of starving against the live edge.
  */
 object LiveHlsBufferInterceptor : Interceptor {
@@ -38,8 +43,93 @@ object LiveHlsBufferInterceptor : Interceptor {
         var initialized: Boolean = false
     }
 
+    data class LiveTelemetrySnapshot(
+        val manifestCount: Long = 0L,
+        val lastTargetDurationSec: Double = 0.0,
+        val lastMediaSequence: Long = 0L,
+        val activeCdnHost: String = "",
+        val sniMaskActive: Boolean = false,
+        val protocolFlipCount: Int = 0,
+        val errorCount: Int = 0,
+        val lastHttpStatus: Int = 0,
+        val lastErrorMessage: String = "",
+        val avgLatencyMs: Long = 0L,
+        val updatedAtMs: Long = 0L
+    )
+
     private val seqStates = ConcurrentHashMap<String, PlaylistSeqState>()
     private val sessionGeneration = AtomicLong(0L)
+
+    // Telemetry metrics for network diagnostics
+    private val telemetryManifestCount = AtomicLong(0L)
+    private val telemetryLastTargetDurBits = AtomicLong(0L)
+    private val telemetryLastMediaSeq = AtomicLong(0L)
+    private val telemetryActiveCdnHost = AtomicReference("")
+    private val telemetrySniMaskActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val telemetryProtocolFlips = AtomicInteger(0)
+    private val telemetryErrorCount = AtomicInteger(0)
+    private val telemetryLastHttpStatus = AtomicInteger(0)
+    private val telemetryLastErrorMsg = AtomicReference("")
+    private val telemetryLatencySumMs = AtomicLong(0L)
+    private val telemetryLatencyCount = AtomicLong(0L)
+    private val telemetryUpdatedAtMs = AtomicLong(0L)
+
+    fun recordNetworkSuccess(host: String, latencyMs: Long, sniMasked: Boolean) {
+        if (host.isNotBlank()) telemetryActiveCdnHost.set(host)
+        if (sniMasked) telemetrySniMaskActive.set(true)
+        if (latencyMs > 0L) {
+            telemetryLatencySumMs.addAndGet(latencyMs)
+            telemetryLatencyCount.incrementAndGet()
+        }
+        telemetryLastHttpStatus.set(200)
+        telemetryUpdatedAtMs.set(System.currentTimeMillis())
+    }
+
+    fun recordNetworkError(host: String, httpStatus: Int, message: String) {
+        if (host.isNotBlank()) telemetryActiveCdnHost.set(host)
+        telemetryErrorCount.incrementAndGet()
+        if (httpStatus > 0) telemetryLastHttpStatus.set(httpStatus)
+        if (message.isNotBlank()) telemetryLastErrorMsg.set(message.take(64))
+        telemetryUpdatedAtMs.set(System.currentTimeMillis())
+    }
+
+    fun recordProtocolFlip() {
+        telemetryProtocolFlips.incrementAndGet()
+        telemetryUpdatedAtMs.set(System.currentTimeMillis())
+    }
+
+    fun telemetrySnapshot(): LiveTelemetrySnapshot {
+        val count = telemetryLatencyCount.get()
+        val avg = if (count > 0L) telemetryLatencySumMs.get() / count else 0L
+        return LiveTelemetrySnapshot(
+            manifestCount = telemetryManifestCount.get(),
+            lastTargetDurationSec = java.lang.Double.longBitsToDouble(telemetryLastTargetDurBits.get()),
+            lastMediaSequence = telemetryLastMediaSeq.get(),
+            activeCdnHost = telemetryActiveCdnHost.get(),
+            sniMaskActive = telemetrySniMaskActive.get(),
+            protocolFlipCount = telemetryProtocolFlips.get(),
+            errorCount = telemetryErrorCount.get(),
+            lastHttpStatus = telemetryLastHttpStatus.get(),
+            lastErrorMessage = telemetryLastErrorMsg.get(),
+            avgLatencyMs = avg,
+            updatedAtMs = telemetryUpdatedAtMs.get()
+        )
+    }
+
+    fun resetTelemetry() {
+        telemetryManifestCount.set(0L)
+        telemetryLastTargetDurBits.set(0L)
+        telemetryLastMediaSeq.set(0L)
+        telemetryActiveCdnHost.set("")
+        telemetrySniMaskActive.set(false)
+        telemetryProtocolFlips.set(0)
+        telemetryErrorCount.set(0)
+        telemetryLastHttpStatus.set(0)
+        telemetryLastErrorMsg.set("")
+        telemetryLatencySumMs.set(0L)
+        telemetryLatencyCount.set(0L)
+        telemetryUpdatedAtMs.set(0L)
+    }
 
     fun resetSession(cancelConnections: Boolean = true) {
         if (cancelConnections) {
@@ -68,10 +158,71 @@ object LiveHlsBufferInterceptor : Interceptor {
     fun normalizeLiveManifest(
         rawManifest: String,
         streamKey: String,
-        @Suppress("UNUSED_PARAMETER") baseUrl: HttpUrl?
+        @Suppress("UNUSED_PARAMETER") baseUrl: HttpUrl?,
+        is247: Boolean = false
     ): ProcessedManifest {
         val cleaned = rawManifest.removePrefix("\uFEFF")
-        val lines = cleaned.split(Regex("""\r?\n""")).toMutableList()
+        var lines = cleaned.split(Regex("""\r?\n""")).toMutableList()
+
+        // Pre-pass for finite / master detection & 24/7 edge trimming
+        var preFinite = false
+        var preMaster = false
+        var preTargetDur = 5.0
+        val segStarts = mutableListOf<Int>()
+        for (i in lines.indices) {
+            val l = lines[i].trim()
+            if (l.isEmpty()) continue
+            when {
+                l.startsWith("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) ||
+                    l.startsWith("#EXT-X-ENDLIST", ignoreCase = true) -> preFinite = true
+                l.contains("-STREAM-INF", ignoreCase = true) ||
+                    l.startsWith("#EXT-X-MEDIA:", ignoreCase = true) -> preMaster = true
+                l.startsWith("#EXT-X-TARGETDURATION:", ignoreCase = true) -> {
+                    preTargetDur = (l.substringAfter(':').trim().toDoubleOrNull() ?: 5.0).coerceAtLeast(1.0)
+                }
+                l.startsWith("#EXTINF:", ignoreCase = true) -> segStarts += i
+            }
+        }
+
+        if (preFinite || preMaster || segStarts.isEmpty()) {
+            return ProcessedManifest(rawManifest, emptyList())
+        }
+
+        // 0. Trim leading oldest segments on sliding 24/7 channels (port of proxy.js lines 46758-46815)
+        if (is247 && segStarts.size >= 5) {
+            val drop = ceil(10.0 / preTargetDur).toInt()
+                .coerceIn(1, 3)
+                .coerceAtMost(segStarts.size - 3)
+            if (drop > 0) {
+                val cutAt = segStarts[drop]
+                val head = lines.subList(0, segStarts[0]).toMutableList()
+                var lastKeyTag = ""
+                var lastMapTag = ""
+                var discDropped = 0
+                for (j in segStarts[0] until cutAt) {
+                    val s = lines[j].trim()
+                    when {
+                        s.startsWith("#EXT-X-KEY:", ignoreCase = true) -> lastKeyTag = lines[j]
+                        s.startsWith("#EXT-X-MAP:", ignoreCase = true) -> lastMapTag = lines[j]
+                        s.startsWith("#EXT-X-DISCONTINUITY", ignoreCase = true) &&
+                            !s.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:", ignoreCase = true) -> discDropped++
+                    }
+                }
+                for (h in head.indices) {
+                    val s = head[h].trim()
+                    if (s.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true)) {
+                        val origSeq = s.substringAfter(':').trim().toLongOrNull() ?: 0L
+                        head[h] = "#EXT-X-MEDIA-SEQUENCE:${origSeq + drop}"
+                    } else if (s.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:", ignoreCase = true)) {
+                        val origDisc = s.substringAfter(':').trim().toLongOrNull() ?: 0L
+                        head[h] = "#EXT-X-DISCONTINUITY-SEQUENCE:${origDisc + discDropped}"
+                    }
+                }
+                if (lastKeyTag.isNotBlank()) head += lastKeyTag
+                if (lastMapTag.isNotBlank()) head += lastMapTag
+                lines = (head + lines.subList(cutAt, lines.size)).toMutableList()
+            }
+        }
 
         var isFinite = false
         var isMaster = false
@@ -191,14 +342,24 @@ object LiveHlsBufferInterceptor : Interceptor {
         } else {
             val insertPos = (headerInsertIdx + 1).coerceIn(0, lines.size)
             lines.add(insertPos, "#EXT-X-MEDIA-SEQUENCE:$newMediaSequence")
+            if (startTagIdx >= insertPos) startTagIdx++
             if (headerInsertIdx >= insertPos - 1) headerInsertIdx = insertPos
         }
 
         // 2. Ensure a safe #EXT-X-START cushion on sliding live windows without pushing too close
         // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-        if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
-            val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
+        val marginFromTail = targetDuration * 1.5
+        if (is247) {
+            val startLine = "#EXT-X-START:TIME-OFFSET=-15.0,PRECISE=NO"
+            if (!hasStartTag) {
+                val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
+                lines.add(insertAt, startLine)
+            } else if (startTagIdx in lines.indices) {
+                lines[startTagIdx] = startLine
+            }
+        } else if (rawSegIndices.size >= 4 && totalWindowSec >= 16.0) {
+            val maxSafe = (totalWindowSec - marginFromTail).coerceAtLeast(4.5)
             val safeOffset = (totalWindowSec * 0.45)
                 .coerceIn(4.5, maxSafe)
                 .coerceAtMost(14.0)
@@ -214,7 +375,20 @@ object LiveHlsBufferInterceptor : Interceptor {
             ) {
                 lines[startTagIdx] = startLine
             }
+        } else if (rawSegIndices.size == 3 && totalWindowSec >= 15.0) {
+            val maxSafe = (totalWindowSec - marginFromTail).coerceAtLeast(3.0)
+            val safeOffset = (totalWindowSec * 0.30).coerceIn(3.0, minOf(5.0, maxSafe))
+            val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
+            if (!hasStartTag) {
+                val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
+                lines.add(insertAt, startLine)
+            }
         }
+
+        telemetryManifestCount.incrementAndGet()
+        telemetryLastTargetDurBits.set(java.lang.Double.doubleToRawLongBits(targetDuration))
+        telemetryLastMediaSeq.set(newMediaSequence)
+        telemetryUpdatedAtMs.set(System.currentTimeMillis())
 
         return ProcessedManifest(
             manifestText = lines.joinToString("\n"),
@@ -247,13 +421,14 @@ object LiveHlsBufferInterceptor : Interceptor {
  */
 @OptIn(UnstableApi::class)
 class LiveHlsPlaylistParserFactory(
-    private val streamKey: String
+    private val streamKey: String,
+    private val is247: Boolean = false
 ) : HlsPlaylistParserFactory {
 
     private val delegate = DefaultHlsPlaylistParserFactory()
 
     override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> {
-        return LiveNormalizingHlsParser(delegate.createPlaylistParser(), streamKey)
+        return LiveNormalizingHlsParser(delegate.createPlaylistParser(), streamKey, is247)
     }
 
     override fun createPlaylistParser(
@@ -262,13 +437,15 @@ class LiveHlsPlaylistParserFactory(
     ): ParsingLoadable.Parser<HlsPlaylist> {
         return LiveNormalizingHlsParser(
             delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist),
-            streamKey
+            streamKey,
+            is247
         )
     }
 
     private class LiveNormalizingHlsParser(
         private val delegateParser: ParsingLoadable.Parser<HlsPlaylist>,
-        private val streamKey: String
+        private val streamKey: String,
+        private val is247: Boolean
     ) : ParsingLoadable.Parser<HlsPlaylist> {
 
         override fun parse(uri: Uri, inputStream: InputStream): HlsPlaylist {
@@ -284,7 +461,8 @@ class LiveHlsPlaylistParserFactory(
                 LiveHlsBufferInterceptor.normalizeLiveManifest(
                     rawManifest = rawText,
                     streamKey = variantKey,
-                    baseUrl = uri.toString().toHttpUrlOrNull()
+                    baseUrl = uri.toString().toHttpUrlOrNull(),
+                    is247 = is247
                 ).manifestText
             }
             return delegateParser.parse(uri, ByteArrayInputStream(normalizedText.toByteArray(Charsets.UTF_8)))

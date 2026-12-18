@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
@@ -117,6 +118,8 @@ import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.ui.SettingsPanel
 import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
@@ -146,12 +149,21 @@ import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
 import cu.mitvplus.raat.ui.theme.XuperGoldDeep
 
+private enum class DiagKeyboardField(val title: String) {
+    PROXY("Configurar Proxy HTTP (ej: http://host:8080)"),
+    MANUAL_UID("ID de Usuario Manual (userId)"),
+    MANUAL_TOKEN("Token de Sesión Manual (userToken)"),
+    MANUAL_SN("Número de Serie SN (opcional)"),
+    KINO_BEARER("Kino Bearer Token (opcional)")
+}
+
 @Composable
 fun SettingsScreen(
     initialPanel: SettingsPanel,
     preferences: UserPreferencesState,
     allVodItems: List<MediaItem>,
     diagnosticResults: List<NetworkCheckResult>,
+    diagnosticActionMessage: String? = null,
     isRunningDiagnostics: Boolean,
     m3uStatusMessage: String?,
     isM3uBusy: Boolean,
@@ -171,6 +183,10 @@ fun SettingsScreen(
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onResetPortalIdentity: () -> Unit = {},
+    onUpdateUpstreamProxy: (String) -> Unit = {},
+    onSaveManualSession: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onClearManualSession: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onClearWatchHistory: () -> Unit,
@@ -183,7 +199,24 @@ fun SettingsScreen(
     var activePanel by remember(initialPanel) { mutableStateOf(initialPanel) }
     var showM3uKeyboard by remember { mutableStateOf(false) }
     var prevShowM3uKeyboard by remember { mutableStateOf(false) }
+    var diagKeyboardField by remember { mutableStateOf<DiagKeyboardField?>(null) }
+    var prevDiagKeyboardField by remember { mutableStateOf<DiagKeyboardField?>(null) }
     var customM3uDraft by remember { mutableStateOf("https://") }
+    var proxyDraft by remember(preferences.upstreamProxySpec) {
+        mutableStateOf(preferences.upstreamProxySpec)
+    }
+    var manualUidDraft by remember(preferences.manualUserId) {
+        mutableStateOf(preferences.manualUserId)
+    }
+    var manualTokenDraft by remember(preferences.manualUserToken) {
+        mutableStateOf(preferences.manualUserToken)
+    }
+    var manualSnDraft by remember(preferences.manualSn) {
+        mutableStateOf(preferences.manualSn)
+    }
+    var kinoBearerDraft by remember(preferences.customKinoBearer) {
+        mutableStateOf(preferences.customKinoBearer)
+    }
     var settingsRootHasFocus by remember { mutableStateOf(false) }
     var enterPanelNonce by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
@@ -193,6 +226,7 @@ fun SettingsScreen(
     val subtitlesListState = rememberLazyListState()
     val myListGridState = rememberLazyGridState()
     val m3uListState = rememberLazyListState()
+    val diagnosticsListState = rememberLazyListState()
     val aboutScrollState = rememberScrollState()
 
     fun sidebarRequesterFor(panel: SettingsPanel): FocusRequester =
@@ -208,6 +242,7 @@ fun SettingsScreen(
 
     fun handleSettingsBack() {
         when {
+            diagKeyboardField != null -> diagKeyboardField = null
             showM3uKeyboard -> showM3uKeyboard = false
             else -> onBack()
         }
@@ -228,7 +263,7 @@ fun SettingsScreen(
                 SettingsPanel.SUBTITLES -> runCatching { subtitlesListState.scrollToItem(0) }
                 SettingsPanel.MY_LIST -> runCatching { myListGridState.scrollToItem(0) }
                 SettingsPanel.M3U_SOURCES -> runCatching { m3uListState.scrollToItem(0) }
-                SettingsPanel.DIAGNOSTICS -> Unit
+                SettingsPanel.DIAGNOSTICS -> runCatching { diagnosticsListState.scrollToItem(0) }
                 SettingsPanel.ABOUT -> {
                     withFrameNanos { }
                     runCatching { aboutScrollState.scrollTo(aboutScrollState.maxValue) }
@@ -248,12 +283,19 @@ fun SettingsScreen(
         prevShowM3uKeyboard = showM3uKeyboard
     }
 
+    LaunchedEffect(diagKeyboardField) {
+        if (!isMobile && prevDiagKeyboardField != null && diagKeyboardField == null) {
+            panelEntryRequesters.getValue(SettingsPanel.DIAGNOSTICS).requestFocusReliable(maxAttempts = 6)
+        }
+        prevDiagKeyboardField = diagKeyboardField
+    }
+
     // Watchdog: never allow Fire TV Settings selector to vanish into null focus
-    LaunchedEffect(isMobile, showM3uKeyboard, activePanel, settingsRootHasFocus) {
-        if (!isMobile && !showM3uKeyboard && !settingsRootHasFocus) {
+    LaunchedEffect(isMobile, showM3uKeyboard, diagKeyboardField, activePanel, settingsRootHasFocus) {
+        if (!isMobile && !showM3uKeyboard && diagKeyboardField == null && !settingsRootHasFocus) {
             withFrameNanos { }
             delay(75L)
-            if (!settingsRootHasFocus && !showM3uKeyboard) {
+            if (!settingsRootHasFocus && !showM3uKeyboard && diagKeyboardField == null) {
                 sidebarRequesterFor(activePanel).requestFocusReliable(maxAttempts = 4)
             }
         }
@@ -397,8 +439,38 @@ fun SettingsScreen(
 
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
+                            diagnosticActionMessage = diagnosticActionMessage,
                             isRunning = isRunningDiagnostics,
-                            onRunDiagnostics = onRunDiagnostics
+                            preferences = preferences,
+                            proxyDraft = proxyDraft,
+                            manualUidDraft = manualUidDraft,
+                            manualTokenDraft = manualTokenDraft,
+                            manualSnDraft = manualSnDraft,
+                            kinoBearerDraft = kinoBearerDraft,
+                            listState = diagnosticsListState,
+                            onProxyDraftChange = { proxyDraft = it },
+                            onManualUidDraftChange = { manualUidDraft = it },
+                            onManualTokenDraftChange = { manualTokenDraft = it },
+                            onManualSnDraftChange = { manualSnDraft = it },
+                            onKinoBearerDraftChange = { kinoBearerDraft = it },
+                            onOpenKeyboard = { field -> diagKeyboardField = field },
+                            onRunDiagnostics = onRunDiagnostics,
+                            onResetPortalIdentity = onResetPortalIdentity,
+                            onApplyProxy = { onUpdateUpstreamProxy(proxyDraft) },
+                            onClearProxy = {
+                                proxyDraft = ""
+                                onUpdateUpstreamProxy("")
+                            },
+                            onSaveManualSession = {
+                                onSaveManualSession(manualUidDraft, manualTokenDraft, manualSnDraft, kinoBearerDraft)
+                            },
+                            onClearManualSession = {
+                                manualUidDraft = ""
+                                manualTokenDraft = ""
+                                manualSnDraft = ""
+                                kinoBearerDraft = ""
+                                onClearManualSession()
+                            }
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -589,10 +661,40 @@ fun SettingsScreen(
 
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
+                            diagnosticActionMessage = diagnosticActionMessage,
                             isRunning = isRunningDiagnostics,
+                            preferences = preferences,
+                            proxyDraft = proxyDraft,
+                            manualUidDraft = manualUidDraft,
+                            manualTokenDraft = manualTokenDraft,
+                            manualSnDraft = manualSnDraft,
+                            kinoBearerDraft = kinoBearerDraft,
+                            listState = diagnosticsListState,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
-                            onRunDiagnostics = onRunDiagnostics
+                            onProxyDraftChange = { proxyDraft = it },
+                            onManualUidDraftChange = { manualUidDraft = it },
+                            onManualTokenDraftChange = { manualTokenDraft = it },
+                            onManualSnDraftChange = { manualSnDraft = it },
+                            onKinoBearerDraftChange = { kinoBearerDraft = it },
+                            onOpenKeyboard = { field -> diagKeyboardField = field },
+                            onRunDiagnostics = onRunDiagnostics,
+                            onResetPortalIdentity = onResetPortalIdentity,
+                            onApplyProxy = { onUpdateUpstreamProxy(proxyDraft) },
+                            onClearProxy = {
+                                proxyDraft = ""
+                                onUpdateUpstreamProxy("")
+                            },
+                            onSaveManualSession = {
+                                onSaveManualSession(manualUidDraft, manualTokenDraft, manualSnDraft, kinoBearerDraft)
+                            },
+                            onClearManualSession = {
+                                manualUidDraft = ""
+                                manualTokenDraft = ""
+                                manualSnDraft = ""
+                                kinoBearerDraft = ""
+                                onClearManualSession()
+                            }
                         )
 
                         SettingsPanel.ABOUT -> AboutXuperPanel(
@@ -617,6 +719,32 @@ fun SettingsScreen(
                     showM3uKeyboard = false
                 },
                 onCancel = { showM3uKeyboard = false }
+            )
+        }
+
+        val activeDiagField = diagKeyboardField
+        if (activeDiagField != null) {
+            val initialFieldVal = when (activeDiagField) {
+                DiagKeyboardField.PROXY -> proxyDraft.ifBlank { "http://" }
+                DiagKeyboardField.MANUAL_UID -> manualUidDraft
+                DiagKeyboardField.MANUAL_TOKEN -> manualTokenDraft
+                DiagKeyboardField.MANUAL_SN -> manualSnDraft
+                DiagKeyboardField.KINO_BEARER -> kinoBearerDraft
+            }
+            TvOnScreenUrlKeyboardDialog(
+                title = activeDiagField.title,
+                initialValue = initialFieldVal,
+                onConfirm = { typed ->
+                    when (activeDiagField) {
+                        DiagKeyboardField.PROXY -> proxyDraft = typed
+                        DiagKeyboardField.MANUAL_UID -> manualUidDraft = typed
+                        DiagKeyboardField.MANUAL_TOKEN -> manualTokenDraft = typed
+                        DiagKeyboardField.MANUAL_SN -> manualSnDraft = typed
+                        DiagKeyboardField.KINO_BEARER -> kinoBearerDraft = typed
+                    }
+                    diagKeyboardField = null
+                },
+                onCancel = { diagKeyboardField = null }
             )
         }
     }
@@ -1874,187 +2002,231 @@ private fun M3uSettingsPanel(
 @Composable
 private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
+    diagnosticActionMessage: String? = null,
     isRunning: Boolean,
+    preferences: UserPreferencesState = UserPreferencesState(),
+    proxyDraft: String = "",
+    manualUidDraft: String = "",
+    manualTokenDraft: String = "",
+    manualSnDraft: String = "",
+    kinoBearerDraft: String = "",
+    listState: LazyListState = rememberLazyListState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
-    onRunDiagnostics: () -> Unit
+    onProxyDraftChange: (String) -> Unit = {},
+    onManualUidDraftChange: (String) -> Unit = {},
+    onManualTokenDraftChange: (String) -> Unit = {},
+    onManualSnDraftChange: (String) -> Unit = {},
+    onKinoBearerDraftChange: (String) -> Unit = {},
+    onOpenKeyboard: (DiagKeyboardField) -> Unit = {},
+    onRunDiagnostics: () -> Unit,
+    onResetPortalIdentity: () -> Unit = {},
+    onApplyProxy: () -> Unit = {},
+    onClearProxy: () -> Unit = {},
+    onSaveManualSession: () -> Unit = {},
+    onClearManualSession: () -> Unit = {}
 ) {
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val metrics = context.resources.displayMetrics
     val isMobile = BuildConfig.IS_MOBILE
-
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SettingsPanelHeader(
-            title = "Diagnóstico de Red",
-            subtitle = "Pantalla ${metrics.widthPixels}×${metrics.heightPixels}px · ${config.screenWidthDp}×${config.screenHeightDp}dp · Escala 720p HD",
-            icon = Icons.Filled.NetworkCheck
+    var showAdvancedSession by remember {
+        mutableStateOf(
+            preferences.manualUserId.isNotBlank() ||
+                preferences.manualUserToken.isNotBlank() ||
+                preferences.customKinoBearer.isNotBlank()
         )
+    }
+    var telemetryNonce by remember { mutableIntStateOf(0) }
+    val telemetry = remember(telemetryNonce, results, isRunning) {
+        LiveHlsBufferInterceptor.telemetrySnapshot()
+    }
+    val isProxyActive = remember(preferences.upstreamProxySpec, diagnosticActionMessage) {
+        DnsXResolver.isUpstreamProxyActive()
+    }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            XuperTvPillButton(
-                text = if (isRunning) "Analizando…" else "Probar red",
-                icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
-                isSelected = true,
-                onClick = { if (!isRunning) onRunDiagnostics() },
-                testTag = "diagnostics_run_button",
-                modifier = Modifier
-                    .focusRequester(entryRequester)
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (!isMobile &&
-                            keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                            keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                        ) {
-                            onFocusSidebar()
-                            return@onPreviewKeyEvent true
-                        }
-                        false
-                    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("diagnostics_results_list"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            SettingsPanelHeader(
+                title = "Diagnóstico y Red (4 Capas)",
+                subtitle = "Pantalla ${metrics.widthPixels}×${metrics.heightPixels}px · ${config.screenWidthDp}×${config.screenHeightDp}dp · Escala 720p HD",
+                icon = Icons.Filled.NetworkCheck
             )
         }
 
-        if (isRunning) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
-                    .border(1.dp, CinemaBorder, RoundedCornerShape(14.dp))
-                    .padding(18.dp),
-                contentAlignment = Alignment.Center
+        item {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = XuperGold,
-                        strokeWidth = 2.5.dp
+                XuperTvPillButton(
+                    text = if (isRunning) "Analizando…" else "Probar red (4 capas)",
+                    icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
+                    isSelected = true,
+                    onClick = { if (!isRunning) onRunDiagnostics() },
+                    testTag = "diagnostics_run_button",
+                    modifier = Modifier
+                        .focusRequester(entryRequester)
+                        .tvLeftEdgeBackTo(
+                            enabled = !isMobile,
+                            initialIsLeftEdge = true,
+                            onLeftEdge = onFocusSidebar
+                        )
+                )
+                XuperTvPillButton(
+                    text = "Renovar identidad",
+                    icon = Icons.Filled.Refresh,
+                    onClick = { if (!isRunning) onResetPortalIdentity() },
+                    testTag = "diagnostics_reset_identity_btn",
+                    modifier = Modifier.tvLeftEdgeBackTo(
+                        enabled = !isMobile,
+                        onLeftEdge = onFocusSidebar
                     )
+                )
+            }
+        }
+
+        if (!diagnosticActionMessage.isNullOrBlank()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(XuperGoldDeep.copy(alpha = 0.16f))
+                        .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
                     Text(
-                        text = "Verificando conectividad HTTPS y latencia de servidores…",
+                        text = diagnosticActionMessage,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary
+                        color = XuperGold,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
         }
 
+        if (telemetry.manifestCount > 0L || telemetry.errorCount > 0 || telemetry.updatedAtMs > 0L) {
+            item {
+                SettingsGroupCard(
+                    title = "Telemetría En Vivo",
+                    icon = Icons.Filled.NetworkCheck,
+                    activeBadge = if (telemetry.sniMaskActive) "Camuflaje SNI" else "DoH Activo",
+                    accentGold = telemetry.errorCount == 0
+                ) {
+                    Text(
+                        text = buildString {
+                            append("Listas procesadas: ${telemetry.manifestCount}")
+                            if (telemetry.avgLatencyMs > 0L) append(" · Latencia media: ${telemetry.avgLatencyMs}ms")
+                            if (telemetry.protocolFlipCount > 0) append(" · Reintentos HTTP/HTTPS: ${telemetry.protocolFlipCount}")
+                            append(" · Errores: ${telemetry.errorCount}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (telemetry.lastErrorMessage.isNotBlank()) {
+                        Text(
+                            text = "Último aviso: ${telemetry.lastErrorMessage}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusAmber,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    XuperTvPillButton(
+                        text = "Reiniciar contadores",
+                        icon = Icons.Filled.Close,
+                        onClick = {
+                            LiveHlsBufferInterceptor.resetTelemetry()
+                            telemetryNonce++
+                        },
+                        testTag = "diagnostics_reset_telemetry_btn",
+                        modifier = Modifier.tvLeftEdgeBackTo(
+                            enabled = !isMobile,
+                            onLeftEdge = onFocusSidebar
+                        )
+                    )
+                }
+            }
+        }
+
+        if (isRunning) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = XuperGold,
+                            strokeWidth = 2.5.dp
+                        )
+                        Text(
+                            text = "Ejecutando pruebas de sesión, DoH multi-servidor, bloqueo DNS y salida IP…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
+                        )
+                    }
+                }
+            }
+        }
+
         if (results.isEmpty() && !isRunning) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
-                    .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
-                    .padding(20.dp)
-            ) {
-                Text(
-                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio sufre bloqueos, la sesión se renovará automáticamente al reintentar.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextSecondary
-                )
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
+                        .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                        .padding(18.dp)
+                ) {
+                    Text(
+                        text = "Pulsa 'Probar red (4 capas)' para comprobar sesión del catálogo, servidores DoH cifrados, posible secuestro DNS del operador e IP pública de salida.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("diagnostics_results_list"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 12.dp)
-            ) {
-                items(results) { check ->
-                    var rowFocused by remember { mutableStateOf(false) }
-                    val cardBg = if (rowFocused) XuperCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)
-                    val cardBorderColor = when {
-                        rowFocused -> FocusRingWhite
-                        check.isHealthy -> LiveEmerald.copy(alpha = 0.35f)
-                        else -> XuperCrimson.copy(alpha = 0.45f)
-                    }
-                    if (isMobile) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cardBg)
-                                .border(width = 1.dp, color = cardBorderColor, shape = RoundedCornerShape(14.dp))
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(if (check.isHealthy) LiveEmerald else XuperCrimsonBright)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = check.label,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = check.endpoint,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
-                                        else XuperCrimson.copy(alpha = 0.18f)
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = "${check.status} · ${check.latencyMs}ms",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
-                                )
-                            }
-                        }
-                    } else {
+            items(results) { check ->
+                var rowFocused by remember { mutableStateOf(false) }
+                val cardBg = if (rowFocused) XuperCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)
+                val cardBorderColor = when {
+                    rowFocused -> FocusRingWhite
+                    check.isHealthy -> LiveEmerald.copy(alpha = 0.35f)
+                    else -> XuperCrimson.copy(alpha = 0.45f)
+                }
+                if (isMobile) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cardBg)
+                            .border(width = 1.dp, color = cardBorderColor, shape = RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(cardBg)
-                                .border(
-                                    width = if (rowFocused) 2.5.dp else 1.dp,
-                                    color = cardBorderColor,
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .onFocusChanged { rowFocused = it.isFocused }
-                                .onPreviewKeyEvent { keyEvent ->
-                                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                                        keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
-                                    ) {
-                                        onFocusSidebar()
-                                        return@onPreviewKeyEvent true
-                                    }
-                                    false
-                                }
-                                .focusable()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2077,23 +2249,319 @@ private fun DiagnosticsPanel(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
-                                        else XuperCrimson.copy(alpha = 0.18f)
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = "${check.status} · ${check.latencyMs}ms",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
-                                )
-                            }
                         }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
+                                    else XuperCrimson.copy(alpha = 0.18f)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "${check.status} · ${check.latencyMs}ms",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cardBg)
+                            .border(
+                                width = if (rowFocused) 2.5.dp else 1.dp,
+                                color = cardBorderColor,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .onFocusChanged { rowFocused = it.isFocused }
+                            .tvLeftEdgeBackTo(
+                                enabled = true,
+                                onLeftEdge = onFocusSidebar
+                            )
+                            .focusable()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(if (check.isHealthy) LiveEmerald else XuperCrimsonBright)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = check.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = check.endpoint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
+                                    else XuperCrimson.copy(alpha = 0.18f)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "${check.status} · ${check.latencyMs}ms",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Upstream HTTP Proxy configuration card
+        item {
+            SettingsGroupCard(
+                title = "Proxy HTTP de Salida (Opcional)",
+                icon = Icons.Filled.Security,
+                activeBadge = if (isProxyActive) "Activo" else "Directo",
+                accentGold = isProxyActive
+            ) {
+                Text(
+                    text = "Útil si tu operador bloquea servidores extranjeros. Formato: http://host:puerto o http://usuario:clave@host:puerto",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                if (isMobile) {
+                    OutlinedTextField(
+                        value = proxyDraft,
+                        onValueChange = onProxyDraftChange,
+                        singleLine = true,
+                        placeholder = { Text("http://192.168.1.10:8080", color = TextMuted) },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { onApplyProxy() }),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedBorderColor = XuperGold,
+                            unfocusedBorderColor = CinemaBorder,
+                            focusedContainerColor = CinemaVoid,
+                            unfocusedContainerColor = CinemaVoid
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("diagnostics_proxy_input")
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CinemaVoid)
+                            .border(1.dp, CinemaBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = proxyDraft.ifBlank { "Sin proxy configurado (conexión directa)" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (proxyDraft.isBlank()) TextMuted else TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!isMobile) {
+                        XuperTvPillButton(
+                            text = "Teclado Proxy",
+                            onClick = { onOpenKeyboard(DiagKeyboardField.PROXY) },
+                            testTag = "diagnostics_proxy_kb_btn",
+                            modifier = Modifier.tvLeftEdgeBackTo(
+                                enabled = true,
+                                onLeftEdge = onFocusSidebar
+                            )
+                        )
+                    }
+                    XuperTvPillButton(
+                        text = "Guardar proxy",
+                        isSelected = proxyDraft.isNotBlank(),
+                        onClick = onApplyProxy,
+                        testTag = "diagnostics_proxy_save_btn",
+                        modifier = Modifier.tvLeftEdgeBackTo(
+                            enabled = !isMobile,
+                            onLeftEdge = onFocusSidebar
+                        )
+                    )
+                    if (isProxyActive || proxyDraft.isNotBlank()) {
+                        XuperTvPillButton(
+                            text = "Desactivar",
+                            icon = Icons.Filled.Close,
+                            onClick = onClearProxy,
+                            testTag = "diagnostics_proxy_clear_btn"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Manual Session & Custom Kino Bearer collapsible card
+        item {
+            SettingsGroupCard(
+                title = "Sesión Manual y Respaldo Avanzado",
+                icon = Icons.Filled.Settings,
+                activeBadge = if (preferences.manualUserId.isNotBlank()) "Manual activa" else "Automática"
+            ) {
+                Text(
+                    text = "Por defecto la aplicación activa y renueva sesiones automáticamente. Solo configura credenciales manuales si deseas usar una cuenta propia.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                XuperTvPillButton(
+                    text = if (showAdvancedSession) "Ocultar configuración avanzada" else "Configurar credenciales manuales",
+                    onClick = { showAdvancedSession = !showAdvancedSession },
+                    testTag = "diagnostics_manual_toggle_btn",
+                    modifier = Modifier.tvLeftEdgeBackTo(
+                        enabled = !isMobile,
+                        onLeftEdge = onFocusSidebar
+                    )
+                )
+                if (showAdvancedSession) {
+                    if (isMobile) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = manualUidDraft,
+                                onValueChange = onManualUidDraftChange,
+                                singleLine = true,
+                                label = { Text("userId", color = TextMuted) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedBorderColor = XuperGold,
+                                    unfocusedBorderColor = CinemaBorder,
+                                    focusedContainerColor = CinemaVoid,
+                                    unfocusedContainerColor = CinemaVoid
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("diagnostics_manual_uid_input")
+                            )
+                            OutlinedTextField(
+                                value = manualTokenDraft,
+                                onValueChange = onManualTokenDraftChange,
+                                singleLine = true,
+                                label = { Text("userToken", color = TextMuted) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedBorderColor = XuperGold,
+                                    unfocusedBorderColor = CinemaBorder,
+                                    focusedContainerColor = CinemaVoid,
+                                    unfocusedContainerColor = CinemaVoid
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("diagnostics_manual_token_input")
+                            )
+                            OutlinedTextField(
+                                value = manualSnDraft,
+                                onValueChange = onManualSnDraftChange,
+                                singleLine = true,
+                                label = { Text("sn (opcional)", color = TextMuted) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedBorderColor = XuperGold,
+                                    unfocusedBorderColor = CinemaBorder,
+                                    focusedContainerColor = CinemaVoid,
+                                    unfocusedContainerColor = CinemaVoid
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("diagnostics_manual_sn_input")
+                            )
+                            OutlinedTextField(
+                                value = kinoBearerDraft,
+                                onValueChange = onKinoBearerDraftChange,
+                                singleLine = true,
+                                label = { Text("Kino Bearer (opcional)", color = TextMuted) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedBorderColor = XuperGold,
+                                    unfocusedBorderColor = CinemaBorder,
+                                    focusedContainerColor = CinemaVoid,
+                                    unfocusedContainerColor = CinemaVoid
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("diagnostics_kino_bearer_input")
+                            )
+                        }
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            XuperTvPillButton(
+                                text = "userId: ${manualUidDraft.ifBlank { "Vacío" }.take(12)}",
+                                onClick = { onOpenKeyboard(DiagKeyboardField.MANUAL_UID) },
+                                testTag = "diagnostics_manual_uid_kb_btn",
+                                modifier = Modifier.tvLeftEdgeBackTo(enabled = true, onLeftEdge = onFocusSidebar)
+                            )
+                            XuperTvPillButton(
+                                text = "userToken: ${if (manualTokenDraft.isBlank()) "Vacío" else "Configurado"}",
+                                onClick = { onOpenKeyboard(DiagKeyboardField.MANUAL_TOKEN) },
+                                testTag = "diagnostics_manual_token_kb_btn"
+                            )
+                            XuperTvPillButton(
+                                text = "SN: ${manualSnDraft.ifBlank { "Auto" }.take(10)}",
+                                onClick = { onOpenKeyboard(DiagKeyboardField.MANUAL_SN) },
+                                testTag = "diagnostics_manual_sn_kb_btn"
+                            )
+                            XuperTvPillButton(
+                                text = "Bearer: ${if (kinoBearerDraft.isBlank()) "Por defecto" else "Personalizado"}",
+                                onClick = { onOpenKeyboard(DiagKeyboardField.KINO_BEARER) },
+                                testTag = "diagnostics_kino_bearer_kb_btn"
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        XuperTvPillButton(
+                            text = "Aplicar sesión / bearer",
+                            isSelected = true,
+                            onClick = onSaveManualSession,
+                            testTag = "diagnostics_manual_save_btn",
+                            modifier = Modifier.tvLeftEdgeBackTo(
+                                enabled = !isMobile,
+                                onLeftEdge = onFocusSidebar
+                            )
+                        )
+                        XuperTvPillButton(
+                            text = "Restaurar automático",
+                            icon = Icons.Filled.Close,
+                            onClick = onClearManualSession,
+                            testTag = "diagnostics_manual_clear_btn"
+                        )
                     }
                 }
             }

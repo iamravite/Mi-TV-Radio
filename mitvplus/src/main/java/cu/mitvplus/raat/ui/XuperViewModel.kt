@@ -149,6 +149,7 @@ data class XuperUiState(
     val isNumericSearchKeyboard: Boolean = false,
     val isNumericLiveSearchKeyboard: Boolean = false,
     val diagnosticResults: List<NetworkCheckResult> = emptyList(),
+    val diagnosticActionMessage: String? = null,
     val isRunningDiagnostics: Boolean = false,
     val m3uStatusMessage: String? = null,
     val isM3uBusy: Boolean = false,
@@ -383,6 +384,23 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (!BuildConfig.IS_MOBILE) {
                     java.io.File(appContext.filesDir, "vod_download_queue.json").takeIf { it.exists() }?.delete()
+                }
+            }
+            // Apply saved proxy, bearer, and manual portal session before first network prewarm
+            runCatching {
+                val initPrefs = prefsRepo.preferencesFlow.first()
+                if (initPrefs.upstreamProxySpec.isNotBlank()) {
+                    networkRepo.setUpstreamProxy(initPrefs.upstreamProxySpec)
+                }
+                if (initPrefs.customKinoBearer.isNotBlank()) {
+                    networkRepo.setKinoBearer(initPrefs.customKinoBearer)
+                }
+                if (initPrefs.manualUserId.isNotBlank() && initPrefs.manualUserToken.isNotBlank()) {
+                    networkRepo.setManualPortalSession(
+                        userId = initPrefs.manualUserId,
+                        userToken = initPrefs.manualUserToken,
+                        sn = initPrefs.manualSn
+                    )
                 }
             }
             // Pre-warm MediaCodecList, DNS, & OkHttp pool off the main thread so first TV launch & first zap are instant
@@ -2574,12 +2592,135 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runNetworkDiagnostics() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isRunningDiagnostics = true) }
+            _uiState.update { it.copy(isRunningDiagnostics = true, diagnosticActionMessage = null) }
             val results = networkRepo.runDiagnostics()
             _uiState.update {
                 it.copy(
                     diagnosticResults = results,
                     isRunningDiagnostics = false
+                )
+            }
+        }
+    }
+
+    fun resetPortalIdentity() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRunningDiagnostics = true,
+                    diagnosticActionMessage = "Renovando identidad y tokens de respaldo…"
+                )
+            }
+            prefsRepo.updateNetworkConfig(
+                manualUserId = "",
+                manualUserToken = "",
+                manualSn = ""
+            )
+            val result = networkRepo.resetPortalIdentity()
+            _uiState.update { state ->
+                val remaining = state.diagnosticResults.filterNot { it.label == result.label }
+                state.copy(
+                    isRunningDiagnostics = false,
+                    diagnosticResults = listOf(result) + remaining,
+                    diagnosticActionMessage = result.status
+                )
+            }
+        }
+    }
+
+    fun updateUpstreamProxy(rawSpec: String) {
+        viewModelScope.launch {
+            val clean = rawSpec.trim()
+            if (clean.isNotEmpty() && DnsXResolver.parseProxySpec(clean) == null) {
+                _uiState.update {
+                    it.copy(diagnosticActionMessage = "Formato inválido. Usa http://host:puerto o usuario:clave@host:puerto")
+                }
+                return@launch
+            }
+            val normalized = if (clean.isEmpty()) "" else DnsXResolver.parseProxySpec(clean)?.raw ?: clean
+            val applied = networkRepo.setUpstreamProxy(normalized)
+            if (applied) {
+                prefsRepo.updateNetworkConfig(upstreamProxySpec = normalized)
+                _uiState.update {
+                    it.copy(
+                        diagnosticActionMessage = if (normalized.isEmpty()) {
+                            "Proxy HTTP desactivado (conexión directa)"
+                        } else {
+                            "Proxy HTTP activado: $normalized"
+                        }
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(diagnosticActionMessage = "No se pudo aplicar la configuración de proxy")
+                }
+            }
+        }
+    }
+
+    fun saveManualSessionConfig(
+        userId: String,
+        userToken: String,
+        sn: String,
+        kinoBearer: String
+    ) {
+        viewModelScope.launch {
+            val uid = userId.trim()
+            val tok = userToken.trim()
+            val cleanSn = sn.trim()
+            val bearer = kinoBearer.trim()
+
+            networkRepo.setKinoBearer(bearer)
+            prefsRepo.updateNetworkConfig(customKinoBearer = bearer)
+
+            if (uid.isNotEmpty() && tok.isNotEmpty()) {
+                val ok = networkRepo.setManualPortalSession(uid, tok, cleanSn)
+                if (ok) {
+                    prefsRepo.updateNetworkConfig(
+                        manualUserId = uid,
+                        manualUserToken = tok,
+                        manualSn = cleanSn
+                    )
+                    _uiState.update {
+                        it.copy(diagnosticActionMessage = "Sesión manual y bearer guardados correctamente")
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(diagnosticActionMessage = "Credenciales de sesión manual incompletas")
+                    }
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        diagnosticActionMessage = if (bearer.isNotEmpty()) {
+                            "Kino Bearer personalizado actualizado"
+                        } else {
+                            "Kino Bearer restablecido al valor por defecto"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearManualSessionConfig() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiagnostics = true) }
+            networkRepo.clearManualPortalSession()
+            networkRepo.setKinoBearer("")
+            prefsRepo.updateNetworkConfig(
+                manualUserId = "",
+                manualUserToken = "",
+                manualSn = "",
+                customKinoBearer = ""
+            )
+            val result = networkRepo.resetPortalIdentity()
+            _uiState.update { state ->
+                val remaining = state.diagnosticResults.filterNot { it.label == result.label }
+                state.copy(
+                    isRunningDiagnostics = false,
+                    diagnosticResults = listOf(result) + remaining,
+                    diagnosticActionMessage = "Sesión automática restaurada"
                 )
             }
         }

@@ -9,6 +9,8 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.model.BackupStreamUrl
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -112,11 +114,46 @@ internal class VodResilientDataSource(
     private var slowChunkRotatedOnce: Boolean = false
 
     private val cachedSourcesByUrl = HashMap<String, HttpDataSource>()
+    private val maskedSniHosts = HashSet<String>()
+    private val flippedProtocolHosts = HashSet<String>()
+    private val clearedDnsHosts = HashSet<String>()
+    private val hostSchemeOverrides = HashMap<String, String>()
 
-    private fun getOrCreateUpstreamForMirror(mirrorIdx: Int): HttpDataSource {
+    private fun buildEffectiveMirrorUri(rawUrl: String): Uri {
+        val orig = Uri.parse(rawUrl)
+        val host = orig.host?.trim()?.lowercase(Locale.US).orEmpty()
+        val targetScheme = hostSchemeOverrides[host]?.lowercase(Locale.US)
+            ?.takeIf { it == "http" || it == "https" }
+            ?: return orig
+        val curScheme = orig.scheme?.lowercase(Locale.US).orEmpty()
+        if (curScheme == targetScheme) return orig
+        val port = orig.port
+        val builder = orig.buildUpon().scheme(targetScheme)
+        if ((targetScheme == "https" && port == 80) || (targetScheme == "http" && port == 443)) {
+            if (host.isNotBlank()) builder.encodedAuthority(orig.host)
+        }
+        return builder.build()
+    }
+
+    private fun getOrCreateUpstreamForMirror(mirrorIdx: Int, maskSni: Boolean = false): HttpDataSource {
         val mirror = mirrors[mirrorIdx]
-        return cachedSourcesByUrl.getOrPut(mirror.url) {
-            (mirror.factory as? HttpDataSource.Factory ?: endpointFactoryProvider(mirror)).createDataSource()
+        val cacheKey = if (maskSni) "${mirror.url}#sni" else mirror.url
+        return cachedSourcesByUrl.getOrPut(cacheKey) {
+            if (maskSni) {
+                val ua = mirror.headers.entries
+                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                    ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
+                OkHttpDataSource.Factory(DnsXResolver.playerVodStreamOkHttpClient(maskCacheFlySni = true))
+                    .setUserAgent(ua)
+                    .apply {
+                        if (mirror.headers.isNotEmpty()) {
+                            setDefaultRequestProperties(mirror.headers)
+                        }
+                    }
+                    .createDataSource()
+            } else {
+                (mirror.factory as? HttpDataSource.Factory ?: endpointFactoryProvider(mirror)).createDataSource()
+            }
         }
     }
 
@@ -164,31 +201,40 @@ internal class VodResilientDataSource(
 
     private fun openNonChunkedWithFailover(dataSpec: DataSpec, notifyTransfer: Boolean = true): Long {
         if (notifyTransfer) transferInitializing(dataSpec)
-        val totalAttempts = maxOf(1, mirrors.size)
+        val mirrorCount = mirrors.size.coerceAtLeast(1)
+        val totalAttempts = maxOf(4, mirrorCount * 3)
         var lastErr: IOException? = null
-        val startIdx = currentMirrorIdx.coerceIn(0, (mirrors.size - 1).coerceAtLeast(0))
+        var idx = currentMirrorIdx.coerceIn(0, (mirrors.size - 1).coerceAtLeast(0))
 
         for (step in 0 until totalAttempts) {
             checkInterrupted()
-            val idx = if (mirrors.isNotEmpty()) (startIdx + step) % mirrors.size else 0
             currentMirrorIdx = idx
             val mirror = mirrors.getOrNull(idx)
-            val upstream = if (mirrors.isNotEmpty()) {
-                getOrCreateUpstreamForMirror(idx)
+            val targetUri = if (mirror != null && mirror.url.isNotBlank()) {
+                buildEffectiveMirrorUri(mirror.url)
             } else {
-                endpointFactoryProvider(VodMirrorEndpoint(dataSpec.uri.toString())).createDataSource()
+                buildEffectiveMirrorUri(dataSpec.uri.toString())
+            }
+            val host = targetUri.host?.trim()?.lowercase(Locale.US).orEmpty()
+            val scheme = targetUri.scheme?.lowercase(Locale.US).orEmpty()
+            val useMaskedSni = host.isNotEmpty() && maskedSniHosts.contains(host)
+            val upstream = if (mirrors.isNotEmpty()) {
+                getOrCreateUpstreamForMirror(idx, maskSni = useMaskedSni)
+            } else {
+                if (useMaskedSni) {
+                    OkHttpDataSource.Factory(DnsXResolver.playerVodStreamOkHttpClient(maskCacheFlySni = true))
+                        .createDataSource()
+                } else {
+                    endpointFactoryProvider(VodMirrorEndpoint(targetUri.toString())).createDataSource()
+                }
             }
             activeUpstream = upstream
-            val mirrorSpec = if (mirror != null && mirror.url.isNotBlank()) {
-                dataSpec.buildUpon()
-                    .setUri(Uri.parse(mirror.url))
-                    .let { b ->
-                        if (mirror.headers.isNotEmpty()) b.setHttpRequestHeaders(mirror.headers) else b
-                    }
-                    .build()
-            } else {
-                dataSpec
-            }
+            val mirrorSpec = dataSpec.buildUpon()
+                .setUri(targetUri)
+                .let { b ->
+                    if (mirror != null && mirror.headers.isNotEmpty()) b.setHttpRequestHeaders(mirror.headers) else b
+                }
+                .build()
             try {
                 val len = upstream.open(mirrorSpec)
                 upstreamOpened = true
@@ -201,14 +247,43 @@ internal class VodResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                if (io is HttpDataSource.InvalidResponseCodeException && io.responseCode == 416) {
-                    throw io
-                }
-                mirror?.url?.let { failingUrl ->
-                    if (shouldDemoteHostOnError(io)) {
-                        VodMediaCache.markVodCdnHostDegraded(failingUrl)
+                val httpCode = (io as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                if (httpCode == 416) throw io
+
+                val rescuedOnSameHost = when {
+                    host.isNotEmpty() &&
+                        !maskedSniHosts.contains(host) &&
+                        DnsXResolver.isCacheFlyHost(host) &&
+                        (httpCode == null || httpCode == 403 || httpCode == 451) -> {
+                        maskedSniHosts.add(host)
+                        hostSchemeOverrides[host] = "https"
+                        true
                     }
-                    clearDnsForUrl(failingUrl)
+                    host.isNotEmpty() &&
+                        !flippedProtocolHosts.contains(host) &&
+                        (scheme == "http" || scheme == "https") &&
+                        (httpCode == null || httpCode == 403 || httpCode == 451) -> {
+                        flippedProtocolHosts.add(host)
+                        hostSchemeOverrides[host] = if (scheme == "https") "http" else "https"
+                        true
+                    }
+                    host.isNotEmpty() && httpCode == null && !clearedDnsHosts.contains(host) -> {
+                        clearedDnsHosts.add(host)
+                        clearDnsForUrl(targetUri.toString())
+                        true
+                    }
+                    else -> false
+                }
+                if (!rescuedOnSameHost) {
+                    mirror?.url?.let { failingUrl ->
+                        if (shouldDemoteHostOnError(io)) {
+                            VodMediaCache.markVodCdnHostDegraded(failingUrl)
+                        }
+                        clearDnsForUrl(failingUrl)
+                    }
+                    if (mirrors.size > 1) {
+                        idx = (idx + 1) % mirrors.size
+                    }
                 }
             }
         }
@@ -380,18 +455,23 @@ internal class VodResilientDataSource(
         if (reqLen <= 0L) return false
 
         val mirrorCount = mirrors.size.coerceAtLeast(1)
-        val maxAttempts = if (initial) maxOf(3, mirrorCount + 1) else maxOf(4, mirrorCount * 2)
+        val maxAttempts = if (initial) maxOf(4, mirrorCount * 2) else maxOf(6, mirrorCount * 3)
         var lastErr: IOException? = null
         var attempt = 0
         var retriedSameHost = false
 
         while (attempt < maxAttempts) {
             checkInterrupted()
-            val mirror = mirrors[currentMirrorIdx.coerceIn(0, mirrorCount - 1)]
-            val upstream = getOrCreateUpstreamForMirror(currentMirrorIdx.coerceIn(0, mirrorCount - 1))
+            val mirrorIdx = currentMirrorIdx.coerceIn(0, mirrorCount - 1)
+            val mirror = mirrors[mirrorIdx]
+            val effectiveUri = buildEffectiveMirrorUri(mirror.url)
+            val host = effectiveUri.host?.trim()?.lowercase(Locale.US).orEmpty()
+            val scheme = effectiveUri.scheme?.lowercase(Locale.US).orEmpty()
+            val useMaskedSni = host.isNotEmpty() && maskedSniHosts.contains(host)
+            val upstream = getOrCreateUpstreamForMirror(mirrorIdx, maskSni = useMaskedSni)
             activeUpstream = upstream
             val chunkSpec = base.buildUpon()
-                .setUri(Uri.parse(mirror.url))
+                .setUri(effectiveUri)
                 .setPosition(currentPosition)
                 .setLength(reqLen)
                 .let { b ->
@@ -445,6 +525,27 @@ internal class VodResilientDataSource(
                     throw EndOfStreamRangeException()
                 }
                 lastErr = e
+                if ((e.responseCode == 403 || e.responseCode == 451) &&
+                    host.isNotEmpty() &&
+                    !maskedSniHosts.contains(host) &&
+                    DnsXResolver.isCacheFlyHost(host)
+                ) {
+                    Log.w(TAG, "VOD CacheFly host $host returned ${e.responseCode}, retrying with masked SNI")
+                    maskedSniHosts.add(host)
+                    hostSchemeOverrides[host] = "https"
+                    attempt++
+                    continue
+                }
+                if ((e.responseCode == 403 || e.responseCode == 451) &&
+                    host.isNotEmpty() &&
+                    !flippedProtocolHosts.contains(host) &&
+                    (scheme == "http" || scheme == "https")
+                ) {
+                    flippedProtocolHosts.add(host)
+                    hostSchemeOverrides[host] = if (scheme == "https") "http" else "https"
+                    attempt++
+                    continue
+                }
                 VodMediaCache.markVodCdnHostDegraded(mirror.url)
                 clearDnsForUrl(mirror.url)
                 if (mirrorCount > 1) {
@@ -457,8 +558,17 @@ internal class VodResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                clearDnsForUrl(mirror.url)
-                if (!retriedSameHost) {
+                if (host.isNotEmpty() && !maskedSniHosts.contains(host) && DnsXResolver.isCacheFlyHost(host)) {
+                    Log.w(TAG, "VOD CacheFly host $host failed (${io.message}), retrying with masked SNI")
+                    maskedSniHosts.add(host)
+                    hostSchemeOverrides[host] = "https"
+                } else if (host.isNotEmpty() && !flippedProtocolHosts.contains(host) && (scheme == "http" || scheme == "https")) {
+                    flippedProtocolHosts.add(host)
+                    hostSchemeOverrides[host] = if (scheme == "https") "http" else "https"
+                } else if (host.isNotEmpty() && !clearedDnsHosts.contains(host)) {
+                    clearedDnsHosts.add(host)
+                    clearDnsForUrl(effectiveUri.toString())
+                } else if (!retriedSameHost) {
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
                     VodMediaCache.markVodCdnHostDegraded(mirror.url)

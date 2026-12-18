@@ -244,53 +244,100 @@ class MovieZoneClient(
         }
     }
 
+    private fun parseEpisodesArray(
+        posts: org.json.JSONArray?,
+        seasonNumber: Int,
+        contentId: String,
+        seriesTitle: String
+    ): List<EpisodeItem> {
+        if (posts == null) return emptyList()
+        val episodes = mutableListOf<EpisodeItem>()
+        for (i in 0 until posts.length()) {
+            val ep = posts.optJSONObject(i) ?: continue
+            val epId = ep.optString("_id", "").trim()
+            if (epId.isEmpty()) continue
+            val epNum = ep.optInt("episode_number", i + 1)
+            val still = ep.optJSONObject("images")?.optString("still", "").orEmpty()
+            episodes += EpisodeItem(
+                id = "mz_ep_$epId",
+                seasonNumber = seasonNumber,
+                episodeNumber = epNum,
+                title = cu.mitvplus.raat.data.M3uAndCatalogParser.cleanEpisodeTitle(
+                    rawEpisodeTitle = ep.optString("title", ""),
+                    seriesTitle = seriesTitle,
+                    episodeNumber = epNum
+                ),
+                durationMinutes = ep.optInt("runtime", 42).coerceAtLeast(1),
+                streamUrl = "",
+                synopsis = ep.optString("overview", "").trim(),
+                thumbnailUrl = if (still.isNotEmpty()) resolveImageUrl(still) else "",
+                seriesId = contentId
+            )
+        }
+        return episodes.sortedBy { it.episodeNumber }
+    }
+
     suspend fun fetchSeasons(contentId: String, seriesTitle: String = ""): Result<List<SeasonInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             val (postType, postId) = parseId(contentId)
-            val isSeries = postType in setOf("tvshows", "animes", "novels", "ep", "collections")
+            val isSeries = postType in setOf(
+                "tvshows", "tvshow", "tv", "series", "serie",
+                "animes", "novels", "novela", "wwe", "ep",
+                "collections", "miniseries", "mini-series"
+            )
             if (!isSeries) return@runCatching emptyList()
 
-            val url = "$BASE_API/single/episodes/list?_id=${URLEncoder.encode(postId, "UTF-8")}&season=1&page=1&postsPerPage=100"
-            val res = fetchJson(url)
-            val data = res.optJSONObject("data") ?: return@runCatching emptyList()
-            val posts = data.optJSONArray("posts") ?: return@runCatching emptyList()
-            val episodes = mutableListOf<EpisodeItem>()
-            for (i in 0 until posts.length()) {
-                val ep = posts.optJSONObject(i) ?: continue
-                val epId = ep.optString("_id", "").trim()
-                if (epId.isEmpty()) continue
-                val epNum = ep.optInt("episode_number", i + 1)
-                val still = ep.optJSONObject("images")?.optString("still", "").orEmpty()
-                episodes += EpisodeItem(
-                    id = "mz_ep_$epId",
-                    seasonNumber = 1,
-                    episodeNumber = epNum,
-                    title = cu.mitvplus.raat.data.M3uAndCatalogParser.cleanEpisodeTitle(
-                        rawEpisodeTitle = ep.optString("title", ""),
-                        seriesTitle = seriesTitle,
-                        episodeNumber = epNum
-                    ),
-                    durationMinutes = ep.optInt("runtime", 42).coerceAtLeast(1),
-                    streamUrl = "",
-                    synopsis = ep.optString("overview", "").trim(),
-                    thumbnailUrl = if (still.isNotEmpty()) resolveImageUrl(still) else "",
-                    seriesId = contentId
-                )
-            }
-            val seasonOverview = data.optString("overview", "").trim()
-            val seasonYear = data.optString("release_date", "").take(4).toIntOrNull()?.takeIf { it in 1900..2100 } ?: 0
-            val seasonDuration = episodes.firstOrNull { it.durationMinutes > 0 }?.durationMinutes ?: 0
-            if (episodes.isEmpty()) emptyList()
-            else listOf(
+            val encodedId = URLEncoder.encode(postId, "UTF-8")
+            val firstRes = fetchJson("$BASE_API/single/episodes/list?_id=$encodedId&season=1&page=1&postsPerPage=100")
+            val firstData = firstRes.optJSONObject("data") ?: return@runCatching emptyList()
+
+            val rawSeasonsArr = firstData.optJSONArray("seasons")
+            val seasonNumbers = buildList {
+                if (rawSeasonsArr != null) {
+                    for (i in 0 until rawSeasonsArr.length()) {
+                        val sNum = rawSeasonsArr.optInt(i, -1)
+                            .takeIf { it > 0 }
+                            ?: rawSeasonsArr.optString(i, "").trim().toIntOrNull()?.takeIf { it > 0 }
+                        if (sNum != null) add(sNum)
+                    }
+                }
+                if (isEmpty()) add(1)
+            }.distinct().sorted()
+
+            val extraSeasonData = coroutineScope {
+                val sem = Semaphore(3)
+                seasonNumbers.filter { it != 1 }.map { sNum ->
+                    async {
+                        sem.withPermit {
+                            val r = runCatching {
+                                fetchJson("$BASE_API/single/episodes/list?_id=$encodedId&season=$sNum&page=1&postsPerPage=100")
+                                    .optJSONObject("data")
+                            }.also { res ->
+                                if (res.exceptionOrNull() is CancellationException) throw res.exceptionOrNull()!!
+                            }.getOrNull()
+                            sNum to r
+                        }
+                    }
+                }.awaitAll()
+            }.toMap()
+
+            seasonNumbers.mapNotNull { sNum ->
+                val data = if (sNum == 1) firstData else extraSeasonData[sNum]
+                val eps = parseEpisodesArray(data?.optJSONArray("posts"), sNum, contentId, seriesTitle)
+                if (eps.isEmpty()) return@mapNotNull null
+                val seasonOverview = data?.optString("overview", "")?.trim().orEmpty()
+                val seasonYear = data?.optString("release_date", "")?.take(4)?.toIntOrNull()
+                    ?.takeIf { it in 1900..2100 } ?: 0
+                val seasonDuration = eps.firstOrNull { it.durationMinutes > 0 }?.durationMinutes ?: 0
                 SeasonInfo(
-                    seasonNumber = 1,
-                    title = "Temporada 1",
-                    episodes = episodes,
+                    seasonNumber = sNum,
+                    title = "Temporada $sNum",
+                    episodes = eps,
                     synopsis = seasonOverview,
                     year = seasonYear,
                     durationMinutes = seasonDuration
                 )
-            )
+            }
         }.also { res ->
             if (res.exceptionOrNull() is CancellationException) throw res.exceptionOrNull()!!
         }
@@ -305,7 +352,11 @@ class MovieZoneClient(
             runCatching {
                 val targetId = if (!contentId.isBlank()) contentId else seriesContentId.orEmpty()
                 val (postType, postId) = parseId(targetId)
-                val isSeries = postType in setOf("tvshows", "animes", "novels")
+                val isSeries = postType in setOf(
+                    "tvshows", "tvshow", "tv", "series", "serie",
+                    "animes", "novels", "novela", "wwe", "collections",
+                    "miniseries", "mini-series"
+                )
                 val actualPostId = if (isSeries) {
                     val epRes = runCatching {
                         fetchJson("$BASE_API/single/episodes/list?_id=${URLEncoder.encode(postId, "UTF-8")}&season=1&page=1&postsPerPage=1")
@@ -401,8 +452,9 @@ class MovieZoneClient(
             }
         }
 
-        val unpacked = unpackDeanEdwards(html) ?: return null
-        val m3u8 = Regex("""file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
+        val unpacked = unpackDeanEdwards(html) ?: html
+        val m3u8 = Regex("""file\s*:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
+            ?: Regex("""["'](https?://[^"'\s]+\.m3u8[^"'\s]*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
             ?: return null
         val subs = extractSubtitleTracksFromScript(unpacked, vUrl)
         return ResolvedStream(
