@@ -18,7 +18,7 @@ import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
+import cu.mitvplus.raat.data.portal.LiveLocalProxyServer
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.model.AspectRatioMode
@@ -256,10 +256,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var lockedNovedadesHasYoutube: Boolean = false
 
     private fun cancelActivePlaybackConnections(closeLiveSockets: Boolean = false) {
-        LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         DnsXResolver.cancelPlaybackResolutionCalls()
         if (closeLiveSockets) {
-            DnsXResolver.cancelAndCloseLiveStreamConnections()
+            LiveLocalProxyServer.abortMedia()
         }
     }
 
@@ -669,10 +668,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             liveCategoryLoadJob?.cancel()
             liveBootstrapJob?.cancel()
             cancelActivePlaybackConnections(closeLiveSockets = true)
-            cu.mitvplus.raat.data.portal.LiveSegmentMemoryCache.clear()
-            viewModelScope.launch(Dispatchers.IO) {
-                VodMediaCache.clearLiveMediaCachesOnExit(appContext)
-            }
             _uiState.update {
                 it.copy(isLoadingLiveCategory = false, isSyncingMoreLiveChannels = false)
             }
@@ -1670,9 +1665,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (prevOpen != null) {
             cancelActivePlaybackConnections(closeLiveSockets = prevOpen is PlayerTarget.Live)
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            VodMediaCache.clearLiveMediaCachesOnExit(appContext)
-        }
         isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
         cacheVodItem(item)
@@ -1705,7 +1697,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openLivePlayback(channel: LiveChannel) {
         VodMediaCache.cancelPrewarm()
-        VodMediaCache.prepareForLiveChannel(channel.id)
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
         val isSameAsOpen = (currentOpen as? PlayerTarget.Live)?.channel?.id == channel.id
@@ -1741,13 +1732,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             cancelActivePlaybackConnections(
                 closeLiveSockets = previousTarget is PlayerTarget.Live || target is PlayerTarget.Live
             )
-            if (target is PlayerTarget.Live) {
-                VodMediaCache.prepareForLiveChannel(target.channel.id)
-            } else if (previousTarget is PlayerTarget.Live) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    VodMediaCache.clearLiveMediaCachesOnExit(appContext)
-                }
-            }
             isPlayerBufferingFlow.value = true
         }
         isPlaybackActiveFlow.value = true
@@ -1785,11 +1769,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         isPlayerBufferingFlow.value = false
         cancelActivePlaybackConnections(closeLiveSockets = closingLiveChannel != null)
         if (closingLiveChannel != null) {
-            VodMediaCache.cancelLivePrefetch()
-            cu.mitvplus.raat.data.portal.LiveSegmentMemoryCache.clear()
-            viewModelScope.launch(Dispatchers.IO) {
-                VodMediaCache.clearLiveMediaCachesOnExit(appContext)
-            }
             knownChannelsById[closingLiveChannel.id] = closingLiveChannel
             homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${closingLiveChannel.id}"
         }

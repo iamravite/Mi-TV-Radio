@@ -13,12 +13,18 @@ import cu.mitvplus.raat.data.model.SeasonInfo
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleTrackInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,10 +41,14 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
@@ -579,6 +589,13 @@ class MagisPortalClient(
             .callTimeout(5500L, TimeUnit.MILLISECONDS)
             .build()
     }
+    private val portalPostClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(6000L, TimeUnit.MILLISECONDS)
+            .readTimeout(6000L, TimeUnit.MILLISECONDS)
+            .callTimeout(6000L, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     init {
         loadLocalState()
@@ -1021,66 +1038,155 @@ class MagisPortalClient(
         fastSearch: Boolean = false
     ): JSONObject {
         val encrypted = encryptBody(payloadJson.toString())
-        val orderedHosts = hostOrder()
-        val hostLimit = if (fastSearch) 3 else 5
-        val targetHttpClient = if (fastSearch) searchClient else client
-        var lastException: Exception? = null
+        val hostLimit = if (fastSearch) 4 else INITIAL_HOSTS.size
+        val orderedHosts = hostOrder().take(hostLimit)
+        if (orderedHosts.isEmpty()) {
+            throw PortalException("network", "$method: sin hosts")
+        }
+        val targetHttpClient = if (fastSearch) searchClient else portalPostClient
+        val hostHedgeMs = 1_500L
+        val httpFallbackDelayMs = 1_200L
 
-        for (host in orderedHosts.take(hostLimit)) {
-            val schemes = when (preferredSchemeByHost[host]) {
-                "http" -> listOf("http", "https")
-                else -> listOf("https", "http")
+        val winner = CompletableDeferred<Result<JSONObject>>()
+        val pendingAttempts = AtomicInteger(0)
+        val launchedHosts = AtomicInteger(0)
+        val lastException = AtomicReference<Exception?>(null)
+
+        fun tryFinishFailure() {
+            if (!winner.isCompleted && launchedHosts.get() >= orderedHosts.size && pendingAttempts.get() <= 0) {
+                winner.complete(
+                    Result.failure(lastException.get() ?: PortalException("network", "$method: el portal no respondió"))
+                )
             }
-            for (scheme in schemes) {
-                currentCoroutineContext().ensureActive()
-                val traceId = UUID.randomUUID().toString().lowercase()
-                val clientMeta = md5Hex(traceId + CLIENT_META_SALT)
-                val req = Request.Builder()
-                    .url("$scheme://$host/api/portalCore/$method")
-                    .post(encrypted.toRequestBody("application/json;charset=utf-8".toMediaType()))
-                    .header("apk", APP_ID)
-                    .header("apkVer", APK_VERSION)
-                    .header("spkgVer", SPKG_VER)
-                    .header("X-Request-Trace", traceId)
-                    .header("X-Client-Meta", clientMeta)
-                    .header("User-Agent", USER_AGENT)
-                    .build()
+        }
 
-                try {
-                    DnsXResolver.executeCancellable(targetHttpClient, req).use { resp ->
-                        val raw = resp.body?.string().orEmpty()
-                        val root = JSONObject(raw)
-                        preferredSchemeByHost[host] = scheme
-                        promoteHost(host)
-
-                        val returnCode = if (root.isNull("returnCode")) "" else root.optString("returnCode", "")
-                        if (returnCode.isNotEmpty() && returnCode != "0") {
-                            throw PortalException(
-                                returnCode,
-                                "$method -> $returnCode ${root.optString("errorMessage", "")}".trim()
-                            )
-                        }
-
-                        val dataField = root.opt("data")
-                        if (dataField is String && dataField.isNotEmpty()) {
-                            val decrypted = decryptBlob(dataField)
-                            return JSONObject(decrypted)
-                        }
-                        return (dataField as? JSONObject) ?: root
-                    }
-                } catch (ce: kotlinx.coroutines.CancellationException) {
-                    throw ce
-                } catch (pe: PortalException) {
-                    preferredSchemeByHost[host] = scheme
-                    throw pe
-                } catch (ex: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    lastException = ex
-                }
+        fun recordNonFatalError(ex: Exception, host: String) {
+            val prev = lastException.get()
+            if (prev !is PortalException) {
+                lastException.set(ex)
             }
             rotateHostToBack(host)
         }
-        throw lastException ?: PortalException("network", "$method: sin respuesta")
+
+        return coroutineScope {
+            val hedgeSupervisor = SupervisorJob(coroutineContext[Job])
+            val hedgeScope = CoroutineScope(coroutineContext + hedgeSupervisor)
+
+            fun launchSchemeAttempt(
+                host: String,
+                scheme: String,
+                onHttpsEarlyFail: (() -> Unit)?
+            ) {
+                hedgeScope.launch {
+                    try {
+                        if (winner.isCompleted) return@launch
+                        val traceId = UUID.randomUUID().toString().lowercase()
+                        val clientMeta = md5Hex(traceId + CLIENT_META_SALT)
+                        val req = Request.Builder()
+                            .url("$scheme://$host/api/portalCore/$method")
+                            .post(encrypted.toRequestBody("application/json;charset=utf-8".toMediaType()))
+                            .header("apk", APP_ID)
+                            .header("apkVer", APK_VERSION)
+                            .header("spkgVer", SPKG_VER)
+                            .header("X-Request-Trace", traceId)
+                            .header("X-Client-Meta", clientMeta)
+                            .header("User-Agent", USER_AGENT)
+                            .build()
+
+                        DnsXResolver.executeCancellable(targetHttpClient, req).use { resp ->
+                            if (winner.isCompleted) return@launch
+                            val raw = resp.body?.string().orEmpty()
+                            val root = try {
+                                JSONObject(raw)
+                            } catch (_: Exception) {
+                                throw PortalException("parse", "$method: respuesta no JSON (${resp.code}) en $host")
+                            }
+
+                            preferredSchemeByHost[host] = scheme
+                            promoteHost(host)
+
+                            val returnCode = if (root.isNull("returnCode")) "" else root.optString("returnCode", "")
+                            if (returnCode.isNotEmpty() && returnCode != "0") {
+                                val portalErr = PortalException(
+                                    returnCode,
+                                    "$method -> $returnCode ${root.optString("errorMessage", "")}".trim()
+                                )
+                                winner.complete(Result.failure(portalErr))
+                                return@launch
+                            }
+
+                            val dataField = root.opt("data")
+                            val parsed: JSONObject = if (dataField is String && dataField.isNotEmpty()) {
+                                val decrypted = decryptBlob(dataField)
+                                JSONObject(decrypted)
+                            } else {
+                                (dataField as? JSONObject) ?: root
+                            }
+                            winner.complete(Result.success(parsed))
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (ex: Exception) {
+                        if (!winner.isCompleted) {
+                            recordNonFatalError(ex, host)
+                            if (scheme == "https") {
+                                onHttpsEarlyFail?.invoke()
+                            }
+                        }
+                    } finally {
+                        pendingAttempts.decrementAndGet()
+                        tryFinishFailure()
+                    }
+                }
+            }
+
+            fun launchHost(host: String) {
+                if (winner.isCompleted) return
+                val httpStarted = AtomicBoolean(false)
+                var fallbackTimer: Job? = null
+                pendingAttempts.addAndGet(2)
+
+                fun startHttpFallback() {
+                    if (winner.isCompleted) {
+                        if (httpStarted.compareAndSet(false, true)) {
+                            pendingAttempts.decrementAndGet()
+                            tryFinishFailure()
+                        }
+                        return
+                    }
+                    if (httpStarted.compareAndSet(false, true)) {
+                        fallbackTimer?.cancel()
+                        launchSchemeAttempt(host, "http", onHttpsEarlyFail = null)
+                    }
+                }
+
+                fallbackTimer = hedgeScope.launch {
+                    delay(httpFallbackDelayMs)
+                    startHttpFallback()
+                }
+                launchSchemeAttempt(host, "https", onHttpsEarlyFail = { startHttpFallback() })
+            }
+
+            hedgeScope.launch {
+                for (idx in orderedHosts.indices) {
+                    if (winner.isCompleted) break
+                    launchedHosts.incrementAndGet()
+                    launchHost(orderedHosts[idx])
+                    if (idx < orderedHosts.lastIndex && !winner.isCompleted) {
+                        delay(hostHedgeMs)
+                    }
+                }
+                tryFinishFailure()
+            }
+
+            try {
+                val outcome = winner.await()
+                hedgeSupervisor.cancel()
+                outcome.getOrThrow()
+            } finally {
+                hedgeSupervisor.cancel()
+            }
+        }
     }
 
     private suspend fun loginSharedAccount(): Boolean {
@@ -2221,12 +2327,8 @@ class MagisPortalClient(
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
                 val slb = getSlbInfo(forceRefresh = force)
-                val rawLiveCdns = extractLiveCdns(slb)
-                if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
-                val liveCdns = rawLiveCdns.sortedBy { cdn ->
-                    val scheme = liveCdnSchemeFor(cdn.cflHost)
-                    VodMediaCache.liveCdnDegradationRank("$scheme://${cdn.cflHost}/")
-                }
+                val liveCdns = extractLiveCdns(slb)
+                if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 
                 val primary = liveCdns.first()
                 val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)

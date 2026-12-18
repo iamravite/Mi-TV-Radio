@@ -480,6 +480,15 @@ class NetworkRepository(
         portalClient.invalidateLiveResolveCache(code)
     }
 
+    private fun preResolveLiveHost(result: Result<ResolvedStream>): Result<ResolvedStream> {
+        val stream = result.getOrNull() ?: return result
+        val host = runCatching { java.net.URI(stream.url).host?.trim()?.lowercase().orEmpty() }.getOrDefault("")
+        if (host.isNotBlank() && !DnsXResolver.isIpv4(host) && host != "127.0.0.1" && host != "localhost") {
+            runCatching { DnsXResolver.resolve(host, preferDoh = true) }
+        }
+        return result
+    }
+
     suspend fun resolveLiveStream(
         channel: LiveChannel,
         preferredHeight: Int = 720,
@@ -490,7 +499,7 @@ class NetworkRepository(
         withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
             if (channel.isTvPlus || channel.streamUrl.startsWith("tvplus:", ignoreCase = true)) {
                 val tvResult = tvPlusResolver.resolve(channel.streamUrl, force || autoResetOnBlock)
-                if (tvResult.isSuccess) return@withContext tvResult
+                if (tvResult.isSuccess) return@withContext preResolveLiveHost(tvResult)
                 if (channel.channelCode.isNotBlank()) {
                     if (autoResetOnBlock) {
                         portalClient.resetIdentityIfCooledDown()
@@ -513,7 +522,7 @@ class NetworkRepository(
                             trackIndex = trackIndex
                         )
                     }
-                    if (fallback.isSuccess) return@withContext fallback
+                    if (fallback.isSuccess) return@withContext preResolveLiveHost(fallback)
                 }
                 return@withContext tvResult
             }
@@ -544,7 +553,7 @@ class NetworkRepository(
                         trackIndex = trackIndex
                     )
                 }
-                return@withContext liveRes
+                return@withContext preResolveLiveHost(liveRes)
             }
 
             val variants = channel.qualityVariants
@@ -554,13 +563,15 @@ class NetworkRepository(
                 else -> 0
             }
             val chosen = variants.getOrNull(chosenIdx)
-            Result.success(
-                ResolvedStream(
-                    url = chosen?.streamUrl ?: channel.streamUrl,
-                    headers = chosen?.headers?.takeIf { it.isNotEmpty() } ?: channel.httpHeaders,
-                    qualityVariants = variants,
-                    selectedTrackIndex = chosenIdx,
-                    sourceLabel = "M3U / Directo"
+            preResolveLiveHost(
+                Result.success(
+                    ResolvedStream(
+                        url = chosen?.streamUrl ?: channel.streamUrl,
+                        headers = chosen?.headers?.takeIf { it.isNotEmpty() } ?: channel.httpHeaders,
+                        qualityVariants = variants,
+                        selectedTrackIndex = chosenIdx,
+                        sourceLabel = "M3U / Directo"
+                    )
                 )
             )
         }

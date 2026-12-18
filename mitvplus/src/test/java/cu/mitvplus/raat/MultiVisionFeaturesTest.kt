@@ -485,99 +485,6 @@ class MultiVisionFeaturesTest {
     }
 
     @Test
-    fun liveHlsBufferInterceptor_normalizesBackwardMediaSequenceJumpsAndAddsStartOffset() {
-        cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.resetSession()
-        val manifest1 = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-MEDIA-SEQUENCE:1200
-            #EXTINF:6.0,
-            seg_100.ts
-            #EXTINF:6.0,
-            seg_101.ts
-            #EXTINF:6.0,
-            seg_102.ts
-            #EXTINF:6.0,
-            seg_103.ts
-        """.trimIndent()
-        val out1 = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
-            rawManifest = manifest1,
-            streamKey = "cdn.example.com/telemundo/index.m3u8",
-            baseUrl = null
-        )
-        assertTrue(out1.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1200"))
-        assertTrue(out1.manifestText.contains("#EXT-X-START:TIME-OFFSET=-"))
-
-        // Simulated replica edge returning backward MEDIA-SEQUENCE (1157) with overlapping seg_102, seg_103 + new seg_104
-        val manifest2ReplicaOffset = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-MEDIA-SEQUENCE:1157
-            #EXTINF:6.0,
-            seg_102.ts
-            #EXTINF:6.0,
-            seg_103.ts
-            #EXTINF:6.0,
-            seg_104.ts
-            #EXTINF:6.0,
-            seg_105.ts
-        """.trimIndent()
-        val out2 = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
-            rawManifest = manifest2ReplicaOffset,
-            streamKey = "cdn.example.com/telemundo/index.m3u8",
-            baseUrl = null
-        )
-        // seg_102 was assigned monotonic seq 1202 (not 1157!)
-        assertTrue(out2.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1202"))
-
-        // Lagging replica returns an unseen older prefix seg_99 alongside already-known seg_100..102:
-        // Must preserve seg_100..105 monotonic sequence so subsequent healthy poll seg_103..106 resumes at 1203!
-        val manifestLaggingPrefix = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-MEDIA-SEQUENCE:99
-            #EXTINF:6.0,
-            seg_99.ts
-            #EXTINF:6.0,
-            seg_100.ts
-            #EXTINF:6.0,
-            seg_101.ts
-            #EXTINF:6.0,
-            seg_102.ts
-        """.trimIndent()
-        val outLag = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
-            rawManifest = manifestLaggingPrefix,
-            streamKey = "cdn.example.com/telemundo/index.m3u8",
-            baseUrl = null
-        )
-        assertTrue(outLag.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1202"))
-
-        val manifestRecovered = """
-            #EXTM3U
-            #EXT-X-VERSION:3
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-MEDIA-SEQUENCE:103
-            #EXTINF:6.0,
-            seg_103.ts
-            #EXTINF:6.0,
-            seg_104.ts
-            #EXTINF:6.0,
-            seg_105.ts
-            #EXTINF:6.0,
-            seg_106.ts
-        """.trimIndent()
-        val outRecovered = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
-            rawManifest = manifestRecovered,
-            streamKey = "cdn.example.com/telemundo/index.m3u8",
-            baseUrl = null
-        )
-        assertTrue(outRecovered.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1203"))
-    }
-
-    @Test
     fun cleanVodProgramTitle_stripsSeasonAndEpisodeMarkersWithoutBreakingMovieSequels() {
         assertEquals("La Casa de Papel", M3uAndCatalogParser.cleanVodProgramTitle("La Casa de Papel T3 E4"))
         assertEquals("La que se avecina", M3uAndCatalogParser.cleanVodProgramTitle("La que se avecina T13_1"))
@@ -916,8 +823,8 @@ class MultiVisionFeaturesTest {
     }
 
     @Test
-    fun liveHlsBufferInterceptor_resetSessionWithCancelConnections_completesCleanly() {
-        cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+    fun liveLocalProxyServer_abortMedia_completesCleanly() {
+        cu.mitvplus.raat.data.portal.LiveLocalProxyServer.abortMedia()
         cu.mitvplus.raat.data.portal.DnsXResolver.cancelPlayerStreamCalls()
         assertTrue(true)
     }
@@ -1134,13 +1041,10 @@ class MultiVisionFeaturesTest {
     }
 
     @Test
-    fun playbackConnectionCut_cancelsInterceptorSessionAndPlaybackResolutionCleanly() = kotlinx.coroutines.runBlocking {
-        val okClient = okhttp3.OkHttpClient.Builder()
-            .addInterceptor(cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor)
-            .build()
+    fun playbackConnectionCut_cancelsProxyAndPlaybackResolutionCleanly() = kotlinx.coroutines.runBlocking {
+        val okClient = okhttp3.OkHttpClient.Builder().build()
 
-        // First confirm resetSession(cancelConnections = true) & cancelPlaybackResolutionCalls() do not throw
-        cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
+        cu.mitvplus.raat.data.portal.LiveLocalProxyServer.abortMedia()
         cu.mitvplus.raat.data.portal.DnsXResolver.cancelPlaybackResolutionCalls()
         cu.mitvplus.raat.data.portal.DnsXResolver.cancelPlayerStreamCalls()
 

@@ -3,21 +3,18 @@ package cu.mitvplus.raat.data.portal
 import cu.mitvplus.raat.data.model.ResolvedStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeUnit
 
 /**
- * Dynamic sports stream resolver ported from tvplus.js (TvPlus / DSports / ESPN / TyC / TUDN).
- * Resolves live/live2/live3/live4 core.php -> stream.php -> tokenized index.m3u8 via system DNS,
- * verifies #EXTM3U 200 OK, and caches tokens for fast zapping on Fire TV.
+ * Dynamic sports stream resolver ported 1:1 from tvplus.js (TvPlus / DSports / ESPN / TyC / TUDN).
+ * Sequential live/live2/live3/live4 core.php (3.5s) -> stream.php (6s) -> tokenized index.m3u8 (6s),
+ * verifies #EXTM3U 200 OK, and caches tokens (~10m keep window) for fast zapping.
  */
 class TvPlusResolver(
     private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
@@ -32,6 +29,8 @@ class TvPlusResolver(
     companion object {
         private const val FORCE_KEEP_MS = 600_000L // 10 min
         private const val DEAD_COOLDOWN_MS = 60_000L
+        private const val BRIDGE_TIMEOUT_MS = 3_500L
+        private const val STREAM_TIMEOUT_MS = 6_000L
 
         private val PAGE_URLS: Map<String, String> = mapOf(
             "directvsports" to "https://www.tvplusgratis.org/directv-sports-en-vivo.php",
@@ -101,6 +100,22 @@ class TvPlusResolver(
         }
     }
 
+    private val bridgeClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(BRIDGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(BRIDGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(BRIDGE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val streamClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(STREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(STREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(STREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     private val cache = ConcurrentHashMap<String, CachedChannel>()
     private val deadUntil = ConcurrentHashMap<String, Long>()
     @Volatile
@@ -125,123 +140,98 @@ class TvPlusResolver(
                 }
 
                 if (!force && now < hostDeadUntilMs) {
-                    error("Fuente deportiva temporalmente fuera de línea")
+                    error("Fuente TvPlus temporalmente fuera de línea")
                 }
                 val chDead = deadUntil[normCode] ?: 0L
                 if (!force && now < chDead) {
-                    error("Señal no disponible temporalmente ($normCode)")
+                    error("Señal TvPlus no disponible en la fuente ($normCode); se reintenta en 1 minuto")
                 }
 
                 val pageUrl = PAGE_URLS[normCode]
                     ?: "https://www.tvplusgratis.org/$normCode-en-vivo.php"
                 val prefixes = listOf("live", "live2", "live3", "live4")
-                val lastReasonRef = AtomicReference("")
-                val winner = coroutineScope {
-                    val resultChan = Channel<ResolvedStream>(Channel.BUFFERED)
-                    val workers = prefixes.map { prefix ->
-                        launch {
-                            val resolved = resolveSingleBridge(
-                                prefix = prefix,
-                                normCode = normCode,
-                                pageUrl = pageUrl,
-                                onError = { reason -> lastReasonRef.compareAndSet("", reason) }
-                            )
-                            if (resolved != null) {
-                                resultChan.trySend(resolved)
-                            }
+                var lastText = ""
+
+                for (prefix in prefixes) {
+                    currentCoroutineContext().ensureActive()
+                    val bridgeUrl = "https://www.tvplusgratis.org/$prefix/core.php?canal=$normCode"
+                    val (bridgeCode, bridgeBody, bridgeMsg) = httpGet(
+                        targetClient = bridgeClient,
+                        url = bridgeUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
+                    )
+                    if (bridgeCode != 200 || bridgeBody.isBlank()) {
+                        lastText = if (bridgeMsg.isNotBlank()) bridgeMsg else "bridge HTTP $bridgeCode"
+                        if (bridgeCode == -2 || bridgeMsg.contains("timed out", ignoreCase = true) ||
+                            bridgeMsg.contains("refused", ignoreCase = true)
+                        ) {
+                            hostDeadUntilMs = System.currentTimeMillis() + DEAD_COOLDOWN_MS
+                            deadUntil[normCode] = System.currentTimeMillis() + DEAD_COOLDOWN_MS
+                            error("Servidor TvPlus no responde ($lastText)")
                         }
+                        continue
                     }
-                    launch {
-                        workers.forEach { it.join() }
-                        resultChan.close()
+
+                    val decodedBridge = decodeHtmlEntities(bridgeBody)
+                    val directPlaylist = findPlaylistUrl(decodedBridge)
+                    if (directPlaylist.isNotEmpty()) {
+                        val stored = store(normCode, directPlaylist, bridgeUrl)
+                        return@runCatching ResolvedStream(
+                            url = stored.url,
+                            headers = stored.headers,
+                            mimeType = "application/x-mpegurl",
+                            sourceLabel = "HD"
+                        )
                     }
-                    val firstValid = resultChan.receiveCatching().getOrNull()
-                    workers.forEach { it.cancel() }
-                    resultChan.close()
-                    firstValid
-                }
-                if (winner != null) {
-                    return@runCatching winner
+
+                    val streamUrl = findStreamBridgeUrl(decodedBridge)
+                    if (streamUrl.isEmpty()) {
+                        lastText = "sin stream.php"
+                        continue
+                    }
+
+                    val (streamCode, streamBody, streamMsg) = httpGet(
+                        targetClient = streamClient,
+                        url = streamUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
+                    )
+                    if (streamCode != 200 || streamBody.isBlank()) {
+                        lastText = if (streamMsg.isNotBlank()) streamMsg else "stream.php HTTP $streamCode"
+                        continue
+                    }
+
+                    val manifestUrl = findPlaylistUrl(decodeHtmlEntities(streamBody))
+                    if (manifestUrl.isEmpty()) {
+                        lastText = "sin playlist"
+                        continue
+                    }
+
+                    val (manifestCode, manifestBody, _) = httpGet(
+                        targetClient = streamClient,
+                        url = manifestUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0", "Referer" to streamUrl)
+                    )
+                    if (manifestCode == 200 && manifestBody.contains("#EXTM3U", ignoreCase = true)) {
+                        val stored = store(normCode, manifestUrl, streamUrl)
+                        return@runCatching ResolvedStream(
+                            url = stored.url,
+                            headers = stored.headers,
+                            mimeType = "application/x-mpegurl",
+                            sourceLabel = "HD"
+                        )
+                    }
+                    lastText = "manifiesto HTTP ${if (manifestCode < 0) "error" else manifestCode}"
                 }
 
                 deadUntil[normCode] = System.currentTimeMillis() + DEAD_COOLDOWN_MS
-                error("Señal no disponible ($normCode): ${lastReasonRef.get().ifBlank { "sin respuesta" }}")
+                val suffix = if (lastText.isNotBlank()) " [$lastText]" else ""
+                error("Señal TvPlus no disponible en la fuente ($normCode)$suffix")
             }.also { result ->
                 if (result.exceptionOrNull() is CancellationException) {
                     throw result.exceptionOrNull()!!
                 }
             }
         }
-
-    private suspend fun resolveSingleBridge(
-        prefix: String,
-        normCode: String,
-        pageUrl: String,
-        onError: (String) -> Unit
-    ): ResolvedStream? {
-        currentCoroutineContext().ensureActive()
-        val bridgeUrl = "https://www.tvplusgratis.org/$prefix/core.php?canal=$normCode"
-        val (bridgeCode, bridgeBody) = httpGet(
-            bridgeUrl,
-            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
-        )
-        if (bridgeCode != 200 || bridgeBody.isBlank()) {
-            onError(if (bridgeCode < 0) "timeout en puente" else "bridge HTTP $bridgeCode")
-            if (bridgeCode == -2) {
-                hostDeadUntilMs = System.currentTimeMillis() + DEAD_COOLDOWN_MS
-            }
-            return null
-        }
-
-        val decodedBridge = decodeHtmlEntities(bridgeBody)
-        val directPlaylist = findPlaylistUrl(decodedBridge)
-        if (directPlaylist.isNotEmpty()) {
-            val stored = store(normCode, directPlaylist, bridgeUrl)
-            return ResolvedStream(
-                url = stored.url,
-                headers = stored.headers,
-                mimeType = "application/x-mpegurl",
-                sourceLabel = "HD"
-            )
-        }
-
-        val streamUrl = findStreamBridgeUrl(decodedBridge)
-        if (streamUrl.isEmpty()) {
-            onError("sin stream.php")
-            return null
-        }
-
-        val (streamCode, streamBody) = httpGet(
-            streamUrl,
-            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to pageUrl, "Accept" to "text/html,*/*")
-        )
-        if (streamCode != 200 || streamBody.isBlank()) {
-            onError("stream.php HTTP $streamCode")
-            return null
-        }
-
-        val manifestUrl = findPlaylistUrl(decodeHtmlEntities(streamBody))
-        if (manifestUrl.isEmpty()) {
-            onError("sin playlist")
-            return null
-        }
-
-        val (manifestCode, manifestBody) = httpGet(
-            manifestUrl,
-            mapOf("User-Agent" to "Mozilla/5.0", "Referer" to streamUrl)
-        )
-        if (manifestCode == 200 && manifestBody.contains("#EXTM3U", ignoreCase = true)) {
-            val stored = store(normCode, manifestUrl, streamUrl)
-            return ResolvedStream(
-                url = stored.url,
-                headers = stored.headers,
-                mimeType = "application/x-mpegurl",
-                sourceLabel = "HD"
-            )
-        }
-        onError("manifiesto HTTP $manifestCode")
-        return null
-    }
 
     private fun store(code: String, manifestUrl: String, referer: String): CachedChannel {
         val now = System.currentTimeMillis()
@@ -257,21 +247,27 @@ class TvPlusResolver(
         return entry
     }
 
-    private suspend fun httpGet(url: String, headers: Map<String, String>): Pair<Int, String> {
+    private suspend fun httpGet(
+        targetClient: OkHttpClient,
+        url: String,
+        headers: Map<String, String>
+    ): Triple<Int, String, String> {
         currentCoroutineContext().ensureActive()
         return try {
             val req = Request.Builder().url(url).apply {
                 headers.forEach { (k, v) -> header(k, v) }
             }.build()
-            DnsXResolver.executeCancellable(client, req).use { resp ->
-                resp.code to resp.body?.string().orEmpty()
+            DnsXResolver.executeCancellable(targetClient, req).use { resp ->
+                Triple(resp.code, resp.body?.string().orEmpty(), "")
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (ex: java.net.SocketTimeoutException) {
-            -2 to (ex.message ?: "timeout")
-        } catch (_: Exception) {
-            -1 to ""
+            Triple(-2, "", ex.message ?: "tiempo agotado")
+        } catch (ex: java.net.ConnectException) {
+            Triple(-2, "", ex.message ?: "conexion rechazada")
+        } catch (ex: Exception) {
+            Triple(-1, "", ex.message ?: "")
         }
     }
 }
