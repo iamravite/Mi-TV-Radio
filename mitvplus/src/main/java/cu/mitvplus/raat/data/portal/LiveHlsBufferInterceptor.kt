@@ -238,8 +238,16 @@ object LiveHlsBufferInterceptor : Interceptor {
         // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
         if (rawSegIndices.size >= 2 && totalWindowSec >= 8.0) {
-            val cushionRatio = if (totalWindowSec < 32.0) 0.55 else 0.50
-            val maxSafe = (totalWindowSec - targetDuration * 1.08).coerceAtLeast(3.5)
+            val cushionRatio = when {
+                totalWindowSec < 20.0 -> 0.45
+                totalWindowSec < 32.0 -> 0.55
+                else -> 0.50
+            }
+            val maxSafe = if (totalWindowSec < 20.0) {
+                (totalWindowSec - targetDuration * 1.25).coerceAtLeast(3.0)
+            } else {
+                (totalWindowSec - targetDuration * 1.08).coerceAtLeast(3.5)
+            }
             val maxCushion = if (totalWindowSec >= 56.0) 20.0 else 14.0
             val safeOffset = (totalWindowSec * cushionRatio)
                 .coerceIn(minOf(4.5, maxSafe), maxSafe)
@@ -292,7 +300,7 @@ object LiveHlsBufferInterceptor : Interceptor {
         val volatileAuthParams = setOf(
             "token", "auth", "sign", "sig", "sign2", "sign2_method", "expires", "exp", "hdnts",
             "start_moment", "content-auth", "content-license", "hmac",
-            "md5", "hdnea", "wmsauthsign", "instance"
+            "md5", "hdnea", "wmsauthsign", "instance", "wssecret", "wstime", "txsecret", "txtime"
         )
         val keptParams = query.split('&')
             .filter { param ->

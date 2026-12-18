@@ -31,6 +31,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleExtractor
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import cu.mitvplus.raat.data.model.DetectedAudioTrack
@@ -329,6 +330,23 @@ internal object VodSubtitleSupport {
         renderedNow == lastRenderedFrames &&
         ((droppedNow > lastDroppedFrames && lastDroppedFrames >= 0) ||
             (skippedNow > lastSkippedFrames && lastSkippedFrames >= 0))
+
+    fun isActivelyBufferingLiveDownload(
+        isLiveTarget: Boolean,
+        isBufferingState: Boolean,
+        nowBufferedPosMs: Long,
+        lastBufferedPosMs: Long,
+        activeBufferingSeconds: Int = 0
+    ): Boolean = isLiveTarget &&
+        isBufferingState &&
+        activeBufferingSeconds < 20 &&
+        nowBufferedPosMs > lastBufferedPosMs + 256L
+
+    fun resolveLiveTsExtractorFlags(): Int =
+        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+
+    fun resolveLiveAllowChunklessPreparation(): Boolean = false
 
     fun resolveVodLoadRetryCount(
         isLiveTarget: Boolean,

@@ -624,6 +624,7 @@ class UserReportedFixesTest {
         composeTestRule.onNodeWithTag("live_antifreeze_shield").assertExists()
         composeTestRule.onNodeWithTag("live_loading_backdrop_image", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithTag("live_channel_logo_loader").assertExists()
+        composeTestRule.onNodeWithTag("live_rebuffer_indicator").assertDoesNotExist()
     }
 }
 

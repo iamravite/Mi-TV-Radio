@@ -274,7 +274,8 @@ internal class LiveResilientDataSource(
         mirror: LiveMirrorEndpoint,
         mirrorIdx: Int,
         startPos: Long,
-        reqLen: Long
+        reqLen: Long,
+        resetRedirectedPlaylist: Boolean = false
     ): DataSpec {
         val origUri = baseSpec.uri
         val mirrorUri = Uri.parse(mirror.url)
@@ -284,6 +285,10 @@ internal class LiveResilientDataSource(
         val managedHost = origInMirrorHosts || redirectOriginMirrorIdx != null
 
         val rewrittenUri = when {
+            redirectOriginMirrorIdx != null && isPlaylistRequest &&
+                (redirectOriginMirrorIdx != mirrorIdx || resetRedirectedPlaylist) -> {
+                mirrorUri
+            }
             origInMirrorHosts || (redirectOriginMirrorIdx != null && redirectOriginMirrorIdx != mirrorIdx) -> {
                 val origPath = origUri.encodedPath.orEmpty()
                 val isRootPlaylist = isPlaylistRequest &&
@@ -373,8 +378,8 @@ internal class LiveResilientDataSource(
 
         if (mirrors.isEmpty() || !isHttpGet || !isSameMirrorGroup(dataSpec.uri)) {
             val directFactory = fallbackFactory
-                ?: mirrors.firstOrNull()?.let { firstMirror ->
-                    firstMirror.factory ?: endpointFactoryProvider(firstMirror)
+                ?: mirrors.getOrNull(sessionState.getIndex(mirrors.size))?.let { activeMirror ->
+                    activeMirror.factory ?: endpointFactoryProvider(activeMirror)
                 }
                 ?: endpointFactoryProvider(LiveMirrorEndpoint(dataSpec.uri.toString()))
             val direct = directFactory.createDataSource()
@@ -440,7 +445,14 @@ internal class LiveResilientDataSource(
                 (mirror.factory ?: endpointFactoryProvider(mirror)).createDataSource()
             }
             activeUpstream = upstream
-            val mirrorSpec = buildMirrorDataSpec(baseSpec, mirror, currentMirrorIdx, startPos, reqLen)
+            val mirrorSpec = buildMirrorDataSpec(
+                baseSpec = baseSpec,
+                mirror = mirror,
+                mirrorIdx = currentMirrorIdx,
+                startPos = startPos,
+                reqLen = reqLen,
+                resetRedirectedPlaylist = isRetry || retriedSameHost || attempt > 0
+            )
 
             try {
                 var len = upstream.open(mirrorSpec)

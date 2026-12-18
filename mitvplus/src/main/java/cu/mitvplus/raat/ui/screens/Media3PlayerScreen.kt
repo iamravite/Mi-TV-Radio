@@ -567,9 +567,9 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(28_000, 90_000, 2_800, 4_500)
+                .setBufferDurationsMs(15_000, 45_000, 1_500, 2_200)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(20_000, false)
+                .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -651,10 +651,10 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(1.0f)
-                            .setFallbackMaxPlaybackSpeed(1.0f)
+                            .setFallbackMinPlaybackSpeed(0.97f)
+                            .setFallbackMaxPlaybackSpeed(1.03f)
                             .setMinPossibleLiveOffsetSmoothingFactor(0.99f)
-                            .setProportionalControlFactor(0.03f)
+                            .setProportionalControlFactor(0.02f)
                             .build()
                     )
                 }
@@ -1243,6 +1243,7 @@ fun Media3PlayerHost(
         if (targetUrl.isBlank()) return@LaunchedEffect
 
         if (activeTarget is PlayerTarget.Live) {
+            VodMediaCache.cancelLivePrefetch()
             LiveHlsBufferInterceptor.resetSession(cancelConnections = retryCounter > 0)
         }
         errorMessage = null
@@ -1367,10 +1368,10 @@ fun Media3PlayerHost(
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
                     .setTargetOffsetMs(C.TIME_UNSET)
-                    .setMinOffsetMs(6_000L)
-                    .setMaxOffsetMs(60_000L)
-                    .setMinPlaybackSpeed(1.0f)
-                    .setMaxPlaybackSpeed(1.0f)
+                    .setMinOffsetMs(2_000L)
+                    .setMaxOffsetMs(45_000L)
+                    .setMinPlaybackSpeed(0.97f)
+                    .setMaxPlaybackSpeed(1.03f)
                     .build()
             )
         }
@@ -1435,7 +1436,7 @@ fun Media3PlayerHost(
         // Allow Open-GOP / non-IDR recovery frames on Live TS streams (e.g., Spanish TDT/Atresmedia)
         // so streams decode immediately instead of dropping frames waiting indefinitely on the loader.
         val vodTsFlags = 0
-        val liveTsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+        val liveTsFlags = VodSubtitleSupport.resolveLiveTsExtractorFlags()
         val builtMediaItem = mediaItemBuilder.build()
         val isHlsStream = looksLikeHls
         val targetAudioUrl = if (backupIndex >= 0) {
@@ -1469,15 +1470,11 @@ fun Media3PlayerHost(
             val liveSubtitleParserFactory = DefaultSubtitleParserFactory()
             val liveChannelKey = (activeTarget as? PlayerTarget.Live)?.channel?.id ?: targetUrl
             HlsMediaSource.Factory(dataSourceFactory)
-                .setPlaylistParserFactory(
-                    LiveHlsPlaylistParserFactory(liveChannelKey) { prefetchUrls ->
-                        VodMediaCache.prefetchLiveSegmentsAsync(context, prefetchUrls, dataSourceFactory)
-                    }
-                )
+                .setPlaylistParserFactory(LiveHlsPlaylistParserFactory(liveChannelKey))
                 .setExtractorFactory(DefaultHlsExtractorFactory(liveTsFlags, true))
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
-                .experimentalParseSubtitlesDuringExtraction(true)
-                .setAllowChunklessPreparation(true)
+                .experimentalParseSubtitlesDuringExtraction(false)
+                .setAllowChunklessPreparation(VodSubtitleSupport.resolveLiveAllowChunklessPreparation())
                 .setTimestampAdjusterInitializationTimeoutMs(8_000L)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
@@ -3136,6 +3133,12 @@ fun Media3PlayerHost(
                         nowBufferedPosMs = nowBufferedPos,
                         lastBufferedPosMs = lastBufferedPos,
                         activeBufferingSeconds = activeBufferingSeconds
+                    ) || VodSubtitleSupport.isActivelyBufferingLiveDownload(
+                        isLiveTarget = activeTarget is PlayerTarget.Live,
+                        isBufferingState = state == Player.STATE_BUFFERING,
+                        nowBufferedPosMs = nowBufferedPos,
+                        lastBufferedPosMs = lastBufferedPos,
+                        activeBufferingSeconds = activeBufferingSeconds
                     )
                 ) {
                     activeBufferingSeconds += 1
@@ -3179,9 +3182,9 @@ fun Media3PlayerHost(
                 } else {
                     frozenBufferSeconds = 0
                 }
-                val snapThreshold = if (activeTarget is PlayerTarget.Live) 5 else 8
+                val snapThreshold = 8
                 val switchThreshold = if (activeTarget is PlayerTarget.Live) {
-                    if (liveEdgeSnapCount > 0) 7 else 10
+                    if (liveEdgeSnapCount > 0) 10 else 14
                 } else {
                     VodSubtitleSupport.resolveVodStallThresholdSeconds(
                         isYouTubeVod = isYouTubeVod,
@@ -4589,7 +4592,7 @@ fun Media3PlayerHost(
                 update = { view ->
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     if (view.resizeMode != resizeMode) view.resizeMode = resizeMode
-                    view.setKeepContentOnPlayerReset(activeTarget is PlayerTarget.Live && hasRenderedCurrentStreamFrame)
+                    view.setKeepContentOnPlayerReset(false)
                     VodSubtitleSupport.applyStyleToSubtitleView(
                         subtitleView = view.subtitleView,
                         isVod = activeTarget is PlayerTarget.Vod,
@@ -4681,10 +4684,9 @@ fun Media3PlayerHost(
             isWaitingLiveFrameSync ||
             waitingFirstVodFrame ||
             !hasRenderedCurrentStreamFrame
-        val isLiveMidPlaybackRebuffering = activeTarget is PlayerTarget.Live && hasRenderedCurrentStreamFrame
         var showSteadyRebufferLoader by remember(activeTarget) { mutableStateOf(rawShouldShowLoader) }
-        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired, errorMessage, lastUserVodSeekAtMs, isLiveMidPlaybackRebuffering) {
-            if (errorMessage != null || isLiveMidPlaybackRebuffering) {
+        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired, errorMessage, lastUserVodSeekAtMs) {
+            if (errorMessage != null) {
                 showSteadyRebufferLoader = false
             } else if (immediateLoaderRequired && rawShouldShowLoader) {
                 showSteadyRebufferLoader = true
@@ -4692,7 +4694,7 @@ fun Media3PlayerHost(
                 val recentVodSeek = activeTarget is PlayerTarget.Vod &&
                     (System.currentTimeMillis() - lastUserVodSeekAtMs) < 1_500L
                 delay(if (recentVodSeek) 40L else 180L)
-                if (rawShouldShowLoader && errorMessage == null && !isLiveMidPlaybackRebuffering) {
+                if (rawShouldShowLoader && errorMessage == null) {
                     showSteadyRebufferLoader = true
                 }
             } else {
@@ -4705,19 +4707,7 @@ fun Media3PlayerHost(
             }
         }
 
-        var showLiveCompactRebufferPill by remember(activeTarget) { mutableStateOf(false) }
-        LaunchedEffect(isLiveMidPlaybackRebuffering, isBuffering, isResolvingStream, errorMessage) {
-            if (isLiveMidPlaybackRebuffering && (isBuffering || isResolvingStream) && errorMessage == null) {
-                delay(1_500L)
-                if (isLiveMidPlaybackRebuffering && (isBuffering || isResolvingStream) && errorMessage == null) {
-                    showLiveCompactRebufferPill = true
-                }
-            } else {
-                showLiveCompactRebufferPill = false
-            }
-        }
-
-        val showLoaderNow = errorMessage == null && !isLiveMidPlaybackRebuffering && (
+        val showLoaderNow = errorMessage == null && (
             (rawShouldShowLoader && immediateLoaderRequired) ||
                 showSteadyRebufferLoader
             )
@@ -4814,31 +4804,6 @@ fun Media3PlayerHost(
                         }
                     }
                 }
-            }
-        } else if (showLiveCompactRebufferPill && errorMessage == null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isMobile) 20.dp else 28.dp)
-                    .zIndex(3f)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(CinemaScrimDeep.copy(alpha = 0.78f))
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-                    .testTag("live_rebuffer_indicator"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Reconectando señal…",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = TextPrimary
-                )
             }
         }
 

@@ -796,7 +796,7 @@ object VodMediaCache {
             .setCacheKeyFactory(liveSegmentCacheKeyFactory)
             .setUpstreamDataSourceFactory(defaultUpstream)
             .setCacheWriteDataSinkFactory(liveSinkFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE or CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         return DataSource.Factory {
             LiveSelectiveCacheDataSource(
                 networkUpstream = defaultUpstream.createDataSource(),
@@ -1098,7 +1098,7 @@ object VodMediaCache {
                         streamKey = streamKey,
                         baseUrl = httpUrl
                     )
-                    val segsToWarm = processed.prefetchTargets.takeLast(3)
+                    val segsToWarm = processed.prefetchTargets.takeLast(2)
                     if (segsToWarm.isNotEmpty()) {
                         prefetchLiveSegmentsAsync(
                             context = appCtx,

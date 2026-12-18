@@ -573,5 +573,142 @@ class VodResilientPlaybackAndSeekTest {
         assertTrue(seenHostsMirror2.contains("slb2.example.com"))
         assertTrue(seenAuthsMirror2.contains("auth_m2"))
     }
+
+    @Test
+    fun `live resilient data source resets redirected edge playlist path back to backup mirror root slb uri`() {
+        val mirror1Playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\nseg_1.ts\n".toByteArray()
+        val mirror2Playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\nseg_2.ts\n".toByteArray()
+        val mirror1Root = "http://slb1.example.com/live/ch88.m3u8"
+        val mirror2Root = "http://slb2.example.com/live/ch88.m3u8"
+        val edgeRedirectPlaylist = "http://203.0.113.45:8080/hls/edge_session_99/index.m3u8?e=1799999999"
+        val requestedUrlsMirror2 = mutableListOf<String>()
+        var failEdgePlaylistOnce = true
+
+        val mirror1Factory = fakeHttpFactory {
+            object : BaseDataSource(true), HttpDataSource {
+                private var currentUri: Uri? = null
+                private var payload = mirror1Playlist
+                private var pos = 0
+                override fun open(dataSpec: DataSpec): Long {
+                    if (dataSpec.uri.toString().contains("/live/ch88.m3u8")) {
+                        currentUri = Uri.parse(edgeRedirectPlaylist)
+                        payload = mirror1Playlist
+                        pos = 0
+                        return payload.size.toLong()
+                    }
+                    if (failEdgePlaylistOnce) {
+                        failEdgePlaylistOnce = false
+                        throw HttpDataSource.InvalidResponseCodeException(
+                            503,
+                            "Edge Overloaded",
+                            null,
+                            emptyMap(),
+                            dataSpec,
+                            ByteArray(0)
+                        )
+                    }
+                    currentUri = dataSpec.uri
+                    payload = mirror1Playlist
+                    pos = 0
+                    return payload.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (pos >= payload.size) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, payload.size - pos)
+                    System.arraycopy(payload, pos, buffer, offset, n)
+                    pos += n
+                    return n
+                }
+                override fun getUri(): Uri? = currentUri
+                override fun close() = Unit
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+        }
+
+        val mirror2Factory = fakeHttpFactory {
+            object : BaseDataSource(true), HttpDataSource {
+                private var currentUri: Uri? = null
+                private var pos = 0
+                override fun open(dataSpec: DataSpec): Long {
+                    requestedUrlsMirror2 += dataSpec.uri.toString()
+                    currentUri = dataSpec.uri
+                    pos = 0
+                    return mirror2Playlist.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (pos >= mirror2Playlist.size) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, mirror2Playlist.size - pos)
+                    System.arraycopy(mirror2Playlist, pos, buffer, offset, n)
+                    pos += n
+                    return n
+                }
+                override fun getUri(): Uri? = currentUri
+                override fun close() = Unit
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+        }
+
+        val factory = LiveResilientDataSourceFactory(
+            mirrors = listOf(
+                LiveMirrorEndpoint(url = mirror1Root, headers = mapOf("Content-Auth" to "auth_1")),
+                LiveMirrorEndpoint(url = mirror2Root, headers = mapOf("Content-Auth" to "auth_2"))
+            ),
+            enableSegmentCache = false,
+            endpointFactoryProvider = { mirror ->
+                if (mirror.url == mirror1Root) mirror1Factory else mirror2Factory
+            }
+        )
+
+        // Step 1: initial open redirects to edge worker with distinct path
+        val ds1 = factory.createDataSource()
+        ds1.open(DataSpec(Uri.parse(mirror1Root)))
+        assertEquals(edgeRedirectPlaylist, ds1.uri.toString())
+        ds1.close()
+
+        // Step 2: subsequent poll on redirected edge URL gets 503 -> failover MUST call mirror2Root (/live/ch88.m3u8)
+        val ds2 = factory.createDataSource()
+        ds2.open(DataSpec(Uri.parse(edgeRedirectPlaylist)))
+        ds2.close()
+        assertEquals(listOf(mirror2Root), requestedUrlsMirror2)
+    }
+
+    @androidx.media3.common.util.UnstableApi
+    @Test
+    fun `live hls configuration detects access units disables chunkless prep and protects active buffering`() {
+        val flags = VodSubtitleSupport.resolveLiveTsExtractorFlags()
+        val auFlag = androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        val nonIdrFlag = androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+        assertTrue((flags and auFlag) != 0)
+        assertTrue((flags and nonIdrFlag) != 0)
+        assertFalse(VodSubtitleSupport.resolveLiveAllowChunklessPreparation())
+
+        assertTrue(
+            VodSubtitleSupport.isActivelyBufferingLiveDownload(
+                isLiveTarget = true,
+                isBufferingState = true,
+                nowBufferedPosMs = 6_000L,
+                lastBufferedPosMs = 4_000L,
+                activeBufferingSeconds = 3
+            )
+        )
+        assertFalse(
+            VodSubtitleSupport.isActivelyBufferingLiveDownload(
+                isLiveTarget = true,
+                isBufferingState = true,
+                nowBufferedPosMs = 4_050L,
+                lastBufferedPosMs = 4_000L,
+                activeBufferingSeconds = 3
+            )
+        )
+    }
 }
+
 

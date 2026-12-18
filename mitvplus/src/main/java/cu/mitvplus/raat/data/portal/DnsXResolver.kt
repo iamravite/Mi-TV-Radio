@@ -629,7 +629,12 @@ object DnsXResolver : Dns {
                     if (liveSessionGeneration.get() != freshGen) {
                         throw IOException("Live session closed")
                     }
-                    val req = chain.request()
+                    val origReq = chain.request()
+                    val req = if (origReq.header("Accept-Encoding") == null) {
+                        origReq.newBuilder().header("Accept-Encoding", "identity").build()
+                    } else {
+                        origReq
+                    }
                     val urlLower = req.url.toString().lowercase()
                     val isPlaylist = ".m3u8" in urlLower || "format=m3u8" in urlLower || "type=m3u8" in urlLower
                     val isSegment = !isPlaylist && (
@@ -638,14 +643,14 @@ object DnsXResolver : Dns {
                         )
                     val tunedChain = when {
                         isPlaylist -> chain
-                            .withConnectTimeout(5_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(8_000, TimeUnit.MILLISECONDS)
-                        isSegment -> chain
-                            .withConnectTimeout(6_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(10_000, TimeUnit.MILLISECONDS)
-                        else -> chain
-                            .withConnectTimeout(6_000, TimeUnit.MILLISECONDS)
+                            .withConnectTimeout(7_000, TimeUnit.MILLISECONDS)
                             .withReadTimeout(14_000, TimeUnit.MILLISECONDS)
+                        isSegment -> chain
+                            .withConnectTimeout(7_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(16_000, TimeUnit.MILLISECONDS)
+                        else -> chain
+                            .withConnectTimeout(7_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(18_000, TimeUnit.MILLISECONDS)
                     }
                     val response = tunedChain.proceed(req)
                     if (liveSessionGeneration.get() != freshGen) {
