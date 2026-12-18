@@ -234,6 +234,9 @@ internal class LiveResilientDataSource(
     // Segment RAM tee buffer (only when enableSegmentCache is explicitly enabled)
     private var teeBuffer: ByteArrayOutputStream? = null
     private var teeOverflowed: Boolean = false
+    private var segmentOpenedNanoTime: Long = 0L
+    private var segmentBytesRead: Long = 0L
+    private var slowSegmentRotatedOnce: Boolean = false
 
     private val cachedSourcesByUrl = HashMap<String, HttpDataSource>()
 
@@ -408,6 +411,9 @@ internal class LiveResilientDataSource(
                 val len = upstream.open(mirrorSpec)
                 upstreamOpened = true
                 openedUri = upstream.uri ?: mirrorSpec.uri
+                segmentOpenedNanoTime = System.nanoTime()
+                segmentBytesRead = 0L
+                slowSegmentRotatedOnce = false
                 sessionState.setIndex(currentMirrorIdx, mirrorCount)
                 return len
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
@@ -482,6 +488,7 @@ internal class LiveResilientDataSource(
                 }
                 if (n > 0) {
                     currentPosition += n
+                    segmentBytesRead += n
                     bytesTransferred(n)
 
                     val tee = teeBuffer
@@ -491,6 +498,40 @@ internal class LiveResilientDataSource(
                         } else {
                             teeOverflowed = true
                             teeBuffer = null
+                        }
+                    }
+
+                    // Detect Starlink/CDN edge throttling mid-segment and fail over immediately
+                    if (!isPlaylistRequest &&
+                        !isProgressiveLiveStream &&
+                        !slowSegmentRotatedOnce &&
+                        mirrors.size > 1 &&
+                        segmentBytesRead >= 64 * 1024L
+                    ) {
+                        val elapsedMs = (System.nanoTime() - segmentOpenedNanoTime) / 1_000_000L
+                        if (elapsedMs >= MIN_LIVE_THROTTLE_WINDOW_MS) {
+                            val bytesPerSec = (segmentBytesRead * 1000L) / elapsedMs.coerceAtLeast(1L)
+                            if (bytesPerSec < MIN_LIVE_SUSTAINED_BYTES_PER_SEC) {
+                                slowSegmentRotatedOnce = true
+                                mirrors.getOrNull(currentMirrorIdx)?.url?.let { slowUrl ->
+                                    VodMediaCache.markVodCdnHostDegraded(slowUrl, cooldownMs = 45_000L)
+                                    clearDnsForUrl(slowUrl)
+                                }
+                                closeUpstreamQuietly()
+                                val base = rootSpec ?: return n
+                                val remaining = if (requestEndOffset != C.LENGTH_UNSET.toLong()) {
+                                    (requestEndOffset - currentPosition).coerceAtLeast(1L)
+                                } else {
+                                    C.LENGTH_UNSET.toLong()
+                                }
+                                currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
+                                openWithMirrorFailover(
+                                    baseSpec = base,
+                                    startPos = currentPosition,
+                                    reqLen = remaining,
+                                    isRetry = true
+                                )
+                            }
                         }
                     }
                 }
@@ -578,6 +619,8 @@ internal class LiveResilientDataSource(
     companion object {
         private const val MAX_CACHEABLE_BYTES = 6L * 1024L * 1024L
         private const val MAX_TEE_SEGMENT_BYTES = 6 * 1024 * 1024
+        private const val MIN_LIVE_THROTTLE_WINDOW_MS = 5_000L
+        private const val MIN_LIVE_SUSTAINED_BYTES_PER_SEC = 48_000L
         private const val TAG = "LiveResilientDS"
     }
 }

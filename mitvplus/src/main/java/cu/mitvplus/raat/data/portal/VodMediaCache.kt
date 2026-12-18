@@ -171,6 +171,12 @@ object VodMediaCache {
     private var activeNextEpisodePrewarmJob: Job? = null
 
     @Volatile
+    private var activeLivePrefetchJob: Job? = null
+
+    private val prefetchedLiveSegmentKeys = LinkedHashSet<String>()
+    private val livePrefetchLock = Any()
+
+    @Volatile
     private var simpleCache: SimpleCache? = null
 
     @Volatile
@@ -423,6 +429,7 @@ object VodMediaCache {
     fun clearAllMediaCachesOnExit(context: Context) {
         val appContext = context.applicationContext
         cancelPrewarm()
+        cancelLivePrefetch()
         resolutionCache.clear()
         inFlightVodResolves.clear()
         vodHostDegradedUntil.clear()
@@ -732,6 +739,83 @@ object VodMediaCache {
         }
     }
 
+    fun cancelLivePrefetch() {
+        activeLivePrefetchJob?.cancel()
+        activeLivePrefetchJob = null
+        synchronized(livePrefetchLock) {
+            prefetchedLiveSegmentKeys.clear()
+        }
+    }
+
+    /**
+     * Prefetches the latest 1-2 upcoming HLS Live segments into `live_media_cache_v1` in the background
+     * so Starlink Mini satellite handovers (2-4s micro-outages) read the next segment directly from cache.
+     */
+    fun prefetchLiveSegmentsAsync(
+        context: Context,
+        segmentUrls: List<String>,
+        liveDataSourceFactory: DataSource.Factory
+    ) {
+        if (segmentUrls.isEmpty()) return
+        val appCtx = context.applicationContext
+        val liveCache = getOrCreateLiveCache(appCtx) ?: return
+        val pendingUrls = synchronized(livePrefetchLock) {
+            segmentUrls.mapNotNull { rawUrl ->
+                val clean = rawUrl.trim()
+                if (clean.isEmpty()) return@mapNotNull null
+                val key = LiveSegmentMemoryCache.canonicalKey(clean)
+                if (key.isEmpty()) return@mapNotNull null
+                val alreadyCached = runCatching {
+                    liveCache.getCachedLength(key, 0L, 1L) > 0L
+                }.getOrDefault(false)
+                if (alreadyCached || !prefetchedLiveSegmentKeys.add(key)) {
+                    null
+                } else {
+                    while (prefetchedLiveSegmentKeys.size > 96) {
+                        val oldest = prefetchedLiveSegmentKeys.firstOrNull() ?: break
+                        prefetchedLiveSegmentKeys.remove(oldest)
+                    }
+                    clean
+                }
+            }
+        }
+        if (pendingUrls.isEmpty()) return
+
+        activeLivePrefetchJob?.cancel()
+        activeLivePrefetchJob = prewarmScope.launch {
+            val gate = Semaphore(2)
+            coroutineScope {
+                pendingUrls.forEach { segUrl ->
+                    launch {
+                        runCatching {
+                            gate.withPermit {
+                                withTimeoutOrNull(7_000L) {
+                                    val ds = liveDataSourceFactory.createDataSource()
+                                    val spec = DataSpec.Builder()
+                                        .setUri(segUrl)
+                                        .build()
+                                    try {
+                                        ds.open(spec)
+                                        val buf = ByteArray(16 * 1024)
+                                        var totalRead = 0L
+                                        while (totalRead < 8L * 1024L * 1024L) {
+                                            currentCoroutineContext().ensureActive()
+                                            val r = ds.read(buf, 0, buf.size)
+                                            if (r <= 0) break
+                                            totalRead += r.toLong()
+                                        }
+                                    } finally {
+                                        runCatching { ds.close() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildPrewarmWriteDataSourceFactory(
         context: Context,
         httpDataSourceFactory: DataSource.Factory
@@ -798,6 +882,7 @@ object VodMediaCache {
         if (keepVodBase == null) {
             activeNextEpisodePrewarmJob?.cancel()
             activeNextEpisodePrewarmJob = null
+            cancelLivePrefetch()
         }
     }
 

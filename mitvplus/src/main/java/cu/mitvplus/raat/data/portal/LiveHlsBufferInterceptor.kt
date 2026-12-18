@@ -144,8 +144,10 @@ object LiveHlsBufferInterceptor : Interceptor {
         // 1. Monotonic #EXT-X-MEDIA-SEQUENCE normalization per canonical segment URI
         val occ = HashMap<String, Int>()
         val segKeys = ArrayList<String>(rawSegIndices.size)
+        val rawSegUrls = ArrayList<String>(rawSegIndices.size)
         for (idx in rawSegIndices) {
             val uri = lines[idx].trim()
+            rawSegUrls += uri
             val canonical = canonicalSegmentKey(uri)
             val count = (occ[canonical] ?: 0) + 1
             occ[canonical] = count
@@ -199,7 +201,7 @@ object LiveHlsBufferInterceptor : Interceptor {
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
         if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
             val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
-            val maxCushion = if (totalWindowSec >= 56.0) 18.0 else 14.0
+            val maxCushion = if (totalWindowSec >= 56.0) 20.0 else 14.0
             val safeOffset = (totalWindowSec * 0.45)
                 .coerceIn(4.5, maxSafe)
                 .coerceAtMost(maxCushion)
@@ -217,9 +219,26 @@ object LiveHlsBufferInterceptor : Interceptor {
             }
         }
 
+        val prefetchTargets = if (baseUrl != null) {
+            rawSegUrls.takeLast(2).mapNotNull { rawSeg ->
+                val resolved = baseUrl.resolve(rawSeg)?.toString()?.trim().orEmpty()
+                val lower = resolved.lowercase(Locale.US)
+                if (resolved.isNotEmpty() &&
+                    ".m3u8" !in lower &&
+                    (".ts" in lower || ".m4s" in lower || ".aac" in lower || ".mp4" in lower)
+                ) {
+                    resolved
+                } else {
+                    null
+                }
+            }.distinct()
+        } else {
+            emptyList()
+        }
+
         return ProcessedManifest(
             manifestText = lines.joinToString("\n"),
-            prefetchTargets = emptyList()
+            prefetchTargets = prefetchTargets
         )
     }
 
@@ -243,18 +262,19 @@ object LiveHlsBufferInterceptor : Interceptor {
 }
 
 /**
- * Media3 HlsPlaylistParserFactory that normalizes Live media playlists in-memory without
- * touching .ts/.m4s segments or performing any background prefetching.
+ * Media3 HlsPlaylistParserFactory that normalizes Live media playlists in-memory and triggers
+ * background segment prefetching for the latest upcoming segments on Starlink Mini.
  */
 @OptIn(UnstableApi::class)
 class LiveHlsPlaylistParserFactory(
-    private val streamKey: String
+    private val streamKey: String,
+    private val onPrefetchSegments: ((List<String>) -> Unit)? = null
 ) : HlsPlaylistParserFactory {
 
     private val delegate = DefaultHlsPlaylistParserFactory()
 
     override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> {
-        return LiveNormalizingHlsParser(delegate.createPlaylistParser(), streamKey)
+        return LiveNormalizingHlsParser(delegate.createPlaylistParser(), streamKey, onPrefetchSegments)
     }
 
     override fun createPlaylistParser(
@@ -263,13 +283,15 @@ class LiveHlsPlaylistParserFactory(
     ): ParsingLoadable.Parser<HlsPlaylist> {
         return LiveNormalizingHlsParser(
             delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist),
-            streamKey
+            streamKey,
+            onPrefetchSegments
         )
     }
 
     private class LiveNormalizingHlsParser(
         private val delegateParser: ParsingLoadable.Parser<HlsPlaylist>,
-        private val streamKey: String
+        private val streamKey: String,
+        private val onPrefetchSegments: ((List<String>) -> Unit)?
     ) : ParsingLoadable.Parser<HlsPlaylist> {
 
         override fun parse(uri: Uri, inputStream: InputStream): HlsPlaylist {
@@ -282,11 +304,15 @@ class LiveHlsPlaylistParserFactory(
                 rawText
             } else {
                 val variantKey = "$streamKey|${uri.path.orEmpty()}"
-                LiveHlsBufferInterceptor.normalizeLiveManifest(
+                val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
                     rawManifest = rawText,
                     streamKey = variantKey,
                     baseUrl = uri.toString().toHttpUrlOrNull()
-                ).manifestText
+                )
+                if (processed.prefetchTargets.isNotEmpty()) {
+                    onPrefetchSegments?.invoke(processed.prefetchTargets)
+                }
+                processed.manifestText
             }
             return delegateParser.parse(uri, ByteArrayInputStream(normalizedText.toByteArray(Charsets.UTF_8)))
         }

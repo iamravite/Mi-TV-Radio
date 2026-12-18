@@ -255,4 +255,107 @@ class MediaCacheAndSplashStabilityTest {
             tempFilesDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `live hls manifest emits trailing segment prefetch targets widens long windows to 20s and preloads live cache`() {
+        val basePlaylistUrl = "https://edge1.example.com/live/telecinco/index.m3u8?token=tok1"
+        val playlistText = buildString {
+            appendLine("#EXTM3U")
+            appendLine("#EXT-X-VERSION:3")
+            appendLine("#EXT-X-TARGETDURATION:6")
+            appendLine("#EXT-X-MEDIA-SEQUENCE:900")
+            for (i in 1..10) {
+                appendLine("#EXTINF:6.0,")
+                appendLine("seg_90$i.ts?token=tok1")
+            }
+        }
+        val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = playlistText,
+            streamKey = "starlink_telecinco_test",
+            baseUrl = okhttp3.HttpUrl.Companion.run { basePlaylistUrl.toHttpUrlOrNull() }
+        )
+
+        val match = Regex("""#EXT-X-START:TIME-OFFSET=-(\d+(?:\.\d+)?)""").find(processed.manifestText)
+        assertTrue(match != null)
+        val offsetSec = match!!.groupValues[1].toDouble()
+        assertTrue("Expected 20s cushion for 60s window, got $offsetSec", offsetSec in 18.0..20.1)
+
+        assertEquals(
+            listOf(
+                "https://edge1.example.com/live/telecinco/seg_909.ts?token=tok1",
+                "https://edge1.example.com/live/telecinco/seg_9010.ts?token=tok1"
+            ),
+            processed.prefetchTargets
+        )
+
+        val segBytes = ByteArray(1536) { idx -> ((idx * 7 + 11) and 0xFF).toByte() }
+        var networkHits = 0
+        val rawFactory = object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource = object : BaseDataSource(true), HttpDataSource {
+                private var pos = 0
+                private var uri: Uri? = null
+                override fun open(dataSpec: DataSpec): Long {
+                    uri = dataSpec.uri
+                    pos = 0
+                    networkHits++
+                    transferInitializing(dataSpec)
+                    transferStarted(dataSpec)
+                    return segBytes.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (length == 0) return 0
+                    if (pos >= segBytes.size) return C.RESULT_END_OF_INPUT
+                    val count = minOf(length, segBytes.size - pos)
+                    System.arraycopy(segBytes, pos, buffer, offset, count)
+                    pos += count
+                    bytesTransferred(count)
+                    return count
+                }
+                override fun getUri(): Uri? = uri
+                override fun close() { uri = null }
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+            override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory = this
+        }
+
+        val liveFactory = VodMediaCache.buildLiveDataSourceFactory(
+            context = context,
+            rawHttpDataSourceFactory = rawFactory,
+            fallbackFactory = rawFactory,
+            targetUrl = basePlaylistUrl,
+            isHls = true,
+            resilientHttpClient = OkHttpClient(),
+            userAgent = "MiTVPlus-Test"
+        )
+
+        VodMediaCache.prefetchLiveSegmentsAsync(
+            context = context,
+            segmentUrls = processed.prefetchTargets,
+            liveDataSourceFactory = liveFactory
+        )
+
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (networkHits < 2 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(40L)
+        }
+        assertEquals(2, networkHits)
+
+        // Reading prefetched segment immediately hits disk cache without any extra network fetch
+        val ds = liveFactory.createDataSource()
+        ds.open(DataSpec(Uri.parse(processed.prefetchTargets.last())))
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(512)
+        while (true) {
+            val n = ds.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out.write(buf, 0, n)
+        }
+        ds.close()
+        assertArrayEquals(segBytes, out.toByteArray())
+        assertEquals(2, networkHits)
+    }
 }

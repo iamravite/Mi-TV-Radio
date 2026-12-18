@@ -621,7 +621,24 @@ object DnsXResolver : Dns {
                         throw IOException("Live session closed")
                     }
                     val req = chain.request()
-                    val response = chain.proceed(req)
+                    val urlLower = req.url.toString().lowercase()
+                    val isPlaylist = ".m3u8" in urlLower || "format=m3u8" in urlLower || "type=m3u8" in urlLower
+                    val isSegment = !isPlaylist && (
+                        ".ts" in urlLower || ".m4s" in urlLower || ".aac" in urlLower ||
+                            ".mp4" in urlLower || ".key" in urlLower
+                        )
+                    val tunedChain = when {
+                        isPlaylist -> chain
+                            .withConnectTimeout(7_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(8_000, TimeUnit.MILLISECONDS)
+                        isSegment -> chain
+                            .withConnectTimeout(8_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(10_000, TimeUnit.MILLISECONDS)
+                        else -> chain
+                            .withConnectTimeout(10_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(25_000, TimeUnit.MILLISECONDS)
+                    }
+                    val response = tunedChain.proceed(req)
                     if (liveSessionGeneration.get() != freshGen) {
                         runCatching { response.close() }
                         throw IOException("Live session closed")

@@ -566,7 +566,7 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(20_000, 90_000, 2_500, 4_500)
+                .setBufferDurationsMs(24_000, 95_000, 2_500, 4_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setBackBuffer(20_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -606,10 +606,10 @@ fun Media3PlayerHost(
         }
         val adaptiveFactory = if (isLiveSession) {
             AdaptiveTrackSelection.Factory(
-                8_000,  // minDurationForQualityIncreaseMs
-                5_000,  // maxDurationForQualityDecreaseMs
-                14_000, // minDurationToRetainAfterDiscardMs
-                0.70f   // bandwidthFraction
+                10_000, // minDurationForQualityIncreaseMs (avoid premature jumps on Starlink bursts)
+                4_000,  // maxDurationForQualityDecreaseMs (step down quickly if throughput dips)
+                16_000, // minDurationToRetainAfterDiscardMs
+                0.65f   // bandwidthFraction (conservative headroom for Starlink Mini jitter)
             )
         } else {
             AdaptiveTrackSelection.Factory(
@@ -650,7 +650,7 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(0.97f)
+                            .setFallbackMinPlaybackSpeed(0.96f)
                             .setFallbackMaxPlaybackSpeed(1.00f)
                             .setMinPossibleLiveOffsetSmoothingFactor(0.995f)
                             .setProportionalControlFactor(0.05f)
@@ -771,6 +771,7 @@ fun Media3PlayerHost(
         }
         resolvedStream = null
         isResolvingStream = false
+        VodMediaCache.cancelLivePrefetch()
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
         DnsXResolver.cancelPlaybackResolutionCalls()
         if (closeLiveSockets) {
@@ -780,6 +781,7 @@ fun Media3PlayerHost(
 
     DisposableEffect(Unit) {
         onDispose {
+            VodMediaCache.cancelLivePrefetch()
             LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
             DnsXResolver.cancelPlaybackResolutionCalls()
             if (latestTargetState is PlayerTarget.Live) {
@@ -1354,10 +1356,10 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(16_000L)
-                    .setMinOffsetMs(8_000L)
-                    .setMaxOffsetMs(60_000L)
-                    .setMinPlaybackSpeed(0.97f)
+                    .setTargetOffsetMs(20_000L)
+                    .setMinOffsetMs(10_000L)
+                    .setMaxOffsetMs(65_000L)
+                    .setMinPlaybackSpeed(0.96f)
                     .setMaxPlaybackSpeed(1.00f)
                     .build()
             )
@@ -1459,7 +1461,15 @@ fun Media3PlayerHost(
             val liveSubtitleParserFactory = DefaultSubtitleParserFactory()
             val liveChannelKey = (activeTarget as? PlayerTarget.Live)?.channel?.id ?: targetUrl
             HlsMediaSource.Factory(dataSourceFactory)
-                .setPlaylistParserFactory(LiveHlsPlaylistParserFactory(liveChannelKey))
+                .setPlaylistParserFactory(
+                    LiveHlsPlaylistParserFactory(liveChannelKey) { segUrls ->
+                        VodMediaCache.prefetchLiveSegmentsAsync(
+                            context = context,
+                            segmentUrls = segUrls,
+                            liveDataSourceFactory = dataSourceFactory
+                        )
+                    }
+                )
                 .setExtractorFactory(DefaultHlsExtractorFactory(liveTsFlags, true))
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
                 .experimentalParseSubtitlesDuringExtraction(true)
