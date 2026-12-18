@@ -95,7 +95,6 @@ class MagisPortalClient(
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
         private const val APK_VERSION = "49920"
-        private const val LIVE_APP_VERSION = "49902"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -2148,6 +2147,33 @@ class MagisPortalClient(
         return postEncrypted("v4/startPlayLive", body)
     }
 
+    private suspend fun callStartPlayLiveDirect(bean: JSONObject): JSONObject {
+        val body = deviceDict().apply {
+            put("portalCode", PORTAL_CODE)
+            put("userId", userId)
+            put("userToken", userToken)
+            val keys = bean.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                put(k, bean.get(k))
+            }
+        }
+        return postEncrypted("v4/startPlayLive", body)
+    }
+
+    private fun isPortal200001Error(ex: Exception?): Boolean {
+        val pe = ex as? PortalException ?: return false
+        return pe.portalCode == "portal200001" ||
+            pe.message.orEmpty().contains("200001") ||
+            pe.message.orEmpty().contains("版本已停止使用")
+    }
+
+    private fun isLiveSessionFatal(pe: PortalException): Boolean =
+        pe.portalCode == GEO_BLOCKED ||
+            pe.portalCode in SESSION_DEAD_CODES ||
+            isPortal200001Error(pe) ||
+            pe.message.orEmpty().contains(Regex("login|token|sesi[oó]n", RegexOption.IGNORE_CASE))
+
     suspend fun resolveLive(
         channelCode: String,
         force: Boolean = false,
@@ -2228,7 +2254,7 @@ class MagisPortalClient(
                             throw ce
                         } catch (pe: PortalException) {
                             lastErr = pe
-                            if (pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
+                            if (isLiveSessionFatal(pe)) {
                                 carriedFailedSession = true
                                 break
                             }
@@ -2244,15 +2270,21 @@ class MagisPortalClient(
                     }
                 }
 
-                val maxAttempts = if (quickProbe) 0 else 4
+                // Bounded direct firstCall loop (matches magis.js v3.1.83-v3.1.85):
+                // avoids nesting callWithSession's 5-round retry inside startBeans × attempts.
                 if (playRes == null) {
-                    for (attempt in 0..maxAttempts) {
+                    var seedRotations = 0
+                    var triedShared = isShared
+                    var sessionResetDone = false
+                    val maxIterations = if (quickProbe) 1 else 6
+                    for (iter in 0 until maxIterations) {
                         currentCoroutineContext().ensureActive()
                         var succeeded: JSONObject? = null
+                        var iterFatalErr: PortalException? = null
                         for (bean in startBeans) {
                             currentCoroutineContext().ensureActive()
                             try {
-                                val r = callWithSession("v4/startPlayLive", bean)
+                                val r = callStartPlayLiveDirect(bean)
                                 val addrList = r.optJSONArray("liveAddressList")
                                 if (addrList != null && addrList.length() > 0) {
                                     succeeded = r
@@ -2262,7 +2294,10 @@ class MagisPortalClient(
                                 throw ce
                             } catch (pe: PortalException) {
                                 lastErr = pe
-                                if (pe.portalCode == "network") break
+                                if (pe.portalCode == "network" || isLiveSessionFatal(pe)) {
+                                    iterFatalErr = pe
+                                    break
+                                }
                             } catch (ex: Exception) {
                                 lastErr = ex
                             }
@@ -2275,11 +2310,11 @@ class MagisPortalClient(
                             }
                             break
                         }
-                        if (quickProbe) break
+                        if (quickProbe || iterFatalErr?.portalCode == "network") break
                         if (usesSeed && activeSeed != null) {
                             triedSeeds += activeSeed!!.identity()
-                            val lastPe = lastErr as? PortalException
-                            if (lastPe != null && (lastPe.portalCode == GEO_BLOCKED || lastPe.portalCode in SESSION_DEAD_CODES)) {
+                            val lastPe = iterFatalErr ?: (lastErr as? PortalException)
+                            if (lastPe != null && isLiveSessionFatal(lastPe)) {
                                 markSeedDead(activeSeed)
                                 if (carriedLiveSeed?.identity() == activeSeed?.identity()) {
                                     carriedLiveSeed = null
@@ -2287,20 +2322,37 @@ class MagisPortalClient(
                                 }
                             }
                         }
-                        val nextSeed = pickSeed(triedSeeds)
-                        if (nextSeed != null && attempt < 3) {
-                            triedSeeds += nextSeed.identity()
-                            adoptSeed(nextSeed)
-                            continue
+                        if (seedRotations < 3) {
+                            val nextSeed = pickSeed(triedSeeds)
+                            if (nextSeed != null) {
+                                seedRotations += 1
+                                triedSeeds += nextSeed.identity()
+                                adoptSeed(nextSeed)
+                                continue
+                            }
                         }
-                        if (!isShared && loginSharedAccount()) {
-                            continue
+                        if (!triedShared) {
+                            triedShared = true
+                            if (loginSharedAccount()) {
+                                continue
+                            }
                         }
-                        if (attempt < maxAttempts) {
+                        if (!sessionResetDone) {
+                            sessionResetDone = true
                             resetSessionAfterFailure()
-                            ensureSession()
+                            if (ensureSession()) {
+                                continue
+                            }
                         }
+                        break
                     }
+                }
+
+                if (playRes == null && isPortal200001Error(lastErr)) {
+                    throw PortalException(
+                        "portal200001",
+                        "Señal temporalmente no disponible en el servidor. Reconectando..."
+                    )
                 }
 
                 val addrList = playRes?.optJSONArray("liveAddressList")
@@ -2342,7 +2394,7 @@ class MagisPortalClient(
                     "Content-License" to license,
                     "User-Agent" to UA_CDN,
                     "App" to APP_ID,
-                    "App-Version" to LIVE_APP_VERSION,
+                    "App-Version" to APK_VERSION,
                     "X-Buffer" to "0"
                 )
 
@@ -2495,9 +2547,9 @@ class MagisPortalClient(
                 slbCache?.takeIf { now < it.atMs + SLB_TTL_MS }?.let { return@withLock it.value }
             }
             val bean = slbBean()
-            val res = runCatching { callWithSession("v15/getSlbInfo", bean) }
+            val res = runCatching { callWithSession("v14/getSlbInfo", bean) }
                 .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-                .getOrElse { callWithSession("v14/getSlbInfo", bean) }
+                .getOrElse { callWithSession("v15/getSlbInfo", bean) }
             slbCache = CachedValue(now, res)
             res
         }
