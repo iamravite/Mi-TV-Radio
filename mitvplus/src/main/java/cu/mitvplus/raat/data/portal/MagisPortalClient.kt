@@ -102,7 +102,7 @@ class MagisPortalClient(
         private const val KEY_HEX = "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
-        private const val APK_VERSION = "43700"
+        private const val APK_VERSION = "49920"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"

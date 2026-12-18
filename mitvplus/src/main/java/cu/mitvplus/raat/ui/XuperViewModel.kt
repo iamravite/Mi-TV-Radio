@@ -114,7 +114,7 @@ data class PortalSessionInfoUiState(
     val deadSeedsCount: Int = 0,
     val deviceSummary: String = "",
     val macAddress: String = "",
-    val apkVersion: String = "43700",
+    val apkVersion: String = "49920",
     val preferredHost: String = "",
     val sessionAgeMinutes: Long = -1L,
     val seedsUpdatedAgeMinutes: Long = -1L,
