@@ -396,7 +396,7 @@ object DnsXResolver : Dns {
         }
     }
 
-    fun queryDoh(host: String): Result<List<String>> {
+    fun queryDoh(host: String, maxWaitMs: Long = DOH_TIMEOUT_MS + DOH_SPILLOVER_DELAY_MS + 500L): Result<List<String>> {
         val list = PROVIDERS.filter { providerReady(it) }
         if (list.isEmpty()) {
             return Result.failure(UnknownHostException("DoH en cuarentena en esta red"))
@@ -482,7 +482,7 @@ object DnsXResolver : Dns {
         }
 
         try {
-            latch.await(DOH_TIMEOUT_MS + DOH_SPILLOVER_DELAY_MS + 500L, TimeUnit.MILLISECONDS)
+            latch.await(maxWaitMs.coerceAtLeast(500L), TimeUnit.MILLISECONDS)
         } catch (ie: InterruptedException) {
             Thread.currentThread().interrupt()
         } finally {
@@ -580,6 +580,70 @@ object DnsXResolver : Dns {
             }
             val kept = keep(clean, dohIps, "doh", CACHE_MS)
             return Result.success(ResolveResult(clean, kept.ips, kept.source, kept.at))
+        }
+    }
+
+    private fun isPublicIpv4(ip: String): Boolean {
+        if (!isIpv4(ip)) return false
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        return when {
+            a == 0 || a == 10 || a == 127 || a >= 224 -> false
+            a == 100 && b in 64..127 -> false
+            a == 169 && b == 254 -> false
+            a == 172 && b in 16..31 -> false
+            a == 192 && b == 168 -> false
+            else -> true
+        }
+    }
+
+    /**
+     * Fast DNS lookup for Live TV / media CDN hosts:
+     * returns cached hits immediately, waits at most 1.8s on cold DoH before falling back to
+     * public IPv4 system DNS so slow/blocked DoH never stalls channel zapping for 6s+.
+     */
+    fun resolveMediaHost(host: String?): Result<ResolveResult> {
+        val clean = host?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return Result.failure(UnknownHostException("host vacio"))
+        if (isIpv4(clean)) return Result.success(ResolveResult(clean, listOf(clean), "ip", now()))
+        cached(clean)?.let {
+            return Result.success(ResolveResult(clean, it.ips, it.source, it.at))
+        }
+        if (mode == "doh" || mode == "system") {
+            return resolve(clean, preferDoh = false, dohOnly = mode == "doh")
+        }
+        val lock = hostLocks.computeIfAbsent(clean) { Any() }
+        synchronized(lock) {
+            cached(clean)?.let {
+                return Result.success(ResolveResult(clean, it.ips, it.source, it.at))
+            }
+            STATIC_BOOTSTRAP[clean]?.takeIf { it.isNotEmpty() }?.let { bootstrapIps ->
+                val sb = keep(clean, bootstrapIps, "static", STATIC_TTL_MS)
+                return Result.success(ResolveResult(clean, sb.ips, sb.source, sb.at))
+            }
+            val fastDoh = queryDoh(clean, maxWaitMs = 1_800L)
+            val dohIps = fastDoh.getOrNull()
+            if (!dohIps.isNullOrEmpty()) {
+                val kept = keep(clean, dohIps, "doh", CACHE_MS)
+                return Result.success(ResolveResult(clean, kept.ips, kept.source, kept.at))
+            }
+            val sysIps = systemLookup(clean).getOrNull()?.filter(::isPublicIpv4).orEmpty()
+            if (sysIps.isNotEmpty()) {
+                val kept = keep(clean, sysIps, "system", SYSTEM_CACHE_MS)
+                return Result.success(ResolveResult(clean, kept.ips, kept.source, kept.at))
+            }
+            return Result.failure(fastDoh.exceptionOrNull() ?: UnknownHostException("DNS sin respuesta"))
+        }
+    }
+
+    fun prewarmMediaHostAsync(host: String?) {
+        val clean = host?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty() || isIpv4(clean) || clean == "127.0.0.1" || clean == "localhost") return
+        if (cached(clean) != null) return
+        dohExecutor.execute {
+            runCatching { resolveMediaHost(clean) }
         }
     }
 

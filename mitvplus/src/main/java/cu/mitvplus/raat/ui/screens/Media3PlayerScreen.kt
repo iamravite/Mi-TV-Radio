@@ -567,7 +567,7 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(30_000, 75_000, 4_000, 8_000)
+                .setBufferDurationsMs(20_000, 60_000, 1_500, 2_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -778,16 +778,24 @@ fun Media3PlayerHost(
         }
     }
 
-    fun liveRecoverFromError(): Boolean {
+    fun liveRecoverFromError(failingHost: String? = null): Boolean {
         if (latestTargetState !is PlayerTarget.Live) return false
-        if (liveDecodeRetries >= 2) return false
         val now = System.currentTimeMillis()
-        if (now < liveDecodeCooldownUntilMs) return false
+        // Absorb duplicate error bursts while an in-flight recovery is already running
+        if (now < liveDecodeCooldownUntilMs) return true
+        if (liveDecodeRetries >= 3) return false
         liveDecodeRetries += 1
-        liveDecodeCooldownUntilMs = now + 4_000L
+        liveDecodeCooldownUntilMs = now + 1_500L
         liveStallRetries = 0
         errorMessage = null
+        // Raise the full splash shield BEFORE stopping/clearing ExoPlayer so no black frame flashes
+        hasRenderedCurrentStreamFrame = false
+        isResolvingStream = true
         isBuffering = true
+        vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        if (!failingHost.isNullOrBlank()) {
+            DnsXResolver.clearCache(failingHost)
+        }
         runCatching {
             exoPlayer.pause()
             exoPlayer.stop()
@@ -799,7 +807,7 @@ fun Media3PlayerHost(
 
     LaunchedEffect(liveRecoveryTriggerNonce, activeTarget) {
         if (liveRecoveryTriggerNonce <= 0 || activeTarget !is PlayerTarget.Live) return@LaunchedEffect
-        delay(600L)
+        delay(250L)
         LiveLocalProxyServer.abortMedia()
         activeStreamOverrideUrl = null
         activeVariantHeaders = null
@@ -888,10 +896,13 @@ fun Media3PlayerHost(
     LaunchedEffect(externalTarget) {
         if (activeTarget != externalTarget) {
             saveVodProgressSnapshot()
+            hasRenderedCurrentStreamFrame = false
+            isResolvingStream = true
+            isBuffering = true
             hardStopCurrentStream(
                 closeLiveSockets = activeTarget is PlayerTarget.Live || externalTarget is PlayerTarget.Live
             )
-            hasRenderedCurrentStreamFrame = false
+            isResolvingStream = true
             activeStreamOverrideUrl = null
             activeAudioOverrideUrl = null
             activeAudioOverrideHeaders = null
@@ -1103,10 +1114,6 @@ fun Media3PlayerHost(
         resolvedStream = null
         backupIndex = -1
         detectedVideoTracks = emptyList()
-
-        if (activeTarget is PlayerTarget.Live && retryCounter == 0) {
-            delay(180L)
-        }
 
         val resolvePrefHeight = currentEffectivePref
         val requestedTrackIdx = when (activeTarget) {
@@ -1388,7 +1395,7 @@ fun Media3PlayerHost(
             DefaultDataSource.Factory(
                 context,
                 DefaultHttpDataSource.Factory()
-                    .setConnectTimeoutMs(15_000)
+                    .setConnectTimeoutMs(8_000)
                     .setReadTimeoutMs(15_000)
                     .setAllowCrossProtocolRedirects(true)
                     .setTransferListener(bandwidthMeter)
@@ -1402,9 +1409,9 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(15_000L)
-                    .setMinOffsetMs(10_000L)
-                    .setMaxOffsetMs(60_000L)
+                    .setTargetOffsetMs(10_000L)
+                    .setMinOffsetMs(6_000L)
+                    .setMaxOffsetMs(45_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
@@ -2128,7 +2135,7 @@ fun Media3PlayerHost(
                     return
                 }
                 if (latestTargetState is PlayerTarget.Live) {
-                    if (liveRecoverFromError()) return
+                    if (liveRecoverFromError(activeHost)) return
                     isBuffering = false
                     errorMessage = "No se pudo abrir el stream"
                     showOsd = true
@@ -2661,8 +2668,13 @@ fun Media3PlayerHost(
                         exoPlayer.playWhenReady = true
                     }
                 }
+                val renderedNow = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                val liveFrameDecoded = hasRenderedCurrentStreamFrame ||
+                    exoPlayer.videoFormat == null ||
+                    renderedNow > vodBaselineRenderedFrames
                 if (exoPlayer.playbackState == Player.STATE_READY &&
-                    (exoPlayer.isPlaying || exoPlayer.playWhenReady)
+                    (exoPlayer.isPlaying || exoPlayer.playWhenReady) &&
+                    (liveFrameDecoded || elapsed >= 3_500L)
                 ) {
                     hasRenderedCurrentStreamFrame = true
                     if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
@@ -2671,10 +2683,15 @@ fun Media3PlayerHost(
                 }
                 delay(50L)
             }
+            val finalLiveRendered = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+            val finalLiveFrameReady = hasRenderedCurrentStreamFrame ||
+                exoPlayer.videoFormat == null ||
+                finalLiveRendered > vodBaselineRenderedFrames
             if (!isResolvingStream &&
                 errorMessage == null &&
                 exoPlayer.playbackState == Player.STATE_READY &&
-                (exoPlayer.isPlaying || exoPlayer.playWhenReady)
+                (exoPlayer.isPlaying || exoPlayer.playWhenReady) &&
+                finalLiveFrameReady
             ) {
                 hasRenderedCurrentStreamFrame = true
                 if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
@@ -4484,17 +4501,10 @@ fun Media3PlayerHost(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(PureBlack.copy(alpha = 0.55f))
-                                    .padding(14.dp)
                                     .testTag("live_rebuffer_indicator"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(
-                                    color = XuperGold,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(30.dp)
-                                )
+                                LiveChannelLogoLoader(channel = target.channel)
                             }
                         }
                     }

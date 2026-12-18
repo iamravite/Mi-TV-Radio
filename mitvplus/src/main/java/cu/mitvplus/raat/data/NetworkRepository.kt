@@ -484,7 +484,13 @@ class NetworkRepository(
         val stream = result.getOrNull() ?: return result
         val host = runCatching { java.net.URI(stream.url).host?.trim()?.lowercase().orEmpty() }.getOrDefault("")
         if (host.isNotBlank() && !DnsXResolver.isIpv4(host) && host != "127.0.0.1" && host != "localhost") {
-            runCatching { DnsXResolver.resolve(host, preferDoh = true) }
+            DnsXResolver.prewarmMediaHostAsync(host)
+        }
+        stream.backupUrls.take(2).forEach { backup ->
+            val bHost = runCatching { java.net.URI(backup.url).host?.trim()?.lowercase().orEmpty() }.getOrDefault("")
+            if (bHost.isNotBlank() && bHost != host && !DnsXResolver.isIpv4(bHost)) {
+                DnsXResolver.prewarmMediaHostAsync(bHost)
+            }
         }
         return result
     }

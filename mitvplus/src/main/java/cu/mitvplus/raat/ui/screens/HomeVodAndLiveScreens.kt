@@ -1653,9 +1653,14 @@ fun LiveTvHomeContent(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(
-                        color = XuperCrimsonBright,
-                        modifier = Modifier.size(38.dp)
+                    CircularArtworkLoader(
+                        drawableResId = R.drawable.splash_mitvplus,
+                        contentDescription = stringResource(R.string.app_name),
+                        fallbackIcon = Icons.Filled.LiveTv,
+                        contentScale = ContentScale.Crop,
+                        imagePadding = 0.dp,
+                        imageScale = 1.18f,
+                        testTag = "live_category_loading_indicator"
                     )
                 }
             } else if (channels.isEmpty()) {

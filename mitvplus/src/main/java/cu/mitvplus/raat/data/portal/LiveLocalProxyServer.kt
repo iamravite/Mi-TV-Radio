@@ -38,7 +38,9 @@ import kotlin.math.ceil
 object LiveLocalProxyServer {
 
     private const val MAX_TOKENS = 6
-    private const val UPSTREAM_TIMEOUT_MS = 15_000L
+    private const val UPSTREAM_CONNECT_TIMEOUT_MS = 6_000L
+    private const val UPSTREAM_READ_TIMEOUT_MS = 12_000L
+    private const val MAX_FORWARD_ATTEMPTS = 8
 
     private val RNG = SecureRandom()
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
@@ -61,7 +63,8 @@ object LiveLocalProxyServer {
         @Volatile var manifestCount: Int = 0,
         @Volatile var maskSni: Boolean = false,
         @Volatile var retriedProtocol: Boolean = false,
-        @Volatile var dnsRetry: Boolean = false
+        @Volatile var dnsRetry: Boolean = false,
+        val parentRef: ProxyRecord? = null
     )
 
     class HlsSequenceState(val isLive: Boolean) {
@@ -79,6 +82,7 @@ object LiveLocalProxyServer {
     private val tokenOrder = ArrayList<String>()
     private val tokenLock = Any()
 
+    private val activeTokenLock = Any()
     @Volatile
     private var activeToken: String? = null
     private val activeUpstreams = Collections.synchronizedList(ArrayList<ActiveUpstream>())
@@ -109,8 +113,8 @@ object LiveLocalProxyServer {
             .connectionPool(upstreamPool)
             .protocols(listOf(Protocol.HTTP_1_1))
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(UPSTREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(UPSTREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .connectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(UPSTREAM_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
     }
@@ -122,6 +126,10 @@ object LiveLocalProxyServer {
             if (clean == host.lowercase() && DnsXResolver.isIpv4(ip)) {
                 val raw = InetAddress.getByName(ip).address
                 return listOf(InetAddress.getByAddress(clean, raw))
+            }
+            val ips = DnsXResolver.resolveMediaHost(clean).getOrNull()?.ips
+            if (!ips.isNullOrEmpty()) {
+                return ips.map { InetAddress.getByAddress(clean, InetAddress.getByName(it).address) }
             }
             return DnsXResolver.lookup(clean)
         }
@@ -227,7 +235,7 @@ object LiveLocalProxyServer {
                 rec.resolvedIp = DnsXResolver.dial(host, cd.ips)
             }
             serverExecutor.execute {
-                val res = DnsXResolver.resolve(host).getOrNull()
+                val res = DnsXResolver.resolveMediaHost(host).getOrNull()
                 if (res != null && res.ips.isNotEmpty() && rec.resolvedIp.isEmpty()) {
                     rec.resolvedIp = DnsXResolver.dial(host, res.ips)
                 }
@@ -237,8 +245,10 @@ object LiveLocalProxyServer {
     }
 
     fun abortMedia() {
+        synchronized(activeTokenLock) {
+            activeToken = null
+        }
         killActiveStreams()
-        activeToken = null
     }
 
     fun killActiveStreams() {
@@ -491,7 +501,7 @@ object LiveLocalProxyServer {
             rec.resolvedIp = DnsXResolver.dial(host, cached.ips)
             return rec.resolvedIp
         }
-        val res = DnsXResolver.resolve(host).getOrNull()
+        val res = DnsXResolver.resolveMediaHost(host).getOrNull()
         rec.resolvedIp = if (res != null && res.ips.isNotEmpty()) {
             DnsXResolver.dial(host, res.ips)
         } else {
@@ -586,15 +596,19 @@ object LiveLocalProxyServer {
                         }
                     }
                 }
+                // Only inherit backupUrls for child playlists? No: backupUrls are root stream URLs,
+                // never valid replacements for a specific .ts segment or child variant path.
                 val childRec = ProxyRecord(
                     url = targetUrl,
-                    backupUrls = s.backupUrls,
+                    backupUrls = emptyList(),
                     backupIndex = s.backupIndex,
                     headers = s.headers,
                     resolvedIp = pinnedIp,
                     isLive = s.isLive,
                     is247 = s.is247,
-                    hlsState = s.hlsState
+                    hlsState = s.hlsState,
+                    maskSni = s.maskSni,
+                    parentRef = s
                 )
                 forward(method, reqHeaders, socket, out, childRec, tok)
                 return
@@ -635,16 +649,25 @@ object LiveLocalProxyServer {
         rec: ProxyRecord,
         token: String
     ) {
-        if (activeToken != token) {
+        val shouldKillOldToken = synchronized(activeTokenLock) {
+            if (activeToken != token) {
+                activeToken = token
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldKillOldToken) {
             killActiveStreams()
-            activeToken = token
         }
 
         val conn = ActiveUpstream(clientSocket = clientSocket)
         activeUpstreams.add(conn)
 
         try {
-            while (!clientSocket.isClosed) {
+            var attempts = 0
+            while (!clientSocket.isClosed && activeToken == token && attempts < MAX_FORWARD_ATTEMPTS) {
+                attempts += 1
                 val resolvedIp = resolveHostIp(rec)
                 val parsedUri = try {
                     URI(rec.url)
@@ -680,16 +703,16 @@ object LiveLocalProxyServer {
                 if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
 
                 for ((k, v) in rec.headers) {
-                    if (v.isNotEmpty() && !k.equals("Accept-Encoding", ignoreCase = true)) {
+                    if (v.isNotEmpty() &&
+                        !k.equals("Accept-Encoding", ignoreCase = true) &&
+                        !k.equals("Host", ignoreCase = true)
+                    ) {
                         reqBuilder.header(k, v)
                     }
                 }
                 reqHeaders["range"]?.let { reqBuilder.header("Range", it) }
                 reqHeaders["if-range"]?.let { reqBuilder.header("If-Range", it) }
                 reqBuilder.header("Accept-Encoding", "identity")
-                val hostHeader = parsedUri.authority?.ifEmpty { null }
-                    ?: if (effectivePort != defaultPort) "$origHost:$effectivePort" else origHost
-                reqBuilder.header("Host", hostHeader)
 
                 val sslFactory = if (shouldMaskSni) {
                     DnsXResolver.cacheFlyMaskedSniSslSocketFactory
@@ -705,34 +728,51 @@ object LiveLocalProxyServer {
                 val call = client.newCall(reqBuilder.build())
                 conn.call = call
 
-                var response: Response? = null
-                try {
-                    response = call.execute()
+                val response: Response = try {
+                    call.execute()
                 } catch (_: Exception) {
                     if (activeToken != token || clientSocket.isClosed) return
-                    if (retryUpstreamStep(rec, origHost, targetIp)) {
+                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                         continue
                     }
                     send502(out)
                     return
                 }
 
+                var shouldRetry = false
                 response.use { upstreamRes ->
                     val statusCode = upstreamRes.code
+                    val finalUrl = upstreamRes.request.url.toString()
                     if (!rec.maskSni &&
                         DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp)) &&
                         (statusCode == 403 || statusCode == 451)
                     ) {
                         rec.maskSni = true
+                        rec.parentRef?.maskSni = true
                         rec.resolvedIp = ""
-                        continue
+                        if (attempts < MAX_FORWARD_ATTEMPTS) {
+                            shouldRetry = true
+                            return@use
+                        }
+                    }
+
+                    if (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
+                        statusCode == 429 || statusCode == 451 || statusCode >= 500
+                    ) {
+                        if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                            shouldRetry = true
+                            return@use
+                        }
                     }
 
                     val ctLower = upstreamRes.header("Content-Type").orEmpty().lowercase()
+                    val urlLooksPlaylist = finalUrl.contains(".m3u8", ignoreCase = true) ||
+                        rec.url.contains(".m3u8", ignoreCase = true) ||
+                        Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(finalUrl)
+                    val ctAmbiguous = ctLower.isEmpty() || "text/plain" in ctLower || "octet-stream" in ctLower
                     val outMime = when {
                         "mp4" in ctLower -> "video/mp4"
-                        "mpegurl" in ctLower || rec.url.contains(".m3u8", ignoreCase = true) ->
-                            "application/vnd.apple.mpegurl"
+                        "mpegurl" in ctLower || urlLooksPlaylist -> "application/vnd.apple.mpegurl"
                         else -> "video/mp2t"
                     }
                     val isPlaylist = outMime == "application/vnd.apple.mpegurl"
@@ -749,26 +789,49 @@ object LiveLocalProxyServer {
                         return
                     }
 
-                    if (isPlaylist) {
+                    val bodyLooksPlaylist = !isPlaylist &&
+                        ctAmbiguous &&
+                        statusCode in 200..299 &&
+                        rec.parentRef == null &&
+                        runCatching {
+                            val peek = upstreamRes.peekBody(1024L).string()
+                            peek.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U", ignoreCase = true) ||
+                                peek.contains("#EXTM3U", ignoreCase = true)
+                        }.getOrDefault(false)
+
+                    if (isPlaylist || bodyLooksPlaylist) {
                         val rawBytes = try {
                             upstreamRes.body?.bytes() ?: ByteArray(0)
                         } catch (_: Exception) {
-                            if (retryUpstreamStep(rec, origHost, targetIp)) continue
+                            if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                                shouldRetry = true
+                                return@use
+                            }
                             send502(out)
                             return
                         }
-                        val rawManifest = String(rawBytes, StandardCharsets.UTF_8)
+                        val rawText = String(rawBytes, StandardCharsets.UTF_8)
+                        val looksValidM3u = rawText.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U", ignoreCase = true) ||
+                            rawText.contains("#EXTM3U", ignoreCase = true)
+                        if (statusCode in 200..299 && !looksValidM3u) {
+                            if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                                shouldRetry = true
+                                return@use
+                            }
+                            send502(out)
+                            return
+                        }
                         rec.manifestCount += 1
                         val rewritten = rewriteHlsManifest(
-                            rawManifest = rawManifest,
+                            rawManifest = rawText,
                             token = token,
-                            manifestUrl = rec.url,
+                            manifestUrl = finalUrl,
                             is247 = rec.isLive && rec.is247,
                             state = rec.hlsState
                         )
                         val outBytes = rewritten.toByteArray(StandardCharsets.UTF_8)
                         val hdrs = linkedMapOf(
-                            "Content-Type" to outMime,
+                            "Content-Type" to "application/vnd.apple.mpegurl",
                             "Accept-Ranges" to (upstreamRes.header("Accept-Ranges") ?: "bytes"),
                             "Access-Control-Allow-Origin" to "*",
                             "Cache-Control" to "no-cache, no-store"
@@ -797,6 +860,10 @@ object LiveLocalProxyServer {
                     out.flush()
                     return
                 }
+                if (shouldRetry) continue
+            }
+            if (!clientSocket.isClosed && activeToken == token) {
+                send502(out)
             }
         } catch (_: Exception) {
         } finally {
@@ -826,6 +893,7 @@ object LiveLocalProxyServer {
 
         if (!rec.maskSni && DnsXResolver.isCacheFlyHost(host, listOf(rec.resolvedIp.ifEmpty { lastIp }))) {
             rec.maskSni = true
+            rec.parentRef?.maskSni = true
             rec.resolvedIp = ""
             return true
         }
