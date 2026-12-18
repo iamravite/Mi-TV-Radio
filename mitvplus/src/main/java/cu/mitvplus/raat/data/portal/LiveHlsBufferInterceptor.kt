@@ -237,11 +237,12 @@ object LiveHlsBufferInterceptor : Interceptor {
         // 2. Ensure a safe #EXT-X-START cushion on sliding live windows without pushing too close
         // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-        if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
-            val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
+        if (rawSegIndices.size >= 2 && totalWindowSec >= 8.0) {
+            val cushionRatio = if (totalWindowSec < 32.0) 0.55 else 0.50
+            val maxSafe = (totalWindowSec - targetDuration * 1.08).coerceAtLeast(3.5)
             val maxCushion = if (totalWindowSec >= 56.0) 20.0 else 14.0
-            val safeOffset = (totalWindowSec * 0.45)
-                .coerceIn(4.5, maxSafe)
+            val safeOffset = (totalWindowSec * cushionRatio)
+                .coerceIn(minOf(4.5, maxSafe), maxSafe)
                 .coerceAtMost(maxCushion)
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             if (!hasStartTag) {
@@ -251,14 +252,14 @@ object LiveHlsBufferInterceptor : Interceptor {
                 startTagIdx in lines.indices &&
                 existingStartOffsetSec != null &&
                 existingStartOffsetSec in -5.5..-0.01 &&
-                totalWindowSec >= 18.0
+                totalWindowSec >= 15.0
             ) {
                 lines[startTagIdx] = startLine
             }
         }
 
         val prefetchTargets = if (baseUrl != null) {
-            rawSegUrls.takeLast(2).mapNotNull { rawSeg ->
+            rawSegUrls.takeLast(3).mapNotNull { rawSeg ->
                 val resolved = baseUrl.resolve(rawSeg)?.toString()?.trim().orEmpty()
                 val lower = resolved.lowercase(Locale.US)
                 if (resolved.isNotEmpty() &&
@@ -286,11 +287,12 @@ object LiveHlsBufferInterceptor : Interceptor {
         val base = uri.substring(0, qIdx)
         val query = uri.substring(qIdx + 1)
         if (query.isBlank()) return base
+        // Strip ONLY CDN signature/auth query parameters; keep t/ts/e/st/key/seq/hash so
+        // dynamic timestamp/sequence-parameterized segments never collide in playlist or cache.
         val volatileAuthParams = setOf(
-            "token", "auth", "sign", "sig", "sign2", "expires", "exp", "hdnts",
+            "token", "auth", "sign", "sig", "sign2", "sign2_method", "expires", "exp", "hdnts",
             "start_moment", "content-auth", "content-license", "hmac",
-            "t", "ts", "e", "st", "md5", "hdnea", "wmsauthsign",
-            "session", "sid", "key", "hash", "_", "r"
+            "md5", "hdnea", "wmsauthsign", "instance"
         )
         val keptParams = query.split('&')
             .filter { param ->

@@ -48,21 +48,79 @@ class MediaCacheAndSplashStabilityTest {
     }
 
     @Test
-    fun `combined vod and live media cache ceiling stays within 100 mb on both mobile and tv variants`() {
-        val hundredMb = 100L * 1024L * 1024L
+    fun `generous session vod and live media cache ceilings are configured per variant`() {
         val mobileCombined = VodMediaCache.VOD_CACHE_CAP_BYTES_MOBILE + VodMediaCache.LIVE_DISK_CACHE_CAP_BYTES
         val tvCombined = VodMediaCache.VOD_CACHE_CAP_BYTES_TV + VodMediaCache.LIVE_DISK_CACHE_CAP_BYTES
 
-        assertTrue("Mobile combined media cache ($mobileCombined) must stay <= 100 MB", mobileCombined <= hundredMb)
-        assertTrue("Fire TV combined media cache ($tvCombined) must stay <= 100 MB", tvCombined <= hundredMb)
-        assertTrue(
-            "Active variant combined media cache (${VodMediaCache.currentCombinedMediaCacheCapBytes()}) must stay <= 100 MB",
-            VodMediaCache.currentCombinedMediaCacheCapBytes() <= hundredMb
-        )
+        assertTrue("Mobile VOD cache cap must be generous (>= 256 MB)", VodMediaCache.VOD_CACHE_CAP_BYTES_MOBILE >= 256L * 1024L * 1024L)
+        assertTrue("Fire TV VOD cache cap must be generous (>= 256 MB)", VodMediaCache.VOD_CACHE_CAP_BYTES_TV >= 256L * 1024L * 1024L)
+        assertTrue("Live TV disk cache cap must be generous (>= 128 MB)", VodMediaCache.LIVE_DISK_CACHE_CAP_BYTES >= 128L * 1024L * 1024L)
         assertEquals(
             if (BuildConfig.IS_MOBILE) mobileCombined else tvCombined,
             VodMediaCache.currentCombinedMediaCacheCapBytes()
         )
+    }
+
+    @Test
+    fun `clearLiveMediaCachesOnExit purges only live ram and disk cache while keeping vod and image caches intact`() {
+        VodMediaCache.prepareForLiveChannel("ch_live_1")
+        VodMediaCache.getOrCreateCache(context)
+        VodMediaCache.getOrCreateLiveCache(context)
+        LiveSegmentMemoryCache.put(
+            "https://edge.example.com/live/ch1/seg_10.ts",
+            ByteArray(2048) { 0x33 }
+        )
+        assertTrue(LiveSegmentMemoryCache.currentSizeBytes() > 0L)
+
+        val vodDir = File(context.cacheDir, VodMediaCache.VOD_CACHE_DIR_NAME).apply { mkdirs() }
+        val liveDir = File(context.cacheDir, VodMediaCache.LIVE_CACHE_DIR_NAME).apply { mkdirs() }
+        val imageCacheDir = File(context.cacheDir, "image_cache").apply { mkdirs() }
+        val coilEntry = File(imageCacheDir, "channel_logo_1.0").apply { writeText("png-bytes") }
+
+        VodMediaCache.clearLiveMediaCachesOnExit(context)
+
+        assertFalse("Live cache dir must be deleted when exiting TV", liveDir.exists())
+        assertEquals(0L, LiveSegmentMemoryCache.currentSizeBytes())
+        assertTrue("VOD cache dir must remain intact when exiting TV", vodDir.exists())
+        assertTrue("Coil image_cache must remain intact when exiting TV", coilEntry.exists())
+    }
+
+    @Test
+    fun `switching live channel clears live memory cache and live retry budget fails over quickly`() {
+        VodMediaCache.prepareForLiveChannel("ch_one")
+        LiveSegmentMemoryCache.put(
+            "https://edge.example.com/live/ch1/seg_1.ts",
+            ByteArray(1024) { 0x11 }
+        )
+        assertTrue(LiveSegmentMemoryCache.currentSizeBytes() > 0L)
+        assertTrue(VodMediaCache.isLiveChannelWarmedOrActive("ch_one"))
+
+        VodMediaCache.prepareForLiveChannel("ch_two")
+        assertEquals(0L, LiveSegmentMemoryCache.currentSizeBytes())
+        assertFalse(VodMediaCache.isLiveChannelWarmedOrActive("ch_one"))
+
+        assertEquals(
+            2,
+            cu.mitvplus.raat.ui.screens.VodSubtitleSupport.resolveVodLoadRetryCount(
+                isLiveTarget = true,
+                isYouTubeVod = false,
+                hasBackupMirrors = true
+            )
+        )
+    }
+
+    @Test
+    fun `canonicalSegmentKey strips volatile auth tokens while preserving segment timestamps`() {
+        val seg1 = "https://cdn.example.com/live/ch1/chunk.ts?ts=1700001000&token=abc&sign2=xyz&start_moment=111"
+        val seg2 = "https://cdn.example.com/live/ch1/chunk.ts?ts=1700001006&token=def&sign2=uvw&start_moment=222"
+        val seg1OtherMirror = "https://cdn2.example.com/live/ch1/chunk.ts?ts=1700001000&token=ghi&expires=999"
+
+        val k1 = LiveSegmentMemoryCache.canonicalKey(seg1)
+        val k2 = LiveSegmentMemoryCache.canonicalKey(seg2)
+        val k1Mirror = LiveSegmentMemoryCache.canonicalKey(seg1OtherMirror)
+
+        assertEquals(k1, k1Mirror)
+        assertFalse("Segments with distinct ts timestamps must not collide", k1 == k2)
     }
 
     @Test
@@ -282,6 +340,7 @@ class MediaCacheAndSplashStabilityTest {
 
         assertEquals(
             listOf(
+                "https://edge1.example.com/live/telecinco/seg_908.ts?token=tok1",
                 "https://edge1.example.com/live/telecinco/seg_909.ts?token=tok1",
                 "https://edge1.example.com/live/telecinco/seg_9010.ts?token=tok1"
             ),
@@ -339,12 +398,12 @@ class MediaCacheAndSplashStabilityTest {
         )
 
         val deadline = System.currentTimeMillis() + 3_000L
-        while (networkHits < 2 && System.currentTimeMillis() < deadline) {
+        while (networkHits < 3 && System.currentTimeMillis() < deadline) {
             Thread.sleep(40L)
         }
-        assertEquals(2, networkHits)
+        assertEquals(3, networkHits)
 
-        // Reading prefetched segment immediately hits disk cache without any extra network fetch
+        // Reading prefetched segment immediately hits disk/memory cache without any extra network fetch
         val ds = liveFactory.createDataSource()
         ds.open(DataSpec(Uri.parse(processed.prefetchTargets.last())))
         val out = ByteArrayOutputStream()
@@ -356,6 +415,6 @@ class MediaCacheAndSplashStabilityTest {
         }
         ds.close()
         assertArrayEquals(segBytes, out.toByteArray())
-        assertEquals(2, networkHits)
+        assertEquals(3, networkHits)
     }
 }

@@ -62,11 +62,11 @@ object VodMediaCache {
     private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
     private const val LIVE_CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 128L * 1024L * 1024L
-    // Combined VOD + Live TV disk cache ceiling is strictly <= 100 MB on both Mobile (94 MiB) & Fire TV (84 MiB)
-    internal const val MAX_COMBINED_MEDIA_CACHE_BYTES = 96L * 1024L * 1024L
-    internal const val VOD_CACHE_CAP_BYTES_MOBILE = 74L * 1024L * 1024L
-    internal const val VOD_CACHE_CAP_BYTES_TV = 64L * 1024L * 1024L
-    internal const val LIVE_DISK_CACHE_CAP_BYTES = 20L * 1024L * 1024L
+    // Generous session caches bounded by free device space (purged on TV exit / app exit).
+    // Coil image_cache & poster_rescue_cache are separate and untouched.
+    internal const val VOD_CACHE_CAP_BYTES_MOBILE = 512L * 1024L * 1024L
+    internal const val VOD_CACHE_CAP_BYTES_TV = 320L * 1024L * 1024L
+    internal const val LIVE_DISK_CACHE_CAP_BYTES = 192L * 1024L * 1024L
     internal const val VOD_CACHE_DIR_NAME = "vod_media_cache_v2"
     internal const val LIVE_CACHE_DIR_NAME = "live_media_cache_v1"
 
@@ -172,6 +172,15 @@ object VodMediaCache {
 
     @Volatile
     private var activeLivePrefetchJob: Job? = null
+
+    @Volatile
+    private var activeLivePrewarmJob: Job? = null
+
+    @Volatile
+    private var activeLivePrewarmChannelId: String? = null
+
+    @Volatile
+    private var activeLiveChannelScope: String = ""
 
     private val prefetchedLiveSegmentKeys = LinkedHashSet<String>()
     private val livePrefetchLock = Any()
@@ -344,7 +353,7 @@ object VodMediaCache {
                 val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
                     minOf(
                         targetCapBytes,
-                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 2L).coerceAtLeast(32L * 1024L * 1024L)
+                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 3L).coerceAtLeast(32L * 1024L * 1024L)
                     )
                 } else {
                     targetCapBytes
@@ -383,7 +392,7 @@ object VodMediaCache {
                 val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
                     minOf(
                         LIVE_DISK_CACHE_CAP_BYTES,
-                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 6L).coerceAtLeast(10L * 1024L * 1024L)
+                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 4L).coerceAtLeast(16L * 1024L * 1024L)
                     )
                 } else {
                     LIVE_DISK_CACHE_CAP_BYTES
@@ -399,6 +408,53 @@ object VodMediaCache {
                     }
                 }
             }.getOrNull()
+        }
+    }
+
+    fun prepareForLiveChannel(channelId: String) {
+        val cleanId = channelId.trim()
+        if (cleanId.isEmpty()) return
+        if (activeLiveChannelScope != cleanId) {
+            cancelLivePrefetch()
+            if (activeLivePrewarmChannelId != cleanId) {
+                activeLivePrewarmJob?.cancel()
+                activeLivePrewarmJob = null
+                activeLivePrewarmChannelId = null
+            }
+            LiveSegmentMemoryCache.clear()
+            activeLiveChannelScope = cleanId
+        }
+    }
+
+    fun isLiveChannelWarmedOrActive(channelId: String): Boolean {
+        val cleanId = channelId.trim()
+        if (cleanId.isEmpty()) return false
+        return activeLiveChannelScope == cleanId &&
+            (activeLivePrewarmChannelId == cleanId || LiveSegmentMemoryCache.currentSizeBytes() > 0L)
+    }
+
+    /**
+     * Releases and deletes ONLY Live TV RAM + disk caches when exiting TV playback or leaving
+     * the TV section, keeping VOD and Coil/poster image caches completely intact.
+     */
+    fun clearLiveMediaCachesOnExit(context: Context) {
+        val appContext = context.applicationContext
+        activeLivePrewarmJob?.cancel()
+        activeLivePrewarmJob = null
+        activeLivePrewarmChannelId = null
+        cancelLivePrefetch()
+        LiveSegmentMemoryCache.clear()
+        activeLiveChannelScope = ""
+        synchronized(cacheLock) {
+            runCatching { liveSimpleCache?.release() }
+            liveSimpleCache = null
+            liveCacheInitAttempted = false
+            runCatching {
+                val dir = File(appContext.cacheDir, LIVE_CACHE_DIR_NAME)
+                if (dir.exists()) {
+                    dir.deleteRecursively()
+                }
+            }
         }
     }
 
@@ -428,12 +484,16 @@ object VodMediaCache {
      */
     fun clearAllMediaCachesOnExit(context: Context) {
         val appContext = context.applicationContext
+        activeLivePrewarmJob?.cancel()
+        activeLivePrewarmJob = null
+        activeLivePrewarmChannelId = null
         cancelPrewarm()
         cancelLivePrefetch()
         resolutionCache.clear()
         inFlightVodResolves.clear()
         vodHostDegradedUntil.clear()
         LiveSegmentMemoryCache.clear()
+        activeLiveChannelScope = ""
         synchronized(cacheLock) {
             runCatching { simpleCache?.release() }
             simpleCache = null
@@ -614,7 +674,13 @@ object VodMediaCache {
     }
 
     private val liveSegmentCacheKeyFactory = CacheKeyFactory { dataSpec ->
-        dataSpec.key ?: LiveSegmentMemoryCache.canonicalKey(dataSpec.uri.toString())
+        val rawKey = dataSpec.key ?: LiveSegmentMemoryCache.canonicalKey(dataSpec.uri.toString())
+        val scope = activeLiveChannelScope
+        if (scope.isNotBlank() && rawKey.isNotEmpty() && !rawKey.startsWith("ch:")) {
+            "ch:$scope|$rawKey"
+        } else {
+            rawKey
+        }
     }
 
     private fun isCacheableLiveSegmentSpec(dataSpec: DataSpec): Boolean {
@@ -627,7 +693,7 @@ object VodMediaCache {
         val hasSegExt = ".ts" in path || ".m4s" in path || ".aac" in path || ".mp4" in path ||
             ".ts" in raw || ".m4s" in raw || ".aac" in raw
         if (!hasSegExt) return false
-        if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > 10L * 1024L * 1024L) {
+        if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > 16L * 1024L * 1024L) {
             return false
         }
         return true
@@ -670,9 +736,9 @@ object VodMediaCache {
 
     /**
      * Builds a resilient Live TV [DataSource.Factory] wrapping ALL HTTP Live channels (single-URL
-     * or multi-CDN) in [LiveResilientDataSourceFactory] with RAM segment caching, plus a bounded
-     * 20 MB [SimpleCache] disk ring for HLS media segments only (never caching `.m3u8` playlists
-     * or endless non-HLS streams).
+     * or multi-CDN) in [LiveResilientDataSourceFactory] with RAM segment caching, plus a generous
+     * session-scoped [SimpleCache] disk ring for HLS media segments only (never caching `.m3u8`
+     * playlists or endless non-HLS streams). Purged completely on TV exit / app exit.
      */
     fun buildLiveDataSourceFactory(
         context: Context,
@@ -698,7 +764,7 @@ object VodMediaCache {
         )
         val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
             mirrors = orderedMirrors,
-            enableSegmentCache = false,
+            enableSegmentCache = true,
             fallbackFactory = rawHttpDataSourceFactory,
             endpointFactoryProvider = { mirror ->
                 if (mirror.url == targetUrl.trim()) {
@@ -765,10 +831,15 @@ object VodMediaCache {
                 if (clean.isEmpty()) return@mapNotNull null
                 val key = LiveSegmentMemoryCache.canonicalKey(clean)
                 if (key.isEmpty()) return@mapNotNull null
-                val alreadyCached = runCatching {
-                    liveCache.getCachedLength(key, 0L, 1L) > 0L
+                val alreadyInMem = LiveSegmentMemoryCache.get(clean) != null
+                val diskKey = run {
+                    val scope = activeLiveChannelScope
+                    if (scope.isNotBlank() && !key.startsWith("ch:")) "ch:$scope|$key" else key
+                }
+                val alreadyInDisk = runCatching {
+                    liveCache.getCachedLength(diskKey, 0L, 1L) > 0L
                 }.getOrDefault(false)
-                if (alreadyCached || !prefetchedLiveSegmentKeys.add(key)) {
+                if (alreadyInMem || alreadyInDisk || !prefetchedLiveSegmentKeys.add(diskKey)) {
                     null
                 } else {
                     while (prefetchedLiveSegmentKeys.size > 96) {
@@ -789,7 +860,7 @@ object VodMediaCache {
                     launch {
                         runCatching {
                             gate.withPermit {
-                                withTimeoutOrNull(7_000L) {
+                                withTimeoutOrNull(12_000L) {
                                     val ds = liveDataSourceFactory.createDataSource()
                                     val spec = DataSpec.Builder()
                                         .setUri(segUrl)
@@ -798,7 +869,7 @@ object VodMediaCache {
                                         ds.open(spec)
                                         val buf = ByteArray(16 * 1024)
                                         var totalRead = 0L
-                                        while (totalRead < 8L * 1024L * 1024L) {
+                                        while (totalRead < 16L * 1024L * 1024L) {
                                             currentCoroutineContext().ensureActive()
                                             val r = ds.read(buf, 0, buf.size)
                                             if (r <= 0) break
@@ -865,7 +936,8 @@ object VodMediaCache {
 
     fun cancelPrewarm(
         keepVodMediaId: String? = null,
-        keepVodEpisodeId: String? = null
+        keepVodEpisodeId: String? = null,
+        keepLiveChannelId: String? = null
     ) {
         val keepVodBase = keepVodMediaId?.takeIf { it.isNotBlank() }?.let { baseVodKey(it, keepVodEpisodeId) }
         val activeBaseMatches = keepVodBase != null &&
@@ -879,11 +951,203 @@ object VodMediaCache {
             activeBatchPrewarmJob?.cancel()
             activeBatchPrewarmJob = null
         }
-        if (keepVodBase == null) {
+        val keepLive = !keepLiveChannelId.isNullOrBlank() &&
+            keepLiveChannelId.trim() == activeLivePrewarmChannelId
+        if (!keepLive) {
+            activeLivePrewarmJob?.cancel()
+            activeLivePrewarmJob = null
+            activeLivePrewarmChannelId = null
+        }
+        if (keepVodBase == null && !keepLive) {
             activeNextEpisodePrewarmJob?.cancel()
             activeNextEpisodePrewarmJob = null
             cancelLivePrefetch()
+        } else if (keepVodBase == null && keepLive) {
+            activeNextEpisodePrewarmJob?.cancel()
+            activeNextEpisodePrewarmJob = null
         }
+    }
+
+    /**
+     * Resolves and pre-warms the last watched Live TV channel during Splash so pressing TV
+     * immediately hits a warm portal resolution, warm DNS/TLS socket, and pre-cached trailing
+     * HLS segments in both RAM ([LiveSegmentMemoryCache]) and disk (`live_media_cache_v1`).
+     */
+    fun prewarmLiveChannelAsync(
+        context: Context,
+        channelId: String,
+        preferredHeight: Int,
+        resolveBlock: suspend () -> Result<ResolvedStream>
+    ): Job? {
+        val cleanChannelId = channelId.trim()
+        if (cleanChannelId.isEmpty()) return null
+        if (activeLivePrewarmChannelId == cleanChannelId && activeLivePrewarmJob?.isActive == true) {
+            return activeLivePrewarmJob
+        }
+        activeLivePrewarmJob?.cancel()
+        activeLivePrewarmChannelId = cleanChannelId
+        prepareForLiveChannel(cleanChannelId)
+        val appCtx = context.applicationContext
+        val job = prewarmScope.launch {
+            try {
+                withTimeoutOrNull(5_500L) {
+                    runCatching { getOrCreateLiveCache(appCtx) }
+                    val stream = resolveBlock().getOrNull() ?: return@withTimeoutOrNull
+                    currentCoroutineContext().ensureActive()
+                    val targetUrl = stream.url.trim()
+                    if (targetUrl.isBlank() ||
+                        (!targetUrl.startsWith("http://", ignoreCase = true) &&
+                            !targetUrl.startsWith("https://", ignoreCase = true))
+                    ) {
+                        return@withTimeoutOrNull
+                    }
+                    val targetHeaders = stream.headers
+                    val hostList = buildList {
+                        runCatching { Uri.parse(targetUrl).host }.getOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
+                        stream.backupUrls.forEach { b ->
+                            runCatching { Uri.parse(b.url).host }.getOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }.distinct()
+                    if (hostList.isNotEmpty()) {
+                        DnsXResolver.prewarmHostsAsync(hostList)
+                    }
+
+                    val liveClient = DnsXResolver.playerStreamOkHttpClient()
+                    val userAgent = targetHeaders.entries
+                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                        ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
+                    val isHls = stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+                        targetUrl.contains(".m3u8", ignoreCase = true) ||
+                        Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
+
+                    val rawHttpFactory = OkHttpDataSource.Factory(liveClient).apply {
+                        setUserAgent(userAgent)
+                        if (targetHeaders.isNotEmpty()) {
+                            setDefaultRequestProperties(targetHeaders)
+                        }
+                    }
+                    val liveFactory = buildLiveDataSourceFactory(
+                        context = appCtx,
+                        rawHttpDataSourceFactory = rawHttpFactory,
+                        fallbackFactory = rawHttpFactory,
+                        targetUrl = targetUrl,
+                        isHls = isHls,
+                        targetHeaders = targetHeaders,
+                        backupMirrors = stream.backupUrls,
+                        resilientHttpClient = liveClient,
+                        userAgent = userAgent
+                    )
+
+                    fun readPlaylistText(urlToFetch: String): Pair<String, String>? {
+                        val ds = liveFactory.createDataSource()
+                        return try {
+                            ds.open(DataSpec.Builder().setUri(urlToFetch).build())
+                            val finalUrl = ds.uri?.toString()?.takeIf { it.isNotBlank() } ?: urlToFetch
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(8 * 1024)
+                            var total = 0
+                            while (total < 1024 * 1024) {
+                                val r = ds.read(buf, 0, buf.size)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                total += r
+                            }
+                            finalUrl to out.toString(Charsets.UTF_8.name())
+                        } finally {
+                            runCatching { ds.close() }
+                        }
+                    }
+
+                    if (!isHls) {
+                        val ds = liveFactory.createDataSource()
+                        runCatching {
+                            ds.open(DataSpec.Builder().setUri(targetUrl).build())
+                            val buf = ByteArray(16 * 1024)
+                            ds.read(buf, 0, buf.size)
+                        }
+                        runCatching { ds.close() }
+                        return@withTimeoutOrNull
+                    }
+
+                    val (firstFinalUrl, firstBody) = runCatching { readPlaylistText(targetUrl) }.getOrNull()
+                        ?: return@withTimeoutOrNull
+                    currentCoroutineContext().ensureActive()
+
+                    var mediaUrl = firstFinalUrl
+                    var mediaBody = firstBody
+                    if (mediaBody.contains("-STREAM-INF", ignoreCase = true)) {
+                        val variantCandidates = parseMasterHlsVariants(mediaBody, mediaUrl)
+                        if (variantCandidates.isNotEmpty()) {
+                            val chosenVariantUrl = selectMasterVariantUrl(variantCandidates, preferredHeight)
+                            if (chosenVariantUrl != null) {
+                                val subPair = runCatching { readPlaylistText(chosenVariantUrl) }.getOrNull()
+                                if (subPair != null) {
+                                    mediaUrl = subPair.first
+                                    mediaBody = subPair.second
+                                }
+                            }
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+
+                    val parsedMediaUri = Uri.parse(mediaUrl)
+                    val streamKey = "$cleanChannelId|${parsedMediaUri.path.orEmpty()}"
+                    val httpUrl = runCatching { okhttp3.HttpUrl.Companion.run { mediaUrl.toHttpUrlOrNull() } }.getOrNull()
+                    val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
+                        rawManifest = mediaBody,
+                        streamKey = streamKey,
+                        baseUrl = httpUrl
+                    )
+                    val segsToWarm = processed.prefetchTargets.takeLast(3)
+                    if (segsToWarm.isNotEmpty()) {
+                        prefetchLiveSegmentsAsync(
+                            context = appCtx,
+                            segmentUrls = segsToWarm,
+                            liveDataSourceFactory = liveFactory
+                        )
+                        activeLivePrefetchJob?.join()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Best-effort Live prewarm
+            }
+        }
+        activeLivePrewarmJob = job
+        return job
+    }
+
+    private fun parseMasterHlsVariants(masterText: String, baseUrl: String): List<Pair<Int, String>> {
+        val base = runCatching { okhttp3.HttpUrl.Companion.run { baseUrl.toHttpUrlOrNull() } }.getOrNull()
+            ?: return emptyList()
+        val lines = masterText.split(Regex("""\r?\n"""))
+        val out = mutableListOf<Pair<Int, String>>()
+        var pendingHeight = -1
+        for (raw in lines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                val resMatch = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE).find(line)
+                pendingHeight = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            } else if (!line.startsWith("#") && pendingHeight >= 0) {
+                val resolved = base.resolve(line)?.toString()?.trim().orEmpty()
+                if (resolved.isNotEmpty()) {
+                    out += pendingHeight to resolved
+                }
+                pendingHeight = -1
+            }
+        }
+        return out
+    }
+
+    private fun selectMasterVariantUrl(variants: List<Pair<Int, String>>, preferredHeight: Int): String? {
+        if (variants.isEmpty()) return null
+        if (preferredHeight <= 0) return variants.maxByOrNull { it.first }?.second ?: variants.first().second
+        val sorted = variants.sortedBy { it.first }
+        return sorted.lastOrNull { it.first in 1..preferredHeight }?.second
+            ?: sorted.firstOrNull { it.first > preferredHeight }?.second
+            ?: variants.first().second
     }
 
     private suspend fun prewarmSingleVod(

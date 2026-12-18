@@ -638,14 +638,14 @@ object DnsXResolver : Dns {
                         )
                     val tunedChain = when {
                         isPlaylist -> chain
-                            .withConnectTimeout(8_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(12_000, TimeUnit.MILLISECONDS)
+                            .withConnectTimeout(5_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(8_000, TimeUnit.MILLISECONDS)
                         isSegment -> chain
-                            .withConnectTimeout(10_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(18_000, TimeUnit.MILLISECONDS)
+                            .withConnectTimeout(6_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(10_000, TimeUnit.MILLISECONDS)
                         else -> chain
-                            .withConnectTimeout(10_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(25_000, TimeUnit.MILLISECONDS)
+                            .withConnectTimeout(6_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(14_000, TimeUnit.MILLISECONDS)
                     }
                     val response = tunedChain.proceed(req)
                     if (liveSessionGeneration.get() != freshGen) {

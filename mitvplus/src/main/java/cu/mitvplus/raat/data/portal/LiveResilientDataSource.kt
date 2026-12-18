@@ -34,9 +34,13 @@ data class LiveMirrorEndpoint(
  */
 object LiveSegmentMemoryCache {
 
-    private const val MAX_CACHE_BYTES = 16L * 1024L * 1024L
-    private const val MAX_ENTRY_BYTES = 6 * 1024 * 1024
-    private const val MAX_ENTRY_AGE_MS = 90_000L
+    private val maxCacheBytes: Long by lazy {
+        val heapBytes = Runtime.getRuntime().maxMemory().coerceAtLeast(64L * 1024L * 1024L)
+        (heapBytes / 6L).coerceIn(24L * 1024L * 1024L, 96L * 1024L * 1024L)
+    }
+    private const val MAX_ENTRY_BYTES = 10 * 1024 * 1024
+    private const val MAX_ENTRY_COUNT = 128
+    private const val MAX_ENTRY_AGE_MS = 180_000L
 
     private data class CachedSegment(
         val bytes: ByteArray,
@@ -44,7 +48,7 @@ object LiveSegmentMemoryCache {
     )
 
     private val lock = Any()
-    private val entries = LinkedHashMap<String, CachedSegment>(32, 0.75f, true)
+    private val entries = LinkedHashMap<String, CachedSegment>(48, 0.75f, true)
     private var totalBytes: Long = 0L
 
     fun canonicalKey(url: String): String {
@@ -86,7 +90,7 @@ object LiveSegmentMemoryCache {
             entries[key] = CachedSegment(bytes = bytes, storedAtMs = nowMs)
             totalBytes += bytes.size.toLong()
             val it = entries.entries.iterator()
-            while (it.hasNext() && (totalBytes > MAX_CACHE_BYTES || entries.size > 48)) {
+            while (it.hasNext() && (totalBytes > maxCacheBytes || entries.size > MAX_ENTRY_COUNT)) {
                 val evicted = it.next()
                 totalBytes = (totalBytes - evicted.value.bytes.size).coerceAtLeast(0L)
                 it.remove()
@@ -283,9 +287,7 @@ internal class LiveResilientDataSource(
             origInMirrorHosts || (redirectOriginMirrorIdx != null && redirectOriginMirrorIdx != mirrorIdx) -> {
                 val origPath = origUri.encodedPath.orEmpty()
                 val isRootPlaylist = isPlaylistRequest &&
-                    (origUri.toString() == mirrors.firstOrNull()?.url ||
-                        origPath in mirrorRootPaths ||
-                        redirectOriginMirrorIdx != null)
+                    (origUri.toString() == mirrors.firstOrNull()?.url || origPath in mirrorRootPaths)
                 if (isRootPlaylist) {
                     mirrorUri
                 } else {
@@ -425,7 +427,8 @@ internal class LiveResilientDataSource(
             }
         }
 
-        val maxAttempts = if (mirrorCount > 1) mirrorCount * 2 else 2
+        val maxAttempts = if (mirrorCount > 1) mirrorCount + 1 else 2
+        val failedMirrors = BooleanArray(mirrorCount)
         var lastErr: IOException? = null
         var retriedSameHost = false
         var attempt = 0
@@ -472,10 +475,12 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
+                failedMirrors[currentMirrorIdx] = true
                 if (mirrorCount > 1 || e.responseCode != 404) {
                     VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
                 }
                 if (mirrorCount > 1) {
+                    if (failedMirrors.all { it }) throw e
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
                 } else if (e.responseCode == 404 && !isPlaylistRequest && !isProgressiveLiveStream && !retriedSameHost) {
@@ -487,18 +492,22 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                if (!retriedSameHost && !isRetry) {
-                    retriedSameHost = true
-                } else if (mirrorCount > 1) {
+                failedMirrors[currentMirrorIdx] = true
+                if (mirrorCount > 1) {
                     clearDnsForUrl(mirror.url)
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
+                    if (failedMirrors.all { it }) throw io
+                } else if (!retriedSameHost && !isRetry) {
+                    retriedSameHost = true
+                } else {
+                    throw io
                 }
             }
 
             attempt++
             if (attempt < maxAttempts) {
-                val sleepMs = if (mirrorCount > 1 && !retriedSameHost) 70L else 220L
+                val sleepMs = if (mirrorCount > 1) 40L else 180L
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {
@@ -554,40 +563,6 @@ internal class LiveResilientDataSource(
                         } else {
                             teeOverflowed = true
                             teeBuffer = null
-                        }
-                    }
-
-                    // Detect Starlink/CDN edge throttling mid-segment and fail over immediately
-                    if (!isPlaylistRequest &&
-                        !isProgressiveLiveStream &&
-                        !slowSegmentRotatedOnce &&
-                        mirrors.size > 1 &&
-                        segmentBytesRead >= 64 * 1024L
-                    ) {
-                        val elapsedMs = (System.nanoTime() - segmentOpenedNanoTime) / 1_000_000L
-                        if (elapsedMs >= MIN_LIVE_THROTTLE_WINDOW_MS) {
-                            val bytesPerSec = (segmentBytesRead * 1000L) / elapsedMs.coerceAtLeast(1L)
-                            if (bytesPerSec < MIN_LIVE_SUSTAINED_BYTES_PER_SEC) {
-                                slowSegmentRotatedOnce = true
-                                mirrors.getOrNull(currentMirrorIdx)?.url?.let { slowUrl ->
-                                    VodMediaCache.markVodCdnHostDegraded(slowUrl, cooldownMs = 45_000L)
-                                    clearDnsForUrl(slowUrl)
-                                }
-                                closeUpstreamQuietly()
-                                val base = rootSpec ?: return n
-                                val remaining = if (requestEndOffset != C.LENGTH_UNSET.toLong()) {
-                                    (requestEndOffset - currentPosition).coerceAtLeast(1L)
-                                } else {
-                                    C.LENGTH_UNSET.toLong()
-                                }
-                                currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
-                                openWithMirrorFailover(
-                                    baseSpec = base,
-                                    startPos = currentPosition,
-                                    reqLen = remaining,
-                                    isRetry = true
-                                )
-                            }
                         }
                     }
                 }
@@ -687,10 +662,8 @@ internal class LiveResilientDataSource(
     }
 
     companion object {
-        private const val MAX_CACHEABLE_BYTES = 6L * 1024L * 1024L
-        private const val MAX_TEE_SEGMENT_BYTES = 6 * 1024 * 1024
-        private const val MIN_LIVE_THROTTLE_WINDOW_MS = 7_500L
-        private const val MIN_LIVE_SUSTAINED_BYTES_PER_SEC = 36_000L
+        private const val MAX_CACHEABLE_BYTES = 10L * 1024L * 1024L
+        private const val MAX_TEE_SEGMENT_BYTES = 10 * 1024 * 1024
         private const val TAG = "LiveResilientDS"
     }
 }

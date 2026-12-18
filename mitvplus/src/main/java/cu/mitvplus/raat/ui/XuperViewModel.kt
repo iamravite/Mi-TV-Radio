@@ -671,6 +671,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (prevTab == HomeTab.LIVE && tab != HomeTab.LIVE) {
             liveCategoryLoadJob?.cancel()
             liveBootstrapJob?.cancel()
+            cancelActivePlaybackConnections(closeLiveSockets = true)
+            cu.mitvplus.raat.data.portal.LiveSegmentMemoryCache.clear()
+            viewModelScope.launch(Dispatchers.IO) {
+                VodMediaCache.clearLiveMediaCachesOnExit(appContext)
+            }
             _uiState.update {
                 it.copy(isLoadingLiveCategory = false, isSyncingMoreLiveChannels = false)
             }
@@ -1046,9 +1051,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val activeTab = _uiState.value.activeTab.takeIf { it != HomeTab.LIVE && it != HomeTab.YOUTUBE } ?: HomeTab.FEATURED
         _uiState.update { it.copy(catalogState = CatalogLoadState.Loading) }
 
-        val sessionWarmJob = if (!allowLiveReplacement) {
+        val sessionWarmJob = if (!allowLiveReplacement && hasInternetNetwork()) {
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { networkRepo.portalClient.ensureSession() }
+                runCatching { networkRepo.portalClient.resetIdentity() }
             }
         } else {
             null
@@ -1138,6 +1143,45 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        val hasOnlineNetwork = hasInternetNetwork()
+        val lastWatchedLiveChannel = if (!allowLiveReplacement &&
+            hasOnlineNetwork &&
+            (prefsForPrewarm.lastWatchedChannelId.isNotBlank() || prefsForPrewarm.recentLiveChannels.isNotEmpty())
+        ) {
+            if (!hasPreloadedLiveDiskCache) {
+                preloadLiveDiskCachesIfNeeded(publishToUi = false)
+            }
+            val lastId = prefsForPrewarm.lastWatchedChannelId
+            if (lastId.isNotBlank()) {
+                knownChannelsById[lastId]
+                    ?: prefsForPrewarm.recentLiveChannels.firstOrNull { it.id == lastId }
+                    ?: _uiState.value.liveChannels.firstOrNull { it.id == lastId }
+                    ?: prefsForPrewarm.recentLiveChannels.firstOrNull()
+            } else {
+                prefsForPrewarm.recentLiveChannels.firstOrNull()
+            }
+        } else {
+            null
+        }
+        val liveChannelPrewarmJob = if (lastWatchedLiveChannel != null) {
+            val prefH = prefsForPrewarm.perChannelResolutionHeight[lastWatchedLiveChannel.id]
+                ?: prefsForPrewarm.preferredResolutionHeight
+            VodMediaCache.prewarmLiveChannelAsync(
+                context = appContext,
+                channelId = lastWatchedLiveChannel.id,
+                preferredHeight = prefH
+            ) {
+                networkRepo.resolveLiveStream(
+                    channel = lastWatchedLiveChannel,
+                    preferredHeight = prefH,
+                    trackIndex = null,
+                    force = false
+                )
+            }
+        } else {
+            null
+        }
+
         vodByTab.clear()
         vodByTab.putAll(initialTabMap)
         projectedVodSource = initialBase
@@ -1163,7 +1207,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             HomeTab.ANIME,
             HomeTab.NOVELAS
         )
-        val hasOnlineNetwork = hasInternetNetwork()
         val tabsToSyncInSplash = novedadesVodTabs.filter { tab ->
             val syncedThisSession = (vodTabSessionSyncedAtMs[tab] ?: 0L).let {
                 it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
@@ -1171,7 +1214,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             allowLiveReplacement || tab !in freshCachedVodTabs || !syncedThisSession
         }
 
-        // During Splash: warm Continue Watching + sync ALL Novedades VOD categories & subscribed YouTube
+        // During Splash: warm Continue Watching + last watched Live channel + sync ALL Novedades VOD categories & subscribed YouTube
         // so Novedades is complete on launch and never swaps cards while the user navigates.
         val splashSyncBudgetMs = if (hasOnlineNetwork) 8_500L else 120L
         withTimeoutOrNull(splashSyncBudgetMs) {
@@ -1180,6 +1223,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     launch {
                         withTimeoutOrNull(4_200L) {
                             continueWatchingPrewarmJob.join()
+                        }
+                    }
+                }
+                if (liveChannelPrewarmJob != null) {
+                    launch {
+                        withTimeoutOrNull(4_500L) {
+                            liveChannelPrewarmJob.join()
                         }
                     }
                 }
@@ -1667,6 +1717,9 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (prevOpen != null) {
             cancelActivePlaybackConnections(closeLiveSockets = prevOpen is PlayerTarget.Live)
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            VodMediaCache.clearLiveMediaCachesOnExit(appContext)
+        }
         isPlayerBufferingFlow.value = true
         isPlaybackActiveFlow.value = true
         cacheVodItem(item)
@@ -1698,10 +1751,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLivePlayback(channel: LiveChannel) {
-        VodMediaCache.cancelPrewarm()
+        VodMediaCache.cancelPrewarm(keepLiveChannelId = channel.id)
+        VodMediaCache.prepareForLiveChannel(channel.id)
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
-        if (currentOpen == null || (currentOpen as? PlayerTarget.Live)?.channel?.id != channel.id) {
+        val isSameAsOpen = (currentOpen as? PlayerTarget.Live)?.channel?.id == channel.id
+        val isPrewarmedForTarget = currentOpen == null && VodMediaCache.isLiveChannelWarmedOrActive(channel.id)
+        if (!isSameAsOpen && !isPrewarmedForTarget) {
             cancelActivePlaybackConnections(closeLiveSockets = true)
         }
         isPlayerBufferingFlow.value = true
@@ -1733,6 +1789,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             cancelActivePlaybackConnections(
                 closeLiveSockets = previousTarget is PlayerTarget.Live || target is PlayerTarget.Live
             )
+            if (target is PlayerTarget.Live) {
+                VodMediaCache.prepareForLiveChannel(target.channel.id)
+            } else if (previousTarget is PlayerTarget.Live) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    VodMediaCache.clearLiveMediaCachesOnExit(appContext)
+                }
+            }
             isPlayerBufferingFlow.value = true
         }
         isPlaybackActiveFlow.value = true
@@ -1770,6 +1833,11 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         isPlayerBufferingFlow.value = false
         cancelActivePlaybackConnections(closeLiveSockets = closingLiveChannel != null)
         if (closingLiveChannel != null) {
+            VodMediaCache.cancelLivePrefetch()
+            cu.mitvplus.raat.data.portal.LiveSegmentMemoryCache.clear()
+            viewModelScope.launch(Dispatchers.IO) {
+                VodMediaCache.clearLiveMediaCachesOnExit(appContext)
+            }
             knownChannelsById[closingLiveChannel.id] = closingLiveChannel
             homeFocusByTab[HomeTab.LIVE] = "home_live_ch_${closingLiveChannel.id}"
         }

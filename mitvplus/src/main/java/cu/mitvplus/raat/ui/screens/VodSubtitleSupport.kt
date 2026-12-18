@@ -337,7 +337,7 @@ internal object VodSubtitleSupport {
     ): Int = when {
         isYouTubeVod -> 5
         !isLiveTarget -> 6
-        else -> 5
+        else -> 2
     }
 
     fun shouldShowPlayerLoader(
