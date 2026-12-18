@@ -1176,6 +1176,14 @@ fun Media3PlayerHost(
             },
             onFailure = { err ->
                 if (err is CancellationException) throw err
+                if (activeTarget is PlayerTarget.Live) {
+                    LiveDebugTelemetry.recordLoadError(
+                        kind = "PORTAL",
+                        host = "resolveLive",
+                        detail = err.message.orEmpty().ifBlank { err.javaClass.simpleName },
+                        willRetry = false
+                    )
+                }
                 isResolvingStream = false
                 isBuffering = false
                 isWaitingResumeSync = false
@@ -2306,7 +2314,7 @@ fun Media3PlayerHost(
                     if (!failingLiveUrl.isNullOrBlank()) {
                         VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 25_000L)
                     }
-                    if (blockedError || liveAutoRecoveryCount >= 1) {
+                    if (liveAutoRecoveryCount >= 1) {
                         autoResetNextRetry = true
                     }
                     isBuffering = true
@@ -2425,7 +2433,14 @@ fun Media3PlayerHost(
                 val host = loadEventInfo.uri.host.orEmpty()
                 val detail = when (error) {
                     is HttpDataSource.InvalidResponseCodeException -> "HTTP ${error.responseCode}"
-                    else -> "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                    else -> {
+                        val msg = error.message.orEmpty()
+                        if (msg.contains("Malformed URL", ignoreCase = true)) {
+                            "${error.javaClass.simpleName}: $msg [${loadEventInfo.uri}]"
+                        } else {
+                            "${error.javaClass.simpleName}: $msg"
+                        }
+                    }
                 }
                 LiveDebugTelemetry.recordLoadError(kind, host, detail, willRetry = true)
             }

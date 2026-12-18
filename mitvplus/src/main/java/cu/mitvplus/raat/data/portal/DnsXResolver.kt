@@ -73,6 +73,7 @@ object DnsXResolver : Dns {
     private data class LiveClientBundle(
         val generation: Long,
         val client: OkHttpClient,
+        val maskedSniClient: OkHttpClient,
         val openSockets: MutableSet<Socket>
     )
 
@@ -80,6 +81,10 @@ object DnsXResolver : Dns {
     private val _networkChangeVersion = MutableStateFlow(0L)
     val networkChangeVersion: StateFlow<Long> = _networkChangeVersion.asStateFlow()
     private val socketTeardownExecutor by lazy { Executors.newSingleThreadExecutor() }
+    private val cacheFlyHostRegex = Regex(
+        """swzablvpm|kyalbhxgw|m3x8o50te|qnrgmzpcw|faolmbghu""",
+        RegexOption.IGNORE_CASE
+    )
 
     private fun buildBoundedDispatcher(maxTotal: Int, maxPerHost: Int): Dispatcher =
         Dispatcher().apply {
@@ -95,6 +100,49 @@ object DnsXResolver : Dns {
         } else {
             cache.remove(host.trim().lowercase())
         }
+    }
+
+    fun cachedIpsFor(host: String?): List<String> {
+        val clean = host?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return emptyList()
+        if (isIpv4(clean)) return listOf(clean)
+        return cache[clean]?.addresses?.mapNotNull { it.hostAddress }.orEmpty()
+    }
+
+    fun isCacheFlyIp(ip: String?): Boolean {
+        val clean = ip?.trim().orEmpty()
+        return clean.startsWith("66.225.") ||
+            clean.startsWith("205.234.") ||
+            clean.startsWith("167.99.")
+    }
+
+    fun isCacheFlyHost(host: String?, resolvedIps: List<String> = cachedIpsFor(host)): Boolean {
+        val clean = host?.trim().orEmpty()
+        if (isCacheFlyIp(clean)) return true
+        if (resolvedIps.any { isCacheFlyIp(it) }) return true
+        return clean.isNotEmpty() && cacheFlyHostRegex.containsMatchIn(clean)
+    }
+
+    /**
+     * Rotates the cached IP order for [host] so the next OkHttp call dials a different CDN edge IP
+     * (mirrors WebOS `dnsx.dial`), or clears single-IP cache entries to force a fresh lookup.
+     */
+    fun rotateHostIp(host: String?) {
+        val clean = host?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty() || isIpv4(clean)) return
+        val existing = cache[clean]
+        if (existing != null && existing.addresses.size > 1) {
+            val rotated = existing.addresses.drop(1) + existing.addresses.first()
+            cache[clean] = existing.copy(addresses = rotated)
+        } else {
+            cache.remove(clean)
+        }
+    }
+
+    fun evictLiveConnections() {
+        val bundle = activeLiveBundleRef.get() ?: return
+        runCatching { bundle.client.connectionPool.evictAll() }
+        runCatching { bundle.maskedSniClient.connectionPool.evictAll() }
     }
 
     /**
@@ -149,6 +197,8 @@ object DnsXResolver : Dns {
 
     fun playerStreamOkHttpClient(): OkHttpClient = getOrCreateLiveClientBundle().client
 
+    fun liveMaskedSniOkHttpClient(): OkHttpClient = getOrCreateLiveClientBundle().maskedSniClient
+
     fun rawPlayerStreamOkHttpClient(): OkHttpClient = getOrCreateLiveClientBundle().client
 
     fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
@@ -160,7 +210,9 @@ object DnsXResolver : Dns {
     fun imageOkHttpClient(): OkHttpClient = imageClient
 
     fun cancelLiveStreamCalls() {
-        activeLiveBundleRef.get()?.client?.dispatcher?.cancelAll()
+        val bundle = activeLiveBundleRef.get() ?: return
+        runCatching { bundle.client.dispatcher.cancelAll() }
+        runCatching { bundle.maskedSniClient.dispatcher.cancelAll() }
     }
 
     /**
@@ -172,6 +224,7 @@ object DnsXResolver : Dns {
         liveSessionGeneration.incrementAndGet()
         val retired = activeLiveBundleRef.getAndSet(null) ?: return
         runCatching { retired.client.dispatcher.cancelAll() }
+        runCatching { retired.maskedSniClient.dispatcher.cancelAll() }
         runCatching {
             socketTeardownExecutor.execute {
                 val sockets = synchronized(retired.openSockets) {
@@ -181,7 +234,9 @@ object DnsXResolver : Dns {
                     runCatching { sock.close() }
                 }
                 runCatching { retired.client.connectionPool.evictAll() }
+                runCatching { retired.maskedSniClient.connectionPool.evictAll() }
                 runCatching { retired.client.dispatcher.executorService.shutdownNow() }
+                runCatching { retired.maskedSniClient.dispatcher.executorService.shutdownNow() }
             }
         }
     }
@@ -298,6 +353,36 @@ object DnsXResolver : Dns {
         }.socketFactory
     }
 
+    private val cacheFlyMaskedSniSslSocketFactory: javax.net.ssl.SSLSocketFactory by lazy {
+        val delegate = trustAllSslSocketFactory
+        object : javax.net.ssl.SSLSocketFactory() {
+            private fun applyMaskedSni(socket: Socket): Socket {
+                if (socket is javax.net.ssl.SSLSocket && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                    runCatching {
+                        val params = socket.sslParameters
+                        params.serverNames = listOf(javax.net.ssl.SNIHostName("cachefly.net"))
+                        socket.sslParameters = params
+                    }
+                }
+                return socket
+            }
+
+            override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+            override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+            override fun createSocket(): Socket = applyMaskedSni(delegate.createSocket())
+            override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
+                applyMaskedSni(delegate.createSocket(s, "cachefly.net", port, autoClose))
+            override fun createSocket(host: String?, port: Int): Socket =
+                applyMaskedSni(delegate.createSocket(host, port))
+            override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+                applyMaskedSni(delegate.createSocket(host, port, localHost, localPort))
+            override fun createSocket(host: InetAddress?, port: Int): Socket =
+                applyMaskedSni(delegate.createSocket(host, port))
+            override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+                applyMaskedSni(delegate.createSocket(address, port, localAddress, localPort))
+        }
+    }
+
     /**
      * OkHttpClient for Magis portal hosts, edge CDNs, TvPlus, and MovieZone APIs.
      */
@@ -312,8 +397,8 @@ object DnsXResolver : Dns {
                 trustAllManagers[0] as javax.net.ssl.X509TrustManager
             )
             .hostnameVerifier { _, _ -> true }
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -399,49 +484,56 @@ object DnsXResolver : Dns {
                 return inside
             }
             val openSockets = java.util.Collections.synchronizedSet(HashSet<Socket>())
-            val client = OkHttpClient.Builder()
-                .dns(this)
-                .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
-                .connectionPool(ConnectionPool(10, 120, TimeUnit.SECONDS))
-                .protocols(listOf(Protocol.HTTP_1_1))
-                .eventListener(object : EventListener() {
-                    override fun connectionAcquired(call: Call, connection: Connection) {
-                        runCatching { openSockets.add(connection.socket()) }
-                    }
+            fun buildLiveClient(sslFactory: javax.net.ssl.SSLSocketFactory): OkHttpClient =
+                OkHttpClient.Builder()
+                    .dns(this)
+                    .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
+                    .connectionPool(ConnectionPool(10, 120, TimeUnit.SECONDS))
+                    .protocols(listOf(Protocol.HTTP_1_1))
+                    .eventListener(object : EventListener() {
+                        override fun connectionAcquired(call: Call, connection: Connection) {
+                            runCatching { openSockets.add(connection.socket()) }
+                        }
 
-                    override fun connectionReleased(call: Call, connection: Connection) {
-                        runCatching { openSockets.remove(connection.socket()) }
+                        override fun connectionReleased(call: Call, connection: Connection) {
+                            runCatching { openSockets.remove(connection.socket()) }
+                        }
+                    })
+                    .addInterceptor { chain ->
+                        if (liveSessionGeneration.get() != freshGen) {
+                            throw IOException("Live session closed")
+                        }
+                        val origReq = chain.request()
+                        val req = if (origReq.header("Accept-Encoding") == null) {
+                            origReq.newBuilder().header("Accept-Encoding", "identity").build()
+                        } else {
+                            origReq
+                        }
+                        val response = chain.proceed(req)
+                        if (liveSessionGeneration.get() != freshGen) {
+                            runCatching { response.close() }
+                            throw IOException("Live session closed")
+                        }
+                        response
                     }
-                })
-                .addInterceptor { chain ->
-                    if (liveSessionGeneration.get() != freshGen) {
-                        throw IOException("Live session closed")
-                    }
-                    val origReq = chain.request()
-                    val req = if (origReq.header("Accept-Encoding") == null) {
-                        origReq.newBuilder().header("Accept-Encoding", "identity").build()
-                    } else {
-                        origReq
-                    }
-                    val response = chain.proceed(req)
-                    if (liveSessionGeneration.get() != freshGen) {
-                        runCatching { response.close() }
-                        throw IOException("Live session closed")
-                    }
-                    response
-                }
-                .sslSocketFactory(
-                    trustAllSslSocketFactory,
-                    trustAllManagers[0] as javax.net.ssl.X509TrustManager
-                )
-                .hostnameVerifier { _, _ -> true }
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .build()
-            val created = LiveClientBundle(freshGen, client, openSockets)
+                    .sslSocketFactory(
+                        sslFactory,
+                        trustAllManagers[0] as javax.net.ssl.X509TrustManager
+                    )
+                    .hostnameVerifier { _, _ -> true }
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(25, TimeUnit.SECONDS)
+                    .writeTimeout(15, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .followRedirects(true)
+                    .build()
+
+            val created = LiveClientBundle(
+                generation = freshGen,
+                client = buildLiveClient(trustAllSslSocketFactory),
+                maskedSniClient = buildLiveClient(cacheFlyMaskedSniSslSocketFactory),
+                openSockets = openSockets
+            )
             activeLiveBundleRef.set(created)
             return created
         }

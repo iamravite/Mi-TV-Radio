@@ -150,8 +150,27 @@ object LiveHlsBufferInterceptor : Interceptor {
         @Suppress("UNUSED_VARIABLE")
         val ignoredTargetDur = targetDuration
 
+        // 0. Sanitize URI lines and URI="..." attributes so OkHttp HttpUrl.parse never rejects
+        // empty ports (http://host:/...), control chars, or stray unsafe chars in edge playlists.
+        var rawChanged = false
+        for (i in lines.indices) {
+            val raw = lines[i]
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val updated = if (trimmed.startsWith("#")) {
+                sanitizeTagUriAttributes(trimmed, baseUrl)
+            } else {
+                sanitizeManifestUriLine(trimmed, baseUrl)
+            }
+            if (updated != raw) {
+                lines[i] = updated
+                rawChanged = true
+            }
+        }
+
         if (isFinite || isMaster || rawSegIndices.isEmpty()) {
-            return ProcessedManifest(rawManifest, emptyList())
+            val outText = if (rawChanged) lines.joinToString("\n") else rawManifest
+            return ProcessedManifest(outText, emptyList())
         }
 
         // 1. Monotonic #EXT-X-MEDIA-SEQUENCE normalization per canonical segment URI
@@ -342,6 +361,146 @@ object LiveHlsBufferInterceptor : Interceptor {
             }
         return if (keptParams.isEmpty()) base else "$base?${keptParams.joinToString("&")}"
     }
+
+    private val stripInvisibleCharsRegex = Regex("""[\u0000-\u001F\u007F\u00A0\u200B-\u200D\uFEFF]""")
+    private val httpAuthorityRegex = Regex("""^(https?://)([^/?#]+)(.*)$""", RegexOption.IGNORE_CASE)
+    private val uriAttrRegex = Regex("""URI=(["'])([^"']+)\1""", RegexOption.IGNORE_CASE)
+
+    fun sanitizeHttpUrl(raw: String, baseUrl: HttpUrl? = null): String {
+        var s = stripInvisibleCharsRegex.replace(raw, "").trim()
+        if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
+            if (s.length >= 2) s = s.substring(1, s.length - 1).trim()
+        }
+        if (s.isEmpty()) return s
+        if (s.startsWith("//") && baseUrl != null) {
+            s = "${baseUrl.scheme}:$s"
+        }
+        val m = httpAuthorityRegex.matchEntire(s)
+        if (m != null) {
+            val schemePrefix = m.groupValues[1].lowercase(Locale.US)
+            val rawAuthority = m.groupValues[2].replace(" ", "")
+            val suffix = m.groupValues[3]
+            val cleanAuthority = sanitizeAuthority(rawAuthority)
+            val normalizedSuffix = if (suffix.isNotEmpty() && !suffix.startsWith("/") && !suffix.startsWith("?") && !suffix.startsWith("#")) {
+                "/$suffix"
+            } else {
+                suffix
+            }
+            s = "$schemePrefix$cleanAuthority$normalizedSuffix"
+        }
+        if (s.toHttpUrlOrNull() != null) return s
+
+        // Percent-encode common unsafe ASCII characters in path/query if present
+        val m2 = httpAuthorityRegex.matchEntire(s)
+        if (m2 != null) {
+            val prefix = m2.groupValues[1] + m2.groupValues[2]
+            val encodedSuffix = encodeUnsafeUrlSuffix(m2.groupValues[3])
+            val candidate = prefix + encodedSuffix
+            if (candidate.toHttpUrlOrNull() != null) return candidate
+            return candidate
+        }
+        if (baseUrl != null) {
+            baseUrl.resolve(s)?.let { return it.toString() }
+        }
+        return s
+    }
+
+    private fun sanitizeAuthority(authority: String): String {
+        // Handle optional userinfo@host:port cleanly
+        val atIdx = authority.lastIndexOf('@')
+        val userInfo = if (atIdx >= 0) authority.substring(0, atIdx + 1) else ""
+        val hostPort = if (atIdx >= 0) authority.substring(atIdx + 1) else authority
+        val cleanedHostPort = if (hostPort.startsWith("[")) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx < 0) {
+                hostPort
+            } else {
+                val ipv6Host = hostPort.substring(0, closeIdx + 1)
+                val rest = hostPort.substring(closeIdx + 1)
+                if (rest.startsWith(":")) {
+                    val portStr = rest.substring(1)
+                    val port = portStr.toIntOrNull()
+                    if (port != null && port in 1..65535) "$ipv6Host:$port" else ipv6Host
+                } else {
+                    ipv6Host
+                }
+            }
+        } else {
+            val colonIdx = hostPort.lastIndexOf(':')
+            if (colonIdx < 0) {
+                hostPort.trimEnd('.')
+            } else {
+                val host = hostPort.substring(0, colonIdx).trimEnd('.')
+                val portStr = hostPort.substring(colonIdx + 1)
+                val port = portStr.toIntOrNull()
+                if (port != null && port in 1..65535) "$host:$port" else host
+            }
+        }
+        return userInfo + cleanedHostPort
+    }
+
+    private fun encodeUnsafeUrlSuffix(suffix: String): String {
+        if (suffix.isEmpty()) return suffix
+        val sb = StringBuilder(suffix.length + 8)
+        for (ch in suffix) {
+            when (ch) {
+                ' ' -> sb.append("%20")
+                '"' -> sb.append("%22")
+                '<' -> sb.append("%3C")
+                '>' -> sb.append("%3E")
+                '\\' -> sb.append("%5C")
+                '^' -> sb.append("%5E")
+                '`' -> sb.append("%60")
+                '{' -> sb.append("%7B")
+                '|' -> sb.append("%7C")
+                '}' -> sb.append("%7D")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    internal fun sanitizeManifestUriLine(line: String, baseUrl: HttpUrl?): String {
+        val cleaned = stripInvisibleCharsRegex.replace(line, "").trim()
+        if (cleaned.isEmpty()) return cleaned
+        return if (
+            cleaned.startsWith("http://", ignoreCase = true) ||
+            cleaned.startsWith("https://", ignoreCase = true) ||
+            cleaned.startsWith("//")
+        ) {
+            sanitizeHttpUrl(cleaned, baseUrl)
+        } else {
+            encodeUnsafeUrlSuffix(cleaned)
+        }
+    }
+
+    internal fun sanitizeTagUriAttributes(line: String, baseUrl: HttpUrl?): String {
+        if (!line.contains("URI=", ignoreCase = true)) return line
+        return uriAttrRegex.replace(line) { mr ->
+            val quote = mr.groupValues[1]
+            val rawUri = mr.groupValues[2]
+            val safe = sanitizeManifestUriLine(rawUri, baseUrl)
+            "URI=$quote$safe$quote"
+        }
+    }
+
+    internal fun sanitizeManifestText(rawManifest: String, baseUrl: HttpUrl?): String {
+        val cleaned = rawManifest.removePrefix("\uFEFF")
+        val lines = cleaned.split(Regex("""\r?\n"""))
+        var changed = false
+        val out = ArrayList<String>(lines.size)
+        for (line in lines) {
+            val trimmed = line.trim()
+            val updated = when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("#") -> sanitizeTagUriAttributes(trimmed, baseUrl)
+                else -> sanitizeManifestUriLine(trimmed, baseUrl)
+            }
+            if (updated != line) changed = true
+            out += updated
+        }
+        return if (changed) out.joinToString("\n") else rawManifest
+    }
 }
 
 /**
@@ -391,15 +550,16 @@ class LiveHlsPlaylistParserFactory(
 
         override fun parse(uri: Uri, inputStream: InputStream): HlsPlaylist {
             val rawText = inputStream.bufferedReader(Charsets.UTF_8).readText()
+            val baseHttpUrl = LiveHlsBufferInterceptor.sanitizeHttpUrl(uri.toString()).toHttpUrlOrNull()
             val normalizedText = if (rawText.contains("-STREAM-INF", ignoreCase = true) ||
                 rawText.contains("#EXT-X-MEDIA:", ignoreCase = true)
             ) {
                 markMultivariantSession()
-                rawText
+                LiveHlsBufferInterceptor.sanitizeManifestText(rawText, baseHttpUrl)
             } else if (rawText.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) ||
                 rawText.contains("#EXT-X-ENDLIST", ignoreCase = true)
             ) {
-                rawText
+                LiveHlsBufferInterceptor.sanitizeManifestText(rawText, baseHttpUrl)
             } else {
                 val variantKey = if (isMultivariantSession()) {
                     "$streamKey|${uri.path.orEmpty()}"
@@ -409,7 +569,7 @@ class LiveHlsPlaylistParserFactory(
                 val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
                     rawManifest = rawText,
                     streamKey = variantKey,
-                    baseUrl = uri.toString().toHttpUrlOrNull()
+                    baseUrl = baseHttpUrl
                 )
                 processed.manifestText
             }

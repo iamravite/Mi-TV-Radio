@@ -1240,7 +1240,7 @@ class MagisPortalClient(
             } catch (pe: PortalException) {
                 activationErr = pe
                 lastError = pe.message.orEmpty()
-                if (pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
+                if (pe.portalCode == "network" || pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
                     break // Immediate fallback to shared login / seed rescue
                 }
             } catch (ex: Exception) {
@@ -2126,6 +2126,7 @@ class MagisPortalClient(
                                 carriedFailedSession = true
                                 break
                             }
+                            if (pe.portalCode == "network") break
                         } catch (ex: Exception) {
                             lastErr = ex
                         }
@@ -2153,6 +2154,9 @@ class MagisPortalClient(
                                 }
                             } catch (ce: CancellationException) {
                                 throw ce
+                            } catch (pe: PortalException) {
+                                lastErr = pe
+                                if (pe.portalCode == "network") break
                             } catch (ex: Exception) {
                                 lastErr = ex
                             }

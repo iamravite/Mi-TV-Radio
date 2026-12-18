@@ -765,7 +765,7 @@ object VodMediaCache {
         val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
             mirrors = orderedMirrors,
             enableSegmentCache = false,
-            fallbackFactory = rawHttpDataSourceFactory,
+            fallbackFactory = null,
             endpointFactoryProvider = { mirror ->
                 if (mirror.url == targetUrl.trim()) {
                     rawHttpDataSourceFactory
@@ -781,6 +781,20 @@ object VodMediaCache {
                         if (mirror.headers.isNotEmpty()) {
                             setDefaultRequestProperties(mirror.headers)
                         }
+                    }
+                }
+            },
+            maskedSniFactoryProvider = { mirror ->
+                val mUa = mirror.headers.entries
+                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                    ?: userAgent
+                OkHttpDataSource.Factory(DnsXResolver.liveMaskedSniOkHttpClient()).apply {
+                    setUserAgent(mUa)
+                    if (transferListener != null) {
+                        setTransferListener(transferListener)
+                    }
+                    if (mirror.headers.isNotEmpty()) {
+                        setDefaultRequestProperties(mirror.headers)
                     }
                 }
             }
