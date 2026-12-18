@@ -117,6 +117,7 @@ import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
+import cu.mitvplus.raat.ui.PortalSessionInfoUiState
 import cu.mitvplus.raat.ui.SettingsPanel
 import cu.mitvplus.raat.ui.components.XuperPosterCard
 import cu.mitvplus.raat.ui.components.XuperTvPillButton
@@ -153,6 +154,7 @@ fun SettingsScreen(
     allVodItems: List<MediaItem>,
     diagnosticResults: List<NetworkCheckResult>,
     isRunningDiagnostics: Boolean,
+    portalSessionInfo: PortalSessionInfoUiState = PortalSessionInfoUiState(),
     m3uStatusMessage: String?,
     isM3uBusy: Boolean,
     updateState: AppUpdateUiState,
@@ -171,6 +173,8 @@ fun SettingsScreen(
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onRefreshSessionInfo: () -> Unit = {},
+    onResetSession: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onClearWatchHistory: () -> Unit,
@@ -398,6 +402,9 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
+                            sessionInfo = portalSessionInfo,
+                            onRefreshSessionInfo = onRefreshSessionInfo,
+                            onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
                         )
 
@@ -590,8 +597,11 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
+                            sessionInfo = portalSessionInfo,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
+                            onRefreshSessionInfo = onRefreshSessionInfo,
+                            onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
                         )
 
@@ -650,7 +660,7 @@ private fun sidebarMetaFor(
             Icons.Filled.LiveTv to label
         }
         SettingsPanel.DIAGNOSTICS -> {
-            Icons.Filled.NetworkCheck to "Red y pantalla 720p"
+            Icons.Filled.NetworkCheck to "Sesión, semillas y red"
         }
         SettingsPanel.ABOUT -> {
             val suffix = if (updateState.availableRelease != null) {
@@ -1875,14 +1885,21 @@ private fun M3uSettingsPanel(
 private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
     isRunning: Boolean,
+    sessionInfo: PortalSessionInfoUiState = PortalSessionInfoUiState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
+    onRefreshSessionInfo: () -> Unit = {},
+    onResetSession: () -> Unit = {},
     onRunDiagnostics: () -> Unit
 ) {
     val config = LocalConfiguration.current
     val context = LocalContext.current
     val metrics = context.resources.displayMetrics
     val isMobile = BuildConfig.IS_MOBILE
+
+    LaunchedEffect(Unit) {
+        onRefreshSessionInfo()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SettingsPanelHeader(
@@ -1915,6 +1932,48 @@ private fun DiagnosticsPanel(
                         false
                     }
             )
+            XuperTvPillButton(
+                text = if (sessionInfo.isResettingSession) "Reiniciando sesión…" else "Reiniciar sesión",
+                icon = Icons.Filled.Security,
+                isSelected = false,
+                onClick = { if (!sessionInfo.isResettingSession) onResetSession() },
+                testTag = "diagnostics_reset_session_button"
+            )
+        }
+
+        if (!sessionInfo.sessionActionMessage.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        when (sessionInfo.sessionActionSuccess) {
+                            true -> LiveEmerald.copy(alpha = 0.14f)
+                            false -> XuperCrimson.copy(alpha = 0.18f)
+                            null -> CinemaSurfaceElevated.copy(alpha = 0.72f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        when (sessionInfo.sessionActionSuccess) {
+                            true -> LiveEmerald.copy(alpha = 0.45f)
+                            false -> XuperCrimson.copy(alpha = 0.50f)
+                            null -> XuperGold.copy(alpha = 0.40f)
+                        },
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = sessionInfo.sessionActionMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = when (sessionInfo.sessionActionSuccess) {
+                        true -> LiveEmerald
+                        false -> XuperCrimsonBright
+                        null -> XuperGold
+                    }
+                )
+            }
         }
 
         if (isRunning) {
@@ -1945,30 +2004,171 @@ private fun DiagnosticsPanel(
             }
         }
 
-        if (results.isEmpty() && !isRunning) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
-                    .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
-                    .padding(20.dp)
-            ) {
-                Text(
-                    text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia. Si alguna señal o episodio sufre bloqueos, la sesión se renovará automáticamente al reintentar.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextSecondary
-                )
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("diagnostics_results_list"),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 12.dp)
+        ) {
+            item {
+                var identityCardFocused by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (identityCardFocused) XuperCrimsonDark.copy(alpha = 0.40f)
+                            else CinemaSurfaceElevated.copy(alpha = 0.72f)
+                        )
+                        .border(
+                            width = if (identityCardFocused) 2.dp else 1.dp,
+                            color = if (identityCardFocused) FocusRingWhite else CinemaBorder.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .then(
+                            if (!isMobile) {
+                                Modifier
+                                    .onFocusChanged { identityCardFocused = it.isFocused }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                                            keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                                        ) {
+                                            onFocusSidebar()
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        false
+                                    }
+                                    .focusable()
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Identidad, Semillas y Servidores",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = XuperGold
+                        )
+                        Text(
+                            text = if (sessionInfo.ready) "Activa" else "Inactiva",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (sessionInfo.ready) LiveEmerald else XuperCrimsonBright
+                        )
+                    }
+                    HorizontalDivider(color = CinemaBorder.copy(alpha = 0.6f))
+                    Text(
+                        text = "Modo: ${sessionInfo.modeLabel} · Versión portal: ${sessionInfo.apkVersion}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "User ID: ${sessionInfo.userId.ifBlank { "Sin asignar" }} · SN: ${sessionInfo.sn.ifBlank { "Sin asignar" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    if (sessionInfo.deviceSummary.isNotBlank() || sessionInfo.macAddress.isNotBlank()) {
+                        Text(
+                            text = "Dispositivo: ${sessionInfo.deviceSummary.ifBlank { "-" }} · MAC: ${sessionInfo.macAddress.ifBlank { "-" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                    Text(
+                        text = "Host portal: ${sessionInfo.preferredHost.ifBlank { "-" }}${if (sessionInfo.sessionAgeMinutes >= 0L) " · Sesión hace ${sessionInfo.sessionAgeMinutes} min" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "Semillas: ${sessionInfo.usableSeeds} válidas / ${sessionInfo.totalSeeds} en pool · ${sessionInfo.deadSeedsCount} descartadas${if (sessionInfo.seedsUpdatedAgeMinutes >= 0L) " · Act. hace ${sessionInfo.seedsUpdatedAgeMinutes} min" else ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                    if (sessionInfo.activeSeedId.isNotBlank()) {
+                        Text(
+                            text = "Semilla en uso: ${sessionInfo.activeSeedId}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = XuperGold
+                        )
+                    }
+                    val liveProvenText = if (sessionInfo.provenLiveServers.isEmpty()) {
+                        "Ninguno aún"
+                    } else {
+                        sessionInfo.provenLiveServers.joinToString(", ")
+                    }
+                    val livePenalizedText = if (sessionInfo.penalizedLiveServers.isEmpty()) {
+                        "Ninguno"
+                    } else {
+                        sessionInfo.penalizedLiveServers.joinToString(", ") { (h, sec) -> "$h (${sec}s)" }
+                    }
+                    Text(
+                        text = "TV comprobados: $liveProvenText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sessionInfo.provenLiveServers.isNotEmpty()) LiveEmerald else TextSecondary
+                    )
+                    Text(
+                        text = "TV penalizados: $livePenalizedText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sessionInfo.penalizedLiveServers.isNotEmpty()) XuperCrimsonBright else TextSecondary
+                    )
+                    val vodProvenText = if (sessionInfo.provenVodServers.isEmpty()) {
+                        "Ninguno aún"
+                    } else {
+                        sessionInfo.provenVodServers.joinToString(", ")
+                    }
+                    val vodPenalizedText = if (sessionInfo.penalizedVodServers.isEmpty()) {
+                        "Ninguno"
+                    } else {
+                        sessionInfo.penalizedVodServers.joinToString(", ") { (h, sec) -> "$h (${sec}s)" }
+                    }
+                    Text(
+                        text = "VOD comprobados: $vodProvenText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sessionInfo.provenVodServers.isNotEmpty()) LiveEmerald else TextSecondary
+                    )
+                    Text(
+                        text = "VOD penalizados: $vodPenalizedText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sessionInfo.penalizedVodServers.isNotEmpty()) XuperCrimsonBright else TextSecondary
+                    )
+                    if (sessionInfo.lastError.isNotBlank()) {
+                        Text(
+                            text = "Último aviso: ${sessionInfo.lastError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusAmber
+                        )
+                    }
+                }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("diagnostics_results_list"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 12.dp)
-            ) {
+
+            if (results.isEmpty() && !isRunning) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CinemaSurfaceElevated.copy(alpha = 0.68f))
+                            .border(1.dp, CinemaBorder, RoundedCornerShape(16.dp))
+                            .padding(18.dp)
+                    ) {
+                        Text(
+                            text = "Pulsa 'Probar red' para verificar conectividad HTTPS y latencia, o 'Reiniciar sesión' para generar una identidad nueva y limpiar servidores penalizados.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else {
                 items(results) { check ->
                     var rowFocused by remember { mutableStateOf(false) }
                     val cardBg = if (rowFocused) XuperCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)

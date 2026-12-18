@@ -39,8 +39,8 @@ import kotlin.math.ceil
 object LiveLocalProxyServer {
 
     private const val MAX_TOKENS = 6
-    private const val UPSTREAM_CONNECT_TIMEOUT_MS = 10_000L
-    private const val UPSTREAM_READ_TIMEOUT_MS = 30_000L
+    private const val UPSTREAM_CONNECT_TIMEOUT_MS = 5_000L
+    private const val UPSTREAM_READ_TIMEOUT_MS = 16_000L
     private const val MAX_FORWARD_ATTEMPTS = 8
 
     private val RNG = SecureRandom()
@@ -66,7 +66,7 @@ object LiveLocalProxyServer {
         @Volatile var retriedProtocol: Boolean = false,
         @Volatile var dnsRetry: Boolean = false,
         @Volatile var ipRotations: Int = 0,
-        @Volatile var childFailureCount: Int = 0,
+        @Volatile var hasServedSuccess: Boolean = false,
         val parentRef: ProxyRecord? = null
     )
 
@@ -186,7 +186,7 @@ object LiveLocalProxyServer {
         if (host.isNotEmpty() && !DnsXResolver.isIpv4(host)) {
             val cd = DnsXResolver.cached(host)
             if (cd != null && cd.ips.isNotEmpty()) {
-                initialIp = DnsXResolver.dial(host, cd.ips)
+                initialIp = DnsXResolver.pickPreferredLiveIp(host, cd.ips)
             }
         }
         val token = add(
@@ -234,12 +234,12 @@ object LiveLocalProxyServer {
         if (host.isNotEmpty() && !DnsXResolver.isIpv4(host) && rec.resolvedIp.isEmpty()) {
             val cd = DnsXResolver.cached(host)
             if (cd != null && cd.ips.isNotEmpty()) {
-                rec.resolvedIp = DnsXResolver.dial(host, cd.ips)
+                rec.resolvedIp = DnsXResolver.pickPreferredLiveIp(host, cd.ips)
             }
             serverExecutor.execute {
                 val res = DnsXResolver.resolveMediaHost(host).getOrNull()
                 if (res != null && res.ips.isNotEmpty() && rec.resolvedIp.isEmpty()) {
-                    rec.resolvedIp = DnsXResolver.dial(host, res.ips)
+                    rec.resolvedIp = DnsXResolver.pickPreferredLiveIp(host, res.ips)
                 }
             }
         }
@@ -539,12 +539,12 @@ object LiveLocalProxyServer {
         }
         val cached = DnsXResolver.cached(host)
         if (cached != null && cached.ips.isNotEmpty()) {
-            rec.resolvedIp = DnsXResolver.dial(host, cached.ips)
+            rec.resolvedIp = DnsXResolver.pickPreferredLiveIp(host, cached.ips)
             return rec.resolvedIp
         }
         val res = DnsXResolver.resolveMediaHost(host).getOrNull()
         rec.resolvedIp = if (res != null && res.ips.isNotEmpty()) {
-            DnsXResolver.dial(host, res.ips)
+            DnsXResolver.pickPreferredLiveIp(host, res.ips)
         } else {
             host
         }
@@ -795,17 +795,14 @@ object LiveLocalProxyServer {
                     call.execute()
                 } catch (_: Exception) {
                     if (activeToken != token || clientSocket.isClosed) return
-                    DnsXResolver.markLiveEndpointFailure(targetIp)
+                    if (DnsXResolver.isIpv4(targetIp)) {
+                        DnsXResolver.markLiveEndpointFailure(targetIp)
+                    }
                     if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                         continue
                     }
-                    DnsXResolver.markLiveEndpointFailure(origHost)
-                    rec.parentRef?.let { parent ->
-                        parent.childFailureCount += 1
-                        if (isLikelyPlaylistUrl(rec.url) || parent.childFailureCount >= 2) {
-                            val pHost = parseHost(parent.url)
-                            if (pHost.isNotEmpty()) DnsXResolver.markLiveEndpointFailure(pHost)
-                        }
+                    if (origHost.isNotEmpty()) {
+                        rec.parentRef?.childIps?.remove(origHost)
                     }
                     send502(out)
                     return
@@ -815,7 +812,6 @@ object LiveLocalProxyServer {
                 response.use { upstreamRes ->
                     val statusCode = upstreamRes.code
                     val finalUrl = upstreamRes.request.url.toString()
-                    val finalHost = parseHost(finalUrl)
                     if (!rec.maskSni &&
                         DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp)) &&
                         (statusCode == 403 || statusCode == 451)
@@ -838,37 +834,27 @@ object LiveLocalProxyServer {
                         (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
                             statusCode == 429 || statusCode == 451 || statusCode >= 500)
                     ) {
-                        DnsXResolver.markLiveEndpointFailure(targetIp)
+                        if (DnsXResolver.isIpv4(targetIp)) {
+                            DnsXResolver.markLiveEndpointFailure(targetIp)
+                        }
                         if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                             shouldRetry = true
                             return@use
                         }
-                        DnsXResolver.markLiveEndpointFailure(origHost)
-                        if (finalHost.isNotEmpty() && !finalHost.equals(origHost, ignoreCase = true)) {
-                            DnsXResolver.markLiveEndpointFailure(finalHost)
-                        }
-                        rec.parentRef?.let { parent ->
-                            parent.childFailureCount += 1
-                            if (isLikelyPlaylistUrl(finalUrl) ||
-                                isLikelyPlaylistUrl(rec.url) ||
-                                statusCode == 403 ||
-                                statusCode == 451 ||
-                                parent.childFailureCount >= 2
-                            ) {
-                                val pHost = parseHost(parent.url)
-                                if (pHost.isNotEmpty()) DnsXResolver.markLiveEndpointFailure(pHost)
-                            }
+                        if (origHost.isNotEmpty()) {
+                            rec.parentRef?.childIps?.remove(origHost)
                         }
                     } else if (statusCode in 200..299) {
                         val rttMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
-                        DnsXResolver.markLiveEndpointSuccess(origHost, rttMs)
-                        if (targetIp.isNotEmpty() && targetIp != origHost) {
+                        if (DnsXResolver.isIpv4(targetIp)) {
                             DnsXResolver.markLiveEndpointSuccess(targetIp, rttMs)
                             rec.resolvedIp = targetIp
                             rec.parentRef?.childIps?.put(origHost, targetIp)
                         }
-                        rec.parentRef?.let { it.childFailureCount = 0 }
                     }
+
+                    val responseRttMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
+                    val finalHost = runCatching { upstreamRes.request.url.host }.getOrNull().orEmpty()
 
                     val ctLower = upstreamRes.header("Content-Type").orEmpty().lowercase()
                     val urlLooksPlaylist = isLikelyPlaylistUrl(finalUrl) || isLikelyPlaylistUrl(rec.url)
@@ -932,6 +918,12 @@ object LiveLocalProxyServer {
                             return
                         }
                         rec.manifestCount += 1
+                        rec.hasServedSuccess = true
+                        rec.parentRef?.hasServedSuccess = true
+                        DnsXResolver.markLiveServerProven(origHost, responseRttMs)
+                        if (finalHost.isNotEmpty() && !finalHost.equals(origHost, ignoreCase = true)) {
+                            DnsXResolver.markLiveServerProven(finalHost, responseRttMs)
+                        }
                         val statesMap = rec.parentRef?.hlsStates ?: rec.hlsStates
                         val stateKey = finalUrl.substringBefore('#')
                         val seqState = statesMap.computeIfAbsent(stateKey) {
@@ -964,6 +956,14 @@ object LiveLocalProxyServer {
                     upstreamRes.header("Content-Range")?.let { hdrs["Content-Range"] = it }
                     hdrs["Connection"] = "close"
 
+                    if (statusCode in 200..299) {
+                        rec.hasServedSuccess = true
+                        rec.parentRef?.hasServedSuccess = true
+                        DnsXResolver.markLiveServerProven(origHost, responseRttMs)
+                        if (finalHost.isNotEmpty() && !finalHost.equals(origHost, ignoreCase = true)) {
+                            DnsXResolver.markLiveServerProven(finalHost, responseRttMs)
+                        }
+                    }
                     writeResponseHeaders(out, statusCode, upstreamRes.message.ifEmpty { "OK" }, hdrs)
                     val bodyStream = upstreamRes.body?.byteStream() ?: return
                     val buf = ByteArray(16 * 1024)
@@ -1032,6 +1032,8 @@ object LiveLocalProxyServer {
             }
         }
 
+        val serverConfirmed = rec.hasServedSuccess || rec.parentRef?.hasServedSuccess == true
+
         val isCf = DnsXResolver.isCacheFlyHost(host, listOf(rec.resolvedIp.ifEmpty { lastIp }))
         if (!rec.maskSni && isCf) {
             rec.maskSni = true
@@ -1042,7 +1044,7 @@ object LiveLocalProxyServer {
             return true
         }
 
-        if (!rec.retriedProtocol && !(rec.maskSni && isCf)) {
+        if (!serverConfirmed && !rec.retriedProtocol && !(rec.maskSni && isCf)) {
             val flipped = flipSchemePreservingPort(rec.url)
             if (flipped != null) {
                 rec.retriedProtocol = true
@@ -1065,9 +1067,22 @@ object LiveLocalProxyServer {
             return true
         }
 
-        if (rec.backupIndex < rec.backupUrls.size) {
-            val next = rec.backupUrls[rec.backupIndex++]
-            if (next.url.isNotEmpty()) {
+        if (!serverConfirmed && host.isNotEmpty()) {
+            DnsXResolver.markLiveServerPenalized(host)
+        }
+
+        if (!serverConfirmed && rec.backupIndex < rec.backupUrls.size) {
+            val remainingStart = rec.backupIndex
+            val hasHealthyRemaining = (remainingStart until rec.backupUrls.size).any { idx ->
+                val candidateUrl = rec.backupUrls[idx].url
+                candidateUrl.isNotEmpty() && !DnsXResolver.isLiveServerPenalized(candidateUrl)
+            }
+            while (rec.backupIndex < rec.backupUrls.size) {
+                val next = rec.backupUrls[rec.backupIndex++]
+                if (next.url.isEmpty()) continue
+                if (hasHealthyRemaining && DnsXResolver.isLiveServerPenalized(next.url)) {
+                    continue
+                }
                 rec.url = next.url
                 if (next.headers.isNotEmpty()) {
                     rec.headers = next.headers

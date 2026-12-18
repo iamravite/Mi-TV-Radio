@@ -85,7 +85,15 @@ class MagisPortalClient(
         val usableSeeds: Int,
         val totalSeeds: Int,
         val preferredHost: String,
-        val lastError: String
+        val lastError: String,
+        val sn: String = "",
+        val activeSeedId: String = "",
+        val deadSeedsCount: Int = 0,
+        val deviceSummary: String = "",
+        val macAddress: String = "",
+        val apkVersion: String = APK_VERSION,
+        val sessionAgeMinutes: Long = -1L,
+        val seedsUpdatedAgeMinutes: Long = -1L
     )
 
     private data class CachedValue<T>(val atMs: Long, val value: T)
@@ -94,7 +102,7 @@ class MagisPortalClient(
         private const val KEY_HEX = "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
-        private const val APK_VERSION = "49920"
+        private const val APK_VERSION = "43700"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -600,16 +608,29 @@ class MagisPortalClient(
         loadLocalState()
     }
 
-    fun status(): PortalStatus = PortalStatus(
-        ready = sessionReady && userId.isNotBlank() && userToken.isNotBlank(),
-        userId = userId,
-        usesSeed = usesSeed,
-        isShared = isShared,
-        usableSeeds = usableSeeds(includeExpired = false).size,
-        totalSeeds = synchronized(seedPool) { seedPool.size },
-        preferredHost = preferredHost.ifBlank { synchronized(hosts) { hosts.first() } },
-        lastError = lastError
-    )
+    fun status(): PortalStatus {
+        val now = System.currentTimeMillis()
+        val liveSeed = activeSeed ?: validCarriedLiveSeed(now)
+        val dp = activeDeviceProfile
+        return PortalStatus(
+            ready = sessionReady && userId.isNotBlank() && userToken.isNotBlank(),
+            userId = userId,
+            usesSeed = usesSeed,
+            isShared = isShared,
+            usableSeeds = usableSeeds(includeExpired = false).size,
+            totalSeeds = synchronized(seedPool) { seedPool.size },
+            preferredHost = preferredHost.ifBlank { synchronized(hosts) { hosts.first() } },
+            lastError = lastError,
+            sn = sn,
+            activeSeedId = liveSeed?.identity().orEmpty(),
+            deadSeedsCount = deadSeeds.size,
+            deviceSummary = "${dp.brand} ${dp.model} (SDK ${dp.sdkVer})",
+            macAddress = dp.macAddr,
+            apkVersion = APK_VERSION,
+            sessionAgeMinutes = if (sessionAtMs > 0L && now >= sessionAtMs) (now - sessionAtMs) / 60_000L else -1L,
+            seedsUpdatedAgeMinutes = if (seedsAtMs > 0L && now >= seedsAtMs) (now - seedsAtMs) / 60_000L else -1L
+        )
+    }
 
     private fun loadLocalState() {
         val ctx = context ?: return
@@ -1257,6 +1278,8 @@ class MagisPortalClient(
             liveResolveCache.clear()
             activeDeviceProfile = generateRandomDeviceProfile(random)
             DnsXResolver.clearCache()
+            DnsXResolver.clearLiveServerPenalties()
+            VodMediaCache.clearDegradedVodCdnHosts()
             ensureSessionLocked()
         }
     }
@@ -1828,16 +1851,22 @@ class MagisPortalClient(
 
             val rawCdns = extractVodCdns(slb)
             if (rawCdns.isEmpty()) error("el portal no expuso CDN de vod libre")
-            val cdns = rawCdns
+            val nonDegradedCdns = rawCdns.filter { cdn ->
+                cdn.bases.any { !VodMediaCache.isVodCdnHostDegraded(it) }
+            }
+            val candidateVodCdns = if (nonDegradedCdns.isNotEmpty()) nonDegradedCdns else rawCdns
+            val cdns = candidateVodCdns
                 .map { cdn ->
-                    val sortedBases = cdn.bases.sortedBy { base ->
-                        if (VodMediaCache.isVodCdnHostDegraded(base)) 1 else 0
-                    }
+                    val nonDegradedBases = cdn.bases.filterNot { VodMediaCache.isVodCdnHostDegraded(it) }
+                    val basePool = if (nonDegradedBases.isNotEmpty()) nonDegradedBases else cdn.bases
+                    val sortedBases = basePool.withIndex()
+                        .sortedBy { (idx, base) -> VodMediaCache.vodHostTier(base) * 1000 + idx }
+                        .map { it.value }
                     cdn.copy(bases = sortedBases)
                 }
-                .sortedBy { cdn ->
-                    if (VodMediaCache.isVodCdnHostDegraded(cdn.bases.firstOrNull())) 1 else 0
-                }
+                .withIndex()
+                .sortedBy { (idx, cdn) -> VodMediaCache.vodHostTier(cdn.bases.firstOrNull()) * 1000 + idx }
+                .map { it.value }
 
             fun makeHeaders(auth: String) = mapOf(
                 "Content-Auth" to auth,
@@ -2192,10 +2221,11 @@ class MagisPortalClient(
                     invalidateLiveResolveCache(cleanCode)
                 } else {
                     liveResolveCache[cacheKey]?.takeIf { now - it.atMs < LIVE_RESOLVE_CACHE_MS }?.let { cached ->
-                        val cachedHost = runCatching {
-                            java.net.URI(cached.value.url).host?.trim().orEmpty()
-                        }.getOrDefault("")
-                        if (cachedHost.isEmpty() || !DnsXResolver.isLiveEndpointQuarantined(cachedHost)) {
+                        val cachedUrl = cached.value.url
+                        val penalizedPrimary = DnsXResolver.isLiveServerPenalized(cachedUrl)
+                        val missingProvenPrimary = !DnsXResolver.isLiveServerProven(cachedUrl) &&
+                            DnsXResolver.hasAnyProvenLiveServer()
+                        if (!penalizedPrimary && !missingProvenPrimary) {
                             return@runCatching cached.value
                         }
                         liveResolveCache.remove(cacheKey)
@@ -2394,38 +2424,34 @@ class MagisPortalClient(
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
                 val initialSlb = slbDeferred?.await()?.getOrNull() ?: getSlbInfo(forceRefresh = false)
-                var liveCdns = extractLiveCdns(initialSlb)
-                val allCdnsQuarantined = liveCdns.isNotEmpty() &&
-                    liveCdns.all { DnsXResolver.isLiveEndpointQuarantined(it.cflHost.substringBefore(':')) }
-                if (liveCdns.isEmpty() || (force && allCdnsQuarantined)) {
-                    val freshCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
-                    if (freshCdns.isNotEmpty()) {
-                        liveCdns = freshCdns
-                    }
+                var rawLiveCdns = extractLiveCdns(initialSlb)
+                if (rawLiveCdns.isEmpty()) {
+                    rawLiveCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
                 }
-                if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
+                if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 
-                if (!quickProbe && liveCdns.size > 1) {
-                    val hostPortMap = HashMap<String, Int>(liveCdns.size)
-                    for (cdn in liveCdns) {
-                        val rawHost = cdn.cflHost.trim()
-                        val hostOnly = rawHost.substringBefore(':').lowercase()
-                        val explicitPort = rawHost.substringAfter(':', "").toIntOrNull()
-                        val port = explicitPort ?: if (liveCdnSchemeFor(rawHost) == "https") 443 else 80
-                        if (hostOnly.isNotEmpty()) hostPortMap[hostOnly] = port
-                    }
-                    DnsXResolver.probeLiveHostsIfNeeded(
-                        hosts = hostPortMap.keys.toList(),
-                        portForHost = { h -> hostPortMap[h] ?: 80 },
-                        maxWaitMs = 1_500L
+                val healthyLiveCdns = rawLiveCdns.filterNot { DnsXResolver.isLiveServerPenalized(it.cflHost) }
+                val candidateLiveCdns = if (healthyLiveCdns.isNotEmpty()) healthyLiveCdns else rawLiveCdns
+                val liveCdns = candidateLiveCdns.withIndex()
+                    .sortedWith(
+                        compareBy<IndexedValue<LiveCdn>> { (_, cdn) ->
+                            when {
+                                DnsXResolver.isLiveServerPenalized(cdn.cflHost) -> 2
+                                DnsXResolver.isLiveServerProven(cdn.cflHost) -> 0
+                                else -> 1
+                            }
+                        }.thenBy { (_, cdn) ->
+                            if (DnsXResolver.isLiveServerProven(cdn.cflHost)) {
+                                DnsXResolver.liveServerRttMs(cdn.cflHost)
+                            } else {
+                                0L
+                            }
+                        }.thenBy { it.index }
                     )
-                    val orderedHosts = DnsXResolver.orderLiveHosts(liveCdns.map { it.cflHost.substringBefore(':').lowercase() })
-                    val rankMap = orderedHosts.withIndex().associate { (i, h) -> h to i }
-                    liveCdns = liveCdns.sortedBy { cdn -> rankMap[cdn.cflHost.substringBefore(':').lowercase()] ?: Int.MAX_VALUE }
-                }
+                    .map { it.value }
 
                 val primary = liveCdns.first()
-                for (cdn in liveCdns.drop(1)) {
+                for (cdn in liveCdns) {
                     DnsXResolver.prewarmMediaHostAsync(cdn.cflHost.substringBefore(':'))
                 }
                 val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)
@@ -2475,12 +2501,20 @@ class MagisPortalClient(
                     )
                 }
 
-                // Deduplicate functionally identical stream options and disambiguate duplicate labels
+                // Deduplicate functionally identical stream options, preferring H.264/AVC over H.265/HEVC at equal height
                 val dedupedVariants = rawVariants
                     .distinctBy { "${it.streamUrl}|${it.heightPx}|${it.codec}|${it.audioInfo}" }
                     .sortedWith(
                         compareByDescending<StreamQualityVariant> { if (it.heightPx > 0) 1 else 0 }
                             .thenByDescending { it.heightPx }
+                            .thenBy { v ->
+                                val c = v.codec.uppercase()
+                                when {
+                                    "264" in c || "AVC" in c -> 0
+                                    "265" in c || "HEVC" in c -> 2
+                                    else -> 1
+                                }
+                            }
                     )
                 val labelCounts = dedupedVariants.groupingBy { it.label }.eachCount()
                 val seenLabels = mutableMapOf<String, Int>()
@@ -2496,10 +2530,11 @@ class MagisPortalClient(
                     variant.copy(label = finalLabel, trackIndex = idx)
                 }
 
+                val effectiveResolveHeight = if (preferredHeight > 0) preferredHeight else 720
                 val chosenIdx = if (trackIndex != null && trackIndex in variants.indices) {
                     trackIndex
                 } else {
-                    cu.mitvplus.raat.data.M3uAndCatalogParser.selectBestVariantIndex(variants, preferredHeight)
+                    cu.mitvplus.raat.data.M3uAndCatalogParser.selectBestVariantIndex(variants, effectiveResolveHeight)
                 }
                 val chosenVariant = variants[chosenIdx]
                 val chosenPlayCode = chosenVariant.streamUrl
@@ -2508,7 +2543,7 @@ class MagisPortalClient(
                     .ifEmpty { cleanCode }
                 val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
 
-                val cdnBackups = liveCdns.drop(1).map { cdn ->
+                fun buildCdnBackup(cdn: LiveCdn): BackupStreamUrl {
                     val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
                     val bAuth = if (bToken.isNotEmpty() && cdn.authBase != primary.authBase) {
                         val bSig = signO3(bToken, startMoment)
@@ -2516,19 +2551,22 @@ class MagisPortalClient(
                     } else {
                         contentAuth
                     }
-                    BackupStreamUrl(
+                    return BackupStreamUrl(
                         url = "${liveCdnSchemeFor(cdn.cflHost)}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
                         headers = makeHeaders(bAuth, chosenLicense)
                     )
                 }
+                val cflCdnBackups = liveCdns.drop(1).filter { it.isCfl }.map(::buildCdnBackup)
+                val otherCdnBackups = liveCdns.drop(1).filter { !it.isCfl }.map(::buildCdnBackup)
                 val seenBackupUrls = HashSet<String>().apply {
                     add(chosenVariant.streamUrl)
-                    cdnBackups.forEach { add(it.url) }
+                    cflCdnBackups.forEach { add(it.url) }
+                    otherCdnBackups.forEach { add(it.url) }
                 }
                 val variantBackups = variants
                     .filterIndexed { idx, v -> idx != chosenIdx && v.streamUrl.isNotBlank() && seenBackupUrls.add(v.streamUrl) }
                     .map { v -> BackupStreamUrl(url = v.streamUrl, headers = v.headers) }
-                val backups = cdnBackups + variantBackups
+                val backups = cflCdnBackups + variantBackups + otherCdnBackups
 
                 val resolved = ResolvedStream(
                     url = chosenVariant.streamUrl,
@@ -2613,7 +2651,7 @@ class MagisPortalClient(
     }
 
     private data class VodCdn(val bases: List<String>, val auth: String)
-    private data class LiveCdn(val cflHost: String, val authBase: String)
+    private data class LiveCdn(val cflHost: String, val authBase: String, val isCfl: Boolean = false)
 
     private fun withHttpsScheme(addr: String): String {
         val trimmed = addr.trim().trimEnd('/').replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
@@ -2658,13 +2696,13 @@ class MagisPortalClient(
         val seen = HashSet<String>()
         val cdnList = slb.optJSONArray("cdn_list") ?: return out
 
-        fun addHost(addr: String, authBase: String) {
+        fun addHost(addr: String, authBase: String, isCfl: Boolean) {
             val host = addr.trim()
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .substringBefore('/')
             if (host.isNotEmpty() && seen.add(host)) {
-                out += LiveCdn(host, authBase)
+                out += LiveCdn(host, authBase, isCfl = isCfl)
             }
         }
 
@@ -2676,8 +2714,8 @@ class MagisPortalClient(
                 val uObj = urls.optJSONObject(j) ?: continue
                 val uStr = uObj.optString("url", "")
                 if (uObj.optString("sign_type") == "cfl" || uStr.contains("sign_type=cfl")) {
-                    addHost(cdn.optString("main_addr"), uStr)
-                    addHost(cdn.optString("spared_addr"), uStr)
+                    addHost(cdn.optString("main_addr"), uStr, isCfl = true)
+                    addHost(cdn.optString("spared_addr"), uStr, isCfl = true)
                 }
             }
         }
@@ -2689,8 +2727,8 @@ class MagisPortalClient(
                 val uObj = urls.optJSONObject(j) ?: continue
                 val uStr = uObj.optString("url", "")
                 if (uStr.contains("token=")) {
-                    addHost(cdn.optString("main_addr"), uStr)
-                    addHost(cdn.optString("spared_addr"), uStr)
+                    addHost(cdn.optString("main_addr"), uStr, isCfl = false)
+                    addHost(cdn.optString("spared_addr"), uStr, isCfl = false)
                 }
             }
         }

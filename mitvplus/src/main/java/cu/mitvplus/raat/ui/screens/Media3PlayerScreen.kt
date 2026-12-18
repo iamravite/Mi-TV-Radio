@@ -531,6 +531,12 @@ fun Media3PlayerHost(
     var liveRetrying200001 by remember(activeTarget) { mutableStateOf(false) }
     var liveUserPaused by remember(activeTarget) { mutableStateOf(false) }
     var liveRecoveryTriggerNonce by remember(activeTarget) { mutableIntStateOf(0) }
+    val confirmedLiveServerRef = remember(activeTarget, backupIndex, retryCounter) {
+        java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+    var sameServerStallRecoveries by remember(activeTarget, backupIndex, retryCounter) {
+        mutableIntStateOf(0)
+    }
     val networkChangeVersion by DnsXResolver.networkChangeVersion.collectAsStateWithLifecycle()
     var handledNetworkChangeVersion by remember { mutableLongStateOf(networkChangeVersion) }
     var showPlayerSettingsModal by remember { mutableStateOf(false) }
@@ -704,7 +710,9 @@ fun Media3PlayerHost(
                 } else {
                     paramsBuilder.setPreferredAudioLanguages()
                 }
-                if (externalTarget !is PlayerTarget.Live && effectiveResolutionHeight > 0) {
+                if (externalTarget is PlayerTarget.Live) {
+                    paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, 760)
+                } else if (effectiveResolutionHeight > 0) {
                     paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, effectiveResolutionHeight + 40)
                 }
                 trackSelectionParameters = paramsBuilder.build()
@@ -793,21 +801,18 @@ fun Media3PlayerHost(
             ?: (if (backupIndex >= 0) streamNow?.backupUrls?.getOrNull(backupIndex)?.url else null)
             ?: streamNow?.url
             ?: ""
-        val effectiveHost = failingHost?.takeIf { it.isNotBlank() }
+        val effectiveHost = failingHost?.takeIf { it.isNotBlank() && it != "127.0.0.1" && it != "localhost" }
             ?: runCatching { Uri.parse(currentLiveUrl).host }.getOrNull().orEmpty()
-        if (effectiveHost.isNotBlank()) {
-            DnsXResolver.markLiveEndpointFailure(effectiveHost)
-            DnsXResolver.clearCache(effectiveHost)
+        if (effectiveHost.isNotBlank() && effectiveHost != "127.0.0.1" && effectiveHost != "localhost") {
+            DnsXResolver.rotateHostIp(effectiveHost)
+            DnsXResolver.markLiveServerPenalized(effectiveHost)
         }
 
         val backups = streamNow?.backupUrls.orEmpty()
         if (activeStreamOverrideUrl == null && backups.isNotEmpty() && liveBackupTryCount < 8) {
             val startIdx = (backupIndex + 1).coerceAtLeast(0)
             if (startIdx < backups.size) {
-                val nextBackupIdx = (startIdx until backups.size).firstOrNull { idx ->
-                    val bHost = runCatching { Uri.parse(backups[idx].url).host?.trim().orEmpty() }.getOrDefault("")
-                    bHost.isEmpty() || !DnsXResolver.isLiveEndpointQuarantined(bHost)
-                } ?: startIdx
+                val nextBackupIdx = startIdx
                 liveBackupTryCount += 1
                 liveDecodeCooldownUntilMs = now + 700L
                 liveStallRetries = 0
@@ -996,8 +1001,9 @@ fun Media3PlayerHost(
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
         if (manualAutoSelected || pref <= 0) {
             userExplicitTrackKey = null
+            val autoMaxHeight = if (activeTarget is PlayerTarget.Live) 760 else Int.MAX_VALUE
             builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoSize(Int.MAX_VALUE, autoMaxHeight)
             exoPlayer.trackSelectionParameters = builder.build()
             if (detectedVideoTracks.isNotEmpty()) {
                 detectedVideoTracks = detectedVideoTracks.map { it.copy(isSelected = false) }
@@ -1343,11 +1349,13 @@ fun Media3PlayerHost(
             if (!userExplicitVideoOverride) {
                 userExplicitTrackKey = null
                 val prefCap = effectivePrefNow
+                val maxCapHeight = when {
+                    activeTarget is PlayerTarget.Live && (manualAutoSelected || prefCap <= 0) -> 760
+                    manualAutoSelected || prefCap <= 0 -> Int.MAX_VALUE
+                    else -> prefCap + 40
+                }
                 resetBuilder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setMaxVideoSize(
-                        Int.MAX_VALUE,
-                        if (manualAutoSelected || prefCap <= 0) Int.MAX_VALUE else prefCap + 40
-                    )
+                    .setMaxVideoSize(Int.MAX_VALUE, maxCapHeight)
             }
             if (!userExplicitAudioOverride) {
                 resetBuilder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -1441,7 +1449,7 @@ fun Media3PlayerHost(
                 context,
                 DefaultHttpDataSource.Factory()
                     .setConnectTimeoutMs(8_000)
-                    .setReadTimeoutMs(15_000)
+                    .setReadTimeoutMs(25_000)
                     .setAllowCrossProtocolRedirects(true)
                     .setTransferListener(bandwidthMeter)
             )
@@ -1482,9 +1490,43 @@ fun Media3PlayerHost(
             hasBackupMirrors = hasVodBackups
         )
         val resilientLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(maxLoadRetries) {
-            override fun getMinimumLoadableRetryCount(dataType: Int): Int = maxLoadRetries
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+                if (isLiveTarget && confirmedLiveServerRef.get()) 12 else maxLoadRetries
+
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val ex = loadErrorInfo.exception
+                if (isLiveTarget && confirmedLiveServerRef.get()) {
+                    if (ex is HttpDataSource.InvalidResponseCodeException &&
+                        (ex.responseCode == 401 || ex.responseCode == 451)
+                    ) {
+                        return C.TIME_UNSET
+                    }
+                    if (ex is HttpDataSource.InvalidResponseCodeException &&
+                        (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410)
+                    ) {
+                        return when (loadErrorInfo.errorCount) {
+                            1 -> 500L
+                            2 -> 1_000L
+                            3 -> 1_500L
+                            4 -> 2_500L
+                            else -> C.TIME_UNSET
+                        }
+                    }
+                    if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 416) {
+                        return C.TIME_UNSET
+                    }
+                    return when (loadErrorInfo.errorCount) {
+                        1 -> 500L
+                        2 -> 1_000L
+                        3 -> 1_500L
+                        4 -> 2_000L
+                        5 -> 2_500L
+                        6 -> 3_000L
+                        7 -> 3_500L
+                        8, 9, 10 -> 4_000L
+                        else -> C.TIME_UNSET
+                    }
+                }
                 if (ex is HttpDataSource.InvalidResponseCodeException &&
                     (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410 ||
                         ex.responseCode == 416 || ex.responseCode == 451)
@@ -1495,10 +1537,10 @@ fun Media3PlayerHost(
                     ex is HttpDataSource.InvalidResponseCodeException &&
                     ex.responseCode >= 500
                 ) {
-                    // Proxy already retried upstream up to 8 times; only do 2 fast retries before switching CDN backup
                     return when {
-                        loadErrorInfo.errorCount <= 1 -> 250L
-                        loadErrorInfo.errorCount <= 2 -> 600L
+                        loadErrorInfo.errorCount <= 1 -> 350L
+                        loadErrorInfo.errorCount <= 2 -> 800L
+                        loadErrorInfo.errorCount <= 3 -> 1_500L
                         else -> C.TIME_UNSET
                     }
                 }
@@ -1820,6 +1862,7 @@ fun Media3PlayerHost(
                     }
                 } else {
                     hasRenderedCurrentStreamFrame = true
+                    confirmedLiveServerRef.set(true)
                     renderedFirstFrameSeq += 1
                     if (!isResolvingStream &&
                         errorMessage == null &&
@@ -2036,6 +2079,15 @@ fun Media3PlayerHost(
                         isInPlaceVodSwitch
                     val posNow = exoPlayer.currentPosition.coerceAtLeast(0L)
                     if (frameReadyNow && (resumeSeekTargetMs <= 1000L || posNow >= 2_500L)) {
+                        val activeVodTarget = latestTargetState as? PlayerTarget.Vod
+                        if (activeVodTarget != null && !activeVodTarget.item.isYouTube) {
+                            val activeVodUrl = activeStreamOverrideUrl
+                                ?: (if (backupIndex >= 0) resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url else null)
+                                ?: resolvedStream?.url
+                            if (!activeVodUrl.isNullOrBlank()) {
+                                VodMediaCache.markVodCdnHostProven(activeVodUrl)
+                            }
+                        }
                         resumeSeekTargetMs = 0L
                         isInPlaceAudioSwitch = false
                         isInPlaceVodSwitch = false
@@ -2049,6 +2101,13 @@ fun Media3PlayerHost(
                     exoPlayer.playbackState == Player.STATE_READY
                 ) {
                     hasRenderedCurrentStreamFrame = true
+                    confirmedLiveServerRef.set(true)
+                    val activeLiveUrl = activeStreamOverrideUrl
+                        ?: (if (backupIndex >= 0) resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url else null)
+                        ?: resolvedStream?.url
+                    if (!activeLiveUrl.isNullOrBlank()) {
+                        DnsXResolver.markLiveServerProven(activeLiveUrl)
+                    }
                     if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
                     isBuffering = false
                 }
@@ -2738,6 +2797,7 @@ fun Media3PlayerHost(
                     (liveFrameDecoded || elapsed >= 3_500L)
                 ) {
                     hasRenderedCurrentStreamFrame = true
+                    confirmedLiveServerRef.set(true)
                     if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
                     isBuffering = false
                     return@LaunchedEffect
@@ -2755,6 +2815,7 @@ fun Media3PlayerHost(
                 finalLiveFrameReady
             ) {
                 hasRenderedCurrentStreamFrame = true
+                confirmedLiveServerRef.set(true)
                 if (exoPlayer.volume < 0.99f) exoPlayer.volume = 1f
                 isBuffering = false
             }
@@ -2794,7 +2855,7 @@ fun Media3PlayerHost(
     LaunchedEffect(activeTarget, resolvedStream, backupIndex, isResolvingStream, errorMessage, exoPlayer) {
         if (resolvedStream == null || isResolvingStream || errorMessage != null) return@LaunchedEffect
         if (activeTarget is PlayerTarget.Live) {
-            var liveWatchIntervalMs = 20_000L
+            var liveWatchIntervalMs = 25_000L
             var liveSamplePos = exoPlayer.currentPosition.coerceAtLeast(0L)
             var liveWatchElapsedMs = 0L
             var steadyPlaybackMs = 0L
@@ -2807,7 +2868,9 @@ fun Media3PlayerHost(
                 val nowBufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                 if (state == Player.STATE_READY && playing && nowPos > lastTickPos + 150L) {
                     steadyPlaybackMs += 1_000L
-                    if (steadyPlaybackMs >= 30_000L) {
+                    if (steadyPlaybackMs >= 15_000L) {
+                        confirmedLiveServerRef.set(true)
+                        sameServerStallRecoveries = 0
                         liveStallRetries = 0
                         liveDecodeRetries = 0
                         liveBackupTryCount = 0
@@ -2829,14 +2892,28 @@ fun Media3PlayerHost(
                         }
                     }
                     liveSamplePos = nowPos
-                    liveWatchIntervalMs = 20_000L
+                    liveWatchIntervalMs = 25_000L
                     continue
                 }
                 val progressed = nowPos > liveSamplePos + 800L
                 val healthyBuffer = (nowBufferedPos - nowPos) > 1_500L && state == Player.STATE_READY
                 if (progressed || healthyBuffer) {
                     liveSamplePos = nowPos
-                    liveWatchIntervalMs = 20_000L
+                    liveWatchIntervalMs = 25_000L
+                    continue
+                }
+                if (confirmedLiveServerRef.get() && sameServerStallRecoveries == 0) {
+                    // Server already proved it works: re-attach on the SAME server first and wait ~30s more before switching
+                    sameServerStallRecoveries += 1
+                    isBuffering = true
+                    LiveLocalProxyServer.abortMedia()
+                    runCatching {
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                    liveSamplePos = nowPos
+                    liveWatchIntervalMs = 30_000L
                     continue
                 }
                 if (liveStallRetries < 3) {
@@ -3616,9 +3693,10 @@ fun Media3PlayerHost(
             userExplicitVideoOverride = false
             userExplicitTrackKey = null
             pendingExplicitPrefHeight = 0
+            val autoMaxHeight = if (currentLive != null) 760 else Int.MAX_VALUE
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoSize(Int.MAX_VALUE, autoMaxHeight)
                 .build()
             detectedVideoTracks = detectedVideoTracks.map { it.copy(isSelected = false) }
             when {

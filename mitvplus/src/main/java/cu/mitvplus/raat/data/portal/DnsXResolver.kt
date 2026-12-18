@@ -57,8 +57,10 @@ object DnsXResolver : Dns {
     private const val STATIC_TTL_MS = 90_000L // 9e4
     private const val DOH_INITIAL_BATCH = 6
     private const val DOH_SPILLOVER_DELAY_MS = 600L
-    private const val LIVE_HEALTH_QUARANTINE_MS = 5 * 60_000L
+    private const val LIVE_HEALTH_QUARANTINE_MS = 45_000L
     private const val LIVE_HEALTH_TTL_MS = 10 * 60_000L
+    private const val LIVE_SERVER_PENALTY_MS = 5 * 60_000L
+    private const val LIVE_SERVER_PROVEN_TTL_MS = 20 * 60_000L
     private const val LIVE_PROBE_TIMEOUT_MS = 1_500
 
     private data class LiveEndpointHealth(
@@ -69,6 +71,7 @@ object DnsXResolver : Dns {
     )
 
     private val liveEndpointHealth = ConcurrentHashMap<String, LiveEndpointHealth>()
+    private val liveServerHealth = ConcurrentHashMap<String, LiveEndpointHealth>()
 
     const val PLAYBACK_RESOLVE_TAG = "playback_resolve"
     const val CATALOG_SYNC_TAG = "catalog_sync"
@@ -307,6 +310,108 @@ object DnsXResolver : Dns {
         if (key.isEmpty()) return false
         val h = liveEndpointHealth[key] ?: return false
         return now() < h.quarantinedUntilMs
+    }
+
+    private fun normalizeServerHost(hostOrUrl: String?): String {
+        val raw = hostOrUrl?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        val noScheme = if ("://" in raw) {
+            raw.substringAfter("://").substringBefore('/')
+        } else {
+            raw.substringBefore('/')
+        }
+        val clean = noScheme.substringBefore(':').trim().lowercase()
+        if (clean.isEmpty() || clean == "127.0.0.1" || clean == "localhost" || isIpv4(clean)) return ""
+        return clean
+    }
+
+    fun markLiveServerProven(hostOrUrl: String?, rttMs: Long = 0L) {
+        val key = normalizeServerHost(hostOrUrl)
+        if (key.isEmpty()) return
+        val t = now()
+        val prev = liveServerHealth[key]
+        liveServerHealth[key] = LiveEndpointHealth(
+            quarantinedUntilMs = 0L,
+            lastSuccessMs = t,
+            lastRttMs = if (rttMs > 0L) rttMs else (prev?.lastRttMs?.takeIf { it < Long.MAX_VALUE } ?: 120L),
+            consecutiveFailures = 0
+        )
+    }
+
+    fun markLiveServerPenalized(hostOrUrl: String?, cooldownMs: Long = LIVE_SERVER_PENALTY_MS) {
+        val key = normalizeServerHost(hostOrUrl)
+        if (key.isEmpty()) return
+        val t = now()
+        val prev = liveServerHealth[key]
+        val fails = (prev?.consecutiveFailures ?: 0) + 1
+        liveServerHealth[key] = LiveEndpointHealth(
+            quarantinedUntilMs = t + cooldownMs.coerceAtLeast(30_000L),
+            lastSuccessMs = 0L,
+            lastRttMs = Long.MAX_VALUE,
+            consecutiveFailures = fails
+        )
+    }
+
+    fun isLiveServerPenalized(hostOrUrl: String?): Boolean {
+        val key = normalizeServerHost(hostOrUrl)
+        if (key.isEmpty()) return false
+        val h = liveServerHealth[key] ?: return false
+        val t = now()
+        if (t >= h.quarantinedUntilMs) {
+            if (h.quarantinedUntilMs > 0L && h.lastSuccessMs == 0L) {
+                liveServerHealth.remove(key, h)
+            }
+            return false
+        }
+        return true
+    }
+
+    fun isLiveServerProven(hostOrUrl: String?): Boolean {
+        val key = normalizeServerHost(hostOrUrl)
+        if (key.isEmpty()) return false
+        val h = liveServerHealth[key] ?: return false
+        val t = now()
+        if (t < h.quarantinedUntilMs) return false
+        return h.lastSuccessMs > 0L && (t - h.lastSuccessMs) < LIVE_SERVER_PROVEN_TTL_MS
+    }
+
+    fun liveServerRttMs(hostOrUrl: String?): Long {
+        val key = normalizeServerHost(hostOrUrl)
+        if (key.isEmpty()) return Long.MAX_VALUE
+        val h = liveServerHealth[key] ?: return Long.MAX_VALUE
+        return h.lastRttMs
+    }
+
+    fun hasAnyProvenLiveServer(): Boolean {
+        val t = now()
+        return liveServerHealth.values.any { h ->
+            t >= h.quarantinedUntilMs && h.lastSuccessMs > 0L && (t - h.lastSuccessMs) < LIVE_SERVER_PROVEN_TTL_MS
+        }
+    }
+
+    fun provenLiveServerHosts(): List<String> {
+        val t = now()
+        return liveServerHealth.entries
+            .filter { (_, h) ->
+                t >= h.quarantinedUntilMs && h.lastSuccessMs > 0L && (t - h.lastSuccessMs) < LIVE_SERVER_PROVEN_TTL_MS
+            }
+            .sortedBy { it.value.lastRttMs }
+            .map { it.key }
+    }
+
+    fun penalizedLiveServerHostsWithRemainingSec(): List<Pair<String, Long>> {
+        val t = now()
+        return liveServerHealth.entries
+            .mapNotNull { (host, h) ->
+                val remMs = h.quarantinedUntilMs - t
+                if (remMs > 0L) host to ((remMs + 999L) / 1000L) else null
+            }
+            .sortedByDescending { it.second }
+    }
+
+    fun clearLiveServerPenalties() {
+        liveServerHealth.clear()
+        liveEndpointHealth.clear()
     }
 
     fun pickPreferredLiveIp(host: String?, ips: List<String>, excludeIp: String = ""): String {

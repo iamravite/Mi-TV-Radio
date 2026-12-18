@@ -103,6 +103,31 @@ data class VodDownloadUiState(
     val isErrorFeedback: Boolean = false
 )
 
+data class PortalSessionInfoUiState(
+    val ready: Boolean = false,
+    val modeLabel: String = "Sin sesión activa",
+    val userId: String = "",
+    val sn: String = "",
+    val activeSeedId: String = "",
+    val usableSeeds: Int = 0,
+    val totalSeeds: Int = 0,
+    val deadSeedsCount: Int = 0,
+    val deviceSummary: String = "",
+    val macAddress: String = "",
+    val apkVersion: String = "43700",
+    val preferredHost: String = "",
+    val sessionAgeMinutes: Long = -1L,
+    val seedsUpdatedAgeMinutes: Long = -1L,
+    val lastError: String = "",
+    val provenLiveServers: List<String> = emptyList(),
+    val penalizedLiveServers: List<Pair<String, Long>> = emptyList(),
+    val provenVodServers: List<String> = emptyList(),
+    val penalizedVodServers: List<Pair<String, Long>> = emptyList(),
+    val isResettingSession: Boolean = false,
+    val sessionActionMessage: String? = null,
+    val sessionActionSuccess: Boolean? = null
+)
+
 data class PrecomputedSearchResults(
     val query: String = "",
     val exactChannels: List<M3uAndCatalogParser.RankedChannelMatch> = emptyList(),
@@ -150,6 +175,7 @@ data class XuperUiState(
     val isNumericLiveSearchKeyboard: Boolean = false,
     val diagnosticResults: List<NetworkCheckResult> = emptyList(),
     val isRunningDiagnostics: Boolean = false,
+    val portalSessionInfo: PortalSessionInfoUiState = PortalSessionInfoUiState(),
     val m3uStatusMessage: String? = null,
     val isM3uBusy: Boolean = false,
     val focusRestoreNonce: Int = 0,
@@ -1045,7 +1071,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         val sessionWarmJob = if (!allowLiveReplacement && hasInternetNetwork()) {
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { networkRepo.portalClient.resetIdentity() }
+                runCatching { networkRepo.portalClient.ensureSession() }
             }
         } else {
             null
@@ -2671,14 +2697,86 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         scheduleLiveProjectionRecompute()
     }
 
+    private fun buildPortalSessionSnapshot(
+        existing: PortalSessionInfoUiState = _uiState.value.portalSessionInfo
+    ): PortalSessionInfoUiState {
+        val status = networkRepo.portalClient.status()
+        val modeLabel = when {
+            !status.ready -> "Sin sesión activa"
+            status.usesSeed -> "Semilla de respaldo"
+            status.isShared -> "Cuenta compartida"
+            else -> "Dispositivo propio"
+        }
+        return existing.copy(
+            ready = status.ready,
+            modeLabel = modeLabel,
+            userId = status.userId,
+            sn = status.sn,
+            activeSeedId = status.activeSeedId,
+            usableSeeds = status.usableSeeds,
+            totalSeeds = status.totalSeeds,
+            deadSeedsCount = status.deadSeedsCount,
+            deviceSummary = status.deviceSummary,
+            macAddress = status.macAddress,
+            apkVersion = status.apkVersion,
+            preferredHost = status.preferredHost,
+            sessionAgeMinutes = status.sessionAgeMinutes,
+            seedsUpdatedAgeMinutes = status.seedsUpdatedAgeMinutes,
+            lastError = status.lastError,
+            provenLiveServers = DnsXResolver.provenLiveServerHosts(),
+            penalizedLiveServers = DnsXResolver.penalizedLiveServerHostsWithRemainingSec(),
+            provenVodServers = VodMediaCache.provenVodHosts(),
+            penalizedVodServers = VodMediaCache.degradedVodHostsWithRemainingSec()
+        )
+    }
+
+    fun refreshPortalSessionInfo() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = buildPortalSessionSnapshot()
+            _uiState.update { it.copy(portalSessionInfo = snapshot) }
+        }
+    }
+
+    fun resetPortalSession() {
+        if (_uiState.value.portalSessionInfo.isResettingSession) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    portalSessionInfo = it.portalSessionInfo.copy(
+                        isResettingSession = true,
+                        sessionActionMessage = "Reiniciando sesión e identidad…",
+                        sessionActionSuccess = null
+                    )
+                )
+            }
+            val result = withContext(Dispatchers.IO) {
+                networkRepo.resetPortalIdentity()
+            }
+            val snapshot = withContext(Dispatchers.IO) {
+                buildPortalSessionSnapshot()
+            }
+            _uiState.update {
+                it.copy(
+                    portalSessionInfo = snapshot.copy(
+                        isResettingSession = false,
+                        sessionActionMessage = result.status,
+                        sessionActionSuccess = result.isHealthy
+                    )
+                )
+            }
+        }
+    }
+
     fun runNetworkDiagnostics() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRunningDiagnostics = true) }
             val results = networkRepo.runDiagnostics()
+            val snapshot = withContext(Dispatchers.IO) { buildPortalSessionSnapshot() }
             _uiState.update {
                 it.copy(
                     diagnosticResults = results,
-                    isRunningDiagnostics = false
+                    isRunningDiagnostics = false,
+                    portalSessionInfo = snapshot
                 )
             }
         }

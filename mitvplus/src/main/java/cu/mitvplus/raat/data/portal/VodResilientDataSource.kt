@@ -80,9 +80,16 @@ class VodResilientDataSourceFactory(
                 }
             }
             if (all.size <= 1) return all
-            val healthy = all.filterNot { isHostDegraded(it.url) }
-            val degraded = all.filter { isHostDegraded(it.url) }
-            return healthy + degraded
+            return all.withIndex()
+                .sortedBy { (idx, endpoint) ->
+                    val tier = when {
+                        isHostDegraded(endpoint.url) -> 2
+                        VodMediaCache.isVodCdnHostProven(endpoint.url) -> 0
+                        else -> 1
+                    }
+                    tier * 1000 + idx
+                }
+                .map { it.value }
         }
     }
 }
@@ -192,6 +199,7 @@ internal class VodResilientDataSource(
             try {
                 val len = upstream.open(mirrorSpec)
                 upstreamOpened = true
+                VodMediaCache.markVodCdnHostProven(mirror?.url ?: dataSpec.uri.toString())
                 if (notifyTransfer) {
                     sourceOpened = true
                     transferStarted(dataSpec)
@@ -402,6 +410,7 @@ internal class VodResilientDataSource(
             try {
                 val openedLen = upstream.open(chunkSpec)
                 upstreamOpened = true
+                VodMediaCache.markVodCdnHostProven(mirror.url)
                 chunkOpenedNanoTime = System.nanoTime()
                 chunkBytesRead = 0L
                 slowChunkRotatedOnce = false
@@ -505,6 +514,8 @@ internal class VodResilientDataSource(
 
     private fun pickInitialHealthyMirrorIndex(): Int {
         if (mirrors.isEmpty()) return 0
+        val provenIdx = mirrors.indexOfFirst { VodMediaCache.isVodCdnHostProven(it.url) }
+        if (provenIdx >= 0) return provenIdx
         val idx = mirrors.indexOfFirst { !VodMediaCache.isVodCdnHostDegraded(it.url) }
         return if (idx >= 0) idx else 0
     }
