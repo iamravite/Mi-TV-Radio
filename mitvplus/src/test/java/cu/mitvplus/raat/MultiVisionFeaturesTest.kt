@@ -531,6 +531,50 @@ class MultiVisionFeaturesTest {
         )
         // seg_102 was assigned monotonic seq 1202 (not 1157!)
         assertTrue(out2.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1202"))
+
+        // Lagging replica returns an unseen older prefix seg_99 alongside already-known seg_100..102:
+        // Must preserve seg_100..105 monotonic sequence so subsequent healthy poll seg_103..106 resumes at 1203!
+        val manifestLaggingPrefix = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MEDIA-SEQUENCE:99
+            #EXTINF:6.0,
+            seg_99.ts
+            #EXTINF:6.0,
+            seg_100.ts
+            #EXTINF:6.0,
+            seg_101.ts
+            #EXTINF:6.0,
+            seg_102.ts
+        """.trimIndent()
+        val outLag = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = manifestLaggingPrefix,
+            streamKey = "cdn.example.com/telemundo/index.m3u8",
+            baseUrl = null
+        )
+        assertTrue(outLag.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1202"))
+
+        val manifestRecovered = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-MEDIA-SEQUENCE:103
+            #EXTINF:6.0,
+            seg_103.ts
+            #EXTINF:6.0,
+            seg_104.ts
+            #EXTINF:6.0,
+            seg_105.ts
+            #EXTINF:6.0,
+            seg_106.ts
+        """.trimIndent()
+        val outRecovered = cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor.normalizeLiveManifest(
+            rawManifest = manifestRecovered,
+            streamKey = "cdn.example.com/telemundo/index.m3u8",
+            baseUrl = null
+        )
+        assertTrue(outRecovered.manifestText.contains("#EXT-X-MEDIA-SEQUENCE:1203"))
     }
 
     @Test

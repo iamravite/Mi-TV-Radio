@@ -459,4 +459,119 @@ class VodResilientPlaybackAndSeekTest {
         val offsetSec = match!!.groupValues[1].toDouble()
         assertTrue("Expected safe bounded cushion in 10s..14.5s for 42s window, got $offsetSec", offsetSec in 10.0..14.5)
     }
+
+    @Test
+    fun `live resilient data source tracks 302 redirect host for failover and skips leading bytes on 200 OK resume`() {
+        val segPayload = ByteArray(1024) { i -> ((i * 19 + 5) and 0xFF).toByte() }
+        val playlistText = "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg_1.ts\n".toByteArray()
+
+        val mirror1Slb = "http://slb1.example.com/live/ch5.m3u8"
+        val mirror2Slb = "http://slb2.example.com/live/ch5.m3u8"
+        val edge1RedirectHost = "185.10.20.30"
+        val seenHostsMirror2 = mutableListOf<String?>()
+        val seenAuthsMirror2 = mutableListOf<String?>()
+
+        // Redirecting upstream: SLB1 -> 302 edge1RedirectHost; edge1RedirectHost fails mid-read at byte 256
+        val mirror1Factory = fakeHttpFactory {
+            object : BaseDataSource(true), HttpDataSource {
+                private var currentUri: Uri? = null
+                private var activeBytes: ByteArray = ByteArray(0)
+                private var readPos = 0
+                override fun open(dataSpec: DataSpec): Long {
+                    val reqUrl = dataSpec.uri.toString()
+                    if (reqUrl.contains("/live/ch5.m3u8")) {
+                        currentUri = Uri.parse("http://$edge1RedirectHost:8080/live/ch5.m3u8?t=redir1")
+                        activeBytes = playlistText
+                        readPos = 0
+                        return activeBytes.size.toLong()
+                    }
+                    // Subsequent segment opened against edge1RedirectHost -> fail mid-segment at 256
+                    currentUri = dataSpec.uri
+                    activeBytes = segPayload
+                    readPos = dataSpec.position.toInt().coerceAtLeast(0)
+                    return (activeBytes.size - readPos).toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (activeBytes === segPayload && readPos >= 256) {
+                        throw SocketTimeoutException("Simulated Starlink drop on redirected edge1")
+                    }
+                    if (readPos >= activeBytes.size) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, activeBytes.size - readPos)
+                    System.arraycopy(activeBytes, readPos, buffer, offset, n)
+                    readPos += n
+                    return n
+                }
+                override fun getUri(): Uri? = currentUri
+                override fun close() = Unit
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+        }
+
+        // Mirror2: returns 200 OK (ignoring Range header, starting from byte 0) when resuming mid-segment!
+        val mirror2Factory = fakeHttpFactory {
+            object : BaseDataSource(true), HttpDataSource {
+                private var currentUri: Uri? = null
+                private var readPos = 0
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    seenHostsMirror2 += dataSpec.uri.host
+                    seenAuthsMirror2 += dataSpec.httpRequestHeaders["Content-Auth"]
+                    readPos = 0 // Ignores Range and serves from byte 0 with 200 OK
+                    return segPayload.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (readPos >= segPayload.size) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, segPayload.size - readPos)
+                    System.arraycopy(segPayload, readPos, buffer, offset, n)
+                    readPos += n
+                    return n
+                }
+                override fun getUri(): Uri? = currentUri
+                override fun close() = Unit
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+            }
+        }
+
+        val factory = LiveResilientDataSourceFactory(
+            mirrors = listOf(
+                LiveMirrorEndpoint(url = mirror1Slb, headers = mapOf("Content-Auth" to "auth_m1")),
+                LiveMirrorEndpoint(url = mirror2Slb, headers = mapOf("Content-Auth" to "auth_m2"))
+            ),
+            enableSegmentCache = false,
+            endpointFactoryProvider = { mirror ->
+                if (mirror.url == mirror1Slb) mirror1Factory else mirror2Factory
+            }
+        )
+
+        // Step 1: Open root playlist -> 302 redirect to edge1RedirectHost is recorded on mirror 0
+        val dsPlaylist = factory.createDataSource()
+        dsPlaylist.open(DataSpec(Uri.parse(mirror1Slb)))
+        assertEquals(edge1RedirectHost, dsPlaylist.uri?.host)
+        dsPlaylist.close()
+
+        // Step 2: Open segment against redirected edge1RedirectHost -> drops at 256 -> fails over to slb2 with 200 OK resume
+        val dsSeg = factory.createDataSource()
+        dsSeg.open(DataSpec(Uri.parse("http://$edge1RedirectHost:8080/live/seg_1.ts")))
+        val received = ByteArrayOutputStream()
+        val buf = ByteArray(128)
+        while (true) {
+            val r = dsSeg.read(buf, 0, buf.size)
+            if (r == C.RESULT_END_OF_INPUT) break
+            received.write(buf, 0, r)
+        }
+        dsSeg.close()
+
+        assertArrayEquals(segPayload, received.toByteArray())
+        assertTrue(seenHostsMirror2.contains("slb2.example.com"))
+        assertTrue(seenAuthsMirror2.contains("auth_m2"))
+    }
 }
+

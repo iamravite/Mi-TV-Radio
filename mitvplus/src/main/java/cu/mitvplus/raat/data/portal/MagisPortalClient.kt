@@ -1693,6 +1693,21 @@ class MagisPortalClient(
         }
     }
 
+    fun invalidateLiveResolveCache(channelCode: String? = null) {
+        val clean = channelCode?.removePrefix("portal:")?.trim().orEmpty()
+        if (clean.isEmpty()) {
+            liveResolveCache.clear()
+        } else {
+            val prefix = "$clean:"
+            liveResolveCache.keys.filter { it.startsWith(prefix) }.forEach {
+                liveResolveCache.remove(it)
+            }
+        }
+    }
+
+    private fun liveCdnSchemeFor(cflHost: String): String =
+        if (cflHost.trim().endsWith(":443")) "https" else "http"
+
     suspend fun resolveLive(
         channelCode: String,
         force: Boolean = false,
@@ -1707,7 +1722,9 @@ class MagisPortalClient(
 
                 val cacheKey = "$cleanCode:$preferredHeight:${trackIndex ?: -1}"
                 val now = System.currentTimeMillis()
-                if (!force) {
+                if (force) {
+                    invalidateLiveResolveCache(cleanCode)
+                } else {
                     liveResolveCache[cacheKey]?.takeIf { now - it.atMs < LIVE_RESOLVE_CACHE_MS }?.let {
                         return@runCatching it.value
                     }
@@ -1820,7 +1837,8 @@ class MagisPortalClient(
                 val rawLiveCdns = extractLiveCdns(slb)
                 if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
                 val liveCdns = rawLiveCdns.sortedBy { cdn ->
-                    if (VodMediaCache.isVodCdnHostDegraded("http://${cdn.cflHost}/")) 1 else 0
+                    val scheme = liveCdnSchemeFor(cdn.cflHost)
+                    if (VodMediaCache.isVodCdnHostDegraded("$scheme://${cdn.cflHost}/")) 1 else 0
                 }
                 DnsXResolver.prewarmHostsAsync(liveCdns.map { it.cflHost })
 
@@ -1864,7 +1882,7 @@ class MagisPortalClient(
                     StreamQualityVariant(
                         label = label,
                         heightPx = inferredH,
-                        streamUrl = "http://${primary.cflHost}/live/$pCode.m3u8",
+                        streamUrl = "${liveCdnSchemeFor(primary.cflHost)}://${primary.cflHost}/live/$pCode.m3u8",
                         headers = makeHeaders(contentAuth, lic),
                         trackIndex = idx,
                         audioInfo = audio,
@@ -1910,7 +1928,7 @@ class MagisPortalClient(
                     val bSig = signO3(bToken, startMoment)
                     val bAuth = "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
                     BackupStreamUrl(
-                        url = "http://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
+                        url = "${liveCdnSchemeFor(cdn.cflHost)}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
                         headers = makeHeaders(bAuth, chosenLicense)
                     )
                 }

@@ -111,6 +111,7 @@ object LiveSegmentMemoryCache {
  */
 internal class LiveMirrorSessionState(initialIndex: Int = 0) {
     private val indexRef = AtomicInteger(initialIndex.coerceAtLeast(0))
+    private val redirectHostToMirrorIdx = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     fun getIndex(size: Int): Int {
         if (size <= 0) return 0
@@ -127,6 +128,19 @@ internal class LiveMirrorSessionState(initialIndex: Int = 0) {
         val next = (expectedIdx + 1) % size
         indexRef.compareAndSet(expectedIdx, next)
         return indexRef.get().coerceIn(0, size - 1)
+    }
+
+    fun recordRedirectHost(host: String?, mirrorIdx: Int) {
+        val clean = host?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isNotEmpty() && mirrorIdx >= 0) {
+            redirectHostToMirrorIdx[clean] = mirrorIdx
+        }
+    }
+
+    fun getRedirectMirrorIndex(host: String?): Int? {
+        val clean = host?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty()) return null
+        return redirectHostToMirrorIdx[clean]
     }
 }
 
@@ -247,41 +261,59 @@ internal class LiveResilientDataSource(
 
     private fun isSameMirrorGroup(uri: Uri): Boolean {
         val host = uri.host?.trim()?.lowercase(Locale.US).orEmpty()
-        return host.isNotEmpty() && host in mirrorHostKeys
+        if (host.isEmpty()) return false
+        return host in mirrorHostKeys || sessionState.getRedirectMirrorIndex(host) != null
     }
 
     private fun buildMirrorDataSpec(
         baseSpec: DataSpec,
         mirror: LiveMirrorEndpoint,
+        mirrorIdx: Int,
         startPos: Long,
         reqLen: Long
     ): DataSpec {
         val origUri = baseSpec.uri
         val mirrorUri = Uri.parse(mirror.url)
-        val rewrittenUri = if (isSameMirrorGroup(origUri) || mirrors.size == 1) {
-            val origPath = origUri.encodedPath.orEmpty()
-            val isRootPlaylist = isPlaylistRequest &&
-                (origUri.toString() == mirrors.firstOrNull()?.url || origPath in mirrorRootPaths)
-            if (isRootPlaylist) {
-                mirrorUri
-            } else {
-                val mirrorAuthority = buildString {
-                    append(mirrorUri.host.orEmpty())
-                    if (mirrorUri.port > 0) append(':').append(mirrorUri.port)
+        val origHost = origUri.host?.trim()?.lowercase(Locale.US).orEmpty()
+        val origInMirrorHosts = origHost.isNotEmpty() && origHost in mirrorHostKeys
+        val redirectOriginMirrorIdx = if (origInMirrorHosts) null else sessionState.getRedirectMirrorIndex(origHost)
+        val managedHost = origInMirrorHosts || redirectOriginMirrorIdx != null
+
+        val rewrittenUri = when {
+            origInMirrorHosts || (redirectOriginMirrorIdx != null && redirectOriginMirrorIdx != mirrorIdx) -> {
+                val origPath = origUri.encodedPath.orEmpty()
+                val isRootPlaylist = isPlaylistRequest &&
+                    (origUri.toString() == mirrors.firstOrNull()?.url ||
+                        origPath in mirrorRootPaths ||
+                        redirectOriginMirrorIdx != null)
+                if (isRootPlaylist) {
+                    mirrorUri
+                } else {
+                    val mirrorAuthority = buildString {
+                        append(mirrorUri.host.orEmpty())
+                        if (mirrorUri.port > 0) append(':').append(mirrorUri.port)
+                    }
+                    origUri.buildUpon()
+                        .scheme(mirrorUri.scheme ?: origUri.scheme)
+                        .encodedAuthority(mirrorAuthority.ifBlank { origUri.encodedAuthority })
+                        .build()
                 }
-                origUri.buildUpon()
-                    .scheme(mirrorUri.scheme ?: origUri.scheme)
-                    .encodedAuthority(mirrorAuthority.ifBlank { origUri.encodedAuthority })
-                    .build()
             }
-        } else {
-            origUri
+            // Same mirror whose SLB 302-redirected to this edge worker: preserve redirected worker URI
+            redirectOriginMirrorIdx != null && redirectOriginMirrorIdx == mirrorIdx -> origUri
+            mirrors.size == 1 -> {
+                val origPath = origUri.encodedPath.orEmpty()
+                val isRootPlaylist = isPlaylistRequest &&
+                    (origUri.toString() == mirrors.firstOrNull()?.url || origPath in mirrorRootPaths)
+                if (isRootPlaylist) mirrorUri else origUri
+            }
+            else -> origUri
         }
         val builder = baseSpec.buildUpon()
             .setUri(rewrittenUri)
             .setPosition(startPos)
             .setLength(reqLen)
-        if (isSameMirrorGroup(origUri) && mirror.headers.isNotEmpty()) {
+        if (managedHost && mirror.headers.isNotEmpty()) {
             val mergedHeaders = LinkedHashMap<String, String>(baseSpec.httpRequestHeaders.size + mirror.headers.size)
             mergedHeaders.putAll(baseSpec.httpRequestHeaders)
             mergedHeaders.putAll(mirror.headers)
@@ -405,12 +437,32 @@ internal class LiveResilientDataSource(
                 (mirror.factory ?: endpointFactoryProvider(mirror)).createDataSource()
             }
             activeUpstream = upstream
-            val mirrorSpec = buildMirrorDataSpec(baseSpec, mirror, startPos, reqLen)
+            val mirrorSpec = buildMirrorDataSpec(baseSpec, mirror, currentMirrorIdx, startPos, reqLen)
 
             try {
-                val len = upstream.open(mirrorSpec)
+                var len = upstream.open(mirrorSpec)
                 upstreamOpened = true
-                openedUri = upstream.uri ?: mirrorSpec.uri
+                val resolvedUri = upstream.uri ?: mirrorSpec.uri
+                openedUri = resolvedUri
+                val resolvedHost = resolvedUri.host?.trim()?.lowercase(Locale.US).orEmpty()
+                if (resolvedHost.isNotEmpty() && resolvedHost !in mirrorHostKeys) {
+                    sessionState.recordRedirectHost(resolvedHost, currentMirrorIdx)
+                }
+                if (startPos > 0L) {
+                    val code = upstream.responseCode
+                    val contentRange = upstream.responseHeaders.entries
+                        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+                        ?.value?.firstOrNull()
+                    if (code == 200 && contentRange.isNullOrBlank()) {
+                        val skipped = skipExactBytes(upstream, startPos)
+                        if (skipped < startPos) {
+                            throw IOException("Live upstream ignored Range ($skipped/$startPos)")
+                        }
+                        if (len != C.LENGTH_UNSET.toLong()) {
+                            len = (len - startPos).coerceAtLeast(0L)
+                        }
+                    }
+                }
                 segmentOpenedNanoTime = System.nanoTime()
                 segmentBytesRead = 0L
                 slowSegmentRotatedOnce = false
@@ -420,10 +472,14 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
-                VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
+                if (mirrorCount > 1 || e.responseCode != 404) {
+                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
+                }
                 if (mirrorCount > 1) {
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
+                } else if (e.responseCode == 404 && !isPlaylistRequest && !isProgressiveLiveStream && !retriedSameHost) {
+                    retriedSameHost = true
                 } else if (e.responseCode == 401 || e.responseCode == 403 || e.responseCode == 404 || e.responseCode == 410) {
                     throw e
                 }
@@ -442,7 +498,7 @@ internal class LiveResilientDataSource(
 
             attempt++
             if (attempt < maxAttempts) {
-                val sleepMs = if (mirrorCount > 1 && !retriedSameHost) 70L else 120L
+                val sleepMs = if (mirrorCount > 1 && !retriedSameHost) 70L else 220L
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {
@@ -610,6 +666,20 @@ internal class LiveResilientDataSource(
         }
     }
 
+    private fun skipExactBytes(upstream: HttpDataSource, bytesToSkip: Long): Long {
+        if (bytesToSkip <= 0L) return 0L
+        val discard = ByteArray(16 * 1024)
+        var skipped = 0L
+        while (skipped < bytesToSkip) {
+            checkInterrupted()
+            val toRead = minOf(discard.size.toLong(), bytesToSkip - skipped).toInt()
+            val r = upstream.read(discard, 0, toRead)
+            if (r == C.RESULT_END_OF_INPUT || r <= 0) break
+            skipped += r
+        }
+        return skipped
+    }
+
     private fun checkInterrupted() {
         if (Thread.currentThread().isInterrupted) {
             throw InterruptedIOException("Live read cancelled")
@@ -619,8 +689,8 @@ internal class LiveResilientDataSource(
     companion object {
         private const val MAX_CACHEABLE_BYTES = 6L * 1024L * 1024L
         private const val MAX_TEE_SEGMENT_BYTES = 6 * 1024 * 1024
-        private const val MIN_LIVE_THROTTLE_WINDOW_MS = 5_000L
-        private const val MIN_LIVE_SUSTAINED_BYTES_PER_SEC = 48_000L
+        private const val MIN_LIVE_THROTTLE_WINDOW_MS = 7_500L
+        private const val MIN_LIVE_SUSTAINED_BYTES_PER_SEC = 36_000L
         private const val TAG = "LiveResilientDS"
     }
 }

@@ -160,24 +160,62 @@ object LiveHlsBufferInterceptor : Interceptor {
                 seqState.initialized = true
                 seqState.nextSeq = originalMediaSequence
             }
-            var hasUnseenSegment = false
-            for (k in segKeys) {
-                if (!seqState.seqBySegmentKey.containsKey(k)) {
-                    seqState.seqBySegmentKey[k] = seqState.nextSeq++
-                    hasUnseenSegment = true
+            var firstOverlapIdx = -1
+            var lastOverlapIdx = -1
+            for (i in segKeys.indices) {
+                if (seqState.seqBySegmentKey.containsKey(segKeys[i])) {
+                    if (firstOverlapIdx < 0) firstOverlapIdx = i
+                    lastOverlapIdx = i
                 }
             }
-            var firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: originalMediaSequence
-            if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
-                if (hasUnseenSegment) {
-                    for (k in segKeys) {
-                        seqState.seqBySegmentKey[k] = seqState.nextSeq++
+            var firstSeq: Long
+            if (firstOverlapIdx >= 0) {
+                val overlapSeq = seqState.seqBySegmentKey[segKeys[firstOverlapIdx]]!!
+                // Backfill any lagging-replica older prefix segments relative to overlapSeq
+                // without jumping future segment sequence numbers forward.
+                for (i in 0 until firstOverlapIdx) {
+                    val backSeq = (overlapSeq - (firstOverlapIdx - i).toLong()).coerceAtLeast(0L)
+                    seqState.seqBySegmentKey[segKeys[i]] = backSeq
+                }
+                val maxKnownSeq = seqState.seqBySegmentKey.values.maxOrNull() ?: overlapSeq
+                if (seqState.nextSeq <= maxKnownSeq) {
+                    seqState.nextSeq = maxKnownSeq + 1L
+                }
+                var prevSeq = overlapSeq
+                for (i in firstOverlapIdx until segKeys.size) {
+                    val k = segKeys[i]
+                    val existing = seqState.seqBySegmentKey[k]
+                    if (existing != null) {
+                        prevSeq = existing
+                    } else if (i > lastOverlapIdx) {
+                        val assigned = seqState.nextSeq++
+                        seqState.seqBySegmentKey[k] = assigned
+                        prevSeq = assigned
+                    } else {
+                        val slotSeq = prevSeq + 1L
+                        seqState.seqBySegmentKey[k] = slotSeq
+                        prevSeq = slotSeq
                     }
-                    firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: seqState.lastFirstSeq
-                } else {
-                    // Transient stale CDN replica returned already-seen older segments;
-                    // preserve existing sequence mappings and hold lastFirstSeq without resetting.
+                }
+                firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: overlapSeq
+                if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
+                    // Transient lagging CDN replica returned older prefix alongside known segments;
+                    // keep existing mappings intact and hold lastFirstSeq so ExoPlayer never resets.
                     firstSeq = seqState.lastFirstSeq
+                }
+            } else {
+                for (k in segKeys) {
+                    seqState.seqBySegmentKey[k] = seqState.nextSeq++
+                }
+                firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: originalMediaSequence
+                if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
+                    val floorSeq = maxOf(seqState.lastFirstSeq, seqState.nextSeq)
+                    var cur = floorSeq
+                    for (k in segKeys) {
+                        seqState.seqBySegmentKey[k] = cur++
+                    }
+                    seqState.nextSeq = cur
+                    firstSeq = floorSeq
                 }
             }
             seqState.lastFirstSeq = maxOf(seqState.lastFirstSeq, firstSeq)
@@ -250,7 +288,9 @@ object LiveHlsBufferInterceptor : Interceptor {
         if (query.isBlank()) return base
         val volatileAuthParams = setOf(
             "token", "auth", "sign", "sig", "sign2", "expires", "exp", "hdnts",
-            "start_moment", "content-auth", "content-license", "hmac"
+            "start_moment", "content-auth", "content-license", "hmac",
+            "t", "ts", "e", "st", "md5", "hdnea", "wmsauthsign",
+            "session", "sid", "key", "hash", "_", "r"
         )
         val keptParams = query.split('&')
             .filter { param ->

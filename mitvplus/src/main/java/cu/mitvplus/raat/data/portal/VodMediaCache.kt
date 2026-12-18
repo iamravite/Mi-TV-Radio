@@ -698,7 +698,7 @@ object VodMediaCache {
         )
         val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
             mirrors = orderedMirrors,
-            enableSegmentCache = true,
+            enableSegmentCache = false,
             fallbackFactory = rawHttpDataSourceFactory,
             endpointFactoryProvider = { mirror ->
                 if (mirror.url == targetUrl.trim()) {

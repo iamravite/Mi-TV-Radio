@@ -1829,13 +1829,18 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            is PlayerTarget.Live -> networkRepo.resolveLiveStream(
-                channel = target.channel,
-                preferredHeight = preferredHeight,
-                trackIndex = trackIndex,
-                force = force,
-                autoResetOnBlock = autoResetOnBlock
-            )
+            is PlayerTarget.Live -> {
+                if (force || autoResetOnBlock) {
+                    networkRepo.invalidateLiveStreamCache(target.channel)
+                }
+                networkRepo.resolveLiveStream(
+                    channel = target.channel,
+                    preferredHeight = preferredHeight,
+                    trackIndex = trackIndex,
+                    force = force,
+                    autoResetOnBlock = autoResetOnBlock
+                )
+            }
         }
     }
 

@@ -240,6 +240,15 @@ object DnsXResolver : Dns {
                 return stale
             }
 
+            val systemAddresses = runCatching {
+                Dns.SYSTEM.lookup(clean).sortedBy { if (it is java.net.Inet4Address) 0 else 1 }
+            }.getOrDefault(emptyList())
+            if (systemAddresses.isNotEmpty()) {
+                cache[clean] = CacheEntry(systemAddresses, freshNow + 60_000L, "system")
+                staleCache[clean] = systemAddresses
+                return systemAddresses
+            }
+
             throw UnknownHostException("DoH resolution failed for $hostname")
         }
     }
@@ -629,11 +638,11 @@ object DnsXResolver : Dns {
                         )
                     val tunedChain = when {
                         isPlaylist -> chain
-                            .withConnectTimeout(7_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(8_000, TimeUnit.MILLISECONDS)
-                        isSegment -> chain
                             .withConnectTimeout(8_000, TimeUnit.MILLISECONDS)
-                            .withReadTimeout(10_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(12_000, TimeUnit.MILLISECONDS)
+                        isSegment -> chain
+                            .withConnectTimeout(10_000, TimeUnit.MILLISECONDS)
+                            .withReadTimeout(18_000, TimeUnit.MILLISECONDS)
                         else -> chain
                             .withConnectTimeout(10_000, TimeUnit.MILLISECONDS)
                             .withReadTimeout(25_000, TimeUnit.MILLISECONDS)

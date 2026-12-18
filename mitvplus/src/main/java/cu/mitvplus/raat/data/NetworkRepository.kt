@@ -475,6 +475,11 @@ class NetworkRepository(
         }
     }
 
+    fun invalidateLiveStreamCache(channel: LiveChannel? = null) {
+        val code = channel?.channelCode?.ifBlank { channel.streamUrl }
+        portalClient.invalidateLiveResolveCache(code)
+    }
+
     suspend fun resolveLiveStream(
         channel: LiveChannel,
         preferredHeight: Int = 720,
