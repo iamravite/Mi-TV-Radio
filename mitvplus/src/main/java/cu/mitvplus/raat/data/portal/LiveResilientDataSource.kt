@@ -233,6 +233,10 @@ internal class LiveResilientDataSource(
             ?.takeIf { it.isNotEmpty() }
     }.toSet()
 
+    private val primaryIsHls: Boolean = mirrors.firstOrNull()?.url?.lowercase(Locale.US)?.let { u ->
+        ".m3u8" in u || "format=m3u8" in u || "type=m3u8" in u || "/m3u8" in u
+    } ?: false
+
     private var rootSpec: DataSpec? = null
     private var openedUri: Uri? = null
     private var activeUpstream: HttpDataSource? = null
@@ -347,9 +351,9 @@ internal class LiveResilientDataSource(
         isProgressiveLiveStream = !isPlaylistRequest &&
             dataSpec.position == 0L &&
             dataSpec.length == C.LENGTH_UNSET.toLong() &&
-            !dataSpec.uri.toString().lowercase(Locale.US).let { u ->
+            (!primaryIsHls || !dataSpec.uri.toString().lowercase(Locale.US).let { u ->
                 ".ts" in u || ".m4s" in u || ".aac" in u || ".mp4" in u
-            }
+            })
 
         val isHttpGet = dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET &&
             dataSpec.uri.scheme?.lowercase(Locale.US).let { it == "http" || it == "https" }
@@ -487,8 +491,16 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
+                val isRedirectedHlsSegment = !isPlaylistRequest &&
+                    !isProgressiveLiveStream &&
+                    sessionState.getRedirectMirrorIndex(
+                        baseSpec.uri.host?.trim()?.lowercase(Locale.US)
+                    ) != null
+                if (isRedirectedHlsSegment && (e.responseCode == 403 || e.responseCode == 404 || e.responseCode == 410)) {
+                    throw e
+                }
                 failedMirrors[currentMirrorIdx] = true
-                if (e.responseCode >= 500 || e.responseCode == 403 || e.responseCode == 410) {
+                if (isPlaylistRequest && (e.responseCode >= 500 || e.responseCode == 403 || e.responseCode == 410)) {
                     VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 25_000L)
                 }
                 if (mirrorCount > 1) {

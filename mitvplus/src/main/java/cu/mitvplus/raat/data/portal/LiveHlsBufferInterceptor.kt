@@ -82,10 +82,12 @@ object LiveHlsBufferInterceptor : Interceptor {
         var headerInsertIdx = 0
         var mediaSequenceIdx = -1
         var originalMediaSequence = 0L
+        var discontinuitySeqIdx = -1
+        var discontinuitySeqVal = 0L
 
         val rawSegIndices = mutableListOf<Int>()
-        val rawSegDurations = mutableListOf<Double>()
-        var lastExtinfDuration = 0.0
+        val rawSegBlockStarts = mutableListOf<Int>()
+        var pendingBlockStart = -1
 
         for (i in lines.indices) {
             val line = lines[i].trim()
@@ -103,12 +105,17 @@ object LiveHlsBufferInterceptor : Interceptor {
                     line.startsWith("#EXT-X-TARGETDURATION:", ignoreCase = true) -> {
                         targetDuration = (line.substringAfter(':').trim().toDoubleOrNull() ?: 5.0)
                             .coerceAtLeast(1.0)
-                        headerInsertIdx = i
+                        headerInsertIdx = maxOf(headerInsertIdx, i)
                     }
                     line.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
                         mediaSequenceIdx = i
                         originalMediaSequence = line.substringAfter(':').trim().toLongOrNull() ?: 0L
-                        headerInsertIdx = i
+                        headerInsertIdx = maxOf(headerInsertIdx, i)
+                    }
+                    line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:", ignoreCase = true) -> {
+                        discontinuitySeqIdx = i
+                        discontinuitySeqVal = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                        headerInsertIdx = maxOf(headerInsertIdx, i)
                     }
                     line.startsWith("#EXT-X-VERSION:", ignoreCase = true) ||
                         line.startsWith("#EXTM3U", ignoreCase = true) -> {
@@ -123,19 +130,24 @@ object LiveHlsBufferInterceptor : Interceptor {
                         ).find(line)
                         existingStartOffsetSec = offsetMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     }
-                    line.startsWith("#EXTINF:", ignoreCase = true) -> {
-                        lastExtinfDuration = line.substringAfter(':')
-                            .substringBefore(',')
-                            .trim()
-                            .toDoubleOrNull() ?: targetDuration
+                    line.startsWith("#EXTINF:", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-PROGRAM-DATE-TIME:", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-BYTERANGE:", ignoreCase = true) ||
+                        line.startsWith("#EXT-X-DISCONTINUITY", ignoreCase = true) -> {
+                        if (pendingBlockStart < 0) pendingBlockStart = i
                     }
                 }
             } else {
                 rawSegIndices += i
-                rawSegDurations += if (lastExtinfDuration > 0.0) lastExtinfDuration else targetDuration
-                lastExtinfDuration = 0.0
+                rawSegBlockStarts += if (pendingBlockStart >= 0) pendingBlockStart else i
+                pendingBlockStart = -1
             }
         }
+        // Suppress unused-variable warnings for parsed header info kept for compatibility
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredStartInfo = Triple(hasStartTag, startTagIdx, existingStartOffsetSec)
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredTargetDur = targetDuration
 
         if (isFinite || isMaster || rawSegIndices.isEmpty()) {
             return ProcessedManifest(rawManifest, emptyList())
@@ -144,10 +156,8 @@ object LiveHlsBufferInterceptor : Interceptor {
         // 1. Monotonic #EXT-X-MEDIA-SEQUENCE normalization per canonical segment URI
         val occ = HashMap<String, Int>()
         val segKeys = ArrayList<String>(rawSegIndices.size)
-        val rawSegUrls = ArrayList<String>(rawSegIndices.size)
         for (idx in rawSegIndices) {
             val uri = lines[idx].trim()
-            rawSegUrls += uri
             val canonical = canonicalSegmentKey(uri)
             val count = (occ[canonical] ?: 0) + 1
             occ[canonical] = count
@@ -155,6 +165,7 @@ object LiveHlsBufferInterceptor : Interceptor {
         }
 
         val seqState = seqStates.getOrPut(streamKey) { PlaylistSeqState() }
+        var dropLeadingCount = 0
         val newMediaSequence = synchronized(seqState.lock) {
             if (!seqState.initialized) {
                 seqState.initialized = true
@@ -171,7 +182,7 @@ object LiveHlsBufferInterceptor : Interceptor {
             var firstSeq: Long
             if (firstOverlapIdx >= 0) {
                 val overlapSeq = seqState.seqBySegmentKey[segKeys[firstOverlapIdx]]!!
-                // Backfill any lagging-replica older prefix segments relative to overlapSeq
+                // Backfill lagging-replica older prefix segments relative to overlapSeq
                 // without jumping future segment sequence numbers forward.
                 for (i in 0 until firstOverlapIdx) {
                     val backSeq = (overlapSeq - (firstOverlapIdx - i).toLong()).coerceAtLeast(0L)
@@ -197,10 +208,20 @@ object LiveHlsBufferInterceptor : Interceptor {
                         prevSeq = slotSeq
                     }
                 }
-                firstSeq = seqState.seqBySegmentKey[segKeys.first()] ?: overlapSeq
+                // If a lagging CDN replica returned older prefix segments with seq < lastFirstSeq,
+                // drop those leading segments so #EXT-X-MEDIA-SEQUENCE always matches the exact
+                // first segment delivered to ExoPlayer (never shifting URIs by +1).
+                if (seqState.lastFirstSeq >= 0L) {
+                    var idx = 0
+                    while (idx < segKeys.size - 1) {
+                        val s = seqState.seqBySegmentKey[segKeys[idx]] ?: break
+                        if (s >= seqState.lastFirstSeq) break
+                        idx++
+                    }
+                    dropLeadingCount = idx
+                }
+                firstSeq = seqState.seqBySegmentKey[segKeys[dropLeadingCount]] ?: overlapSeq
                 if (seqState.lastFirstSeq >= 0L && firstSeq < seqState.lastFirstSeq) {
-                    // Transient lagging CDN replica returned older prefix alongside known segments;
-                    // keep existing mappings intact and hold lastFirstSeq so ExoPlayer never resets.
                     firstSeq = seqState.lastFirstSeq
                 }
             } else {
@@ -231,27 +252,48 @@ object LiveHlsBufferInterceptor : Interceptor {
         } else {
             val insertPos = (headerInsertIdx + 1).coerceIn(0, lines.size)
             lines.add(insertPos, "#EXT-X-MEDIA-SEQUENCE:$newMediaSequence")
+            if (discontinuitySeqIdx >= insertPos) discontinuitySeqIdx++
+            if (rawSegBlockStarts.isNotEmpty() && rawSegBlockStarts[0] >= insertPos) {
+                for (j in rawSegBlockStarts.indices) rawSegBlockStarts[j]++
+                for (j in rawSegIndices.indices) rawSegIndices[j]++
+            }
             if (headerInsertIdx >= insertPos - 1) headerInsertIdx = insertPos
         }
 
-        // 2. Apply a conservative #EXT-X-START only on sufficiently large sliding windows
-        // so playback starts with a healthy cushion without nearing the trailing eviction edge.
-        val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-        if (rawSegIndices.size >= 3 && totalWindowSec >= 24.0) {
-            val safeOffset = (totalWindowSec * 0.35).coerceIn(6.0, 12.0)
-            val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
-            if (!hasStartTag) {
-                val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
-                lines.add(insertAt, startLine)
-            } else if (
-                startTagIdx in lines.indices &&
-                existingStartOffsetSec != null &&
-                existingStartOffsetSec in -4.0..-0.01
-            ) {
-                lines[startTagIdx] = startLine
+        if (dropLeadingCount > 0 && dropLeadingCount < rawSegBlockStarts.size) {
+            val cutStart = rawSegBlockStarts[0].coerceIn(0, lines.size)
+            val cutEnd = rawSegBlockStarts[dropLeadingCount].coerceIn(cutStart, lines.size)
+            var droppedDiscontinuities = 0L
+            var latestKeyLine: String? = null
+            var latestMapLine: String? = null
+            for (i in cutStart until cutEnd) {
+                val trimmed = lines[i].trim()
+                when {
+                    trimmed.equals("#EXT-X-DISCONTINUITY", ignoreCase = true) -> droppedDiscontinuities++
+                    trimmed.startsWith("#EXT-X-KEY:", ignoreCase = true) -> latestKeyLine = lines[i]
+                    trimmed.startsWith("#EXT-X-MAP:", ignoreCase = true) -> latestMapLine = lines[i]
+                }
+            }
+            lines.subList(cutStart, cutEnd).clear()
+            val preserved = mutableListOf<String>()
+            latestKeyLine?.let { preserved += it }
+            latestMapLine?.let { preserved += it }
+            if (preserved.isNotEmpty()) {
+                lines.addAll(cutStart, preserved)
+            }
+            if (droppedDiscontinuities > 0L) {
+                val updatedDisc = discontinuitySeqVal + droppedDiscontinuities
+                if (discontinuitySeqIdx in lines.indices && discontinuitySeqIdx < cutStart) {
+                    lines[discontinuitySeqIdx] = "#EXT-X-DISCONTINUITY-SEQUENCE:$updatedDisc"
+                } else {
+                    val discInsertPos = (headerInsertIdx + 1).coerceIn(0, lines.size)
+                    lines.add(discInsertPos, "#EXT-X-DISCONTINUITY-SEQUENCE:$updatedDisc")
+                }
             }
         }
 
+        // Normal live channels are delivered complete with only monotonic #EXT-X-MEDIA-SEQUENCE
+        // renumbering (no #EXT-X-START injection that can push playback toward the eviction edge).
         return ProcessedManifest(
             manifestText = lines.joinToString("\n"),
             prefetchTargets = emptyList()
