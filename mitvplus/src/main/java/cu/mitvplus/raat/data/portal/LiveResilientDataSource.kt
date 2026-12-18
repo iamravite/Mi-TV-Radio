@@ -436,7 +436,7 @@ internal class LiveResilientDataSource(
             }
         }
 
-        val maxAttempts = if (mirrorCount > 1) mirrorCount + 1 else 2
+        val maxAttempts = if (mirrorCount > 1) mirrorCount + 2 else 2
         val failedMirrors = BooleanArray(mirrorCount)
         var lastErr: IOException? = null
         var retriedSameHost = false
@@ -516,13 +516,13 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                failedMirrors[currentMirrorIdx] = true
-                if (mirrorCount > 1) {
+                if (attempt == 0 && !retriedSameHost && !isRetry && !isProgressiveLiveStream) {
+                    retriedSameHost = true
+                } else if (mirrorCount > 1) {
+                    failedMirrors[currentMirrorIdx] = true
+                    if (failedMirrors.all { it }) throw io
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
-                    if (failedMirrors.all { it }) throw io
-                } else if (!retriedSameHost && !isRetry) {
-                    retriedSameHost = true
                 } else {
                     throw io
                 }
@@ -530,7 +530,7 @@ internal class LiveResilientDataSource(
 
             attempt++
             if (attempt < maxAttempts) {
-                val sleepMs = if (mirrorCount > 1) 40L else 180L
+                val sleepMs = if (retriedSameHost) 120L else if (mirrorCount > 1) 40L else 180L
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {

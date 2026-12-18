@@ -85,7 +85,7 @@ class MagisPortalClient(
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
         private const val APK_VERSION = "49920"
-        private const val LIVE_APP_VERSION = "49920"
+        private const val LIVE_APP_VERSION = "49902"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -352,6 +352,7 @@ class MagisPortalClient(
         private const val SEED_MAX = 200
         private const val SLB_TTL_MS = 300_000L
         private const val LIVE_RESOLVE_CACHE_MS = 120_000L
+        private const val CARRIED_LIVE_SEED_TTL_MS = 3_600_000L // 1h
         private const val PLAY_TTL_MS = 60_000L
         private const val TREE_TTL_MS = 600_000L
         private const val SEARCH_TTL_MS = 180_000L
@@ -544,6 +545,10 @@ class MagisPortalClient(
     private var isShared: Boolean = false
     @Volatile
     private var activeSeed: SeedEntry? = null
+    @Volatile
+    private var carriedLiveSeed: SeedEntry? = null
+    @Volatile
+    private var carriedLiveSeedAtMs: Long = 0L
     @Volatile
     private var sessionAtMs: Long = 0L
     @Volatile
@@ -1134,6 +1139,8 @@ class MagisPortalClient(
             snToken = ""
             sn = ""
             activeSeed = null
+            carriedLiveSeed = null
+            carriedLiveSeedAtMs = 0L
             usesSeed = false
             isShared = false
             sessionAtMs = 0L
@@ -2010,6 +2017,31 @@ class MagisPortalClient(
     private fun liveCdnSchemeFor(cflHost: String): String =
         if (cflHost.trim().endsWith(":443")) "https" else "http"
 
+    private fun validCarriedLiveSeed(nowMs: Long = System.currentTimeMillis()): SeedEntry? {
+        val seed = carriedLiveSeed ?: return null
+        if (nowMs - carriedLiveSeedAtMs >= CARRIED_LIVE_SEED_TTL_MS || isSeedDead(seed)) {
+            carriedLiveSeed = null
+            carriedLiveSeedAtMs = 0L
+            return null
+        }
+        return seed
+    }
+
+    private suspend fun callStartPlayLiveWithSeed(seed: SeedEntry, bean: JSONObject): JSONObject {
+        val body = deviceDict().apply {
+            put("portalCode", PORTAL_CODE)
+            put("userId", seed.userId)
+            put("userToken", seed.userToken)
+            put("sn", seed.sn.lowercase())
+            val keys = bean.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                put(k, bean.get(k))
+            }
+        }
+        return postEncrypted("v4/startPlayLive", body)
+    }
+
     suspend fun resolveLive(
         channelCode: String,
         force: Boolean = false,
@@ -2073,42 +2105,91 @@ class MagisPortalClient(
                     )
                 }
 
-                val maxAttempts = if (quickProbe) 0 else 4
-                for (attempt in 0..maxAttempts) {
-                    currentCoroutineContext().ensureActive()
-                    var succeeded: JSONObject? = null
+                val carriedSeed = if (!usesSeed) validCarriedLiveSeed(now) else null
+                if (carriedSeed != null) {
+                    var carriedFailedSession = false
                     for (bean in startBeans) {
                         currentCoroutineContext().ensureActive()
                         try {
-                            val r = callWithSession("v4/startPlayLive", bean)
+                            val r = callStartPlayLiveWithSeed(carriedSeed, bean)
                             val addrList = r.optJSONArray("liveAddressList")
                             if (addrList != null && addrList.length() > 0) {
-                                succeeded = r
+                                playRes = r
+                                carriedLiveSeedAtMs = System.currentTimeMillis()
                                 break
                             }
                         } catch (ce: CancellationException) {
                             throw ce
+                        } catch (pe: PortalException) {
+                            lastErr = pe
+                            if (pe.portalCode == GEO_BLOCKED || pe.portalCode in SESSION_DEAD_CODES) {
+                                carriedFailedSession = true
+                                break
+                            }
                         } catch (ex: Exception) {
                             lastErr = ex
                         }
                     }
-                    if (succeeded != null) {
-                        playRes = succeeded
-                        break
+                    if (playRes == null && carriedFailedSession) {
+                        markSeedDead(carriedSeed)
+                        carriedLiveSeed = null
+                        carriedLiveSeedAtMs = 0L
                     }
-                    if (quickProbe) break
-                    val nextSeed = pickSeed(triedSeeds)
-                    if (nextSeed != null && attempt < 3) {
-                        triedSeeds += nextSeed.identity()
-                        adoptSeed(nextSeed)
-                        continue
-                    }
-                    if (!isShared && loginSharedAccount()) {
-                        continue
-                    }
-                    if (attempt < maxAttempts) {
-                        resetSessionAfterFailure()
-                        ensureSession()
+                }
+
+                val maxAttempts = if (quickProbe) 0 else 4
+                if (playRes == null) {
+                    for (attempt in 0..maxAttempts) {
+                        currentCoroutineContext().ensureActive()
+                        var succeeded: JSONObject? = null
+                        for (bean in startBeans) {
+                            currentCoroutineContext().ensureActive()
+                            try {
+                                val r = callWithSession("v4/startPlayLive", bean)
+                                val addrList = r.optJSONArray("liveAddressList")
+                                if (addrList != null && addrList.length() > 0) {
+                                    succeeded = r
+                                    break
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (ex: Exception) {
+                                lastErr = ex
+                            }
+                        }
+                        if (succeeded != null) {
+                            playRes = succeeded
+                            if (usesSeed && activeSeed != null) {
+                                carriedLiveSeed = activeSeed
+                                carriedLiveSeedAtMs = System.currentTimeMillis()
+                            }
+                            break
+                        }
+                        if (quickProbe) break
+                        if (usesSeed && activeSeed != null) {
+                            triedSeeds += activeSeed!!.identity()
+                            val lastPe = lastErr as? PortalException
+                            if (lastPe != null && (lastPe.portalCode == GEO_BLOCKED || lastPe.portalCode in SESSION_DEAD_CODES)) {
+                                markSeedDead(activeSeed)
+                                if (carriedLiveSeed?.identity() == activeSeed?.identity()) {
+                                    carriedLiveSeed = null
+                                    carriedLiveSeedAtMs = 0L
+                                }
+                            }
+                        }
+                        val nextSeed = pickSeed(triedSeeds)
+                        if (nextSeed != null && attempt < 3) {
+                            triedSeeds += nextSeed.identity()
+                            adoptSeed(nextSeed)
+                            continue
+                        }
+                        if (!isShared && loginSharedAccount()) {
+                            continue
+                        }
+                        if (attempt < maxAttempts) {
+                            resetSessionAfterFailure()
+                            ensureSession()
+                        }
                     }
                 }
 
@@ -2226,8 +2307,12 @@ class MagisPortalClient(
 
                 val backups = liveCdns.drop(1).map { cdn ->
                     val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
-                    val bSig = signO3(bToken, startMoment)
-                    val bAuth = "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
+                    val bAuth = if (bToken.isNotEmpty() && cdn.authBase != primary.authBase) {
+                        val bSig = signO3(bToken, startMoment)
+                        "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
+                    } else {
+                        contentAuth
+                    }
                     BackupStreamUrl(
                         url = "${liveCdnSchemeFor(cdn.cflHost)}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
                         headers = makeHeaders(bAuth, chosenLicense)

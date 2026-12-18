@@ -25,8 +25,9 @@ import java.util.concurrent.atomic.AtomicLong
  * or segment RAM caching:
  * 1. Normalizes #EXT-X-MEDIA-SEQUENCE monotonically per canonical segment URI so CDN replica
  *    sequence jumps (-43 / +47) never reset ExoPlayer's playlist tracker every 10-15s.
- * 2. Injects or widens #EXT-X-START on sliding live windows so high-bitrate 720p/1080p playback
- *    starts with a healthy multi-segment cushion instead of starving against the live edge.
+ * 2. Drops lagging-replica leading segments whose sequence drops below lastFirstSeq while
+ *    preserving #EXT-X-KEY / #EXT-X-MAP and adjusting #EXT-X-DISCONTINUITY-SEQUENCE.
+ *    Normal live playlists are delivered without #EXT-X-START injection or window trimming.
  */
 object LiveHlsBufferInterceptor : Interceptor {
 
@@ -301,10 +302,18 @@ object LiveHlsBufferInterceptor : Interceptor {
     }
 
     internal fun canonicalSegmentKey(uri: String): String {
-        val qIdx = uri.indexOf('?')
-        if (qIdx < 0) return uri
-        val base = uri.substring(0, qIdx)
-        val query = uri.substring(qIdx + 1)
+        val raw = uri.trim()
+        val withoutHost = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            val schemeEnd = raw.indexOf("://")
+            val pathStart = raw.indexOf('/', schemeEnd + 3)
+            if (pathStart >= 0) raw.substring(pathStart) else raw
+        } else {
+            raw
+        }
+        val qIdx = withoutHost.indexOf('?')
+        if (qIdx < 0) return withoutHost
+        val base = withoutHost.substring(0, qIdx)
+        val query = withoutHost.substring(qIdx + 1)
         if (query.isBlank()) return base
         // Strip ONLY CDN signature/auth query parameters; keep t/ts/e/st/key/seq/hash so
         // dynamic timestamp/sequence-parameterized segments never collide in playlist or cache.
@@ -323,8 +332,7 @@ object LiveHlsBufferInterceptor : Interceptor {
 }
 
 /**
- * Media3 HlsPlaylistParserFactory that normalizes Live media playlists in-memory and triggers
- * background segment prefetching for the latest upcoming segments on Starlink Mini.
+ * Media3 HlsPlaylistParserFactory that normalizes Live media playlists in-memory.
  */
 @OptIn(UnstableApi::class)
 class LiveHlsPlaylistParserFactory(
@@ -333,18 +341,29 @@ class LiveHlsPlaylistParserFactory(
 ) : HlsPlaylistParserFactory {
 
     private val delegate = DefaultHlsPlaylistParserFactory()
+    @Volatile
+    private var sawMultivariantPlaylist: Boolean = false
 
     override fun createPlaylistParser(): ParsingLoadable.Parser<HlsPlaylist> {
-        return LiveNormalizingHlsParser(delegate.createPlaylistParser(), streamKey, onPrefetchSegments)
+        return LiveNormalizingHlsParser(
+            delegate.createPlaylistParser(),
+            streamKey,
+            { sawMultivariantPlaylist },
+            { sawMultivariantPlaylist = true },
+            onPrefetchSegments
+        )
     }
 
     override fun createPlaylistParser(
         multivariantPlaylist: HlsMultivariantPlaylist,
         previousMediaPlaylist: HlsMediaPlaylist?
     ): ParsingLoadable.Parser<HlsPlaylist> {
+        sawMultivariantPlaylist = true
         return LiveNormalizingHlsParser(
             delegate.createPlaylistParser(multivariantPlaylist, previousMediaPlaylist),
             streamKey,
+            { true },
+            { sawMultivariantPlaylist = true },
             onPrefetchSegments
         )
     }
@@ -352,19 +371,28 @@ class LiveHlsPlaylistParserFactory(
     private class LiveNormalizingHlsParser(
         private val delegateParser: ParsingLoadable.Parser<HlsPlaylist>,
         private val streamKey: String,
+        private val isMultivariantSession: () -> Boolean,
+        private val markMultivariantSession: () -> Unit,
         private val onPrefetchSegments: ((List<String>) -> Unit)?
     ) : ParsingLoadable.Parser<HlsPlaylist> {
 
         override fun parse(uri: Uri, inputStream: InputStream): HlsPlaylist {
             val rawText = inputStream.bufferedReader(Charsets.UTF_8).readText()
             val normalizedText = if (rawText.contains("-STREAM-INF", ignoreCase = true) ||
-                rawText.contains("#EXT-X-MEDIA:", ignoreCase = true) ||
-                rawText.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) ||
+                rawText.contains("#EXT-X-MEDIA:", ignoreCase = true)
+            ) {
+                markMultivariantSession()
+                rawText
+            } else if (rawText.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) ||
                 rawText.contains("#EXT-X-ENDLIST", ignoreCase = true)
             ) {
                 rawText
             } else {
-                val variantKey = "$streamKey|${uri.path.orEmpty()}"
+                val variantKey = if (isMultivariantSession()) {
+                    "$streamKey|${uri.path.orEmpty()}"
+                } else {
+                    streamKey
+                }
                 val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
                     rawManifest = rawText,
                     streamKey = variantKey,

@@ -567,7 +567,7 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(30_000, 75_000, 2_500, 3_500)
+                .setBufferDurationsMs(30_000, 75_000, 4_000, 8_000)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -1367,8 +1367,8 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(C.TIME_UNSET)
-                    .setMinOffsetMs(6_000L)
+                    .setTargetOffsetMs(15_000L)
+                    .setMinOffsetMs(10_000L)
                     .setMaxOffsetMs(60_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
@@ -2931,7 +2931,6 @@ fun Media3PlayerHost(
         var frozenBufferSeconds = 0
         var videoFreezeSeconds = 0
         var steadyAdvanceMs = 0L
-        var liveEdgeSnapCount = 0
 
         while (true) {
             delay(1000L)
@@ -3137,7 +3136,6 @@ fun Media3PlayerHost(
                 }
                 if (shouldResetCounters) {
                     liveAutoRecoveryCount = 0
-                    liveEdgeSnapCount = 0
                     vodFreezeRecoveryCount = 0
                     vodSeekSnapRetryCount = 0
                     prematureEndReconnectedKey = ""
@@ -3208,9 +3206,8 @@ fun Media3PlayerHost(
                 } else {
                     frozenBufferSeconds = 0
                 }
-                val snapThreshold = 10
                 val switchThreshold = if (activeTarget is PlayerTarget.Live) {
-                    if (liveEdgeSnapCount > 0) 12 else 16
+                    14
                 } else {
                     VodSubtitleSupport.resolveVodStallThresholdSeconds(
                         isYouTubeVod = isYouTubeVod,
@@ -3220,18 +3217,9 @@ fun Media3PlayerHost(
                     )
                 }
 
-                if (stalledSeconds == snapThreshold &&
-                    liveEdgeSnapCount == 0 &&
-                    activeTarget is PlayerTarget.Live &&
-                    (state == Player.STATE_BUFFERING || !playing) &&
-                    nowBufferedPos <= lastBufferedPos + 150L
-                ) {
-                    liveEdgeSnapCount = 1
-                    LiveHlsBufferInterceptor.resetSession(cancelConnections = false)
-                    exoPlayer.seekToDefaultPosition()
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
-                } else if (stalledSeconds >= switchThreshold ||
+                // Never force seekToDefaultPosition() on transient Live TV stalls;
+                // it destroys the monotonic HLS sequence state and resets ExoPlayer's buffer.
+                if (stalledSeconds >= switchThreshold ||
                     (isYouTubeVod && !activeIsHlsNow && !inInitialVodPrep && !inPostSeekGrace && frozenBufferSeconds >= 8)
                 ) {
                     stalledSeconds = 0
