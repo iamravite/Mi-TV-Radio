@@ -464,9 +464,16 @@ internal class LiveResilientDataSource(
                 val resolvedUri = upstream.uri ?: mirrorSpec.uri
                 openedUri = resolvedUri
                 val resolvedHost = resolvedUri.host?.trim()?.lowercase(Locale.US).orEmpty()
-                if (resolvedHost.isNotEmpty() && resolvedHost !in mirrorHostKeys) {
+                val wasRedirected = resolvedHost.isNotEmpty() && resolvedHost !in mirrorHostKeys
+                if (wasRedirected) {
                     sessionState.recordRedirectHost(resolvedHost, currentMirrorIdx)
                 }
+                LiveDebugTelemetry.recordHostAndMirror(
+                    host = resolvedHost.ifEmpty { mirrorSpec.uri.host.orEmpty() },
+                    mirrorIdx = currentMirrorIdx,
+                    mirrorCount = mirrorCount,
+                    redirected = wasRedirected
+                )
                 if (startPos > 0L) {
                     val code = upstream.responseCode
                     val contentRange = upstream.responseHeaders.entries
@@ -491,6 +498,9 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
+                val failHost = mirrorSpec.uri.host.orEmpty()
+                val failKind = if (isPlaylistRequest) "M3U" else "SEG"
+                LiveDebugTelemetry.recordLoadError(failKind, failHost, "HTTP ${e.responseCode}", willRetry = mirrorCount > 1)
                 val isRedirectedHlsSegment = !isPlaylistRequest &&
                     !isProgressiveLiveStream &&
                     sessionState.getRedirectMirrorIndex(
@@ -505,9 +515,12 @@ internal class LiveResilientDataSource(
                 }
                 if (mirrorCount > 1) {
                     if (failedMirrors.all { it }) throw e
+                    val prevIdx = currentMirrorIdx
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
+                    LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, "HTTP ${e.responseCode}")
                     retriedSameHost = false
                 } else if (e.responseCode == 404 && !isPlaylistRequest && !isProgressiveLiveStream && !retriedSameHost) {
+                    LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "HTTP 404")
                     retriedSameHost = true
                 } else if (e.responseCode == 401 || e.responseCode == 403 || e.responseCode == 404 || e.responseCode == 410) {
                     throw e
@@ -516,14 +529,20 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
+                val failHost = mirrorSpec.uri.host.orEmpty()
+                val ioReason = "${io.javaClass.simpleName}: ${io.message.orEmpty()}"
                 if (attempt == 0 && !retriedSameHost && !isRetry && !isProgressiveLiveStream) {
+                    LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, ioReason)
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
                     failedMirrors[currentMirrorIdx] = true
                     if (failedMirrors.all { it }) throw io
+                    val prevIdx = currentMirrorIdx
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
+                    LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, ioReason)
                     retriedSameHost = false
                 } else {
+                    LiveDebugTelemetry.recordLoadError(if (isPlaylistRequest) "M3U" else "SEG", failHost, ioReason, willRetry = false)
                     throw io
                 }
             }

@@ -161,8 +161,10 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.compose.ui.text.font.FontFamily
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
@@ -170,6 +172,8 @@ import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistTracker
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -200,6 +204,7 @@ import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
+import cu.mitvplus.raat.data.portal.LiveDebugTelemetry
 import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.LiveHlsPlaylistParserFactory
 import cu.mitvplus.raat.data.portal.LiveResilientDataSourceFactory
@@ -1242,9 +1247,12 @@ fun Media3PlayerHost(
         val targetHeaders = activeVariantHeaders ?: chosenBackup?.headers ?: stream.headers
         if (targetUrl.isBlank()) return@LaunchedEffect
 
-        if (activeTarget is PlayerTarget.Live) {
+        (activeTarget as? PlayerTarget.Live)?.let { liveTarget ->
             VodMediaCache.cancelLivePrefetch()
             LiveHlsBufferInterceptor.resetSession(cancelConnections = retryCounter > 0)
+            LiveDebugTelemetry.reset(
+                "${liveTarget.channel.name} bk=$backupIndex retry=$retryCounter"
+            )
         }
         errorMessage = null
         isBuffering = true
@@ -1753,6 +1761,27 @@ fun Media3PlayerHost(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (latestTargetState is PlayerTarget.Live) {
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        val leadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+                        val liveOffMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L } ?: -1L
+                        val cause = when {
+                            isResolvingStream -> "resolving"
+                            isWaitingLiveFrameSync -> "frameSync"
+                            LiveDebugTelemetry.currentStallMs() > 0L -> "buffering"
+                            leadMs < 500L -> "underrun(${leadMs}ms)"
+                            else -> "waitBuf(${leadMs}ms)"
+                        }
+                        val offText = if (liveOffMs >= 0L) " off=${String.format(java.util.Locale.US, "%.1fs", liveOffMs / 1000.0)}" else ""
+                        LiveDebugTelemetry.recordBufferingStarted("$cause$offText")
+                    } else if (playbackState == Player.STATE_READY) {
+                        LiveDebugTelemetry.recordBufferingEnded()
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        LiveDebugTelemetry.logEvent("STATE_ENDED (EOF/ENDLIST)")
+                    } else if (playbackState == Player.STATE_IDLE) {
+                        LiveDebugTelemetry.logEvent("STATE_IDLE")
+                    }
+                }
                 if (playbackState == Player.STATE_READY) {
                     errorMessage = null
                     val readyDur = VodSubtitleSupport.resolveEffectiveVodDurationMs(
@@ -2142,6 +2171,14 @@ fun Media3PlayerHost(
                     val u = activeStreamOverrideUrl ?: resolvedStream?.url ?: ""
                     Uri.parse(u).host
                 }.getOrNull()
+                if (latestTargetState is PlayerTarget.Live) {
+                    LiveDebugTelemetry.recordLoadError(
+                        kind = "PLAYER",
+                        host = activeHost.orEmpty(),
+                        detail = "${error.errorCodeName}: ${error.message.orEmpty()}",
+                        willRetry = false
+                    )
+                }
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                     latestTargetState is PlayerTarget.Live
                 ) {
@@ -2355,7 +2392,65 @@ fun Media3PlayerHost(
                 showOsd = true
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onLoadCompleted(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData
+            ) {
+                if (latestTargetState !is PlayerTarget.Live) return
+                val host = loadEventInfo.uri.host.orEmpty()
+                val elapsed = loadEventInfo.loadDurationMs
+                val bytes = loadEventInfo.bytesLoaded
+                if (mediaLoadData.dataType == C.DATA_TYPE_MANIFEST) {
+                    LiveDebugTelemetry.recordPlaylistFetch(host, 200, bytes, elapsed)
+                } else if (mediaLoadData.dataType == C.DATA_TYPE_MEDIA) {
+                    LiveDebugTelemetry.recordSegmentFetch(host, 200, bytes, elapsed)
+                }
+            }
+
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: java.io.IOException,
+                wasCanceled: Boolean
+            ) {
+                if (latestTargetState !is PlayerTarget.Live || wasCanceled) return
+                val kind = when (mediaLoadData.dataType) {
+                    C.DATA_TYPE_MANIFEST -> "M3U"
+                    C.DATA_TYPE_MEDIA -> "SEG"
+                    else -> "IO"
+                }
+                val host = loadEventInfo.uri.host.orEmpty()
+                val detail = when (error) {
+                    is HttpDataSource.InvalidResponseCodeException -> "HTTP ${error.responseCode}"
+                    else -> "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                }
+                LiveDebugTelemetry.recordLoadError(kind, host, detail, willRetry = true)
+            }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                if (latestTargetState !is PlayerTarget.Live) return
+                LiveDebugTelemetry.recordDecoder(decoderName)
+            }
+
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long
+            ) {
+                if (latestTargetState !is PlayerTarget.Live) return
+                LiveDebugTelemetry.recordDroppedFrames(droppedFrames)
+            }
+        }
         exoPlayer.addListener(listener)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         onDispose {
             val currentVod = latestTargetState as? PlayerTarget.Vod
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -2377,6 +2472,7 @@ fun Media3PlayerHost(
                     )
                 )
             }
+            exoPlayer.removeAnalyticsListener(analyticsListener)
             exoPlayer.removeListener(listener)
             runCatching {
                 exoPlayer.playWhenReady = false
@@ -4843,6 +4939,107 @@ fun Media3PlayerHost(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        if (activeTarget is PlayerTarget.Live) {
+            var debugLines by remember(activeTarget) { mutableStateOf(listOf("DBG iniciando...")) }
+            LaunchedEffect(activeTarget, exoPlayer, bandwidthMeter) {
+                while (true) {
+                    val stateLabel = when (exoPlayer.playbackState) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> "?"
+                    }
+                    val leadSec = ((exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)) / 1000.0
+                    val liveOffMs = exoPlayer.currentLiveOffset.takeIf { it != C.TIME_UNSET && it >= 0L }
+                    val offStr = if (liveOffMs != null) String.format(java.util.Locale.US, "%.1fs", liveOffMs / 1000.0) else "-"
+                    val bwMbps = bandwidthMeter.bitrateEstimate / 1_000_000.0
+                    val counters = exoPlayer.videoDecoderCounters
+                    val ren = counters?.renderedOutputBufferCount ?: 0
+                    val drop = counters?.droppedBufferCount ?: 0
+                    val skip = counters?.skippedOutputBufferCount ?: 0
+                    val stallNowSec = LiveDebugTelemetry.currentStallMs() / 1000.0
+                    val lastStallSec = LiveDebugTelemetry.lastStallDurationMs / 1000.0
+                    val loaderWhy = buildList {
+                        if (isResolvingStream) add("resolving")
+                        if (isWaitingLiveFrameSync) add("frameSync")
+                        if (exoPlayer.playbackState == Player.STATE_BUFFERING) add("exoBuf")
+                        if (isBuffering) add("uiBuf")
+                        if (!hasRenderedCurrentStreamFrame) add("noFrame")
+                    }.joinToString(",").ifEmpty { "none" }
+                    val backupTotal = resolvedStream?.backupUrls?.size ?: 0
+                    val line1 = String.format(
+                        java.util.Locale.US,
+                        "ST=%s play=%b pwr=%b loader=[%s] stall=%.1fs(last %.1fs) reb=%d",
+                        stateLabel,
+                        exoPlayer.isPlaying,
+                        exoPlayer.playWhenReady,
+                        loaderWhy,
+                        stallNowSec,
+                        lastStallSec,
+                        LiveDebugTelemetry.rebufferCount
+                    )
+                    val line2 = String.format(
+                        java.util.Locale.US,
+                        "LEAD=%.1fs OFF=%s BW=%.1fM %dx%d@%.0f %s dec=%s",
+                        leadSec,
+                        offStr,
+                        bwMbps,
+                        detectedVideoWidth,
+                        detectedVideoHeight,
+                        detectedVideoFps,
+                        detectedVideoCodec.ifBlank { "-" },
+                        LiveDebugTelemetry.lastDecoderName
+                    )
+                    val line3 = "REN=$ren DROP=$drop SKIP=$skip MIR=${LiveDebugTelemetry.lastMirrorInfo} BK=${backupIndex + 1}/$backupTotal REC=$liveAutoRecoveryCount HOST=${LiveDebugTelemetry.lastHost}"
+                    val line4 = "${LiveDebugTelemetry.lastPlaylistSummary} | ${LiveDebugTelemetry.lastSegmentSummary}"
+                    val line5 = "ERR(${LiveDebugTelemetry.httpErrorCount}): ${LiveDebugTelemetry.lastErrorSummary} | SEQJ=${LiveDebugTelemetry.playlistSeqJumps} SW=${LiveDebugTelemetry.mirrorSwitchCount}"
+                    val events = LiveDebugTelemetry.recentEventsFormatted(3)
+                    debugLines = buildList {
+                        add(line1)
+                        add(line2)
+                        add(line3)
+                        add(line4)
+                        add(line5)
+                        if (LiveDebugTelemetry.lastSeqJumpSummary.isNotBlank()) {
+                            add("LAST_SEQ: ${LiveDebugTelemetry.lastSeqJumpSummary}")
+                        }
+                        events.forEach { add(it) }
+                    }
+                    delay(250L)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 10.dp, top = 8.dp, end = 10.dp)
+                    .zIndex(12f)
+                    .widthIn(max = if (isMobile) 380.dp else 760.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(PureBlack.copy(alpha = 0.78f))
+                    .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .testTag("live_debug_overlay"),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                debugLines.forEachIndexed { idx, txt ->
+                    Text(
+                        text = txt,
+                        color = when {
+                            idx == 0 && txt.contains("BUFFERING") -> XuperGold
+                            txt.startsWith("ERR(") && !txt.contains("ERR(0): -") -> Color(0xFFFF7A7A)
+                            txt.startsWith("LAST_SEQ:") || txt.contains("SLOW_SEG") || txt.contains("DROP_FRAMES") -> Color(0xFFFFC857)
+                            else -> Color(0xFFE8F1F2)
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = if (isMobile) 8.5.sp else 10.sp,
+                        lineHeight = if (isMobile) 10.5.sp else 12.sp,
+                        maxLines = 2
+                    )
                 }
             }
         }

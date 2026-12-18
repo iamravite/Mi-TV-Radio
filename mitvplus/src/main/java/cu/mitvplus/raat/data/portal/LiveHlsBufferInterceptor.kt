@@ -167,7 +167,10 @@ object LiveHlsBufferInterceptor : Interceptor {
 
         val seqState = seqStates.getOrPut(streamKey) { PlaylistSeqState() }
         var dropLeadingCount = 0
+        var prevFirstSeqSnapshot = -1L
+        var hadOverlapSnapshot = false
         val newMediaSequence = synchronized(seqState.lock) {
+            prevFirstSeqSnapshot = seqState.lastFirstSeq
             if (!seqState.initialized) {
                 seqState.initialized = true
                 seqState.nextSeq = originalMediaSequence
@@ -180,6 +183,7 @@ object LiveHlsBufferInterceptor : Interceptor {
                     lastOverlapIdx = i
                 }
             }
+            hadOverlapSnapshot = firstOverlapIdx >= 0
             var firstSeq: Long
             if (firstOverlapIdx >= 0) {
                 val overlapSeq = seqState.seqBySegmentKey[segKeys[firstOverlapIdx]]!!
@@ -247,6 +251,15 @@ object LiveHlsBufferInterceptor : Interceptor {
             }
             firstSeq
         }
+        LiveDebugTelemetry.recordManifestNormalized(
+            origSeq = originalMediaSequence,
+            normSeq = newMediaSequence,
+            prevFirstSeq = prevFirstSeqSnapshot,
+            overlap = hadOverlapSnapshot,
+            dropLeading = dropLeadingCount,
+            segCount = rawSegIndices.size,
+            targetDurSec = targetDuration
+        )
 
         if (mediaSequenceIdx >= 0) {
             lines[mediaSequenceIdx] = "#EXT-X-MEDIA-SEQUENCE:$newMediaSequence"
