@@ -2191,8 +2191,14 @@ class MagisPortalClient(
                 if (force) {
                     invalidateLiveResolveCache(cleanCode)
                 } else {
-                    liveResolveCache[cacheKey]?.takeIf { now - it.atMs < LIVE_RESOLVE_CACHE_MS }?.let {
-                        return@runCatching it.value
+                    liveResolveCache[cacheKey]?.takeIf { now - it.atMs < LIVE_RESOLVE_CACHE_MS }?.let { cached ->
+                        val cachedHost = runCatching {
+                            java.net.URI(cached.value.url).host?.trim().orEmpty()
+                        }.getOrDefault("")
+                        if (cachedHost.isEmpty() || !DnsXResolver.isLiveEndpointQuarantined(cachedHost)) {
+                            return@runCatching cached.value
+                        }
+                        liveResolveCache.remove(cacheKey)
                     }
                 }
 
@@ -2389,8 +2395,13 @@ class MagisPortalClient(
 
                 val initialSlb = slbDeferred?.await()?.getOrNull() ?: getSlbInfo(forceRefresh = false)
                 var liveCdns = extractLiveCdns(initialSlb)
-                if (liveCdns.isEmpty()) {
-                    liveCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
+                val allCdnsQuarantined = liveCdns.isNotEmpty() &&
+                    liveCdns.all { DnsXResolver.isLiveEndpointQuarantined(it.cflHost.substringBefore(':')) }
+                if (liveCdns.isEmpty() || (force && allCdnsQuarantined)) {
+                    val freshCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
+                    if (freshCdns.isNotEmpty()) {
+                        liveCdns = freshCdns
+                    }
                 }
                 if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 

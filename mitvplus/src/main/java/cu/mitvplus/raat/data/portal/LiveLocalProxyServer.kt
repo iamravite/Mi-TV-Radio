@@ -6,6 +6,7 @@ import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -65,6 +66,7 @@ object LiveLocalProxyServer {
         @Volatile var retriedProtocol: Boolean = false,
         @Volatile var dnsRetry: Boolean = false,
         @Volatile var ipRotations: Int = 0,
+        @Volatile var childFailureCount: Int = 0,
         val parentRef: ProxyRecord? = null
     )
 
@@ -296,13 +298,44 @@ object LiveLocalProxyServer {
         }
     }
 
+    private fun sanitizeUrlForHttp(raw: String): String {
+        val cleaned = buildString(raw.length) {
+            for (ch in raw.trim()) {
+                when {
+                    ch <= ' ' && ch != ' ' -> continue
+                    ch.code == 0x7F -> continue
+                    ch == '\\' -> append('/')
+                    ch == ' ' -> append("%20")
+                    ch == '"' -> append("%22")
+                    ch == '<' -> append("%3C")
+                    ch == '>' -> append("%3E")
+                    ch == '[' -> append("%5B")
+                    ch == ']' -> append("%5D")
+                    ch == '^' -> append("%5E")
+                    ch == '`' -> append("%60")
+                    ch == '{' -> append("%7B")
+                    ch == '|' -> append("%7C")
+                    ch == '}' -> append("%7D")
+                    else -> append(ch)
+                }
+            }
+        }
+        return cleaned
+    }
+
     private fun resolveUrl(baseUrl: String, relativeOrAbs: String): String {
-        val rel = relativeOrAbs.trim()
+        val rel = sanitizeUrlForHttp(relativeOrAbs)
+        if (rel.isEmpty()) return baseUrl
         if (rel.startsWith("http://", ignoreCase = true) ||
             rel.startsWith("https://", ignoreCase = true)
         ) {
             return rel
         }
+        if (rel.startsWith("//")) {
+            val baseScheme = baseUrl.substringBefore("://", "http").lowercase()
+            return if (baseScheme == "https") "https:$rel" else "http:$rel"
+        }
+        baseUrl.toHttpUrlOrNull()?.resolve(rel)?.toString()?.let { return it }
         return try {
             URI(baseUrl).resolve(rel).toString()
         } catch (_: Exception) {
@@ -311,10 +344,11 @@ object LiveLocalProxyServer {
     }
 
     private fun hlsChildUrl(token: String, baseManifestUrl: String, childRef: String): String {
-        if (childRef.isEmpty() || childRef.startsWith("data:", ignoreCase = true)) {
+        val trimmed = childRef.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("data:", ignoreCase = true)) {
             return childRef
         }
-        val resolved = resolveUrl(baseManifestUrl, childRef)
+        val resolved = resolveUrl(baseManifestUrl, trimmed)
         return "${baseUrl()}/hls/$token/${base64Url(resolved)}"
     }
 
@@ -334,7 +368,7 @@ object LiveLocalProxyServer {
             .toMutableList()
 
         for (i in lines.indices) {
-            val s = lines[i]
+            val s = lines[i].trim()
             if (s.isNotEmpty()) {
                 if (!s.startsWith("#")) {
                     lines[i] = hlsChildUrl(token, manifestUrl, s)
@@ -483,8 +517,12 @@ object LiveLocalProxyServer {
     }
 
     private fun parseHost(rawUrl: String): String {
+        val clean = sanitizeUrlForHttp(rawUrl)
+        clean.toHttpUrlOrNull()?.host?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
         return try {
-            URI(rawUrl).host?.trim().orEmpty()
+            val uri = URI(clean)
+            uri.host?.trim()?.takeIf { it.isNotEmpty() }
+                ?: uri.rawAuthority?.substringAfter('@')?.substringBefore(':')?.trim().orEmpty()
         } catch (_: Exception) {
             ""
         }
@@ -671,15 +709,25 @@ object LiveLocalProxyServer {
             while (!clientSocket.isClosed && activeToken == token && attempts < MAX_FORWARD_ATTEMPTS) {
                 attempts += 1
                 val resolvedIp = resolveHostIp(rec)
-                val parsedUri = try {
-                    URI(rec.url)
-                } catch (_: Exception) {
+                val sanitizedRecUrl = sanitizeUrlForHttp(rec.url)
+                val httpUrl = sanitizedRecUrl.toHttpUrlOrNull()
+                val parsedUri = if (httpUrl == null) {
+                    runCatching { URI(sanitizedRecUrl) }.getOrNull()
+                } else {
+                    null
+                }
+                val origHost = (httpUrl?.host ?: parsedUri?.host ?: parsedUri?.rawAuthority?.substringAfter('@')?.substringBefore(':'))
+                    ?.trim()
+                    .orEmpty()
+                if (origHost.isEmpty()) {
+                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, "", resolvedIp)) {
+                        continue
+                    }
                     send502(out)
                     return
                 }
-                val origHost = parsedUri.host?.trim().orEmpty()
-                val rawPort = parsedUri.port
-                var isHttps = parsedUri.scheme.equals("https", ignoreCase = true)
+                val rawPort = httpUrl?.port ?: (parsedUri?.port ?: -1)
+                var isHttps = (httpUrl?.isHttps ?: parsedUri?.scheme.equals("https", ignoreCase = true))
                 val targetIp = resolvedIp.ifEmpty { origHost }
                 val shouldMaskSni = rec.maskSni && DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp))
                 if (shouldMaskSni) {
@@ -695,26 +743,38 @@ object LiveLocalProxyServer {
                     if (effectivePort != defaultPort) {
                         append(':').append(effectivePort)
                     }
-                    append(parsedUri.rawPath?.ifEmpty { "/" } ?: "/")
-                    if (!parsedUri.rawQuery.isNullOrEmpty()) {
-                        append('?').append(parsedUri.rawQuery)
+                    val pathPart = httpUrl?.encodedPath ?: parsedUri?.rawPath?.ifEmpty { "/" } ?: "/"
+                    append(pathPart.ifEmpty { "/" })
+                    val queryPart = httpUrl?.encodedQuery ?: parsedUri?.rawQuery
+                    if (!queryPart.isNullOrEmpty()) {
+                        append('?').append(queryPart)
                     }
                 }
 
-                val reqBuilder = Request.Builder().url(requestUrl)
-                if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
+                val builtReq = runCatching {
+                    val reqBuilder = Request.Builder().url(requestUrl)
+                    if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
 
-                for ((k, v) in rec.headers) {
-                    if (v.isNotEmpty() &&
-                        !k.equals("Accept-Encoding", ignoreCase = true) &&
-                        !k.equals("Host", ignoreCase = true)
-                    ) {
-                        reqBuilder.header(k, v)
+                    for ((k, v) in rec.headers) {
+                        if (v.isNotEmpty() &&
+                            !k.equals("Accept-Encoding", ignoreCase = true) &&
+                            !k.equals("Host", ignoreCase = true)
+                        ) {
+                            reqBuilder.header(k, v)
+                        }
                     }
+                    reqHeaders["range"]?.let { reqBuilder.header("Range", it) }
+                    reqHeaders["if-range"]?.let { reqBuilder.header("If-Range", it) }
+                    reqBuilder.header("Accept-Encoding", "identity")
+                    reqBuilder.build()
+                }.getOrNull()
+                if (builtReq == null) {
+                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                        continue
+                    }
+                    send502(out)
+                    return
                 }
-                reqHeaders["range"]?.let { reqBuilder.header("Range", it) }
-                reqHeaders["if-range"]?.let { reqBuilder.header("If-Range", it) }
-                reqBuilder.header("Accept-Encoding", "identity")
 
                 val sslFactory = if (shouldMaskSni) {
                     DnsXResolver.cacheFlyMaskedSniSslSocketFactory
@@ -727,7 +787,7 @@ object LiveLocalProxyServer {
                     .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)
                     .build()
 
-                val call = client.newCall(reqBuilder.build())
+                val call = client.newCall(builtReq)
                 conn.call = call
 
                 val reqStartMs = System.currentTimeMillis()
@@ -740,6 +800,13 @@ object LiveLocalProxyServer {
                         continue
                     }
                     DnsXResolver.markLiveEndpointFailure(origHost)
+                    rec.parentRef?.let { parent ->
+                        parent.childFailureCount += 1
+                        if (isLikelyPlaylistUrl(rec.url) || parent.childFailureCount >= 2) {
+                            val pHost = parseHost(parent.url)
+                            if (pHost.isNotEmpty()) DnsXResolver.markLiveEndpointFailure(pHost)
+                        }
+                    }
                     send502(out)
                     return
                 }
@@ -748,6 +815,7 @@ object LiveLocalProxyServer {
                 response.use { upstreamRes ->
                     val statusCode = upstreamRes.code
                     val finalUrl = upstreamRes.request.url.toString()
+                    val finalHost = parseHost(finalUrl)
                     if (!rec.maskSni &&
                         DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp)) &&
                         (statusCode == 403 || statusCode == 451)
@@ -776,6 +844,21 @@ object LiveLocalProxyServer {
                             return@use
                         }
                         DnsXResolver.markLiveEndpointFailure(origHost)
+                        if (finalHost.isNotEmpty() && !finalHost.equals(origHost, ignoreCase = true)) {
+                            DnsXResolver.markLiveEndpointFailure(finalHost)
+                        }
+                        rec.parentRef?.let { parent ->
+                            parent.childFailureCount += 1
+                            if (isLikelyPlaylistUrl(finalUrl) ||
+                                isLikelyPlaylistUrl(rec.url) ||
+                                statusCode == 403 ||
+                                statusCode == 451 ||
+                                parent.childFailureCount >= 2
+                            ) {
+                                val pHost = parseHost(parent.url)
+                                if (pHost.isNotEmpty()) DnsXResolver.markLiveEndpointFailure(pHost)
+                            }
+                        }
                     } else if (statusCode in 200..299) {
                         val rttMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
                         DnsXResolver.markLiveEndpointSuccess(origHost, rttMs)
@@ -784,6 +867,7 @@ object LiveLocalProxyServer {
                             rec.resolvedIp = targetIp
                             rec.parentRef?.childIps?.put(origHost, targetIp)
                         }
+                        rec.parentRef?.let { it.childFailureCount = 0 }
                     }
 
                     val ctLower = upstreamRes.header("Content-Type").orEmpty().lowercase()
@@ -825,7 +909,7 @@ object LiveLocalProxyServer {
                             }
                         }.getOrDefault(false)
 
-                    if (isPlaylist || bodyLooksPlaylist) {
+                    if ((isPlaylist || bodyLooksPlaylist) && statusCode in 200..299) {
                         val rawBytes = try {
                             upstreamRes.body?.bytes() ?: ByteArray(0)
                         } catch (_: Exception) {

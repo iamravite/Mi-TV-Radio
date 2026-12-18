@@ -525,6 +525,7 @@ fun Media3PlayerHost(
     var showEpisodesDrawer by remember { mutableStateOf(false) }
     var vodAutoRecoveryCount by remember(activeTarget) { mutableIntStateOf(0) }
     var liveDecodeRetries by remember(activeTarget) { mutableIntStateOf(0) }
+    var liveBackupTryCount by remember(activeTarget) { mutableIntStateOf(0) }
     var liveDecodeCooldownUntilMs by remember(activeTarget) { mutableLongStateOf(0L) }
     var liveStallRetries by remember(activeTarget) { mutableIntStateOf(0) }
     var liveRetrying200001 by remember(activeTarget) { mutableStateOf(false) }
@@ -778,24 +779,67 @@ fun Media3PlayerHost(
         }
     }
 
-    fun liveRecoverFromError(failingHost: String? = null): Boolean {
+    fun liveRecoverFromError(
+        failingHost: String? = null,
+        blockedOrAuthError: Boolean = false
+    ): Boolean {
         if (latestTargetState !is PlayerTarget.Live) return false
         val now = System.currentTimeMillis()
         // Absorb duplicate error bursts while an in-flight recovery is already running
         if (now < liveDecodeCooldownUntilMs) return true
+
+        val streamNow = resolvedStream
+        val currentLiveUrl = activeStreamOverrideUrl
+            ?: (if (backupIndex >= 0) streamNow?.backupUrls?.getOrNull(backupIndex)?.url else null)
+            ?: streamNow?.url
+            ?: ""
+        val effectiveHost = failingHost?.takeIf { it.isNotBlank() }
+            ?: runCatching { Uri.parse(currentLiveUrl).host }.getOrNull().orEmpty()
+        if (effectiveHost.isNotBlank()) {
+            DnsXResolver.markLiveEndpointFailure(effectiveHost)
+            DnsXResolver.clearCache(effectiveHost)
+        }
+
+        val backups = streamNow?.backupUrls.orEmpty()
+        if (activeStreamOverrideUrl == null && backups.isNotEmpty() && liveBackupTryCount < 8) {
+            val startIdx = (backupIndex + 1).coerceAtLeast(0)
+            if (startIdx < backups.size) {
+                val nextBackupIdx = (startIdx until backups.size).firstOrNull { idx ->
+                    val bHost = runCatching { Uri.parse(backups[idx].url).host?.trim().orEmpty() }.getOrDefault("")
+                    bHost.isEmpty() || !DnsXResolver.isLiveEndpointQuarantined(bHost)
+                } ?: startIdx
+                liveBackupTryCount += 1
+                liveDecodeCooldownUntilMs = now + 700L
+                liveStallRetries = 0
+                errorMessage = null
+                hasRenderedCurrentStreamFrame = false
+                isBuffering = true
+                vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                LiveLocalProxyServer.abortMedia()
+                runCatching {
+                    exoPlayer.pause()
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                }
+                backupIndex = nextBackupIdx
+                return true
+            }
+        }
+
         if (liveDecodeRetries >= 3) return false
         liveDecodeRetries += 1
+        liveBackupTryCount = 0
         liveDecodeCooldownUntilMs = now + 1_500L
         liveStallRetries = 0
+        if (blockedOrAuthError) {
+            autoResetNextRetry = true
+        }
         errorMessage = null
         // Raise the full splash shield BEFORE stopping/clearing ExoPlayer so no black frame flashes
         hasRenderedCurrentStreamFrame = false
         isResolvingStream = true
         isBuffering = true
         vodBaselineRenderedFrames = exoPlayer.videoDecoderCounters?.renderedOutputBufferCount ?: 0
-        if (!failingHost.isNullOrBlank()) {
-            DnsXResolver.clearCache(failingHost)
-        }
         runCatching {
             exoPlayer.pause()
             exoPlayer.stop()
@@ -1410,8 +1454,8 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(15_000L)
-                    .setMinOffsetMs(8_000L)
+                    .setTargetOffsetMs(10_000L)
+                    .setMinOffsetMs(3_000L)
                     .setMaxOffsetMs(120_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
@@ -1442,9 +1486,21 @@ fun Media3PlayerHost(
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val ex = loadErrorInfo.exception
                 if (ex is HttpDataSource.InvalidResponseCodeException &&
-                    (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410 || ex.responseCode == 416)
+                    (ex.responseCode == 403 || ex.responseCode == 404 || ex.responseCode == 410 ||
+                        ex.responseCode == 416 || ex.responseCode == 451)
                 ) {
                     return C.TIME_UNSET
+                }
+                if (isLiveTarget &&
+                    ex is HttpDataSource.InvalidResponseCodeException &&
+                    ex.responseCode >= 500
+                ) {
+                    // Proxy already retried upstream up to 8 times; only do 2 fast retries before switching CDN backup
+                    return when {
+                        loadErrorInfo.errorCount <= 1 -> 250L
+                        loadErrorInfo.errorCount <= 2 -> 600L
+                        else -> C.TIME_UNSET
+                    }
                 }
                 if (loadErrorInfo.errorCount > maxLoadRetries) return C.TIME_UNSET
                 if (isLiveTarget && (
@@ -2123,7 +2179,10 @@ fun Media3PlayerHost(
 
             override fun onPlayerError(error: PlaybackException) {
                 val activeHost = runCatching {
-                    val u = activeStreamOverrideUrl ?: resolvedStream?.url ?: ""
+                    val u = activeStreamOverrideUrl
+                        ?: (if (backupIndex >= 0) resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url else null)
+                        ?: resolvedStream?.url
+                        ?: ""
                     Uri.parse(u).host
                 }.getOrNull()
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
@@ -2136,7 +2195,7 @@ fun Media3PlayerHost(
                     return
                 }
                 if (latestTargetState is PlayerTarget.Live) {
-                    if (liveRecoverFromError(activeHost)) return
+                    if (liveRecoverFromError(activeHost, blockedOrAuthError = isBlockedPlaybackError(error))) return
                     isBuffering = false
                     errorMessage = "No se pudo abrir el stream"
                     showOsd = true
@@ -2521,6 +2580,7 @@ fun Media3PlayerHost(
         handledNetworkChangeVersion = networkChangeVersion
         vodAutoRecoveryCount = 0
         liveDecodeRetries = 0
+        liveBackupTryCount = 0
         liveDecodeCooldownUntilMs = 0L
         liveStallRetries = 0
         if (activeTarget is PlayerTarget.Live) {
@@ -2750,6 +2810,7 @@ fun Media3PlayerHost(
                     if (steadyPlaybackMs >= 30_000L) {
                         liveStallRetries = 0
                         liveDecodeRetries = 0
+                        liveBackupTryCount = 0
                         liveDecodeCooldownUntilMs = 0L
                     }
                 } else {
@@ -2778,8 +2839,11 @@ fun Media3PlayerHost(
                     liveWatchIntervalMs = 20_000L
                     continue
                 }
-                if (liveStallRetries < 2) {
+                if (liveStallRetries < 3) {
                     liveStallRetries += 1
+                    if (liveRecoverFromError()) {
+                        break
+                    }
                     LiveLocalProxyServer.abortMedia()
                     errorMessage = null
                     isBuffering = true
@@ -3752,6 +3816,7 @@ fun Media3PlayerHost(
         hardStopCurrentStream()
         hasRenderedCurrentStreamFrame = false
         liveDecodeRetries = 0
+        liveBackupTryCount = 0
         liveDecodeCooldownUntilMs = 0L
         liveStallRetries = 0
         liveRetrying200001 = false
@@ -4619,6 +4684,7 @@ fun Media3PlayerHost(
                         onClick = {
                             errorMessage = null
                             liveDecodeRetries = 0
+                            liveBackupTryCount = 0
                             liveDecodeCooldownUntilMs = 0L
                             liveStallRetries = 0
                             liveRetrying200001 = false
