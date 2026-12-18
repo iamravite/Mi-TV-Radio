@@ -566,9 +566,9 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(30_000, 90_000, 2_000, 3_500)
+                .setBufferDurationsMs(20_000, 90_000, 2_500, 4_500)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(15_000, false)
+                .setBackBuffer(20_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
@@ -650,8 +650,8 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(0.98f)
-                            .setFallbackMaxPlaybackSpeed(1.01f)
+                            .setFallbackMinPlaybackSpeed(0.97f)
+                            .setFallbackMaxPlaybackSpeed(1.00f)
                             .setMinPossibleLiveOffsetSmoothingFactor(0.995f)
                             .setProportionalControlFactor(0.05f)
                             .build()
@@ -1328,37 +1328,21 @@ fun Media3PlayerHost(
                 transferListener = bandwidthMeter
             )
         } else if (!isYouTubeVodTarget &&
-            activeMirrorsForLive.isNotEmpty() &&
             (targetUrl.startsWith("http://", ignoreCase = true) ||
                 targetUrl.startsWith("https://", ignoreCase = true))
         ) {
-            val orderedLiveMirrors = LiveResilientDataSourceFactory.buildOrderedMirrors(
-                primaryUrl = targetUrl,
-                primaryHeaders = targetHeaders,
-                backupUrls = activeMirrorsForLive
+            VodMediaCache.buildLiveDataSourceFactory(
+                context = context,
+                rawHttpDataSourceFactory = rawHttpDataSourceFactory,
+                fallbackFactory = httpDataSourceFactory,
+                targetUrl = targetUrl,
+                isHls = looksLikeHls,
+                targetHeaders = targetHeaders,
+                backupMirrors = activeMirrorsForLive,
+                resilientHttpClient = httpClient,
+                userAgent = streamUserAgent,
+                transferListener = bandwidthMeter
             )
-            val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
-                mirrors = orderedLiveMirrors,
-                enableSegmentCache = false,
-                fallbackFactory = rawHttpDataSourceFactory,
-                endpointFactoryProvider = { mirror ->
-                    if (mirror.url == targetUrl.trim()) {
-                        rawHttpDataSourceFactory
-                    } else {
-                        val mUa = mirror.headers.entries
-                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                            ?: streamUserAgent
-                        OkHttpDataSource.Factory(httpClient).apply {
-                            setUserAgent(mUa)
-                            setTransferListener(bandwidthMeter)
-                            if (mirror.headers.isNotEmpty()) {
-                                setDefaultRequestProperties(mirror.headers)
-                            }
-                        }
-                    }
-                }
-            )
-            DefaultDataSource.Factory(context, resilientLiveHttpFactory)
         } else {
             DefaultDataSource.Factory(context, httpDataSourceFactory)
         }
@@ -1370,11 +1354,11 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(10_000L)
-                    .setMinOffsetMs(5_000L)
-                    .setMaxOffsetMs(45_000L)
-                    .setMinPlaybackSpeed(0.98f)
-                    .setMaxPlaybackSpeed(1.01f)
+                    .setTargetOffsetMs(16_000L)
+                    .setMinOffsetMs(8_000L)
+                    .setMaxOffsetMs(60_000L)
+                    .setMinPlaybackSpeed(0.97f)
+                    .setMaxPlaybackSpeed(1.00f)
                     .build()
             )
         }
@@ -1480,7 +1464,7 @@ fun Media3PlayerHost(
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
                 .experimentalParseSubtitlesDuringExtraction(true)
                 .setAllowChunklessPreparation(true)
-                .setTimestampAdjusterInitializationTimeoutMs(4_000L)
+                .setTimestampAdjusterInitializationTimeoutMs(5_000L)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
         } else {

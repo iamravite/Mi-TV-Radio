@@ -3,6 +3,7 @@ package cu.mitvplus.raat.data.portal
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
@@ -59,9 +60,21 @@ object VodMediaCache {
     private const val PREWARM_RESUME_WINDOW_BYTES = 1_572_864L // 1.5 MB around saved resume offset
     private const val PREWARM_RESUME_BACKTRACK_BYTES = 262_144L
     private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
+    private const val LIVE_CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
     private const val MIN_REQUIRED_FREE_SPACE_BYTES = 128L * 1024L * 1024L
-    private const val VOD_CACHE_CAP_BYTES_MOBILE = 120L * 1024L * 1024L
-    private const val VOD_CACHE_CAP_BYTES_TV = 80L * 1024L * 1024L
+    // Combined VOD + Live TV disk cache ceiling is strictly <= 100 MB on both Mobile (94 MiB) & Fire TV (84 MiB)
+    internal const val MAX_COMBINED_MEDIA_CACHE_BYTES = 96L * 1024L * 1024L
+    internal const val VOD_CACHE_CAP_BYTES_MOBILE = 74L * 1024L * 1024L
+    internal const val VOD_CACHE_CAP_BYTES_TV = 64L * 1024L * 1024L
+    internal const val LIVE_DISK_CACHE_CAP_BYTES = 20L * 1024L * 1024L
+    internal const val VOD_CACHE_DIR_NAME = "vod_media_cache_v2"
+    internal const val LIVE_CACHE_DIR_NAME = "live_media_cache_v1"
+
+    fun currentVodCacheCapBytes(): Long =
+        if (BuildConfig.IS_MOBILE) VOD_CACHE_CAP_BYTES_MOBILE else VOD_CACHE_CAP_BYTES_TV
+
+    fun currentCombinedMediaCacheCapBytes(): Long =
+        currentVodCacheCapBytes() + LIVE_DISK_CACHE_CAP_BYTES
 
     private val TRANSIENT_QUERY_PARAMS = setOf(
         "token", "auth", "expires", "exp", "sign", "sig", "hdnea", "st", "e", "md5", "t"
@@ -162,6 +175,12 @@ object VodMediaCache {
 
     @Volatile
     private var cacheInitAttempted: Boolean = false
+
+    @Volatile
+    private var liveSimpleCache: SimpleCache? = null
+
+    @Volatile
+    private var liveCacheInitAttempted: Boolean = false
 
     private val cacheLock = Any()
 
@@ -307,7 +326,7 @@ object VodMediaCache {
                 if (legacyDir.exists()) {
                     prewarmScope.launch { runCatching { legacyDir.deleteRecursively() } }
                 }
-                val cacheDir = File(appContext.cacheDir, "vod_media_cache_v2")
+                val cacheDir = File(appContext.cacheDir, VOD_CACHE_DIR_NAME)
                 if (!cacheDir.exists()) {
                     cacheDir.mkdirs()
                 }
@@ -315,11 +334,7 @@ object VodMediaCache {
                 if (usableBytes in 1 until MIN_REQUIRED_FREE_SPACE_BYTES) {
                     return@runCatching null
                 }
-                val targetCapBytes = if (BuildConfig.IS_MOBILE) {
-                    VOD_CACHE_CAP_BYTES_MOBILE
-                } else {
-                    VOD_CACHE_CAP_BYTES_TV
-                }
+                val targetCapBytes = currentVodCacheCapBytes()
                 val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
                     minOf(
                         targetCapBytes,
@@ -339,6 +354,100 @@ object VodMediaCache {
                     }
                 }
             }.getOrNull()
+        }
+    }
+
+    fun getOrCreateLiveCache(context: Context): SimpleCache? {
+        liveSimpleCache?.let { return it }
+        if (liveCacheInitAttempted) return liveSimpleCache
+        synchronized(cacheLock) {
+            liveSimpleCache?.let { return it }
+            if (liveCacheInitAttempted) return liveSimpleCache
+            liveCacheInitAttempted = true
+            return runCatching {
+                val appContext = context.applicationContext
+                val cacheDir = File(appContext.cacheDir, LIVE_CACHE_DIR_NAME)
+                if (!cacheDir.exists()) {
+                    cacheDir.mkdirs()
+                }
+                val usableBytes = cacheDir.usableSpace.coerceAtLeast(appContext.cacheDir.usableSpace)
+                if (usableBytes in 1 until MIN_REQUIRED_FREE_SPACE_BYTES) {
+                    return@runCatching null
+                }
+                val maxBytes = if (usableBytes > MIN_REQUIRED_FREE_SPACE_BYTES) {
+                    minOf(
+                        LIVE_DISK_CACHE_CAP_BYTES,
+                        ((usableBytes - MIN_REQUIRED_FREE_SPACE_BYTES) / 6L).coerceAtLeast(10L * 1024L * 1024L)
+                    )
+                } else {
+                    LIVE_DISK_CACHE_CAP_BYTES
+                }
+                val evictor = LeastRecentlyUsedCacheEvictor(maxBytes)
+                val dbProvider = StandaloneDatabaseProvider(appContext)
+                SimpleCache(cacheDir, evictor, dbProvider).also { created ->
+                    liveSimpleCache = created
+                    if (created.cacheSpace > maxBytes) {
+                        prewarmScope.launch {
+                            trimExcessCacheSpans(created, maxBytes)
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+    }
+
+    private fun deleteMediaCacheDirsInternal(appContext: Context) {
+        val cacheRoot = appContext.cacheDir ?: return
+        // Delete ONLY VOD and Live TV media caches — NEVER touch Coil "image_cache" or filesDir poster caches.
+        listOf(VOD_CACHE_DIR_NAME, "vod_media_cache", LIVE_CACHE_DIR_NAME).forEach { dirName ->
+            runCatching {
+                val dir = File(cacheRoot, dirName)
+                if (dir.exists()) {
+                    dir.deleteRecursively()
+                }
+            }
+        }
+        runCatching {
+            cacheRoot.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("mv_frag_")) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * Releases VOD and Live TV media caches and deletes their cache directories on app exit
+     * so they never accumulate storage, while keeping all image caches intact.
+     */
+    fun clearAllMediaCachesOnExit(context: Context) {
+        val appContext = context.applicationContext
+        cancelPrewarm()
+        resolutionCache.clear()
+        inFlightVodResolves.clear()
+        vodHostDegradedUntil.clear()
+        LiveSegmentMemoryCache.clear()
+        synchronized(cacheLock) {
+            runCatching { simpleCache?.release() }
+            simpleCache = null
+            cacheInitAttempted = false
+            runCatching { liveSimpleCache?.release() }
+            liveSimpleCache = null
+            liveCacheInitAttempted = false
+            deleteMediaCacheDirsInternal(appContext)
+        }
+    }
+
+    /**
+     * Removes orphaned VOD/Live media cache directories left behind by a prior force-kill
+     * before media caches are initialized in the new process. Preserves all image caches.
+     */
+    fun cleanupOrphanedMediaCachesOnStartup(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(cacheLock) {
+            if (simpleCache == null && liveSimpleCache == null) {
+                deleteMediaCacheDirsInternal(appContext)
+            }
         }
     }
 
@@ -495,6 +604,132 @@ object VodMediaCache {
             .setUpstreamDataSourceFactory(defaultUpstream)
             .setCacheWriteDataSinkFactory(cacheSinkFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    private val liveSegmentCacheKeyFactory = CacheKeyFactory { dataSpec ->
+        dataSpec.key ?: LiveSegmentMemoryCache.canonicalKey(dataSpec.uri.toString())
+    }
+
+    private fun isCacheableLiveSegmentSpec(dataSpec: DataSpec): Boolean {
+        if (dataSpec.httpMethod != DataSpec.HTTP_METHOD_GET) return false
+        val scheme = dataSpec.uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return false
+        val raw = dataSpec.uri.toString().lowercase()
+        if (".m3u8" in raw || "format=m3u8" in raw || "type=m3u8" in raw) return false
+        val path = dataSpec.uri.encodedPath?.lowercase().orEmpty()
+        val hasSegExt = ".ts" in path || ".m4s" in path || ".aac" in path || ".mp4" in path ||
+            ".ts" in raw || ".m4s" in raw || ".aac" in raw
+        if (!hasSegExt) return false
+        if (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > 10L * 1024L * 1024L) {
+            return false
+        }
+        return true
+    }
+
+    private class LiveSelectiveCacheDataSource(
+        private val networkUpstream: DataSource,
+        private val cachedUpstream: DataSource
+    ) : DataSource {
+        private var active: DataSource? = null
+        private val transferListeners = mutableListOf<TransferListener>()
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            transferListeners += transferListener
+            networkUpstream.addTransferListener(transferListener)
+            cachedUpstream.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val target = if (isCacheableLiveSegmentSpec(dataSpec)) cachedUpstream else networkUpstream
+            active = target
+            return target.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return (active ?: return androidx.media3.common.C.RESULT_END_OF_INPUT).read(buffer, offset, length)
+        }
+
+        override fun getUri(): Uri? = active?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            active?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            val cur = active
+            active = null
+            cur?.close()
+        }
+    }
+
+    /**
+     * Builds a resilient Live TV [DataSource.Factory] wrapping ALL HTTP Live channels (single-URL
+     * or multi-CDN) in [LiveResilientDataSourceFactory] with RAM segment caching, plus a bounded
+     * 20 MB [SimpleCache] disk ring for HLS media segments only (never caching `.m3u8` playlists
+     * or endless non-HLS streams).
+     */
+    fun buildLiveDataSourceFactory(
+        context: Context,
+        rawHttpDataSourceFactory: HttpDataSource.Factory,
+        fallbackFactory: DataSource.Factory,
+        targetUrl: String,
+        isHls: Boolean,
+        targetHeaders: Map<String, String> = emptyMap(),
+        backupMirrors: List<BackupStreamUrl> = emptyList(),
+        resilientHttpClient: OkHttpClient,
+        userAgent: String,
+        transferListener: TransferListener? = null
+    ): DataSource.Factory {
+        val isHttpTarget = targetUrl.startsWith("http://", ignoreCase = true) ||
+            targetUrl.startsWith("https://", ignoreCase = true)
+        if (!isHttpTarget) {
+            return DefaultDataSource.Factory(context, fallbackFactory)
+        }
+        val orderedMirrors = LiveResilientDataSourceFactory.buildOrderedMirrors(
+            primaryUrl = targetUrl,
+            primaryHeaders = targetHeaders,
+            backupUrls = backupMirrors
+        )
+        val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
+            mirrors = orderedMirrors,
+            enableSegmentCache = true,
+            fallbackFactory = rawHttpDataSourceFactory,
+            endpointFactoryProvider = { mirror ->
+                if (mirror.url == targetUrl.trim()) {
+                    rawHttpDataSourceFactory
+                } else {
+                    val mUa = mirror.headers.entries
+                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                        ?: userAgent
+                    OkHttpDataSource.Factory(resilientHttpClient).apply {
+                        setUserAgent(mUa)
+                        if (transferListener != null) {
+                            setTransferListener(transferListener)
+                        }
+                        if (mirror.headers.isNotEmpty()) {
+                            setDefaultRequestProperties(mirror.headers)
+                        }
+                    }
+                }
+            }
+        )
+        val defaultUpstream = DefaultDataSource.Factory(context, resilientLiveHttpFactory)
+        if (!isHls) return defaultUpstream
+        val liveCache = getOrCreateLiveCache(context) ?: return defaultUpstream
+        val liveSinkFactory = CacheDataSink.Factory()
+            .setCache(liveCache)
+            .setFragmentSize(LIVE_CACHE_FRAGMENT_BYTES)
+        val cachedFactory = CacheDataSource.Factory()
+            .setCache(liveCache)
+            .setCacheKeyFactory(liveSegmentCacheKeyFactory)
+            .setUpstreamDataSourceFactory(defaultUpstream)
+            .setCacheWriteDataSinkFactory(liveSinkFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return DataSource.Factory {
+            LiveSelectiveCacheDataSource(
+                networkUpstream = defaultUpstream.createDataSource(),
+                cachedUpstream = cachedFactory.createDataSource()
+            )
+        }
     }
 
     private fun buildPrewarmWriteDataSourceFactory(

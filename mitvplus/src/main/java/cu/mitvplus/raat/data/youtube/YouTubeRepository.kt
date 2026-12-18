@@ -42,7 +42,7 @@ class YouTubeRepository(
     ): List<YouTubeVideoItem> = withContext(Dispatchers.IO) {
         if (subscriptions.isEmpty()) return@withContext emptyList()
         val now = System.currentTimeMillis()
-        val gate = Semaphore(4)
+        val gate = Semaphore(6)
 
         val channelResults = coroutineScope {
             subscriptions.map { sub ->
@@ -53,7 +53,13 @@ class YouTubeRepository(
                         if (!forceRefresh && cached != null && (now - cached.fetchedAtMs) < FEED_TTL_MS) {
                             return@withPermit cached.videos
                         }
-                        val (updatedSub, videos) = client.fetchChannelVideos(sub, maxVideos = 14)
+                        val fetchedPair = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
+                            runCatching { client.fetchChannelVideos(sub, maxVideos = 14) }.getOrNull()
+                        }
+                        if (fetchedPair == null) {
+                            return@withPermit cached?.videos.orEmpty()
+                        }
+                        val (updatedSub, videos) = fetchedPair
                         if (updatedSub.channelId != sub.channelId ||
                             updatedSub.avatarUrl != sub.avatarUrl ||
                             updatedSub.name != sub.name
@@ -80,7 +86,7 @@ class YouTubeRepository(
                                 fetchedAtMs = now
                             )
                         }
-                        normalizedVideos
+                        normalizedVideos.ifEmpty { cached?.videos.orEmpty() }
                     }
                 }
             }.awaitAll()

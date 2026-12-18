@@ -96,6 +96,7 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.MagisPortalClient
+import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.SettingsPanel
@@ -281,6 +282,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            attachedViewModel?.prepareForFullExit()
+                ?: VodMediaCache.clearAllMediaCachesOnExit(applicationContext)
+        }
         networkCallback?.let { cb ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -541,6 +546,7 @@ fun XuperTVApp(
                                         ?: activity?.finishAndRemoveTask()
                                 }
                             } else {
+                                viewModel.prepareForFullExit()
                                 activity?.finish()
                             }
                         }

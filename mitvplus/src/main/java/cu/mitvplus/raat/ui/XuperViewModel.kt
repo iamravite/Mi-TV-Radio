@@ -248,6 +248,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     private var youtubeFeedJob: Job? = null
     @Volatile
     private var youtubeFeedLoadedAtMs: Long = 0L
+    @Volatile
+    private var lockedNovedadesItems: List<MediaItem>? = null
+    @Volatile
+    private var lockedNovedadesSubsKey: String = ""
+    @Volatile
+    private var lockedNovedadesHasYoutube: Boolean = false
 
     private fun cancelActivePlaybackConnections(closeLiveSockets: Boolean = false) {
         LiveHlsBufferInterceptor.resetSession(cancelConnections = true)
@@ -297,14 +303,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         isPlaybackActiveFlow.value = false
         isPlayerBufferingFlow.value = false
         _uiState.update { it.copy(activePlayback = null) }
-        VodMediaCache.cancelPrewarm()
+        VodMediaCache.clearAllMediaCachesOnExit(appContext)
         cancelActivePlaybackConnections(closeLiveSockets = true)
         DnsXResolver.cancelCatalogSyncCalls()
     }
 
     override fun onCleared() {
         super.onCleared()
-        VodMediaCache.cancelPrewarm()
+        VodMediaCache.clearAllMediaCachesOnExit(appContext)
         cancelActivePlaybackConnections(closeLiveSockets = true)
     }
 
@@ -373,6 +379,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             PosterRescueResolver.initDiskCache(appContext.filesDir)
+            VodMediaCache.cleanupOrphanedMediaCachesOnStartup(appContext)
             GitHubUpdateManager.cleanupUpdateApks(appContext, deleteAll = true)
             runCatching {
                 java.io.File(appContext.filesDir, "epg_cache_v1.json").takeIf { it.exists() }?.delete()
@@ -810,8 +817,14 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val currentTab = _uiState.value.activeTab
         when (currentTab) {
             HomeTab.LIVE -> retryLivePortal()
-            HomeTab.YOUTUBE -> loadYouTubeFeedIfNeeded(forceRefresh = true)
-            else -> ensureVodTabLoaded(currentTab, forceReload = true)
+            HomeTab.YOUTUBE -> {
+                invalidateNovedadesLock()
+                loadYouTubeFeedIfNeeded(forceRefresh = true)
+            }
+            else -> {
+                invalidateNovedadesLock()
+                ensureVodTabLoaded(currentTab, forceReload = true)
+            }
         }
     }
 
@@ -1043,10 +1056,23 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
         val prefsForPrewarm = initialPrefs ?: prefsRepo.preferencesFlow.first()
 
-        val (cachedByTab, vodTabTimestamps) = withContext(Dispatchers.IO) {
+        invalidateNovedadesLock()
+        val (cachedByTab, vodTabTimestamps, cachedYouTubeSnap) = withContext(Dispatchers.IO) {
             val cached = CatalogDiskCache.readVodTabCatalogs(appContext.filesDir)
             val timestamps = if (cached.isNotEmpty()) CatalogDiskCache.readVodTabTimestamps(appContext.filesDir) else emptyMap()
-            cached to timestamps
+            val ytSnap = CatalogDiskCache.readYouTubeFeedCache(appContext.filesDir)
+            Triple(cached, timestamps, ytSnap)
+        }
+        val cachedYtVideos = CatalogDiskCache.filterYouTubeVideosForSubscriptions(
+            videos = cachedYouTubeSnap.videos,
+            subscriptions = prefsForPrewarm.youtubeSubscriptions
+        )
+        if (cachedYtVideos.isNotEmpty()) {
+            cachedYtVideos.forEach { yt ->
+                val media = yt.toMediaItem()
+                youtubeVideoCache[media.id] = media
+                cacheVodItem(media)
+            }
         }
         val nowMs = System.currentTimeMillis()
         val freshCachedVodTabs = HomeTab.entries
@@ -1121,47 +1147,79 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         val hydratedBase = initialBase.map { item -> detailCache[item.id] ?: item }
         projectedVodSource = hydratedBase
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            state.copy(
                 vodItems = hydratedBase,
-                popularVodItems = initialPopular
+                popularVodItems = initialPopular,
+                youtubeVideos = cachedYtVideos.ifEmpty { state.youtubeVideos }
             )
         }
 
-        val featuredSyncedThisSession = (vodTabSessionSyncedAtMs[HomeTab.FEATURED] ?: 0L).let {
-            it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
+        val novedadesVodTabs = listOf(
+            HomeTab.FEATURED,
+            HomeTab.MOVIES,
+            HomeTab.SERIES,
+            HomeTab.KIDS,
+            HomeTab.ANIME,
+            HomeTab.NOVELAS
+        )
+        val hasOnlineNetwork = hasInternetNetwork()
+        val tabsToSyncInSplash = novedadesVodTabs.filter { tab ->
+            val syncedThisSession = (vodTabSessionSyncedAtMs[tab] ?: 0L).let {
+                it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
+            }
+            allowLiveReplacement || tab !in freshCachedVodTabs || !syncedThisSession
         }
-        val shouldRefreshNovedadesVod = allowLiveReplacement ||
-            HomeTab.FEATURED !in freshCachedVodTabs ||
-            !featuredSyncedThisSession
 
-        // During Splash: only prewarm Continue Watching + update Novedades (FEATURED VOD + subscribed YouTube)
-        val splashSyncBudgetMs = if (hasInternetNetwork()) 4_200L else 120L
+        // During Splash: warm Continue Watching + sync ALL Novedades VOD categories & subscribed YouTube
+        // so Novedades is complete on launch and never swaps cards while the user navigates.
+        val splashSyncBudgetMs = if (hasOnlineNetwork) 8_500L else 120L
         withTimeoutOrNull(splashSyncBudgetMs) {
             coroutineScope {
                 if (continueWatchingPrewarmJob != null) {
-                    launch { continueWatchingPrewarmJob.join() }
-                }
-                if (shouldRefreshNovedadesVod) {
                     launch {
-                        fetchAndMergeRemoteVodTab(
-                            tab = HomeTab.FEATURED,
-                            forceUpdateProjection = true,
-                            publishReadyState = false
-                        )
+                        withTimeoutOrNull(4_200L) {
+                            continueWatchingPrewarmJob.join()
+                        }
                     }
                 }
-                launch {
-                    refreshYouTubeFeedInternal(forceRefresh = true)
+                if (tabsToSyncInSplash.isNotEmpty() && hasOnlineNetwork) {
+                    val vodGate = Semaphore(3)
+                    tabsToSyncInSplash.forEach { tab ->
+                        launch {
+                            vodGate.withPermit {
+                                fetchAndMergeRemoteVodTab(
+                                    tab = tab,
+                                    forceUpdateProjection = tab == HomeTab.FEATURED || tab == activeTab,
+                                    publishReadyState = false
+                                )
+                            }
+                        }
+                    }
+                }
+                if (hasOnlineNetwork) {
+                    launch {
+                        refreshYouTubeFeedInternal(forceRefresh = true)
+                    }
                 }
             }
         }
+
+        val settledVod = _uiState.value.vodItems.ifEmpty { hydratedBase }
+        val settledYt = _uiState.value.youtubeVideos
+        val settledSubs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
+        lockNovedadesSnapshot(
+            vodItems = settledVod,
+            youtubeVideos = settledYt,
+            youtubeSubscriptions = settledSubs
+        )
 
         val latestBase = _uiState.value.vodItems.ifEmpty { hydratedBase }
         _uiState.update {
             it.copy(
                 vodItems = latestBase,
                 popularVodItems = it.popularVodItems.ifEmpty { initialPopular },
+                isLoadingYouTube = false,
                 catalogState = CatalogLoadState.Ready("Mi TV + · ${latestBase.size} títulos")
             )
         }
@@ -1482,11 +1540,48 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun railsForTab(tab: HomeTab): List<CatalogRail> = projectionForTab(tab).rails
 
+    private fun computeSubsSignature(subs: List<YouTubeChannelSubscription>): String =
+        subs.map { it.stableKey.lowercase() }.sorted().joinToString("|")
+
+    private fun invalidateNovedadesLock() {
+        lockedNovedadesItems = null
+        lockedNovedadesSubsKey = ""
+        lockedNovedadesHasYoutube = false
+    }
+
+    private fun lockNovedadesSnapshot(
+        vodItems: List<MediaItem>,
+        youtubeVideos: List<YouTubeVideoItem>,
+        youtubeSubscriptions: List<YouTubeChannelSubscription>
+    ): List<MediaItem> {
+        val built = cu.mitvplus.raat.data.NovedadesRailBuilder.build(
+            youtubeSubscriptions = youtubeSubscriptions,
+            youtubeVideos = youtubeVideos,
+            allVodItems = vodItems,
+            vodByTab = vodByTab.toMap()
+        )
+        lockedNovedadesItems = built
+        lockedNovedadesSubsKey = computeSubsSignature(youtubeSubscriptions)
+        lockedNovedadesHasYoutube = built.any { it.isYouTube }
+        return built
+    }
+
     fun novedadesItems(
         vodItems: List<MediaItem> = _uiState.value.vodItems,
         youtubeVideos: List<cu.mitvplus.raat.data.youtube.YouTubeVideoItem> = _uiState.value.youtubeVideos,
         youtubeSubscriptions: List<YouTubeChannelSubscription> = preferences.value.youtubeSubscriptions
     ): List<MediaItem> {
+        val matchesLiveState = vodItems === _uiState.value.vodItems &&
+            youtubeVideos === _uiState.value.youtubeVideos
+        val subsSig = computeSubsSignature(youtubeSubscriptions)
+        val settled = lockedNovedadesItems
+        if (matchesLiveState && settled != null && lockedNovedadesSubsKey == subsSig) {
+            if (lockedNovedadesHasYoutube || youtubeVideos.isEmpty()) {
+                return settled
+            }
+            // Splash finished before YouTube videos arrived; fill them once cleanly without shifting again
+            return lockNovedadesSnapshot(vodItems, youtubeVideos, youtubeSubscriptions)
+        }
         return cu.mitvplus.raat.data.NovedadesRailBuilder.build(
             youtubeSubscriptions = youtubeSubscriptions,
             youtubeVideos = youtubeVideos,
@@ -3100,42 +3195,65 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (!forceRefresh && isFresh) return
 
         _uiState.update { it.copy(isLoadingYouTube = true, youtubeError = null) }
-        runCatching {
+        try {
             prefsRepo.ensureDefaultYouTubeSubscriptionsSeeded()
             val subs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
-            youtubeRepo.loadSubscribedFeed(subs, forceRefresh = forceRefresh)
-        }.fold(
-            onSuccess = { videos ->
+            val fetchedVideos = youtubeRepo.loadSubscribedFeed(subs, forceRefresh = forceRefresh)
+            val existingForSubs = CatalogDiskCache.filterYouTubeVideosForSubscriptions(
+                videos = _uiState.value.youtubeVideos,
+                subscriptions = subs
+            )
+            // Keep existing cached channel videos if a network fetch returns partial or empty
+            val fetchedChannelIds = fetchedVideos.mapTo(HashSet()) { it.channelId.ifBlank { it.channelHandle } }
+            val merged = (fetchedVideos + existingForSubs.filter { old ->
+                val oldKey = old.channelId.ifBlank { old.channelHandle }
+                oldKey !in fetchedChannelIds
+            })
+                .distinctBy { it.videoId }
+                .sortedWith(
+                    compareByDescending<YouTubeVideoItem> {
+                        cu.mitvplus.raat.data.youtube.YouTubeFilter.effectivePublishedTimestampMs(it, now)
+                    }.thenByDescending { if (it.isLive) 1 else 0 }
+                )
+
+            if (merged.isNotEmpty()) {
                 youtubeFeedLoadedAtMs = System.currentTimeMillis()
-                videos.forEach { yt ->
+                merged.forEach { yt ->
                     val media = yt.toMediaItem()
                     youtubeVideoCache[media.id] = media
                     cacheVodItem(media)
                 }
-                _uiState.update {
-                    it.copy(
-                        youtubeVideos = videos,
-                        isLoadingYouTube = false,
-                        youtubeError = null
-                    )
-                }
-            },
-            onFailure = { err ->
-                if (err is CancellationException) throw err
-                _uiState.update {
-                    it.copy(
-                        isLoadingYouTube = false,
-                        youtubeError = M3uAndCatalogParser.sanitizeUserErrorMessage(
-                            err.message,
-                            "No se pudieron cargar los canales de YouTube."
-                        )
-                    )
+                withContext(Dispatchers.IO) {
+                    CatalogDiskCache.writeYouTubeFeedCache(appContext.filesDir, merged)
                 }
             }
-        )
+            _uiState.update {
+                it.copy(
+                    youtubeVideos = merged,
+                    isLoadingYouTube = false,
+                    youtubeError = null
+                )
+            }
+        } catch (ce: CancellationException) {
+            _uiState.update { it.copy(isLoadingYouTube = false) }
+            throw ce
+        } catch (err: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoadingYouTube = false,
+                    youtubeError = M3uAndCatalogParser.sanitizeUserErrorMessage(
+                        err.message,
+                        "No se pudieron cargar los canales de YouTube."
+                    )
+                )
+            }
+        }
     }
 
     fun loadYouTubeFeedIfNeeded(forceRefresh: Boolean = false) {
+        if (forceRefresh) {
+            invalidateNovedadesLock()
+        }
         val current = _uiState.value
         val now = System.currentTimeMillis()
         val isFresh = current.youtubeVideos.isNotEmpty() && (now - youtubeFeedLoadedAtMs) < 5 * 60_000L
@@ -3161,6 +3279,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         name: String = "",
         avatarUrl: String = ""
     ) {
+        invalidateNovedadesLock()
         viewModelScope.launch {
             prefsRepo.ensureDefaultYouTubeSubscriptionsSeeded()
             val subs = prefsRepo.preferencesFlow.first().youtubeSubscriptions
@@ -3177,10 +3296,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 val resetFilter = currentFilter != "ALL" && updatedSubs.none {
                     it.stableKey.equals(currentFilter, ignoreCase = true)
                 }
+                val prunedVideos = _uiState.value.youtubeVideos.filterNot { video ->
+                    existing.matches(video.channelId, video.channelHandle, video.channelName)
+                }
+                withContext(Dispatchers.IO) {
+                    CatalogDiskCache.writeYouTubeFeedCache(appContext.filesDir, prunedVideos)
+                }
                 _uiState.update { state ->
-                    val prunedVideos = state.youtubeVideos.filterNot { video ->
-                        existing.matches(video.channelId, video.channelHandle, video.channelName)
-                    }
                     state.copy(
                         selectedYouTubeChannelKey = if (resetFilter) "ALL" else state.selectedYouTubeChannelKey,
                         youtubeVideos = prunedVideos

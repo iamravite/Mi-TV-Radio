@@ -6,6 +6,8 @@ import cu.mitvplus.raat.data.model.LiveCategoryInfo
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
+import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -23,6 +25,12 @@ object CatalogDiskCache {
     private const val VOD_BY_TAB_FILE = "remote_catalog_by_tab_v3.json"
     private const val LIVE_PORTAL_FILE = "live_portal_cache.json"
     private const val M3U_CACHE_FILE = "m3u_channels_cache.json"
+    private const val YOUTUBE_FEED_CACHE_FILE = "youtube_feed_cache_v1.json"
+
+    data class YouTubeFeedCacheSnapshot(
+        val savedAtMs: Long = 0L,
+        val videos: List<YouTubeVideoItem> = emptyList()
+    )
 
     data class LiveCategoryCacheEntry(
         val savedAtMs: Long,
@@ -459,5 +467,100 @@ object CatalogDiskCache {
             )
         }
         return list
+    }
+
+    // ---- YouTube subscribed feed metadata cache (never cleared on exit) ----
+
+    fun readYouTubeFeedCache(filesDir: File): YouTubeFeedCacheSnapshot {
+        return runCatching {
+            val file = File(filesDir, YOUTUBE_FEED_CACHE_FILE)
+            if (!file.exists()) return@runCatching YouTubeFeedCacheSnapshot()
+            parseYouTubeFeedCacheJson(file.readText())
+        }.getOrDefault(YouTubeFeedCacheSnapshot())
+    }
+
+    fun writeYouTubeFeedCache(
+        filesDir: File,
+        videos: List<YouTubeVideoItem>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (videos.isEmpty()) return
+        runCatching {
+            val file = File(filesDir, YOUTUBE_FEED_CACHE_FILE)
+            if (!hasSafeDiskSpace(filesDir)) return@runCatching
+            val root = JSONObject()
+            root.put("savedAtMs", nowMs)
+            root.put("videos", serializeYouTubeVideosArray(videos.take(120)))
+            file.writeText(root.toString())
+        }
+    }
+
+    fun filterYouTubeVideosForSubscriptions(
+        videos: List<YouTubeVideoItem>,
+        subscriptions: List<YouTubeChannelSubscription>
+    ): List<YouTubeVideoItem> {
+        if (videos.isEmpty() || subscriptions.isEmpty()) return emptyList()
+        return videos.filter { video ->
+            subscriptions.any { sub ->
+                sub.matches(video.channelId, video.channelHandle, video.channelName) ||
+                    (sub.name.isNotBlank() && sub.name.trim().equals(video.channelName.trim(), ignoreCase = true))
+            }
+        }
+    }
+
+    internal fun serializeYouTubeVideosArray(videos: List<YouTubeVideoItem>): JSONArray {
+        val arr = JSONArray()
+        for (v in videos) {
+            if (v.videoId.isBlank() || v.title.isBlank()) continue
+            val obj = JSONObject()
+            obj.put("videoId", v.videoId)
+            obj.put("title", v.title)
+            obj.put("channelId", v.channelId)
+            obj.put("channelName", v.channelName)
+            obj.put("channelHandle", v.channelHandle)
+            obj.put("channelAvatarUrl", v.channelAvatarUrl)
+            obj.put("thumbnailUrl", v.thumbnailUrl)
+            obj.put("durationSeconds", v.durationSeconds)
+            obj.put("publishedText", v.publishedText)
+            obj.put("publishedTimestampMs", v.publishedTimestampMs)
+            obj.put("viewCountText", v.viewCountText)
+            obj.put("isLive", v.isLive)
+            obj.put("description", v.description)
+            obj.put("relevanceScore", v.relevanceScore)
+            arr.put(obj)
+        }
+        return arr
+    }
+
+    internal fun parseYouTubeFeedCacheJson(raw: String): YouTubeFeedCacheSnapshot {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return YouTubeFeedCacheSnapshot()
+        val root = runCatching { JSONObject(trimmed) }.getOrNull() ?: return YouTubeFeedCacheSnapshot()
+        val savedAt = root.optLong("savedAtMs", 0L)
+        val arr = root.optJSONArray("videos") ?: return YouTubeFeedCacheSnapshot()
+        val list = ArrayList<YouTubeVideoItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val videoId = obj.optString("videoId", "").trim()
+            val title = obj.optString("title", "").trim()
+            if (videoId.isEmpty() || title.isEmpty()) continue
+            list += YouTubeVideoItem(
+                videoId = videoId,
+                title = title,
+                channelId = obj.optString("channelId", "").trim(),
+                channelName = obj.optString("channelName", "").trim(),
+                channelHandle = obj.optString("channelHandle", "").trim(),
+                channelAvatarUrl = obj.optString("channelAvatarUrl", "").trim(),
+                thumbnailUrl = obj.optString("thumbnailUrl", "").trim(),
+                durationSeconds = obj.optInt("durationSeconds", 0),
+                publishedText = obj.optString("publishedText", "").trim(),
+                publishedTimestampMs = obj.optLong("publishedTimestampMs", 0L),
+                viewCountText = obj.optString("viewCountText", "").trim(),
+                isLive = obj.optBoolean("isLive", false),
+                description = obj.optString("description", ""),
+                relevanceScore = obj.optInt("relevanceScore", 0)
+            )
+        }
+        return YouTubeFeedCacheSnapshot(savedAtMs = savedAt, videos = list)
     }
 }

@@ -604,8 +604,8 @@ object DnsXResolver : Dns {
             val openSockets = java.util.Collections.synchronizedSet(HashSet<Socket>())
             val client = OkHttpClient.Builder()
                 .dns(this)
-                .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
-                .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
+                .dispatcher(buildBoundedDispatcher(maxTotal = 28, maxPerHost = 14))
+                .connectionPool(ConnectionPool(16, 90, TimeUnit.SECONDS))
                 .protocols(listOf(Protocol.HTTP_1_1))
                 .eventListener(object : EventListener() {
                     override fun connectionAcquired(call: Call, connection: Connection) {

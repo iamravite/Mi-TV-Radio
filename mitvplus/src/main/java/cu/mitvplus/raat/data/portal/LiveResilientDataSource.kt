@@ -34,7 +34,7 @@ data class LiveMirrorEndpoint(
  */
 object LiveSegmentMemoryCache {
 
-    private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
+    private const val MAX_CACHE_BYTES = 16L * 1024L * 1024L
     private const val MAX_ENTRY_BYTES = 6 * 1024 * 1024
     private const val MAX_ENTRY_AGE_MS = 90_000L
 

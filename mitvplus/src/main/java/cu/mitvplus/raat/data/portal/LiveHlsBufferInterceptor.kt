@@ -199,9 +199,10 @@ object LiveHlsBufferInterceptor : Interceptor {
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
         if (rawSegIndices.size >= 3 && totalWindowSec >= 12.0) {
             val maxSafe = (totalWindowSec - targetDuration * 1.1).coerceAtLeast(4.5)
+            val maxCushion = if (totalWindowSec >= 56.0) 18.0 else 14.0
             val safeOffset = (totalWindowSec * 0.45)
                 .coerceIn(4.5, maxSafe)
-                .coerceAtMost(14.0)
+                .coerceAtMost(maxCushion)
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             if (!hasStartTag) {
                 val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)

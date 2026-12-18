@@ -175,26 +175,32 @@ class YouTubeInnerTubeClient(
         subscription: YouTubeChannelSubscription,
         maxVideos: Int = 18
     ): Pair<YouTubeChannelSubscription, List<YouTubeVideoItem>> = withContext(Dispatchers.IO) {
-        val resolvedSub = if (subscription.channelId.isBlank() || subscription.avatarUrl.isBlank()) {
+        val initialSub = if (subscription.channelId.isBlank()) {
             resolveChannel(subscription)
         } else {
             subscription
         }
-        val channelId = resolvedSub.channelId.trim()
+        val channelId = initialSub.channelId.trim()
         if (channelId.isBlank()) {
-            return@withContext resolvedSub to emptyList()
+            return@withContext initialSub to emptyList()
         }
 
-        // Fetch Normal Videos tab, 16:9 Live tab, and RSS timestamps in parallel so every item has exact recency
+        var resolvedSub = initialSub
+        // Fetch Normal Videos tab, 16:9 Live tab, RSS timestamps, and missing avatar in parallel
         val collected = linkedMapOf<String, YouTubeVideoItem>()
         coroutineScope {
+            val avatarDeferred = if (initialSub.avatarUrl.isBlank()) {
+                async { runCatching { resolveChannel(initialSub) }.getOrNull() ?: initialSub }
+            } else {
+                null
+            }
             val videosDeferred = async {
                 browseChannelTab(
                     channelId = channelId,
                     params = "EgZ2aWRlb3PyBgQKAjoA", // Videos tab only (excludes Shorts tab!)
-                    fallbackChannelName = resolvedSub.name,
-                    fallbackHandle = resolvedSub.normalizedHandle,
-                    fallbackAvatar = resolvedSub.avatarUrl,
+                    fallbackChannelName = initialSub.name,
+                    fallbackHandle = initialSub.normalizedHandle,
+                    fallbackAvatar = initialSub.avatarUrl,
                     forceLiveFlag = false
                 )
             }
@@ -202,16 +208,19 @@ class YouTubeInnerTubeClient(
                 browseChannelTab(
                     channelId = channelId,
                     params = "EgdzdHJlYW1z8gYECgJ6AA==", // Live tab (we filter strictly to 16:9 lives)
-                    fallbackChannelName = resolvedSub.name,
-                    fallbackHandle = resolvedSub.normalizedHandle,
-                    fallbackAvatar = resolvedSub.avatarUrl,
+                    fallbackChannelName = initialSub.name,
+                    fallbackHandle = initialSub.normalizedHandle,
+                    fallbackAvatar = initialSub.avatarUrl,
                     forceLiveFlag = true
                 )
             }
-            val rssDeferred = async { fetchChannelRssFallback(resolvedSub) }
+            val rssDeferred = async { fetchChannelRssFallback(initialSub) }
             val liveList = liveDeferred.await()
             val vodList = videosDeferred.await()
             val rssList = rssDeferred.await()
+            if (avatarDeferred != null) {
+                resolvedSub = withTimeoutOrNull(1_500L) { avatarDeferred.await() } ?: initialSub
+            }
             val rssTimestamps = rssList
                 .filter { it.publishedTimestampMs > 0L }
                 .associate { it.videoId to it.publishedTimestampMs }
@@ -223,19 +232,21 @@ class YouTubeInnerTubeClient(
                     v.publishedTimestampMs > 0L -> v.publishedTimestampMs
                     else -> YouTubeFilter.effectivePublishedTimestampMs(v, nowMs)
                 }
-                val enriched = if (bestTs > 0L && bestTs != v.publishedTimestampMs) {
-                    v.copy(publishedTimestampMs = bestTs)
-                } else {
-                    v
-                }
+                val enriched = v.copy(
+                    publishedTimestampMs = if (bestTs > 0L) bestTs else v.publishedTimestampMs,
+                    channelAvatarUrl = v.channelAvatarUrl.ifBlank { resolvedSub.avatarUrl }
+                )
                 if (!collected.containsKey(enriched.videoId)) {
                     collected[enriched.videoId] = enriched
                 }
             }
             if (collected.isEmpty()) {
                 rssList.forEach { v ->
-                    if (!collected.containsKey(v.videoId)) {
-                        collected[v.videoId] = v
+                    val enriched = v.copy(
+                        channelAvatarUrl = v.channelAvatarUrl.ifBlank { resolvedSub.avatarUrl }
+                    )
+                    if (!collected.containsKey(enriched.videoId)) {
+                        collected[enriched.videoId] = enriched
                     }
                 }
             }
