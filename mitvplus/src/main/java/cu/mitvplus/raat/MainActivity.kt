@@ -226,7 +226,7 @@ class MainActivity : ComponentActivity() {
                             (lastDefaultNetworkHandle != handle || hadDefaultNetworkLoss)
                         ) {
                             hadDefaultNetworkLoss = false
-                            DnsXResolver.onNetworkChanged(MagisPortalClient.INITIAL_HOSTS)
+                            DnsXResolver.onNetworkChanged()
                         }
                         lastDefaultNetworkHandle = handle
                     }
@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             lastDefaultNetworkHandle = handle
                             hadDefaultNetworkLoss = false
-                            DnsXResolver.onNetworkChanged(MagisPortalClient.INITIAL_HOSTS)
+                            DnsXResolver.onNetworkChanged()
                         } else if (lastDefaultNetworkHandle == -1L) {
                             lastDefaultNetworkHandle = handle
                         }

@@ -567,7 +567,7 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(15_000, 45_000, 1_500, 2_200)
+                .setBufferDurationsMs(30_000, 75_000, 2_500, 5_000)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -651,10 +651,10 @@ fun Media3PlayerHost(
                 if (isLiveSession) {
                     setLivePlaybackSpeedControl(
                         DefaultLivePlaybackSpeedControl.Builder()
-                            .setFallbackMinPlaybackSpeed(0.97f)
-                            .setFallbackMaxPlaybackSpeed(1.03f)
+                            .setFallbackMinPlaybackSpeed(1.0f)
+                            .setFallbackMaxPlaybackSpeed(1.0f)
                             .setMinPossibleLiveOffsetSmoothingFactor(0.99f)
-                            .setProportionalControlFactor(0.02f)
+                            .setProportionalControlFactor(0.01f)
                             .build()
                     )
                 }
@@ -1368,10 +1368,10 @@ fun Media3PlayerHost(
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
                     .setTargetOffsetMs(C.TIME_UNSET)
-                    .setMinOffsetMs(2_000L)
-                    .setMaxOffsetMs(45_000L)
-                    .setMinPlaybackSpeed(0.97f)
-                    .setMaxPlaybackSpeed(1.03f)
+                    .setMinOffsetMs(8_000L)
+                    .setMaxOffsetMs(60_000L)
+                    .setMinPlaybackSpeed(1.0f)
+                    .setMaxPlaybackSpeed(1.0f)
                     .build()
             )
         }
@@ -1427,8 +1427,10 @@ fun Media3PlayerHost(
                         else -> 6_000L
                     }
                     else -> when {
-                        loadErrorInfo.errorCount <= 1 -> 200L
-                        else -> 450L
+                        loadErrorInfo.errorCount <= 1 -> 300L
+                        loadErrorInfo.errorCount <= 2 -> 600L
+                        loadErrorInfo.errorCount <= 3 -> 1_200L
+                        else -> 2_000L
                     }
                 }
             }
@@ -4693,7 +4695,12 @@ fun Media3PlayerHost(
             } else if (rawShouldShowLoader) {
                 val recentVodSeek = activeTarget is PlayerTarget.Vod &&
                     (System.currentTimeMillis() - lastUserVodSeekAtMs) < 1_500L
-                delay(if (recentVodSeek) 40L else 180L)
+                val debounceMs = when {
+                    recentVodSeek -> 40L
+                    activeTarget is PlayerTarget.Live -> 450L
+                    else -> 180L
+                }
+                delay(debounceMs)
                 if (rawShouldShowLoader && errorMessage == null) {
                     showSteadyRebufferLoader = true
                 }

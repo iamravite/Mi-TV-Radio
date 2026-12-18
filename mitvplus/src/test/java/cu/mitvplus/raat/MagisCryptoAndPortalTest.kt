@@ -46,15 +46,6 @@ class MagisCryptoAndPortalTest {
     }
 
     @Test
-    fun dohParser_extractsOnlyValidIpv4Addresses() {
-        val dohJson = """
-            {"Status":0,"Answer":[{"name":"test.com","type":5,"data":"alias.test.com."},{"name":"alias.test.com","type":1,"data":"104.21.18.42"},{"name":"alias.test.com","type":1,"data":"172.67.155.10"}]}
-        """.trimIndent()
-        val addrs = DnsXResolver.parseDohJsonAddresses(dohJson)
-        assertEquals(listOf("104.21.18.42", "172.67.155.10"), addrs.map { it.hostAddress })
-    }
-
-    @Test
     fun tvPlusParsers_extractBridgePlaylistAndExpiry() {
         val bridgeHtml = """<iframe src="https://www.tvplusgratis.org/live2/stream.php?canal=espn&t=123"></iframe>"""
         assertEquals(
@@ -530,10 +521,39 @@ class MagisCryptoAndPortalTest {
     }
 
     @Test
-    fun dnsXResolver_includesControlDAndLibreDnsProviders() {
-        val providerIps = DnsXResolver.providers.map { it.ip }.toSet()
-        assertTrue("76.76.2.0" in providerIps)
-        assertTrue("116.202.176.26" in providerIps)
+    fun dnsXResolver_resolvesIpv4LiteralsDirectlyWithoutDoh() {
+        val ips = DnsXResolver.lookup("1.1.1.1")
+        assertEquals(1, ips.size)
+        assertEquals("1.1.1.1", ips.first().hostAddress)
+    }
+
+    @Test
+    fun magisPortalClient_generatesRandomNonGenericDeviceProfileAndMac() {
+        val profileA = MagisPortalClient.generateRandomDeviceProfile()
+        val profileB = MagisPortalClient.generateRandomDeviceProfile()
+        val forbiddenTokens = listOf("sdk_gphone64_arm64", "ranchu", "goldfish_arm64", "emu64a", "abfarm")
+        val macRegex = Regex("^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+
+        for (p in listOf(profileA, profileB)) {
+            assertTrue(p.macAddr.matches(macRegex))
+            assertTrue(p.etheMac.matches(macRegex))
+            assertTrue(p.gatewayMac.matches(macRegex))
+            assertTrue(p.wifiMac.matches(macRegex))
+            assertTrue("MAC must not be generic 02:00:00:00:00:00", p.macAddr != "02:00:00:00:00:00")
+            val firstOctet = p.macAddr.substringBefore(':').toInt(16)
+            assertEquals("First octet must be locally administered unicast", 0x02, firstOctet and 0x03)
+            val combined = listOf(p.model, p.product, p.device, p.board, p.hardware, p.display, p.fingerprint, p.host)
+                .joinToString(" ").lowercase()
+            forbiddenTokens.forEach { bad ->
+                assertTrue("Profile must not contain emulator token $bad", bad !in combined)
+            }
+            assertTrue(p.drmId.isNotBlank())
+            assertEquals(48, p.reserve1.length)
+        }
+        assertTrue(profileA.macAddr != profileB.macAddr)
+        assertTrue(profileA.androidId != profileB.androidId)
+        assertTrue(profileA.drmId != profileB.drmId)
+        assertTrue(profileA.reserve1 != profileB.reserve1)
     }
 
     @Test

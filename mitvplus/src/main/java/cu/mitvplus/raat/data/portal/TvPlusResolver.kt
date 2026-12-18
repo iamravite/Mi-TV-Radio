@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Dynamic sports stream resolver ported from tvplus.js (TvPlus / DSports / ESPN / TyC / TUDN).
- * Resolves live/live2/live3/live4 core.php -> stream.php -> tokenized index.m3u8 via DoH,
+ * Resolves live/live2/live3/live4 core.php -> stream.php -> tokenized index.m3u8 via system DNS,
  * verifies #EXTM3U 200 OK, and caches tokens for fast zapping on Fire TV.
  */
 class TvPlusResolver(

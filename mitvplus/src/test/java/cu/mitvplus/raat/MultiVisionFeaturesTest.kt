@@ -1154,10 +1154,10 @@ class MultiVisionFeaturesTest {
     }
 
     @Test
-    fun dnsXResolver_hasControlDAndLibreDnsProviders() {
-        val ips = cu.mitvplus.raat.data.portal.DnsXResolver.providers.map { it.ip }.toSet()
-        assertTrue("76.76.2.0" in ips)
-        assertTrue("116.202.176.26" in ips)
+    fun dnsXResolver_usesSystemDnsAndAcceptsPrewarmAsNoOp() {
+        cu.mitvplus.raat.data.portal.DnsXResolver.prewarmHostsAsync(listOf("example.com"))
+        val resolved = cu.mitvplus.raat.data.portal.DnsXResolver.lookup("1.1.1.1")
+        assertEquals(listOf("1.1.1.1"), resolved.map { it.hostAddress })
     }
 
     @androidx.media3.common.util.UnstableApi

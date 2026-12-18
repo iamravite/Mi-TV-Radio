@@ -735,17 +735,17 @@ object VodMediaCache {
     }
 
     /**
-     * Builds a resilient Live TV [DataSource.Factory] wrapping ALL HTTP Live channels (single-URL
-     * or multi-CDN) in [LiveResilientDataSourceFactory] with RAM segment caching, plus a generous
-     * session-scoped [SimpleCache] disk ring for HLS media segments only (never caching `.m3u8`
-     * playlists or endless non-HLS streams). Purged completely on TV exit / app exit.
+     * Builds a simple, low-overhead Live TV [DataSource.Factory] wrapping HTTP Live channels in
+     * [LiveResilientDataSourceFactory] for clean mirror failover only — NO RAM segment tee cache
+     * (prevents GC churn on Fire TV) and NO disk SimpleCache (prevents flash I/O stalls).
+     * ExoPlayer's own in-memory DefaultLoadControl buffer handles smooth playback.
      */
     fun buildLiveDataSourceFactory(
         context: Context,
         rawHttpDataSourceFactory: HttpDataSource.Factory,
         fallbackFactory: DataSource.Factory,
         targetUrl: String,
-        isHls: Boolean,
+        @Suppress("UNUSED_PARAMETER") isHls: Boolean,
         targetHeaders: Map<String, String> = emptyMap(),
         backupMirrors: List<BackupStreamUrl> = emptyList(),
         resilientHttpClient: OkHttpClient,
@@ -764,7 +764,7 @@ object VodMediaCache {
         )
         val resilientLiveHttpFactory = LiveResilientDataSourceFactory(
             mirrors = orderedMirrors,
-            enableSegmentCache = true,
+            enableSegmentCache = false,
             fallbackFactory = rawHttpDataSourceFactory,
             endpointFactoryProvider = { mirror ->
                 if (mirror.url == targetUrl.trim()) {
@@ -785,24 +785,7 @@ object VodMediaCache {
                 }
             }
         )
-        val defaultUpstream = DefaultDataSource.Factory(context, resilientLiveHttpFactory)
-        if (!isHls) return defaultUpstream
-        val liveCache = getOrCreateLiveCache(context) ?: return defaultUpstream
-        val liveSinkFactory = CacheDataSink.Factory()
-            .setCache(liveCache)
-            .setFragmentSize(LIVE_CACHE_FRAGMENT_BYTES)
-        val cachedFactory = CacheDataSource.Factory()
-            .setCache(liveCache)
-            .setCacheKeyFactory(liveSegmentCacheKeyFactory)
-            .setUpstreamDataSourceFactory(defaultUpstream)
-            .setCacheWriteDataSinkFactory(liveSinkFactory)
-            .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE or CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        return DataSource.Factory {
-            LiveSelectiveCacheDataSource(
-                networkUpstream = defaultUpstream.createDataSource(),
-                cachedUpstream = cachedFactory.createDataSource()
-            )
-        }
+        return DefaultDataSource.Factory(context, resilientLiveHttpFactory)
     }
 
     fun cancelLivePrefetch() {
@@ -814,78 +797,14 @@ object VodMediaCache {
     }
 
     /**
-     * Prefetches the latest 1-2 upcoming HLS Live segments into `live_media_cache_v1` in the background
-     * so Starlink Mini satellite handovers (2-4s micro-outages) read the next segment directly from cache.
+     * Disabled: live HLS segments are streamed directly into ExoPlayer's memory buffer without
+     * background prefetching so bandwidth and sockets stay dedicated to active playback.
      */
     fun prefetchLiveSegmentsAsync(
-        context: Context,
-        segmentUrls: List<String>,
-        liveDataSourceFactory: DataSource.Factory
-    ) {
-        if (segmentUrls.isEmpty()) return
-        val appCtx = context.applicationContext
-        val liveCache = getOrCreateLiveCache(appCtx) ?: return
-        val pendingUrls = synchronized(livePrefetchLock) {
-            segmentUrls.mapNotNull { rawUrl ->
-                val clean = rawUrl.trim()
-                if (clean.isEmpty()) return@mapNotNull null
-                val key = LiveSegmentMemoryCache.canonicalKey(clean)
-                if (key.isEmpty()) return@mapNotNull null
-                val alreadyInMem = LiveSegmentMemoryCache.get(clean) != null
-                val diskKey = run {
-                    val scope = activeLiveChannelScope
-                    if (scope.isNotBlank() && !key.startsWith("ch:")) "ch:$scope|$key" else key
-                }
-                val alreadyInDisk = runCatching {
-                    liveCache.getCachedLength(diskKey, 0L, 1L) > 0L
-                }.getOrDefault(false)
-                if (alreadyInMem || alreadyInDisk || !prefetchedLiveSegmentKeys.add(diskKey)) {
-                    null
-                } else {
-                    while (prefetchedLiveSegmentKeys.size > 96) {
-                        val oldest = prefetchedLiveSegmentKeys.firstOrNull() ?: break
-                        prefetchedLiveSegmentKeys.remove(oldest)
-                    }
-                    clean
-                }
-            }
-        }
-        if (pendingUrls.isEmpty()) return
-
-        activeLivePrefetchJob?.cancel()
-        activeLivePrefetchJob = prewarmScope.launch {
-            val gate = Semaphore(2)
-            coroutineScope {
-                pendingUrls.forEach { segUrl ->
-                    launch {
-                        runCatching {
-                            gate.withPermit {
-                                withTimeoutOrNull(12_000L) {
-                                    val ds = liveDataSourceFactory.createDataSource()
-                                    val spec = DataSpec.Builder()
-                                        .setUri(segUrl)
-                                        .build()
-                                    try {
-                                        ds.open(spec)
-                                        val buf = ByteArray(16 * 1024)
-                                        var totalRead = 0L
-                                        while (totalRead < 16L * 1024L * 1024L) {
-                                            currentCoroutineContext().ensureActive()
-                                            val r = ds.read(buf, 0, buf.size)
-                                            if (r <= 0) break
-                                            totalRead += r.toLong()
-                                        }
-                                    } finally {
-                                        runCatching { ds.close() }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+        @Suppress("UNUSED_PARAMETER") context: Context,
+        @Suppress("UNUSED_PARAMETER") segmentUrls: List<String>,
+        @Suppress("UNUSED_PARAMETER") liveDataSourceFactory: DataSource.Factory
+    ) = Unit
 
     private fun buildPrewarmWriteDataSourceFactory(
         context: Context,
@@ -969,154 +888,14 @@ object VodMediaCache {
     }
 
     /**
-     * Resolves and pre-warms the last watched Live TV channel during Splash so pressing TV
-     * immediately hits a warm portal resolution, warm DNS/TLS socket, and pre-cached trailing
-     * HLS segments in both RAM ([LiveSegmentMemoryCache]) and disk (`live_media_cache_v1`).
+     * Disabled: live channel pre-warming during Splash or background browsing is removed.
      */
     fun prewarmLiveChannelAsync(
-        context: Context,
-        channelId: String,
-        preferredHeight: Int,
-        resolveBlock: suspend () -> Result<ResolvedStream>
-    ): Job? {
-        val cleanChannelId = channelId.trim()
-        if (cleanChannelId.isEmpty()) return null
-        if (activeLivePrewarmChannelId == cleanChannelId && activeLivePrewarmJob?.isActive == true) {
-            return activeLivePrewarmJob
-        }
-        activeLivePrewarmJob?.cancel()
-        activeLivePrewarmChannelId = cleanChannelId
-        prepareForLiveChannel(cleanChannelId)
-        val appCtx = context.applicationContext
-        val job = prewarmScope.launch {
-            try {
-                withTimeoutOrNull(5_500L) {
-                    runCatching { getOrCreateLiveCache(appCtx) }
-                    val stream = resolveBlock().getOrNull() ?: return@withTimeoutOrNull
-                    currentCoroutineContext().ensureActive()
-                    val targetUrl = stream.url.trim()
-                    if (targetUrl.isBlank() ||
-                        (!targetUrl.startsWith("http://", ignoreCase = true) &&
-                            !targetUrl.startsWith("https://", ignoreCase = true))
-                    ) {
-                        return@withTimeoutOrNull
-                    }
-                    val targetHeaders = stream.headers
-                    val hostList = buildList {
-                        runCatching { Uri.parse(targetUrl).host }.getOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
-                        stream.backupUrls.forEach { b ->
-                            runCatching { Uri.parse(b.url).host }.getOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
-                        }
-                    }.distinct()
-                    if (hostList.isNotEmpty()) {
-                        DnsXResolver.prewarmHostsAsync(hostList)
-                    }
-
-                    val liveClient = DnsXResolver.playerStreamOkHttpClient()
-                    val userAgent = targetHeaders.entries
-                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                        ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
-                    val isHls = stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
-                        targetUrl.contains(".m3u8", ignoreCase = true) ||
-                        Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
-
-                    val rawHttpFactory = OkHttpDataSource.Factory(liveClient).apply {
-                        setUserAgent(userAgent)
-                        if (targetHeaders.isNotEmpty()) {
-                            setDefaultRequestProperties(targetHeaders)
-                        }
-                    }
-                    val liveFactory = buildLiveDataSourceFactory(
-                        context = appCtx,
-                        rawHttpDataSourceFactory = rawHttpFactory,
-                        fallbackFactory = rawHttpFactory,
-                        targetUrl = targetUrl,
-                        isHls = isHls,
-                        targetHeaders = targetHeaders,
-                        backupMirrors = stream.backupUrls,
-                        resilientHttpClient = liveClient,
-                        userAgent = userAgent
-                    )
-
-                    fun readPlaylistText(urlToFetch: String): Pair<String, String>? {
-                        val ds = liveFactory.createDataSource()
-                        return try {
-                            ds.open(DataSpec.Builder().setUri(urlToFetch).build())
-                            val finalUrl = ds.uri?.toString()?.takeIf { it.isNotBlank() } ?: urlToFetch
-                            val out = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(8 * 1024)
-                            var total = 0
-                            while (total < 1024 * 1024) {
-                                val r = ds.read(buf, 0, buf.size)
-                                if (r <= 0) break
-                                out.write(buf, 0, r)
-                                total += r
-                            }
-                            finalUrl to out.toString(Charsets.UTF_8.name())
-                        } finally {
-                            runCatching { ds.close() }
-                        }
-                    }
-
-                    if (!isHls) {
-                        val ds = liveFactory.createDataSource()
-                        runCatching {
-                            ds.open(DataSpec.Builder().setUri(targetUrl).build())
-                            val buf = ByteArray(16 * 1024)
-                            ds.read(buf, 0, buf.size)
-                        }
-                        runCatching { ds.close() }
-                        return@withTimeoutOrNull
-                    }
-
-                    val (firstFinalUrl, firstBody) = runCatching { readPlaylistText(targetUrl) }.getOrNull()
-                        ?: return@withTimeoutOrNull
-                    currentCoroutineContext().ensureActive()
-
-                    var mediaUrl = firstFinalUrl
-                    var mediaBody = firstBody
-                    if (mediaBody.contains("-STREAM-INF", ignoreCase = true)) {
-                        val variantCandidates = parseMasterHlsVariants(mediaBody, mediaUrl)
-                        if (variantCandidates.isNotEmpty()) {
-                            val chosenVariantUrl = selectMasterVariantUrl(variantCandidates, preferredHeight)
-                            if (chosenVariantUrl != null) {
-                                val subPair = runCatching { readPlaylistText(chosenVariantUrl) }.getOrNull()
-                                if (subPair != null) {
-                                    mediaUrl = subPair.first
-                                    mediaBody = subPair.second
-                                }
-                            }
-                        }
-                    }
-                    currentCoroutineContext().ensureActive()
-
-                    val parsedMediaUri = Uri.parse(mediaUrl)
-                    val streamKey = "$cleanChannelId|${parsedMediaUri.path.orEmpty()}"
-                    val httpUrl = runCatching { okhttp3.HttpUrl.Companion.run { mediaUrl.toHttpUrlOrNull() } }.getOrNull()
-                    val processed = LiveHlsBufferInterceptor.normalizeLiveManifest(
-                        rawManifest = mediaBody,
-                        streamKey = streamKey,
-                        baseUrl = httpUrl
-                    )
-                    val segsToWarm = processed.prefetchTargets.takeLast(2)
-                    if (segsToWarm.isNotEmpty()) {
-                        prefetchLiveSegmentsAsync(
-                            context = appCtx,
-                            segmentUrls = segsToWarm,
-                            liveDataSourceFactory = liveFactory
-                        )
-                        activeLivePrefetchJob?.join()
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                // Best-effort Live prewarm
-            }
-        }
-        activeLivePrewarmJob = job
-        return job
-    }
+        @Suppress("UNUSED_PARAMETER") context: Context,
+        @Suppress("UNUSED_PARAMETER") channelId: String,
+        @Suppress("UNUSED_PARAMETER") preferredHeight: Int,
+        @Suppress("UNUSED_PARAMETER") resolveBlock: suspend () -> Result<ResolvedStream>
+    ): Job? = null
 
     private fun parseMasterHlsVariants(masterText: String, baseUrl: String): List<Pair<Int, String>> {
         val base = runCatching { okhttp3.HttpUrl.Companion.run { baseUrl.toHttpUrlOrNull() } }.getOrNull()

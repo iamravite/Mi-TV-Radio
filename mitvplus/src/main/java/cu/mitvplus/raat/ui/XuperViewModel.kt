@@ -392,10 +392,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     java.io.File(appContext.filesDir, "vod_download_queue.json").takeIf { it.exists() }?.delete()
                 }
             }
-            // Pre-warm MediaCodecList, DNS, & OkHttp pool off the main thread so first TV launch & first zap are instant
-            runCatching {
-                DnsXResolver.prewarmHostsAsync(cu.mitvplus.raat.data.portal.MagisPortalClient.INITIAL_HOSTS)
-            }
+            // Warm MediaCodecList & OkHttp pool off the main thread without DNS/channel prewarming
             runCatching {
                 android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
             }
@@ -1144,43 +1141,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val hasOnlineNetwork = hasInternetNetwork()
-        val lastWatchedLiveChannel = if (!allowLiveReplacement &&
-            hasOnlineNetwork &&
-            (prefsForPrewarm.lastWatchedChannelId.isNotBlank() || prefsForPrewarm.recentLiveChannels.isNotEmpty())
-        ) {
-            if (!hasPreloadedLiveDiskCache) {
-                preloadLiveDiskCachesIfNeeded(publishToUi = false)
-            }
-            val lastId = prefsForPrewarm.lastWatchedChannelId
-            if (lastId.isNotBlank()) {
-                knownChannelsById[lastId]
-                    ?: prefsForPrewarm.recentLiveChannels.firstOrNull { it.id == lastId }
-                    ?: _uiState.value.liveChannels.firstOrNull { it.id == lastId }
-                    ?: prefsForPrewarm.recentLiveChannels.firstOrNull()
-            } else {
-                prefsForPrewarm.recentLiveChannels.firstOrNull()
-            }
-        } else {
-            null
-        }
-        val liveChannelPrewarmJob = if (lastWatchedLiveChannel != null) {
-            val prefH = prefsForPrewarm.perChannelResolutionHeight[lastWatchedLiveChannel.id]
-                ?: prefsForPrewarm.preferredResolutionHeight
-            VodMediaCache.prewarmLiveChannelAsync(
-                context = appContext,
-                channelId = lastWatchedLiveChannel.id,
-                preferredHeight = prefH
-            ) {
-                networkRepo.resolveLiveStream(
-                    channel = lastWatchedLiveChannel,
-                    preferredHeight = prefH,
-                    trackIndex = null,
-                    force = false
-                )
-            }
-        } else {
-            null
-        }
 
         vodByTab.clear()
         vodByTab.putAll(initialTabMap)
@@ -1214,8 +1174,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             allowLiveReplacement || tab !in freshCachedVodTabs || !syncedThisSession
         }
 
-        // During Splash: warm Continue Watching + last watched Live channel + sync ALL Novedades VOD categories & subscribed YouTube
-        // so Novedades is complete on launch and never swaps cards while the user navigates.
+        // During Splash: warm Continue Watching + sync ALL Novedades VOD categories & subscribed YouTube
+        // (no Live TV channel pre-warming during splash).
         val splashSyncBudgetMs = if (hasOnlineNetwork) 8_500L else 120L
         withTimeoutOrNull(splashSyncBudgetMs) {
             coroutineScope {
@@ -1223,13 +1183,6 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     launch {
                         withTimeoutOrNull(4_200L) {
                             continueWatchingPrewarmJob.join()
-                        }
-                    }
-                }
-                if (liveChannelPrewarmJob != null) {
-                    launch {
-                        withTimeoutOrNull(4_500L) {
-                            liveChannelPrewarmJob.join()
                         }
                     }
                 }
@@ -1751,13 +1704,12 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLivePlayback(channel: LiveChannel) {
-        VodMediaCache.cancelPrewarm(keepLiveChannelId = channel.id)
+        VodMediaCache.cancelPrewarm()
         VodMediaCache.prepareForLiveChannel(channel.id)
         cancelBackgroundCatalogSyncForPlayback()
         val currentOpen = _uiState.value.activePlayback
         val isSameAsOpen = (currentOpen as? PlayerTarget.Live)?.channel?.id == channel.id
-        val isPrewarmedForTarget = currentOpen == null && VodMediaCache.isLiveChannelWarmedOrActive(channel.id)
-        if (!isSameAsOpen && !isPrewarmedForTarget) {
+        if (!isSameAsOpen) {
             cancelActivePlaybackConnections(closeLiveSockets = true)
         }
         isPlayerBufferingFlow.value = true

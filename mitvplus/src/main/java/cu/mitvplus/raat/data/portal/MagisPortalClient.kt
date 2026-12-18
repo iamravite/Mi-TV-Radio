@@ -91,9 +91,244 @@ class MagisPortalClient(
         private const val USER_AGENT = "okhttp/3.12.12"
         private const val UA_CDN = "Ranger/4.9.4-17294ac0"
         private const val SNTOKEN_SALT = "ntFT65w6itH!lHCPw7D=@qnsFC5adD28"
-        private const val FIXED_MAC = "02:00:00:00:00:00"
-        private const val FIXED_RESERVE1 = "583442714b345572434a4d5769637461545a735936413d3d"
-        private const val FIXED_DRM_ID = "0iSGEyv2EqiS/nqI/I3hqdu12irw5Q3/uqrWvRFx9bM="
+
+        internal data class DeviceTemplate(
+            val brand: String,
+            val manufacturer: String,
+            val model: String,
+            val device: String,
+            val product: String,
+            val board: String,
+            val hardware: String,
+            val display: String,
+            val fingerprint: String,
+            val host: String,
+            val cpuAbi: String,
+            val sdkVer: Int,
+            val ramSize: String,
+            val romSize: String,
+            val diskInfo: String
+        )
+
+        internal data class DeviceProfile(
+            val brand: String,
+            val manufacturer: String,
+            val model: String,
+            val device: String,
+            val product: String,
+            val board: String,
+            val hardware: String,
+            val display: String,
+            val fingerprint: String,
+            val host: String,
+            val cpuAbi: String,
+            val sdkVer: Int,
+            val ramSize: String,
+            val romSize: String,
+            val diskInfo: String,
+            val macAddr: String,
+            val etheMac: String,
+            val gatewayMac: String,
+            val wifiMac: String,
+            val androidId: String,
+            val cpuId: String,
+            val serialNumber: String,
+            val drmId: String,
+            val reserve1: String
+        )
+
+        private val DEVICE_TEMPLATES: List<DeviceTemplate> = listOf(
+            DeviceTemplate(
+                brand = "Amazon",
+                manufacturer = "Amazon",
+                model = "AFTKRT",
+                device = "kara",
+                product = "kara",
+                board = "mt8696",
+                hardware = "mt8696",
+                display = "RS8126.2564N",
+                fingerprint = "Amazon/kara/kara:11/RS8126.2564N/0028473921024:user/amz-p,release-keys",
+                host = "amz-build-04",
+                cpuAbi = "armeabi-v7a",
+                sdkVer = 30,
+                ramSize = "2GB",
+                romSize = "8GB",
+                diskInfo = "8GB"
+            ),
+            DeviceTemplate(
+                brand = "Amazon",
+                manufacturer = "Amazon",
+                model = "AFTMM",
+                device = "mantis",
+                product = "mantis",
+                board = "mt8695",
+                hardware = "mt8695",
+                display = "NS6712.4820N",
+                fingerprint = "Amazon/mantis/mantis:7.1.2/NS6712.4820N/0025341192014:user/amz-p,release-keys",
+                host = "amz-build-12",
+                cpuAbi = "armeabi-v7a",
+                sdkVer = 25,
+                ramSize = "2GB",
+                romSize = "8GB",
+                diskInfo = "8GB"
+            ),
+            DeviceTemplate(
+                brand = "Insignia",
+                manufacturer = "Amazon",
+                model = "AFTEAMR311",
+                device = "eugene",
+                product = "eugene",
+                board = "mt5862",
+                hardware = "mt5862",
+                display = "PS7681.4256N",
+                fingerprint = "Amazon/eugene/eugene:9/PS7681.4256N/0030184421010:user/amz-p,release-keys",
+                host = "amz-tv-09",
+                cpuAbi = "armeabi-v7a",
+                sdkVer = 28,
+                ramSize = "2GB",
+                romSize = "8GB",
+                diskInfo = "8GB"
+            ),
+            DeviceTemplate(
+                brand = "Xiaomi",
+                manufacturer = "Xiaomi",
+                model = "MiTV-AESP0",
+                device = "aquaman",
+                product = "aquaman",
+                board = "amlogic",
+                hardware = "amlogic",
+                display = "PI.2055",
+                fingerprint = "Xiaomi/aquaman/aquaman:9/PI/2055:user/release-keys",
+                host = "mi-builder-02",
+                cpuAbi = "armeabi-v7a",
+                sdkVer = 28,
+                ramSize = "2GB",
+                romSize = "8GB",
+                diskInfo = "8GB"
+            ),
+            DeviceTemplate(
+                brand = "TCL",
+                manufacturer = "TCL",
+                model = "Smart TV Pro",
+                device = "BeyondTV4",
+                product = "BeyondTV4",
+                board = "rtd2851a",
+                hardware = "rtd2851a",
+                display = "RTT2.220118.001",
+                fingerprint = "TCL/BeyondTV4/BeyondTV4:11/RTT2.220118.001/V8-R51MT05:user/release-keys",
+                host = "tcl-build-11",
+                cpuAbi = "arm64-v8a",
+                sdkVer = 30,
+                ramSize = "2GB",
+                romSize = "16GB",
+                diskInfo = "16GB"
+            ),
+            DeviceTemplate(
+                brand = "samsung",
+                manufacturer = "samsung",
+                model = "SM-A546E",
+                device = "a54x",
+                product = "a54xnsxx",
+                board = "s5e8835",
+                hardware = "s5e8835",
+                display = "UP1A.231005.007",
+                fingerprint = "samsung/a54xnsxx/a54x:14/UP1A.231005.007/A546EXXU6BXB1:user/release-keys",
+                host = "SWDG8912",
+                cpuAbi = "arm64-v8a",
+                sdkVer = 34,
+                ramSize = "8GB",
+                romSize = "128GB",
+                diskInfo = "128GB"
+            ),
+            DeviceTemplate(
+                brand = "motorola",
+                manufacturer = "motorola",
+                model = "moto g54 5G",
+                device = "cancunf",
+                product = "cancunf_g",
+                board = "mt6855",
+                hardware = "mt6855",
+                display = "U1TDS34.94-12-7-2",
+                fingerprint = "motorola/cancunf_g/cancunf:14/U1TDS34.94-12-7-2/4f8a12:user/release-keys",
+                host = "ilclbld84",
+                cpuAbi = "arm64-v8a",
+                sdkVer = 34,
+                ramSize = "8GB",
+                romSize = "128GB",
+                diskInfo = "128GB"
+            ),
+            DeviceTemplate(
+                brand = "Redmi",
+                manufacturer = "Xiaomi",
+                model = "23124RA7EO",
+                device = "emerald",
+                product = "emerald_global",
+                board = "mt6789",
+                hardware = "mt6789",
+                display = "UP1A.231005.007",
+                fingerprint = "Redmi/emerald_global/emerald:14/UP1A.231005.007/V816.0.3.0:user/release-keys",
+                host = "pangu-build-07",
+                cpuAbi = "arm64-v8a",
+                sdkVer = 34,
+                ramSize = "6GB",
+                romSize = "128GB",
+                diskInfo = "128GB"
+            )
+        )
+
+        internal fun generateRandomMac(rng: SecureRandom = SecureRandom()): String {
+            val bytes = ByteArray(6)
+            do {
+                rng.nextBytes(bytes)
+                // Locally-administered unicast address
+                bytes[0] = ((bytes[0].toInt() and 0xFE) or 0x02).toByte()
+            } while (bytes[1].toInt() == 0 && bytes[2].toInt() == 0 && bytes[3].toInt() == 0 &&
+                bytes[4].toInt() == 0 && bytes[5].toInt() == 0
+            )
+            return bytes.joinToString(":") { b -> String.format("%02x", b.toInt() and 0xFF) }
+        }
+
+        private fun generateRandomHex(rng: SecureRandom, bytesCount: Int): String {
+            val b = ByteArray(bytesCount)
+            rng.nextBytes(b)
+            return b.toByteString().hex().lowercase()
+        }
+
+        private fun generateRandomBase64(rng: SecureRandom, bytesCount: Int): String {
+            val b = ByteArray(bytesCount)
+            rng.nextBytes(b)
+            return b.toByteString().base64()
+        }
+
+        internal fun generateRandomDeviceProfile(rng: SecureRandom = SecureRandom()): DeviceProfile {
+            val tpl = DEVICE_TEMPLATES[rng.nextInt(DEVICE_TEMPLATES.size)]
+            return DeviceProfile(
+                brand = tpl.brand,
+                manufacturer = tpl.manufacturer,
+                model = tpl.model,
+                device = tpl.device,
+                product = tpl.product,
+                board = tpl.board,
+                hardware = tpl.hardware,
+                display = tpl.display,
+                fingerprint = tpl.fingerprint,
+                host = tpl.host,
+                cpuAbi = tpl.cpuAbi,
+                sdkVer = tpl.sdkVer,
+                ramSize = tpl.ramSize,
+                romSize = tpl.romSize,
+                diskInfo = tpl.diskInfo,
+                macAddr = generateRandomMac(rng),
+                etheMac = generateRandomMac(rng),
+                gatewayMac = generateRandomMac(rng),
+                wifiMac = generateRandomMac(rng),
+                androidId = generateRandomHex(rng, 8),
+                cpuId = generateRandomHex(rng, 8),
+                serialNumber = generateRandomHex(rng, 8),
+                drmId = generateRandomBase64(rng, 32),
+                reserve1 = generateRandomHex(rng, 24)
+            )
+        }
 
         private const val KINO_SEED_URL = "https://x.xkplugins.site/seed"
         private const val KINO_BEARER_DEFAULT = "UPdTgzYTsjit9K1MvT_KbCMnXOLOXeeWn3fYzluESfY"
@@ -283,6 +518,8 @@ class MagisPortalClient(
     }
 
     private val random = SecureRandom()
+    @Volatile
+    private var activeDeviceProfile: DeviceProfile = generateRandomDeviceProfile(random)
     private val hosts = INITIAL_HOSTS.toMutableList()
     @Volatile
     private var preferredHost: String = ""
@@ -340,7 +577,6 @@ class MagisPortalClient(
 
     init {
         loadLocalState()
-        DnsXResolver.prewarmHostsAsync(INITIAL_HOSTS)
     }
 
     fun status(): PortalStatus = PortalStatus(
@@ -377,6 +613,9 @@ class MagisPortalClient(
                     activeSeed = null
                     sessionAtMs = at
                     sessionReady = true
+                    obj.optJSONObject("deviceProfile")?.let { dpJson ->
+                        parseDeviceProfile(dpJson)?.let { activeDeviceProfile = it }
+                    }
                 }
             }
         }
@@ -449,6 +688,69 @@ class MagisPortalClient(
         return out
     }
 
+    private fun parseDeviceProfile(obj: JSONObject): DeviceProfile? {
+        val mac = obj.optString("macAddr", "").trim()
+        val model = obj.optString("model", "").trim()
+        val drmId = obj.optString("drmId", "").trim()
+        val reserve1 = obj.optString("reserve1", "").trim()
+        if (mac.isEmpty() || mac == "02:00:00:00:00:00" || model.isEmpty() || drmId.isEmpty() || reserve1.isEmpty()) {
+            return null
+        }
+        return DeviceProfile(
+            brand = obj.optString("brand", "").ifBlank { return null },
+            manufacturer = obj.optString("manufacturer", "").ifBlank { return null },
+            model = model,
+            device = obj.optString("device", "").ifBlank { return null },
+            product = obj.optString("product", "").ifBlank { return null },
+            board = obj.optString("board", "").ifBlank { return null },
+            hardware = obj.optString("hardware", "").ifBlank { return null },
+            display = obj.optString("display", "").ifBlank { return null },
+            fingerprint = obj.optString("fingerprint", "").ifBlank { return null },
+            host = obj.optString("host", "").ifBlank { return null },
+            cpuAbi = obj.optString("cpuAbi", "arm64-v8a"),
+            sdkVer = obj.optInt("sdkVer", 30),
+            ramSize = obj.optString("ramSize", "2GB"),
+            romSize = obj.optString("romSize", "8GB"),
+            diskInfo = obj.optString("diskInfo", "8GB"),
+            macAddr = mac,
+            etheMac = obj.optString("etheMac", mac).ifBlank { mac },
+            gatewayMac = obj.optString("gatewayMac", mac).ifBlank { mac },
+            wifiMac = obj.optString("wifiMac", mac).ifBlank { mac },
+            androidId = obj.optString("androidId", "").ifBlank { generateRandomHex(random, 8) },
+            cpuId = obj.optString("cpuId", "").ifBlank { generateRandomHex(random, 8) },
+            serialNumber = obj.optString("serialNumber", "").ifBlank { generateRandomHex(random, 8) },
+            drmId = drmId,
+            reserve1 = reserve1
+        )
+    }
+
+    private fun deviceProfileToJson(profile: DeviceProfile): JSONObject = JSONObject().apply {
+        put("brand", profile.brand)
+        put("manufacturer", profile.manufacturer)
+        put("model", profile.model)
+        put("device", profile.device)
+        put("product", profile.product)
+        put("board", profile.board)
+        put("hardware", profile.hardware)
+        put("display", profile.display)
+        put("fingerprint", profile.fingerprint)
+        put("host", profile.host)
+        put("cpuAbi", profile.cpuAbi)
+        put("sdkVer", profile.sdkVer)
+        put("ramSize", profile.ramSize)
+        put("romSize", profile.romSize)
+        put("diskInfo", profile.diskInfo)
+        put("macAddr", profile.macAddr)
+        put("etheMac", profile.etheMac)
+        put("gatewayMac", profile.gatewayMac)
+        put("wifiMac", profile.wifiMac)
+        put("androidId", profile.androidId)
+        put("cpuId", profile.cpuId)
+        put("serialNumber", profile.serialNumber)
+        put("drmId", profile.drmId)
+        put("reserve1", profile.reserve1)
+    }
+
     private fun saveStoredSession() {
         val ctx = context ?: return
         if (userId.isBlank() || userToken.isBlank() || usesSeed) return
@@ -460,6 +762,7 @@ class MagisPortalClient(
                 put("snToken", snToken)
                 put("isShared", isShared)
                 put("at", sessionAtMs)
+                put("deviceProfile", deviceProfileToJson(activeDeviceProfile))
             }
             File(ctx.filesDir, "xuper_session.json").writeText(obj.toString())
         }
@@ -663,26 +966,27 @@ class MagisPortalClient(
         return b.toByteString().hex().lowercase()
     }
 
-    private fun randomMac(): String =
-        (0 until 6).joinToString(":") { randomHex(1) }
+    private fun randomMac(): String = generateRandomMac(random)
 
-    private fun deviceDict(): JSONObject = JSONObject().apply {
+    private fun deviceDict(profile: DeviceProfile = activeDeviceProfile): JSONObject = JSONObject().apply {
         put("loginType", "2")
-        put("appLanguage", "en")
-        put("hardwareInfo", "ranchu")
-        put("model", "sdk_gphone64_arm64")
-        put("product", "sdk_gphone64_arm64")
-        put("cpu", "arm64-v8a")
+        put("appLanguage", "es")
+        put("hardwareInfo", profile.hardware)
+        put("model", profile.model)
+        put("product", profile.product)
+        put("cpu", profile.cpuAbi)
         put("B29", "")
-        put("reserve1", FIXED_RESERVE1)
+        put("reserve1", profile.reserve1)
         put("deviceToken", "")
-        put("drmId", FIXED_DRM_ID)
-        put("sdkVer", 33)
+        put("drmId", profile.drmId)
+        put("sdkVer", profile.sdkVer)
         put("apkVersion", APK_VERSION)
         put("sysVersion", SPKG_VER)
         put("appId", APP_ID)
         put("sn", sn)
     }
+
+    internal fun currentDeviceProfileForTest(): DeviceProfile = activeDeviceProfile
 
     private fun hostOrder(): List<String> = synchronized(hosts) {
         val out = mutableListOf<String>()
@@ -782,7 +1086,7 @@ class MagisPortalClient(
                 put("userName", SHARED_EMAIL)
                 put("password", passHash)
                 put("type", "1")
-                put("macAddr", FIXED_MAC)
+                put("macAddr", activeDeviceProfile.macAddr)
                 put("areaCode", "")
                 put("verificationCode", "")
                 put("verificationToken", "")
@@ -839,8 +1143,8 @@ class MagisPortalClient(
             searchCache.clear()
             playCache.clear()
             liveResolveCache.clear()
+            activeDeviceProfile = generateRandomDeviceProfile(random)
             DnsXResolver.clearCache()
-            DnsXResolver.prewarmHostsAsync(INITIAL_HOSTS)
             ensureSessionLocked()
         }
     }
@@ -866,30 +1170,28 @@ class MagisPortalClient(
         var activationErr: Exception? = null
         for (attempt in 0 until 2) {
             try {
-                val fp = deviceDict().apply {
-                    put("board", "goldfish_arm64")
-                    put("brand", "google")
-                    put("cpuAbi", "arm64-v8a")
-                    put("device", "emu64a")
-                    put("diskInfo", "8GB")
-                    put("display", "sdk_gphone64_arm64")
-                    put(
-                        "fingerprint",
-                        "google/sdk_gphone64_arm64/emu64a:14/UE1A.230829.036/11228894:user/release-keys"
-                    )
-                    put("hardware", "ranchu")
-                    put("host", "abfarm")
-                    put("manufacturer", "Google")
-                    put("ramSize", "4GB")
-                    put("romSize", "8GB")
+                val profile = activeDeviceProfile
+                val fp = deviceDict(profile).apply {
+                    put("board", profile.board)
+                    put("brand", profile.brand)
+                    put("cpuAbi", profile.cpuAbi)
+                    put("device", profile.device)
+                    put("diskInfo", profile.diskInfo)
+                    put("display", profile.display)
+                    put("fingerprint", profile.fingerprint)
+                    put("hardware", profile.hardware)
+                    put("host", profile.host)
+                    put("manufacturer", profile.manufacturer)
+                    put("ramSize", profile.ramSize)
+                    put("romSize", profile.romSize)
                     put("tags", "release-keys")
                     put("verId", "")
-                    put("androidId", randomHex(8))
-                    put("cpuId", randomHex(8))
-                    put("serialNumber", randomHex(8))
-                    put("etheMac", randomMac())
-                    put("gatewayMac", randomMac())
-                    put("wifiMac", randomMac())
+                    put("androidId", profile.androidId)
+                    put("cpuId", profile.cpuId)
+                    put("serialNumber", profile.serialNumber)
+                    put("etheMac", profile.etheMac)
+                    put("gatewayMac", profile.gatewayMac)
+                    put("wifiMac", profile.wifiMac)
                 }
                 val snRes = postEncrypted("v3/snToken", fp)
                 val tok = snRes.optString("snToken", "").trim()
@@ -900,12 +1202,12 @@ class MagisPortalClient(
                 snToken = tok
                 sn = computedSn
 
-                val actBean = deviceDict().apply {
+                val actBean = deviceDict(profile).apply {
                     put("snToken", tok)
                     put("authVersion", "")
                     put("authCode", "")
                     put("preCode", "")
-                    put("macAddr", FIXED_MAC)
+                    put("macAddr", profile.macAddr)
                     put("reserve1", "")
                     put("openNum", 4)
                     put("channel", "default")
@@ -1382,7 +1684,7 @@ class MagisPortalClient(
                 put("type", type)
                 put("sortType", "0")
                 put("language", "en")
-                put("macAddr", FIXED_MAC)
+                put("macAddr", activeDeviceProfile.macAddr)
             }
         )
     }
@@ -1840,7 +2142,6 @@ class MagisPortalClient(
                     val scheme = liveCdnSchemeFor(cdn.cflHost)
                     if (VodMediaCache.isVodCdnHostDegraded("$scheme://${cdn.cflHost}/")) 1 else 0
                 }
-                DnsXResolver.prewarmHostsAsync(liveCdns.map { it.cflHost })
 
                 val primary = liveCdns.first()
                 val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)
@@ -1988,7 +2289,7 @@ class MagisPortalClient(
         put("encMediaSupported", 1)
         put("liveCodeList", JSONArray().apply { put("masnew_live") })
         put("appParams", "")
-        put("reserve1", FIXED_RESERVE1)
+        put("reserve1", activeDeviceProfile.reserve1)
         put("pipFlag", "0")
     }
 
@@ -2007,16 +2308,6 @@ class MagisPortalClient(
                 .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
                 .getOrElse { callWithSession("v14/getSlbInfo", bean) }
             slbCache = CachedValue(now, res)
-            val cdnHosts = buildList {
-                extractLiveCdns(res).forEach { add(it.cflHost) }
-                extractVodCdns(res).forEach { vodCdn ->
-                    vodCdn.bases.forEach { base ->
-                        val cleanHost = base.removePrefix("https://").removePrefix("http://").substringBefore('/').substringBefore(':')
-                        if (cleanHost.isNotBlank()) add(cleanHost)
-                    }
-                }
-            }
-            DnsXResolver.prewarmHostsAsync(cdnHosts)
             res
         }
     }

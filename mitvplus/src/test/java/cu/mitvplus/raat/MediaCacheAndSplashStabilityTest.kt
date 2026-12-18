@@ -100,7 +100,7 @@ class MediaCacheAndSplashStabilityTest {
         assertFalse(VodMediaCache.isLiveChannelWarmedOrActive("ch_one"))
 
         assertEquals(
-            2,
+            4,
             cu.mitvplus.raat.ui.screens.VodSubtitleSupport.resolveVodLoadRetryCount(
                 isLiveTarget = true,
                 isYouTubeVod = false,
@@ -253,16 +253,15 @@ class MediaCacheAndSplashStabilityTest {
             return out.toByteArray()
         }
 
-        // Playlist (.m3u8) must ALWAYS bypass disk/memory segment cache and hit network every time
+        // Playlist (.m3u8) must ALWAYS hit network directly
         assertArrayEquals(playlistBytes, readAll(playlistUrl))
         assertArrayEquals(playlistBytes, readAll(playlistUrl))
         assertEquals(2, playlistFetches)
 
-        // TS segment (.ts) hits network once, then serves identically from live_media_cache_v1 without re-fetching
+        // TS segment (.ts) also bypasses redundant RAM/disk caching and streams directly to ExoPlayer
         assertArrayEquals(segmentBytes, readAll(segmentUrl))
         assertArrayEquals(segmentBytes, readAll(segmentUrl))
-        assertEquals(1, segmentFetches)
-        assertTrue((VodMediaCache.getOrCreateLiveCache(context)?.cacheSpace ?: 0L) >= segmentBytes.size.toLong())
+        assertEquals(2, segmentFetches)
     }
 
     @Test
@@ -315,7 +314,7 @@ class MediaCacheAndSplashStabilityTest {
     }
 
     @Test
-    fun `live hls manifest emits trailing segment prefetch targets widens long windows to 20s and preloads live cache`() {
+    fun `live hls manifest applies conservative start offset and disables segment prefetch and prewarm`() {
         val basePlaylistUrl = "https://edge1.example.com/live/telecinco/index.m3u8?token=tok1"
         val playlistText = buildString {
             appendLine("#EXTM3U")
@@ -336,85 +335,16 @@ class MediaCacheAndSplashStabilityTest {
         val match = Regex("""#EXT-X-START:TIME-OFFSET=-(\d+(?:\.\d+)?)""").find(processed.manifestText)
         assertTrue(match != null)
         val offsetSec = match!!.groupValues[1].toDouble()
-        assertTrue("Expected 20s cushion for 60s window, got $offsetSec", offsetSec in 18.0..20.1)
+        assertTrue("Expected conservative 6-12s cushion for 60s window, got $offsetSec", offsetSec in 6.0..12.1)
+        assertTrue("Prefetch targets must be empty", processed.prefetchTargets.isEmpty())
 
-        assertEquals(
-            listOf(
-                "https://edge1.example.com/live/telecinco/seg_908.ts?token=tok1",
-                "https://edge1.example.com/live/telecinco/seg_909.ts?token=tok1",
-                "https://edge1.example.com/live/telecinco/seg_9010.ts?token=tok1"
-            ),
-            processed.prefetchTargets
-        )
-
-        val segBytes = ByteArray(1536) { idx -> ((idx * 7 + 11) and 0xFF).toByte() }
-        var networkHits = 0
-        val rawFactory = object : HttpDataSource.Factory {
-            override fun createDataSource(): HttpDataSource = object : BaseDataSource(true), HttpDataSource {
-                private var pos = 0
-                private var uri: Uri? = null
-                override fun open(dataSpec: DataSpec): Long {
-                    uri = dataSpec.uri
-                    pos = 0
-                    networkHits++
-                    transferInitializing(dataSpec)
-                    transferStarted(dataSpec)
-                    return segBytes.size.toLong()
-                }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                    if (length == 0) return 0
-                    if (pos >= segBytes.size) return C.RESULT_END_OF_INPUT
-                    val count = minOf(length, segBytes.size - pos)
-                    System.arraycopy(segBytes, pos, buffer, offset, count)
-                    pos += count
-                    bytesTransferred(count)
-                    return count
-                }
-                override fun getUri(): Uri? = uri
-                override fun close() { uri = null }
-                override fun getResponseCode(): Int = 200
-                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
-                override fun setRequestProperty(name: String, value: String) = Unit
-                override fun clearRequestProperty(name: String) = Unit
-                override fun clearAllRequestProperties() = Unit
-            }
-            override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory = this
-        }
-
-        val liveFactory = VodMediaCache.buildLiveDataSourceFactory(
+        val job = VodMediaCache.prewarmLiveChannelAsync(
             context = context,
-            rawHttpDataSourceFactory = rawFactory,
-            fallbackFactory = rawFactory,
-            targetUrl = basePlaylistUrl,
-            isHls = true,
-            resilientHttpClient = OkHttpClient(),
-            userAgent = "MiTVPlus-Test"
-        )
-
-        VodMediaCache.prefetchLiveSegmentsAsync(
-            context = context,
-            segmentUrls = processed.prefetchTargets,
-            liveDataSourceFactory = liveFactory
-        )
-
-        val deadline = System.currentTimeMillis() + 3_000L
-        while (networkHits < 3 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(40L)
+            channelId = "ch_test",
+            preferredHeight = 720
+        ) {
+            error("Should never be invoked when live prewarm is disabled")
         }
-        assertEquals(3, networkHits)
-
-        // Reading prefetched segment immediately hits disk/memory cache without any extra network fetch
-        val ds = liveFactory.createDataSource()
-        ds.open(DataSpec(Uri.parse(processed.prefetchTargets.last())))
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(512)
-        while (true) {
-            val n = ds.read(buf, 0, buf.size)
-            if (n == C.RESULT_END_OF_INPUT) break
-            out.write(buf, 0, n)
-        }
-        ds.close()
-        assertArrayEquals(segBytes, out.toByteArray())
-        assertEquals(3, networkHits)
+        assertTrue(job == null)
     }
 }

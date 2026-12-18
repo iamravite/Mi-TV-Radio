@@ -234,24 +234,11 @@ object LiveHlsBufferInterceptor : Interceptor {
             if (headerInsertIdx >= insertPos - 1) headerInsertIdx = insertPos
         }
 
-        // 2. Ensure a safe #EXT-X-START cushion on sliding live windows without pushing too close
-        // to the trailing eviction edge (which causes repeated BEHIND_LIVE_WINDOW rebuffering).
+        // 2. Apply a conservative #EXT-X-START only on sufficiently large sliding windows
+        // so playback starts with a healthy cushion without nearing the trailing eviction edge.
         val totalWindowSec = rawSegDurations.sum().coerceAtLeast(targetDuration * rawSegIndices.size)
-        if (rawSegIndices.size >= 2 && totalWindowSec >= 8.0) {
-            val cushionRatio = when {
-                totalWindowSec < 20.0 -> 0.45
-                totalWindowSec < 32.0 -> 0.55
-                else -> 0.50
-            }
-            val maxSafe = if (totalWindowSec < 20.0) {
-                (totalWindowSec - targetDuration * 1.25).coerceAtLeast(3.0)
-            } else {
-                (totalWindowSec - targetDuration * 1.08).coerceAtLeast(3.5)
-            }
-            val maxCushion = if (totalWindowSec >= 56.0) 20.0 else 14.0
-            val safeOffset = (totalWindowSec * cushionRatio)
-                .coerceIn(minOf(4.5, maxSafe), maxSafe)
-                .coerceAtMost(maxCushion)
+        if (rawSegIndices.size >= 3 && totalWindowSec >= 24.0) {
+            val safeOffset = (totalWindowSec * 0.35).coerceIn(6.0, 12.0)
             val startLine = String.format(Locale.US, "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", safeOffset)
             if (!hasStartTag) {
                 val insertAt = (headerInsertIdx + 1).coerceIn(0, lines.size)
@@ -259,33 +246,15 @@ object LiveHlsBufferInterceptor : Interceptor {
             } else if (
                 startTagIdx in lines.indices &&
                 existingStartOffsetSec != null &&
-                existingStartOffsetSec in -5.5..-0.01 &&
-                totalWindowSec >= 15.0
+                existingStartOffsetSec in -4.0..-0.01
             ) {
                 lines[startTagIdx] = startLine
             }
         }
 
-        val prefetchTargets = if (baseUrl != null) {
-            rawSegUrls.takeLast(3).mapNotNull { rawSeg ->
-                val resolved = baseUrl.resolve(rawSeg)?.toString()?.trim().orEmpty()
-                val lower = resolved.lowercase(Locale.US)
-                if (resolved.isNotEmpty() &&
-                    ".m3u8" !in lower &&
-                    (".ts" in lower || ".m4s" in lower || ".aac" in lower || ".mp4" in lower)
-                ) {
-                    resolved
-                } else {
-                    null
-                }
-            }.distinct()
-        } else {
-            emptyList()
-        }
-
         return ProcessedManifest(
             manifestText = lines.joinToString("\n"),
-            prefetchTargets = prefetchTargets
+            prefetchTargets = emptyList()
         )
     }
 
@@ -359,9 +328,6 @@ class LiveHlsPlaylistParserFactory(
                     streamKey = variantKey,
                     baseUrl = uri.toString().toHttpUrlOrNull()
                 )
-                if (processed.prefetchTargets.isNotEmpty()) {
-                    onPrefetchSegments?.invoke(processed.prefetchTargets)
-                }
                 processed.manifestText
             }
             return delegateParser.parse(uri, ByteArrayInputStream(normalizedText.toByteArray(Charsets.UTF_8)))

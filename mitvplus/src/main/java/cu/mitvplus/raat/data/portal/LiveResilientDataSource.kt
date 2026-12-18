@@ -488,8 +488,8 @@ internal class LiveResilientDataSource(
                 if (e.responseCode == 416) throw e
                 lastErr = e
                 failedMirrors[currentMirrorIdx] = true
-                if (mirrorCount > 1 || e.responseCode != 404) {
-                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
+                if (e.responseCode >= 500 || e.responseCode == 403 || e.responseCode == 410) {
+                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 25_000L)
                 }
                 if (mirrorCount > 1) {
                     if (failedMirrors.all { it }) throw e
@@ -506,7 +506,6 @@ internal class LiveResilientDataSource(
                 lastErr = io
                 failedMirrors[currentMirrorIdx] = true
                 if (mirrorCount > 1) {
-                    clearDnsForUrl(mirror.url)
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
                     if (failedMirrors.all { it }) throw io
@@ -580,22 +579,24 @@ internal class LiveResilientDataSource(
                 }
                 return n
             } catch (io: IOException) {
+                teeBuffer = null
                 if (Thread.currentThread().isInterrupted || midReadAttempts <= 0 || mirrors.isEmpty()) {
-                    teeBuffer = null
+                    throw io
+                }
+                val base = rootSpec ?: throw io
+                // For HLS segments where bytes were already delivered, never splice a Range read
+                // from a different CDN mirror (can cause misaligned MPEG-TS bytes). Let ExoPlayer
+                // cleanly retry the segment from byte 0 on the next mirror instead.
+                if (!isProgressiveLiveStream && !isPlaylistRequest && currentPosition > 0L) {
+                    closeUpstreamQuietly()
+                    if (mirrors.size > 1) {
+                        sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
+                    }
                     throw io
                 }
                 midReadAttempts -= 1
                 closeUpstreamQuietly()
-                mirrors.getOrNull(currentMirrorIdx)?.url?.let { failUrl ->
-                    clearDnsForUrl(failUrl)
-                }
-                val base = rootSpec ?: throw io
-                val resumePos = if (isProgressiveLiveStream || isPlaylistRequest) {
-                    teeBuffer = null
-                    0L
-                } else {
-                    currentPosition
-                }
+                val resumePos = if (isProgressiveLiveStream || isPlaylistRequest) 0L else currentPosition
                 val remaining = if (!isProgressiveLiveStream && requestEndOffset != C.LENGTH_UNSET.toLong()) {
                     (requestEndOffset - resumePos).coerceAtLeast(1L)
                 } else {
@@ -643,13 +644,6 @@ internal class LiveResilientDataSource(
         if (upstreamOpened) {
             upstreamOpened = false
             runCatching { activeUpstream?.close() }
-        }
-    }
-
-    private fun clearDnsForUrl(url: String) {
-        val host = runCatching { Uri.parse(url).host }.getOrNull()
-        if (!host.isNullOrBlank()) {
-            DnsXResolver.clearCache(host)
         }
     }
 
