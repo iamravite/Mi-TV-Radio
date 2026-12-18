@@ -1,9 +1,6 @@
 package cu.mitvplus.raat.data.portal
 
 import android.content.Context
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.os.Build
 import cu.mitvplus.raat.data.model.BackupStreamUrl
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
@@ -16,21 +13,12 @@ import cu.mitvplus.raat.data.model.SeasonInfo
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.model.SubtitleTrackInfo
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,8 +38,6 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -89,8 +75,7 @@ class MagisPortalClient(
         val usableSeeds: Int,
         val totalSeeds: Int,
         val preferredHost: String,
-        val lastError: String,
-        val isManual: Boolean = false
+        val lastError: String
     )
 
     private data class CachedValue<T>(val atMs: Long, val value: T)
@@ -100,7 +85,7 @@ class MagisPortalClient(
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
         private const val APK_VERSION = "49920"
-        private const val LIVE_APP_VERSION = "49902"
+        private const val LIVE_APP_VERSION = "49920"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -129,73 +114,12 @@ class MagisPortalClient(
         private const val SEED_MIN_LIFE_MS = 300_000L
         private const val SEED_LOW_POOL = 10
         private const val SEED_POOL_FRESH_MS = 600_000L
-        private const val SEED_FAILED_COOLDOWN_MS = 30_000L
-        private const val SEED_REFRESH_INTERVAL_MS = 900_000L // 15m background seed pool check
-        private const val SEED_BG_STALE_MS = 10_800_000L // 3h
-        private const val CARRIED_LIVE_SEED_TTL_MS = 3_600_000L // 1h
         private const val SEED_MAX = 200
         private const val SLB_TTL_MS = 300_000L
         private const val LIVE_RESOLVE_CACHE_MS = 120_000L
         private const val PLAY_TTL_MS = 60_000L
         private const val TREE_TTL_MS = 600_000L
         private const val SEARCH_TTL_MS = 180_000L
-        private const val ENRICH_MAX_ITEMS = 90
-
-        private data class HardwareCodecCaps(val supportsHevc: Boolean, val supports4kUhd: Boolean)
-
-        private val hardwareCodecCaps: HardwareCodecCaps by lazy {
-            runCatching {
-                val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                var hasHevc = false
-                var has4k = false
-                for (info in codecs) {
-                    if (info.isEncoder) continue
-                    for (mime in info.supportedTypes) {
-                        val lower = mime.lowercase()
-                        if (lower == "video/hevc" || lower == "video/h265") {
-                            hasHevc = true
-                        }
-                        if (lower.startsWith("video/")) {
-                            val caps = runCatching { info.getCapabilitiesForType(mime).videoCapabilities }.getOrNull()
-                            if (caps != null && caps.isSizeSupported(3840, 2160)) {
-                                has4k = true
-                            }
-                        }
-                    }
-                }
-                HardwareCodecCaps(supportsHevc = hasHevc, supports4kUhd = has4k)
-            }.getOrElse {
-                HardwareCodecCaps(supportsHevc = true, supports4kUhd = Build.VERSION.SDK_INT >= 29)
-            }
-        }
-
-        private data class RootSeedQuery(val query: String, val rowName: String)
-
-        private val ROOT_SEEDS: Map<String, List<RootSeedQuery>> = mapOf(
-            "movies" to listOf(
-                RootSeedQuery("2026", "Novedades 2026"),
-                RootSeedQuery("2025", "Novedades 2025"),
-                RootSeedQuery("disney", "Disney Movie"),
-                RootSeedQuery("marvel", "Colección de Marvel")
-            ),
-            "series" to listOf(
-                RootSeedQuery("disney", "Disney Series"),
-                RootSeedQuery("netflix", "Netflix Series"),
-                RootSeedQuery("hbo", "Series HBO")
-            ),
-            "kids" to listOf(
-                RootSeedQuery("disney", "Disney Movie"),
-                RootSeedQuery("animacion", "Película de Animación")
-            ),
-            "anime" to listOf(
-                RootSeedQuery("anime", "Anime Asiático"),
-                RootSeedQuery("naruto", "Serie de Anime")
-            ),
-            "featured" to listOf(
-                RootSeedQuery("2026", "Novedades 2026"),
-                RootSeedQuery("2025", "Novedades 2025")
-            )
-        )
 
         val ROOT_CODES = mapOf(
             "featured" to "masnew_featured",
@@ -358,11 +282,6 @@ class MagisPortalClient(
         }
     }
 
-    private data class LiveRotationState(
-        var attempt: Int = 0,
-        val triedSeeds: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    )
-
     private val random = SecureRandom()
     private val hosts = INITIAL_HOSTS.toMutableList()
     @Volatile
@@ -387,11 +306,7 @@ class MagisPortalClient(
     @Volatile
     private var isShared: Boolean = false
     @Volatile
-    private var manualSession: Boolean = false
-    @Volatile
     private var activeSeed: SeedEntry? = null
-    @Volatile
-    private var carriedLiveSeed: Pair<SeedEntry, Long>? = null
     @Volatile
     private var sessionAtMs: Long = 0L
     @Volatile
@@ -400,24 +315,14 @@ class MagisPortalClient(
     private val seedPool = mutableListOf<SeedEntry>()
     @Volatile
     private var seedsAtMs: Long = 0L
-    @Volatile
-    private var lastSeedFailureMs: Long = 0L
-    @Volatile
-    private var lastSeedError: String = ""
     private val deadSeeds = ConcurrentHashMap<String, Long>()
-    @Volatile
     private var kinoBearer = KINO_BEARER_DEFAULT
-    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val backgroundSeedLoopStarted = AtomicBoolean(false)
 
     private var slbCache: CachedValue<JSONObject>? = null
     private val treeCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
     private val searchCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
     private val playCache = ConcurrentHashMap<String, CachedValue<JSONObject>>()
-    private val playInFlight = ConcurrentHashMap<String, Deferred<JSONObject>>()
-    private val urgentInFlight = AtomicInteger(0)
     private val liveResolveCache = ConcurrentHashMap<String, CachedValue<ResolvedStream>>()
-    private val liveRotations = ConcurrentHashMap<String, LiveRotationState>()
     private val liveChannelNameCache = ConcurrentHashMap<String, String>()
     private val preferredSchemeByHost = ConcurrentHashMap<String, String>()
     @Volatile
@@ -436,7 +341,6 @@ class MagisPortalClient(
     init {
         loadLocalState()
         DnsXResolver.prewarmHostsAsync(INITIAL_HOSTS)
-        startBackgroundSeedRefreshLoop()
     }
 
     fun status(): PortalStatus = PortalStatus(
@@ -447,73 +351,8 @@ class MagisPortalClient(
         usableSeeds = usableSeeds(includeExpired = false).size,
         totalSeeds = synchronized(seedPool) { seedPool.size },
         preferredHost = preferredHost.ifBlank { synchronized(hosts) { hosts.first() } },
-        lastError = lastError,
-        isManual = manualSession
+        lastError = lastError
     )
-
-    fun isManualSession(): Boolean = manualSession
-
-    fun setManualSession(manualUserId: String, manualUserToken: String, manualSn: String = ""): Boolean {
-        val cleanUid = manualUserId.trim()
-        val cleanTok = manualUserToken.trim()
-        if (cleanUid.isEmpty() || cleanTok.isEmpty()) return false
-        val cleanSn = manualSn.trim().lowercase().ifEmpty { randomHex(8) }
-        userId = cleanUid
-        userToken = cleanTok
-        sn = cleanSn
-        snToken = ""
-        activeSeed = null
-        carriedLiveSeed = null
-        usesSeed = false
-        isShared = false
-        manualSession = true
-        sessionReady = true
-        sessionAtMs = System.currentTimeMillis()
-        lastError = ""
-        slbCache = null
-        liveResolveCache.clear()
-        saveStoredSession()
-        return true
-    }
-
-    fun clearManualSession() {
-        if (!manualSession) return
-        manualSession = false
-        sessionReady = false
-        userId = ""
-        userToken = ""
-        sn = ""
-        snToken = ""
-        sessionAtMs = 0L
-        clearStoredSession()
-        liveResolveCache.clear()
-    }
-
-    fun setKinoBearer(bearer: String) {
-        val clean = bearer.trim()
-        kinoBearer = clean.ifEmpty { KINO_BEARER_DEFAULT }
-        seedsAtMs = 0L
-        lastSeedFailureMs = 0L
-        lastSeedError = ""
-        deadSeeds.clear()
-    }
-
-    private fun startBackgroundSeedRefreshLoop() {
-        if (context == null) return
-        if (!backgroundSeedLoopStarted.compareAndSet(false, true)) return
-        backgroundScope.launch {
-            delay(4_000L)
-            while (true) {
-                val now = System.currentTimeMillis()
-                val lowPool = usableSeeds(includeExpired = false).size < SEED_LOW_POOL
-                val stalePool = seedsAtMs == 0L || (now - seedsAtMs) > SEED_BG_STALE_MS
-                if (lowPool || stalePool) {
-                    runCatching { refreshSeeds() }
-                }
-                delay(SEED_REFRESH_INTERVAL_MS)
-            }
-        }
-    }
 
     private fun loadLocalState() {
         val ctx = context ?: return
@@ -526,7 +365,7 @@ class MagisPortalClient(
                 val tok = obj.optString("userToken", "").trim()
                 val at = obj.optLong("at", 0L)
                 if (uid.isNotEmpty() && tok.isNotEmpty() &&
-                    (obj.optBoolean("isManual", false) || System.currentTimeMillis() - at < SESSION_FILE_MS) &&
+                    System.currentTimeMillis() - at < SESSION_FILE_MS &&
                     uid !in SESSION_DEAD_CODES
                 ) {
                     sn = obj.optString("sn", "").trim()
@@ -534,7 +373,6 @@ class MagisPortalClient(
                     userToken = tok
                     snToken = obj.optString("snToken", "").trim()
                     isShared = obj.optBoolean("isShared", false)
-                    manualSession = obj.optBoolean("isManual", false)
                     usesSeed = false
                     activeSeed = null
                     sessionAtMs = at
@@ -621,7 +459,6 @@ class MagisPortalClient(
                 put("userToken", userToken)
                 put("snToken", snToken)
                 put("isShared", isShared)
-                put("isManual", manualSession)
                 put("at", sessionAtMs)
             }
             File(ctx.filesDir, "xuper_session.json").writeText(obj.toString())
@@ -694,36 +531,29 @@ class MagisPortalClient(
         if (lastError.isBlank()) lastError = "activación por semilla"
     }
 
-    private suspend fun refreshSeeds(force: Boolean = false): Boolean = seedMutex.withLock {
+    private suspend fun refreshSeeds(): Boolean = seedMutex.withLock {
         val now = System.currentTimeMillis()
-        if (!force && synchronized(seedPool) { seedPool.isNotEmpty() } &&
+        if (synchronized(seedPool) { seedPool.isNotEmpty() } &&
             seedsAtMs > 0L && now - seedsAtMs < 10_000L
         ) {
             return@withLock false
         }
-        if (!force && lastSeedFailureMs > 0L && now - lastSeedFailureMs < SEED_FAILED_COOLDOWN_MS) {
-            return@withLock false
-        }
         // 1) Try Kino live seed backend
-        val kinoResult = runCatching { fetchKinoSeed() }
+        val kinoSeed = runCatching { fetchKinoSeed() }
             .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-        val kinoSeed = kinoResult.getOrNull()
+            .getOrNull()
         if (!kinoSeed.isNullOrEmpty()) {
             storeSeeds(kinoSeed)
             return@withLock true
         }
         // 2) Fallback to GitHub published seeds pool
-        val ghResult = runCatching { fetchGithubSeeds() }
+        val ghSeeds = runCatching { fetchGithubSeeds() }
             .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-        val ghSeeds = ghResult.getOrNull()
+            .getOrNull()
         if (!ghSeeds.isNullOrEmpty()) {
             storeSeeds(ghSeeds)
             return@withLock true
         }
-        lastSeedFailureMs = System.currentTimeMillis()
-        lastSeedError = ghResult.exceptionOrNull()?.message
-            ?: kinoResult.exceptionOrNull()?.message
-            ?: "sin semillas"
         false
     }
 
@@ -790,8 +620,6 @@ class MagisPortalClient(
             seedPool.clear()
             seedPool.addAll(merged)
             seedsAtMs = now
-            lastSeedFailureMs = 0L
-            lastSeedError = ""
             context?.let { ctx ->
                 runCatching {
                     val arr = JSONArray()
@@ -802,7 +630,6 @@ class MagisPortalClient(
                             put("sn", s.sn)
                             if (s.exp > 0L) put("exp", s.exp)
                             if (s.customer.isNotEmpty()) put("customer", s.customer)
-                            if (s.jwtToken.isNotEmpty()) put("jwtToken", s.jwtToken)
                         })
                     }
                     File(ctx.filesDir, "xuper_seeds.json").writeText(
@@ -882,160 +709,69 @@ class MagisPortalClient(
     private suspend fun postEncrypted(
         method: String,
         payloadJson: JSONObject,
-        fastSearch: Boolean = false,
-        urgent: Boolean = false
+        fastSearch: Boolean = false
     ): JSONObject {
-        if (!urgent && !fastSearch && urgentInFlight.get() > 0) {
-            var waited = 0
-            while (urgentInFlight.get() > 0 && waited < 6) {
-                delay(50L)
-                waited++
-            }
-        }
-        if (urgent) urgentInFlight.incrementAndGet()
-        try {
         val encrypted = encryptBody(payloadJson.toString())
+        val orderedHosts = hostOrder()
         val hostLimit = if (fastSearch) 3 else 5
-        val targetHosts = hostOrder().take(hostLimit)
-        if (targetHosts.isEmpty()) throw PortalException("network", "$method: sin servidores disponibles")
         val targetHttpClient = if (fastSearch) searchClient else client
-        val hostHedgeDelayMs = if (fastSearch) 700L else 1_500L
-        val httpFallbackDelayMs = if (fastSearch) 650L else 1_200L
+        var lastException: Exception? = null
 
-        val winner = CompletableDeferred<JSONObject>()
-        var lastNetworkOrParseErr: Exception? = null
-        var lastPortalErr: PortalException? = null
-        val errLock = Any()
-
-        suspend fun attemptOneScheme(
-            host: String,
-            scheme: String,
-            onNetworkFailTriggerAlt: () -> Unit
-        ) {
-            if (winner.isCompleted) return
-            currentCoroutineContext().ensureActive()
-            val traceId = UUID.randomUUID().toString().lowercase()
-            val clientMeta = md5Hex(traceId + CLIENT_META_SALT)
-            val req = Request.Builder()
-                .url("$scheme://$host/api/portalCore/$method")
-                .post(encrypted.toRequestBody("application/json;charset=utf-8".toMediaType()))
-                .header("apk", APP_ID)
-                .header("apkVer", APK_VERSION)
-                .header("spkgVer", SPKG_VER)
-                .header("X-Request-Trace", traceId)
-                .header("X-Client-Meta", clientMeta)
-                .header("User-Agent", USER_AGENT)
-                .build()
-            try {
-                DnsXResolver.executeCancellable(targetHttpClient, req).use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    val root = JSONObject(raw)
-                    preferredSchemeByHost[host] = scheme
-                    promoteHost(host)
-
-                    val returnCode = if (root.isNull("returnCode")) "" else root.optString("returnCode", "")
-                    if (returnCode.isNotEmpty() && returnCode != "0") {
-                        val errMsg = "$method -> $returnCode ${root.optString("errorMessage", "")}".trim()
-                        val effectiveCode = if (returnCode == "portal200001" ||
-                            errMsg.contains("200001") ||
-                            errMsg.contains("版本已停止使用")
-                        ) {
-                            "portal200001"
-                        } else {
-                            returnCode
-                        }
-                        throw PortalException(effectiveCode, errMsg)
-                    }
-
-                    val dataField = root.opt("data")
-                    val parsed = if (dataField is String && dataField.isNotEmpty()) {
-                        JSONObject(decryptBlob(dataField))
-                    } else {
-                        (dataField as? JSONObject) ?: root
-                    }
-                    winner.complete(parsed)
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (pe: PortalException) {
-                preferredSchemeByHost[host] = scheme
-                synchronized(errLock) { lastPortalErr = pe }
-                winner.completeExceptionally(pe)
-            } catch (ex: Exception) {
+        for (host in orderedHosts.take(hostLimit)) {
+            val schemes = when (preferredSchemeByHost[host]) {
+                "http" -> listOf("http", "https")
+                else -> listOf("https", "http")
+            }
+            for (scheme in schemes) {
                 currentCoroutineContext().ensureActive()
-                synchronized(errLock) {
-                    if (lastPortalErr == null) lastNetworkOrParseErr = ex
-                }
-                rotateHostToBack(host)
-                onNetworkFailTriggerAlt()
-            }
-        }
+                val traceId = UUID.randomUUID().toString().lowercase()
+                val clientMeta = md5Hex(traceId + CLIENT_META_SALT)
+                val req = Request.Builder()
+                    .url("$scheme://$host/api/portalCore/$method")
+                    .post(encrypted.toRequestBody("application/json;charset=utf-8".toMediaType()))
+                    .header("apk", APP_ID)
+                    .header("apkVer", APK_VERSION)
+                    .header("spkgVer", SPKG_VER)
+                    .header("X-Request-Trace", traceId)
+                    .header("X-Client-Meta", clientMeta)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
 
-        return supervisorScope {
-            val hedgeJob = launch {
-                val perHostJobs = mutableListOf<Job>()
-                targetHosts.forEachIndexed { idx, host ->
-                    if (winner.isCompleted) return@forEachIndexed
-                    if (idx > 0) {
-                        delay(hostHedgeDelayMs)
-                        if (winner.isCompleted) return@forEachIndexed
-                    }
-                    perHostJobs += launch {
-                        val (primaryScheme, altScheme) = when (preferredSchemeByHost[host]) {
-                            "http" -> "http" to "https"
-                            else -> "https" to "http"
+                try {
+                    DnsXResolver.executeCancellable(targetHttpClient, req).use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val root = JSONObject(raw)
+                        preferredSchemeByHost[host] = scheme
+                        promoteHost(host)
+
+                        val returnCode = if (root.isNull("returnCode")) "" else root.optString("returnCode", "")
+                        if (returnCode.isNotEmpty() && returnCode != "0") {
+                            throw PortalException(
+                                returnCode,
+                                "$method -> $returnCode ${root.optString("errorMessage", "")}".trim()
+                            )
                         }
-                        val altStarted = AtomicBoolean(false)
-                        val altDeferred = CompletableDeferred<Unit>()
-                        val altTrigger: () -> Unit = {
-                            if (altStarted.compareAndSet(false, true)) {
-                                altDeferred.complete(Unit)
-                            }
+
+                        val dataField = root.opt("data")
+                        if (dataField is String && dataField.isNotEmpty()) {
+                            val decrypted = decryptBlob(dataField)
+                            return JSONObject(decrypted)
                         }
-                        coroutineScope {
-                            val primaryJob = launch {
-                                attemptOneScheme(host, primaryScheme, altTrigger)
-                            }
-                            val timerJob = launch {
-                                delay(httpFallbackDelayMs)
-                                altTrigger()
-                            }
-                            val altJob = launch {
-                                altDeferred.await()
-                                timerJob.cancel()
-                                if (!winner.isCompleted) {
-                                    attemptOneScheme(host, altScheme) {}
-                                }
-                            }
-                            primaryJob.join()
-                            if (winner.isCompleted) {
-                                timerJob.cancel()
-                                altJob.cancel()
-                            } else {
-                                altTrigger()
-                                altJob.join()
-                            }
-                        }
+                        return (dataField as? JSONObject) ?: root
                     }
-                }
-                perHostJobs.forEach { it.join() }
-                if (!winner.isCompleted) {
-                    val finalErr = synchronized(errLock) {
-                        lastPortalErr ?: lastNetworkOrParseErr ?: PortalException("network", "$method: sin respuesta")
-                    }
-                    winner.completeExceptionally(finalErr)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (pe: PortalException) {
+                    preferredSchemeByHost[host] = scheme
+                    throw pe
+                } catch (ex: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    lastException = ex
                 }
             }
-            try {
-                winner.await()
-            } finally {
-                hedgeJob.cancel()
-                coroutineContext.cancelChildren()
-            }
+            rotateHostToBack(host)
         }
-        } finally {
-            if (urgent) urgentInFlight.decrementAndGet()
-        }
+        throw lastException ?: PortalException("network", "$method: sin respuesta")
     }
 
     private suspend fun loginSharedAccount(): Boolean {
@@ -1054,7 +790,7 @@ class MagisPortalClient(
                 put("signdata", "")
                 put("channel", "default")
             }
-            val res = postEncrypted("v8/login", body, urgent = true)
+            val res = postEncrypted("v8/login", body)
             val uid = res.optString("userId", "").trim()
             val tok = res.optString("userToken", "").trim()
             if (uid.isEmpty() || tok.isEmpty()) return false
@@ -1085,8 +821,6 @@ class MagisPortalClient(
         sessionMutex.withLock {
             clearStoredSession()
             deadSeeds.clear()
-            liveRotations.clear()
-            carriedLiveSeed = null
             context?.let { ctx ->
                 runCatching { File(ctx.filesDir, "xuper_dead_seeds.json").delete() }
             }
@@ -1098,17 +832,12 @@ class MagisPortalClient(
             activeSeed = null
             usesSeed = false
             isShared = false
-            manualSession = false
             sessionAtMs = 0L
             lastError = ""
-            lastSeedFailureMs = 0L
-            lastSeedError = ""
             slbCache = null
             treeCache.clear()
             searchCache.clear()
             playCache.clear()
-            playInFlight.values.forEach { it.cancel() }
-            playInFlight.clear()
             liveResolveCache.clear()
             DnsXResolver.clearCache()
             DnsXResolver.prewarmHostsAsync(INITIAL_HOSTS)
@@ -1117,7 +846,6 @@ class MagisPortalClient(
     }
 
     suspend fun resetIdentityIfCooledDown(minIntervalMs: Long = 45_000L): Boolean {
-        if (manualSession) return false
         val now = System.currentTimeMillis()
         val prev = lastAutoResetAtMs.get()
         if (now - prev < minIntervalMs) return false
@@ -1127,10 +855,6 @@ class MagisPortalClient(
 
     private suspend fun ensureSessionLocked(): Boolean {
         val now = System.currentTimeMillis()
-        if (manualSession && userId.isNotBlank() && userToken.isNotBlank()) {
-            sessionReady = true
-            return true
-        }
         if (sessionReady && userId.isNotBlank() && userToken.isNotBlank() &&
             (sessionAtMs == 0L || now - sessionAtMs < SESSION_MAX_AGE_MS)
         ) {
@@ -1167,7 +891,7 @@ class MagisPortalClient(
                     put("gatewayMac", randomMac())
                     put("wifiMac", randomMac())
                 }
-                val snRes = postEncrypted("v3/snToken", fp, urgent = true)
+                val snRes = postEncrypted("v3/snToken", fp)
                 val tok = snRes.optString("snToken", "").trim()
                 if (tok.isEmpty()) error("el portal no devolvió snToken")
                 val computedSn = snRes.optString("sn", "").trim().ifEmpty {
@@ -1188,7 +912,7 @@ class MagisPortalClient(
                     put("matadata", "")
                     put("signdata", "")
                 }
-                val actRes = postEncrypted("v8/active", actBean, urgent = true)
+                val actRes = postEncrypted("v8/active", actBean)
                 val uid = actRes.optString("userId", "").trim()
                 val uTok = actRes.optString("userToken", "").trim()
                 if (uTok.isEmpty()) error("el portal no activó el dispositivo")
@@ -1235,8 +959,7 @@ class MagisPortalClient(
     private suspend fun callWithSession(
         method: String,
         params: JSONObject,
-        fastSearch: Boolean = false,
-        urgent: Boolean = false
+        fastSearch: Boolean = false
     ): JSONObject {
         val ready = if (fastSearch) {
             sessionReady || (withTimeoutOrNull(3500L) { ensureSession() } == true)
@@ -1265,21 +988,13 @@ class MagisPortalClient(
                 }
             }
             try {
-                return postEncrypted(method, body, fastSearch = fastSearch, urgent = urgent)
+                return postEncrypted(method, body, fastSearch = fastSearch)
             } catch (pe: PortalException) {
                 val code = pe.portalCode
-                val msg = pe.message.orEmpty()
-                val isVerRefused = code == "portal200001" ||
-                    msg.contains("200001") ||
-                    msg.contains("版本已停止使用")
-                val isSessionErr = code == GEO_BLOCKED || isVerRefused || code in SESSION_DEAD_CODES ||
-                    msg.contains(Regex("login|token|sesi[oó]n|未登录|invalid.*sn", RegexOption.IGNORE_CASE))
+                val isSessionErr = code == GEO_BLOCKED || code in SESSION_DEAD_CODES ||
+                    pe.message.orEmpty().contains(Regex("login|token|sesi[oó]n", RegexOption.IGNORE_CASE))
                 if (!isSessionErr) throw pe
-                if (manualSession) {
-                    manualSession = false
-                }
 
-                val wasUsingSeed = usesSeed
                 if (usesSeed && activeSeed != null) {
                     markSeedDead(activeSeed)
                     triedSeeds += activeSeed!!.identity()
@@ -1287,7 +1002,7 @@ class MagisPortalClient(
                 sessionReady = false
                 clearStoredSession()
 
-                if (!wasUsingSeed && !cleanRetried && code != GEO_BLOCKED && !isVerRefused) {
+                if (!cleanRetried && code != GEO_BLOCKED && code != "portal200001") {
                     cleanRetried = true
                     if (ensureSession()) continue
                 }
@@ -1297,10 +1012,6 @@ class MagisPortalClient(
                 if (!sharedRetried) {
                     sharedRetried = true
                     if (loginSharedAccount()) continue
-                }
-                if (wasUsingSeed && !cleanRetried && code != GEO_BLOCKED && !isVerRefused) {
-                    cleanRetried = true
-                    if (ensureSession()) continue
                 }
                 throw pe
             }
@@ -1315,7 +1026,6 @@ class MagisPortalClient(
         snToken = ""
         activeSeed = null
         usesSeed = false
-        manualSession = false
         sessionAtMs = 0L
         liveResolveCache.clear()
         clearStoredSession()
@@ -1399,56 +1109,13 @@ class MagisPortalClient(
                     if (page.totalCount > 0 && (pageNum * page.columnCount) >= page.totalCount) break
                     pageNum++
                 }
-                val enriched = enrichCatalog(key, collected)
-                treeCache[allKey] = CachedValue(now, enriched)
-                enriched
+                val result = collected.toList()
+                treeCache[allKey] = CachedValue(now, result)
+                result
             }.also {
                 if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
             }
         }
-
-    private suspend fun enrichCatalog(rootKey: String, baseItems: List<MediaItem>): List<MediaItem> {
-        val seeds = ROOT_SEEDS[rootKey] ?: return baseItems
-        if (baseItems.size >= ENRICH_MAX_ITEMS) return baseItems
-
-        val out = baseItems.toMutableList()
-        val seenIds = out.mapTo(HashSet()) { it.id }
-        val targetTab = when (rootKey) {
-            "movies" -> HomeTab.MOVIES
-            "series" -> HomeTab.SERIES
-            "anime" -> HomeTab.ANIME
-            "kids" -> HomeTab.KIDS
-            "featured" -> HomeTab.FEATURED
-            else -> null
-        }
-
-        for (seed in seeds) {
-            if (out.size >= ENRICH_MAX_ITEMS) break
-            val found = runCatching { search(seed.query, 1).getOrDefault(emptyList()) }
-                .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-                .getOrDefault(emptyList())
-            for (item in found) {
-                if (out.size >= ENRICH_MAX_ITEMS) break
-                if (item.id in seenIds) continue
-                if (rootKey == "movies" && item.portalType.equals("teleplay", ignoreCase = true)) continue
-                if (rootKey == "series" && item.portalType.equals("movie", ignoreCase = true)) continue
-                seenIds += item.id
-                val updatedSections = if (targetTab != null && targetTab !in item.sections) {
-                    item.sections + targetTab
-                } else {
-                    item.sections
-                }
-                val updatedRail = item.railName.ifBlank { seed.rowName }
-                out += item.copy(
-                    sections = updatedSections,
-                    railName = updatedRail,
-                    railNames = if (item.railNames.isNotEmpty()) item.railNames else listOf(updatedRail)
-                )
-            }
-            delay(30L)
-        }
-        return out
-    }
 
     suspend fun search(query: String, pageNum: Int = 1): Result<List<MediaItem>> =
         withContext(Dispatchers.IO) {
@@ -1549,21 +1216,12 @@ class MagisPortalClient(
         withContext(Dispatchers.IO) {
             runCatching {
                 val primaryType = if (isSeriesHint) "0" else "1"
-                val altType = if (primaryType == "0") "1" else "0"
                 val res = try {
                     callGetItemData(contentId, primaryType)
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (firstErr: Exception) {
-                    try {
-                        callGetItemData(contentId, altType)
-                    } catch (ce2: CancellationException) {
-                        throw ce2
-                    } catch (secondErr: Exception) {
-                        if (secondErr is PortalException) throw secondErr
-                        delay(900L)
-                        callGetItemData(contentId, primaryType)
-                    }
+                } catch (_: Exception) {
+                    callGetItemData(contentId, if (primaryType == "0") "1" else "0")
                 }
 
                 val asset = res.optJSONObject("assetData") ?: error("Sin datos del título")
@@ -1843,65 +1501,40 @@ class MagisPortalClient(
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
             playCache[cacheKey]?.takeIf { now - it.atMs < PLAY_TTL_MS }?.let { return it.value }
-            playInFlight[cacheKey]?.let { existing ->
-                return existing.await()
-            }
         }
 
-        val deferred = backgroundScope.async {
-            var lastErr: Exception? = null
-            val retryableCodes = setOf("empty", "network", "session", "429", "500", "502", "503", "504")
-            for (attempt in 0 until 3) {
-                currentCoroutineContext().ensureActive()
-                try {
-                    val res = callWithSession(
-                        "v10/startPlayVOD",
-                        JSONObject().apply {
-                            put("contentId", contentId)
-                            put("seriesContentId", seriesContentId)
-                            put("startTime", 0)
-                            put("type", "1")
-                            put("columnId", 0)
-                            put("authType", "")
-                        },
-                        urgent = true
-                    )
-                    val episode = res.optJSONArray("episodeList")?.optJSONObject(0)
-                    if (episode != null && collectVodTracks(episode).isNotEmpty()) {
-                        val bundle = JSONObject().apply {
-                            put("play", res)
-                            put("episode", episode)
-                        }
-                        playCache[cacheKey] = CachedValue(System.currentTimeMillis(), bundle)
-                        return@async bundle
+        var lastErr: Exception? = null
+        for (attempt in 0 until 3) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val res = callWithSession(
+                    "v10/startPlayVOD",
+                    JSONObject().apply {
+                        put("contentId", contentId)
+                        put("seriesContentId", seriesContentId)
+                        put("startTime", 0)
+                        put("type", "1")
+                        put("columnId", 0)
+                        put("authType", "")
                     }
-                    lastErr = PortalException("empty", "el portal no devolvió pistas de vídeo")
-                    if (attempt < 2) delay(600L * (attempt + 1))
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (ex: Exception) {
-                    lastErr = ex
-                    val isTransient = ex !is PortalException || ex.portalCode in retryableCodes
-                    if (!isTransient || attempt >= 2) break
-                    delay(600L * (attempt + 1))
+                )
+                val episode = res.optJSONArray("episodeList")?.optJSONObject(0)
+                if (episode != null && collectVodTracks(episode).isNotEmpty()) {
+                    val bundle = JSONObject().apply {
+                        put("play", res)
+                        put("episode", episode)
+                    }
+                    playCache[cacheKey] = CachedValue(now, bundle)
+                    return bundle
                 }
+                lastErr = PortalException("empty", "el portal no devolvió pistas de vídeo")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                lastErr = ex
             }
-            throw (lastErr ?: PortalException("vod", "No se pudo resolver el título"))
         }
-        val tracked = if (forceRefresh) {
-            playInFlight[cacheKey] = deferred
-            deferred.invokeOnCompletion { playInFlight.remove(cacheKey, deferred) }
-            deferred
-        } else {
-            val existingOrNew = playInFlight.putIfAbsent(cacheKey, deferred) ?: deferred
-            if (existingOrNew !== deferred) {
-                deferred.cancel()
-            } else {
-                deferred.invokeOnCompletion { playInFlight.remove(cacheKey, deferred) }
-            }
-            existingOrNew
-        }
-        return tracked.await()
+        throw lastErr ?: PortalException("vod", "No se pudo resolver el título")
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -2084,24 +1717,13 @@ class MagisPortalClient(
                     throw PortalException(GEO_BLOCKED, lastError)
                 }
 
-                val carried = carriedLiveSeed
-                if (carried != null) {
-                    val (seedEntry, carriedAtMs) = carried
-                    if (now - carriedAtMs < CARRIED_LIVE_SEED_TTL_MS &&
-                        (!usesSeed || activeSeed?.identity() != seedEntry.identity()) &&
-                        !manualSession
-                    ) {
-                        adoptSeed(seedEntry)
-                    }
-                }
-
                 if (!ensureSession()) {
                     error("No se pudo conectar con TV")
                 }
 
-                val rot = liveRotations.getOrPut(cleanCode) { LiveRotationState() }
+                val triedSeeds = mutableSetOf<String>()
                 if (usesSeed && activeSeed != null) {
-                    rot.triedSeeds += activeSeed!!.identity()
+                    triedSeeds += activeSeed!!.identity()
                 }
 
                 var playRes: JSONObject? = null
@@ -2132,14 +1754,14 @@ class MagisPortalClient(
                     )
                 }
 
-                val maxAttempts = if (quickProbe) 0 else 2
+                val maxAttempts = if (quickProbe) 0 else 4
                 for (attempt in 0..maxAttempts) {
                     currentCoroutineContext().ensureActive()
                     var succeeded: JSONObject? = null
                     for (bean in startBeans) {
                         currentCoroutineContext().ensureActive()
                         try {
-                            val r = callWithSession("v4/startPlayLive", bean, urgent = true)
+                            val r = callWithSession("v4/startPlayLive", bean)
                             val addrList = r.optJSONArray("liveAddressList")
                             if (addrList != null && addrList.length() > 0) {
                                 succeeded = r
@@ -2149,11 +1771,6 @@ class MagisPortalClient(
                             throw ce
                         } catch (ex: Exception) {
                             lastErr = ex
-                            if (ex is PortalException &&
-                                (ex.portalCode == "portal200001" || ex.portalCode == GEO_BLOCKED)
-                            ) {
-                                break
-                            }
                         }
                     }
                     if (succeeded != null) {
@@ -2161,16 +1778,11 @@ class MagisPortalClient(
                         break
                     }
                     if (quickProbe) break
-                    val lastPortalCode = (lastErr as? PortalException)?.portalCode
-                    if (lastPortalCode == GEO_BLOCKED) break
-                    if (rot.attempt < 3) {
-                        rot.attempt++
-                        val nextSeed = pickSeed(rot.triedSeeds)
-                        if (nextSeed != null) {
-                            rot.triedSeeds += nextSeed.identity()
-                            adoptSeed(nextSeed)
-                            continue
-                        }
+                    val nextSeed = pickSeed(triedSeeds)
+                    if (nextSeed != null && attempt < 3) {
+                        triedSeeds += nextSeed.identity()
+                        adoptSeed(nextSeed)
+                        continue
                     }
                     if (!isShared && loginSharedAccount()) {
                         continue
@@ -2183,10 +1795,6 @@ class MagisPortalClient(
 
                 val addrList = playRes?.optJSONArray("liveAddressList")
                     ?: throw (lastErr ?: PortalException("live", "Señal temporalmente no disponible"))
-                if (usesSeed && activeSeed != null) {
-                    carriedLiveSeed = activeSeed!! to System.currentTimeMillis()
-                }
-                liveRotations.remove(cleanCode)
 
                 val validAddrs = mutableListOf<JSONObject>()
                 val seenAddrKeys = HashSet<String>()
@@ -2264,23 +1872,12 @@ class MagisPortalClient(
                     )
                 }
 
-                // Deduplicate functionally identical stream options and disambiguate duplicate labels.
-                // Prefer H.264/AVC over H.265/HEVC when heights tie for broader hardware decoder stability.
-                fun liveCodecRank(codec: String): Int {
-                    val norm = codec.lowercase().replace(Regex("[^a-z0-9]"), "")
-                    return when {
-                        "h264" in norm || "avc" in norm -> 0
-                        norm.isEmpty() -> 1
-                        "h265" in norm || "hevc" in norm -> 2
-                        else -> 1
-                    }
-                }
+                // Deduplicate functionally identical stream options and disambiguate duplicate labels
                 val dedupedVariants = rawVariants
                     .distinctBy { "${it.streamUrl}|${it.heightPx}|${it.codec}|${it.audioInfo}" }
                     .sortedWith(
                         compareByDescending<StreamQualityVariant> { if (it.heightPx > 0) 1 else 0 }
                             .thenByDescending { it.heightPx }
-                            .thenBy { liveCodecRank(it.codec) }
                     )
                 val labelCounts = dedupedVariants.groupingBy { it.label }.eachCount()
                 val seenLabels = mutableMapOf<String, Int>()
@@ -2308,30 +1905,14 @@ class MagisPortalClient(
                     .ifEmpty { cleanCode }
                 val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
 
-                val signedByHost = liveCdns.map { cdn ->
+                val backups = liveCdns.drop(1).map { cdn ->
                     val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
                     val bSig = signO3(bToken, startMoment)
                     val bAuth = "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
-                    cdn.cflHost to makeHeaders(bAuth, chosenLicense)
-                }
-                val primaryUrl = chosenVariant.streamUrl
-                val backups = buildList {
-                    val seenUrls = hashSetOf(primaryUrl)
-                    // Secondary HTTP CDN mirrors first
-                    signedByHost.drop(1).forEach { (host, hdrs) ->
-                        val httpUrl = "http://$host/live/$chosenPlayCode.m3u8"
-                        if (seenUrls.add(httpUrl)) {
-                            add(BackupStreamUrl(url = httpUrl, headers = hdrs))
-                        }
-                    }
-                    // HTTPS mirrors as fallback when cleartext port 80 is blocked or fails
-                    signedByHost.forEach { (host, hdrs) ->
-                        val hostOnly = host.substringBefore(':')
-                        val httpsUrl = "https://$hostOnly/live/$chosenPlayCode.m3u8"
-                        if (seenUrls.add(httpsUrl)) {
-                            add(BackupStreamUrl(url = httpsUrl, headers = hdrs))
-                        }
-                    }
+                    BackupStreamUrl(
+                        url = "http://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
+                        headers = makeHeaders(bAuth, chosenLicense)
+                    )
                 }
 
                 val resolved = ResolvedStream(
@@ -2404,9 +1985,9 @@ class MagisPortalClient(
                 slbCache?.takeIf { now < it.atMs + SLB_TTL_MS }?.let { return@withLock it.value }
             }
             val bean = slbBean()
-            val res = runCatching { callWithSession("v15/getSlbInfo", bean, urgent = true) }
+            val res = runCatching { callWithSession("v15/getSlbInfo", bean) }
                 .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
-                .getOrElse { callWithSession("v14/getSlbInfo", bean, urgent = true) }
+                .getOrElse { callWithSession("v14/getSlbInfo", bean) }
             slbCache = CachedValue(now, res)
             val cdnHosts = buildList {
                 extractLiveCdns(res).forEach { add(it.cflHost) }
@@ -2535,31 +2116,6 @@ class MagisPortalClient(
     }
 
     private fun rankVodTracks(tracks: List<JSONObject>, preferredHeight: Int): List<JSONObject> {
-        val caps = hardwareCodecCaps
-
-        fun parseFieldNumber(raw: String): Double =
-            Regex("""(\d+(?:\.\d+)?)""").find(raw)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-
-        fun trackBitrateKbps(tr: JSONObject): Double {
-            val raw = listOf("videoBitrate", "videoBitRate", "bitrate", "bitRate", "rate")
-                .firstNotNullOfOrNull { k -> tr.optString(k).trim().takeIf { it.isNotEmpty() } }
-                .orEmpty()
-            val n = parseFieldNumber(raw)
-            val lower = raw.lowercase()
-            return when {
-                lower.contains("mbps") || lower.endsWith("m") -> n * 1_000.0
-                n > 10_000.0 -> n / 1_000.0
-                else -> n
-            }
-        }
-
-        fun trackFrameRate(tr: JSONObject): Double {
-            val raw = listOf("frameRate", "fps", "videoFps")
-                .firstNotNullOfOrNull { k -> tr.optString(k).trim().takeIf { it.isNotEmpty() } }
-                .orEmpty()
-            return parseFieldNumber(raw)
-        }
-
         fun audioPenalty(tr: JSONObject): Int {
             val a = tr.optString("audioInfo").ifBlank {
                 tr.optString("audio").ifBlank { tr.optString("language") }
@@ -2578,27 +2134,12 @@ class MagisPortalClient(
             val h = trackHeight(tr)
             val enc = tr.optString("encodeFormat").lowercase().replace(Regex("[^a-z0-9]"), "")
             val fmt = tr.optString("videoFormat").lowercase()
-            val fps = trackFrameRate(tr)
-            val kbps = trackBitrateKbps(tr)
-
             var s = when {
                 enc.contains("h264") || enc.contains("avc") -> 0
                 enc.contains("h265") || enc.contains("hevc") -> 80
                 else -> 160
             }
-            if (enc.contains("av1") || enc.contains("vp9") || enc.contains("10bit") || enc.contains("hdr")) {
-                s += 500
-            }
             if (fmt != "mp4") s += 2000
-            if (fps > 30.0) s += 300 + fps.roundToInt()
-            if (kbps > 9_000.0) s += 250 else if (kbps > 6_500.0) s += 80
-
-            // Penalize tracks whose resolution/codec exceeds local hardware MediaCodec capabilities
-            if (!caps.supports4kUhd && h >= 2000) s += 8_000
-            if (!caps.supportsHevc && Regex("""h265|hevc|av1|vp9|10bit|hdr""").containsMatchIn(enc)) {
-                s += 4_000
-            }
-
             val target = if (preferredHeight > 0) preferredHeight else 720
             if (target in 1..900) {
                 s += when {

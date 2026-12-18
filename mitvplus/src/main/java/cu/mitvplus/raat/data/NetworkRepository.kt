@@ -10,7 +10,6 @@ import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.LiveHlsBufferInterceptor
 import cu.mitvplus.raat.data.portal.MagisPortalClient
 import cu.mitvplus.raat.data.portal.MovieZoneClient
 import cu.mitvplus.raat.data.portal.TvPlusResolver
@@ -29,7 +28,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 
 class NetworkRepository(
     context: Context? = null,
@@ -62,9 +60,8 @@ class NetworkRepository(
         }
         runCatching {
             currentCoroutineContext().ensureActive()
-            val portalItems = withTimeoutOrNull(15_000L) {
-                val sessionReady = portalClient.ensureSession()
-                if (!sessionReady) return@withTimeoutOrNull emptyList()
+            val sessionReady = portalClient.ensureSession()
+            if (sessionReady) {
                 val sem = Semaphore(3)
                 val batches = coroutineScope {
                     roots.map { root ->
@@ -75,35 +72,34 @@ class NetworkRepository(
                         }
                     }.awaitAll()
                 }
-                batches.flatten()
-            }.orEmpty()
-
-            if (portalItems.isNotEmpty()) {
-                val normalized = M3uAndCatalogParser.normalizeCatalogItems(portalItems)
-                val scoped = when (tab) {
-                    HomeTab.FEATURED -> normalized.filter { HomeTab.FEATURED in it.sections }
-                    HomeTab.MOVIES -> normalized.filter { HomeTab.MOVIES in it.sections }
-                    HomeTab.SERIES -> normalized.filter { HomeTab.SERIES in it.sections }
-                    HomeTab.ANIME -> normalized.filter { HomeTab.ANIME in it.sections }
-                    HomeTab.KIDS -> normalized.filter { HomeTab.KIDS in it.sections }
-                    HomeTab.NOVELAS -> {
-                        val strict = normalized.filter { M3uAndCatalogParser.isNovelaCandidate(it) }
-                        val pool = strict.ifEmpty {
-                            normalized.filter { item ->
-                                item.genres.any { g ->
-                                    g.contains("roman", ignoreCase = true) ||
-                                        g.contains("drama", ignoreCase = true)
-                                } || item.railName.contains("roman", ignoreCase = true)
+                val combined = batches.flatten()
+                if (combined.isNotEmpty()) {
+                    val normalized = M3uAndCatalogParser.normalizeCatalogItems(combined)
+                    val scoped = when (tab) {
+                        HomeTab.FEATURED -> normalized.filter { HomeTab.FEATURED in it.sections }
+                        HomeTab.MOVIES -> normalized.filter { HomeTab.MOVIES in it.sections }
+                        HomeTab.SERIES -> normalized.filter { HomeTab.SERIES in it.sections }
+                        HomeTab.ANIME -> normalized.filter { HomeTab.ANIME in it.sections }
+                        HomeTab.KIDS -> normalized.filter { HomeTab.KIDS in it.sections }
+                        HomeTab.NOVELAS -> {
+                            val strict = normalized.filter { M3uAndCatalogParser.isNovelaCandidate(it) }
+                            val pool = strict.ifEmpty {
+                                normalized.filter { item ->
+                                    item.genres.any { g ->
+                                        g.contains("roman", ignoreCase = true) ||
+                                            g.contains("drama", ignoreCase = true)
+                                    } || item.railName.contains("roman", ignoreCase = true)
+                                }
+                            }
+                            pool.map { item ->
+                                if (HomeTab.NOVELAS in item.sections) item
+                                else item.copy(sections = item.sections + HomeTab.NOVELAS)
                             }
                         }
-                        pool.map { item ->
-                            if (HomeTab.NOVELAS in item.sections) item
-                            else item.copy(sections = item.sections + HomeTab.NOVELAS)
-                        }
+                        HomeTab.LIVE, HomeTab.YOUTUBE -> emptyList()
                     }
-                    HomeTab.LIVE, HomeTab.YOUTUBE -> emptyList()
+                    return@runCatching scoped
                 }
-                if (scoped.isNotEmpty()) return@runCatching scoped
             }
 
             // Backup provider: MovieZone scoped strictly to the opened tab
@@ -368,41 +364,31 @@ class NetworkRepository(
     }
 
     private suspend fun rescueVodViaMovieZone(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
-        val queries = listOf(item.title, item.alias)
-            .map { raw ->
-                raw.replace(Regex("""\s*\(\d{4}\)$"""), "")
-                    .replace(Regex("""\s*\[.*?\]$"""), "")
-                    .trim()
-            }
-            .flatMap { q ->
-                val simplified = q.replace(':', ' ').replace('-', ' ').replace(Regex("""\s+"""), " ").trim()
-                if (simplified.isNotBlank() && !simplified.equals(q, ignoreCase = true)) listOf(q, simplified) else listOf(q)
-            }
-            .filter { it.length >= 2 }
-            .distinctBy { it.lowercase() }
-        if (queries.isEmpty()) return null
-
-        val expectSeries = episode != null || item.isSeriesLike
-        var hits = emptyList<MediaItem>()
-        for (q in queries) {
-            val found = movieZoneClient.search(q).getOrDefault(emptyList())
-            if (found.isNotEmpty()) {
-                hits = found
-                break
-            }
+        val cleanTitle = item.title
+            .replace(Regex("""\s*\(\d{4}\)$"""), "")
+            .replace(Regex("""\s*\[.*?\]$"""), "")
+            .trim()
+        if (cleanTitle.length < 2) return null
+        val simplifiedTitle = cleanTitle
+            .replace(':', ' ')
+            .replace('-', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        var hits = movieZoneClient.search(cleanTitle).getOrDefault(emptyList())
+        if (hits.isEmpty() && simplifiedTitle.isNotBlank() && !simplifiedTitle.equals(cleanTitle, ignoreCase = true)) {
+            hits = movieZoneClient.search(simplifiedTitle).getOrDefault(emptyList())
         }
-        if (hits.isEmpty()) return null
-
-        val sortedHits = hits.sortedByDescending { if (it.isSeriesLike == expectSeries) 1 else 0 }
-        val match = sortedHits.firstOrNull { candidate ->
-            queries.any { q ->
-                candidate.title.contains(q, ignoreCase = true) ||
-                    q.contains(candidate.title, ignoreCase = true)
-            }
-        } ?: sortedHits.firstOrNull() ?: return null
+        val match = hits.firstOrNull { candidate ->
+            candidate.title.contains(cleanTitle, ignoreCase = true) ||
+                cleanTitle.contains(candidate.title, ignoreCase = true) ||
+                (simplifiedTitle.isNotBlank() && (
+                    candidate.title.contains(simplifiedTitle, ignoreCase = true) ||
+                        simplifiedTitle.contains(candidate.title, ignoreCase = true)
+                    ))
+        } ?: hits.firstOrNull() ?: return null
 
         if (episode != null) {
-            val seasons = movieZoneClient.fetchSeasons(match.id, item.title).getOrDefault(emptyList())
+            val seasons = movieZoneClient.fetchSeasons(match.id).getOrDefault(emptyList())
             val season = seasons.firstOrNull { it.seasonNumber == episode.seasonNumber } ?: seasons.firstOrNull()
             val epMatch = season?.episodes?.firstOrNull { it.episodeNumber == episode.episodeNumber }
                 ?: season?.episodes?.firstOrNull()
@@ -610,122 +596,36 @@ class NetworkRepository(
         }
     }
 
-    fun setUpstreamProxy(spec: String): Boolean {
-        val ok = DnsXResolver.setUpstreamProxy(spec)
-        if (ok) {
-            VodMediaCache.clearResolvedStreamCache()
-        }
-        return ok
-    }
-
-    fun setManualPortalSession(userId: String, userToken: String, sn: String = ""): Boolean {
-        val ok = portalClient.setManualSession(userId, userToken, sn)
-        if (ok) VodMediaCache.clearResolvedStreamCache()
-        return ok
-    }
-
-    fun clearManualPortalSession() {
-        portalClient.clearManualSession()
-        VodMediaCache.clearResolvedStreamCache()
-    }
-
-    fun setKinoBearer(bearer: String) {
-        portalClient.setKinoBearer(bearer)
-    }
-
     suspend fun runDiagnostics(): List<NetworkCheckResult> = withContext(Dispatchers.IO) {
         val results = mutableListOf<NetworkCheckResult>()
 
-        // Layer 1: Portal session state + mode (never expose internal hostnames, IDs, or seeds)
+        // 1. Portal session check (never expose internal hostnames, IDs, or seeds)
         val portalStart = System.currentTimeMillis()
         val sessionOk = runCatching { portalClient.ensureSession() }.getOrDefault(false)
         val portalStatus = portalClient.status()
         val portalElapsed = System.currentTimeMillis() - portalStart
-        val sessionMode = when {
-            !sessionOk -> M3uAndCatalogParser.sanitizeUserErrorMessage(
-                portalStatus.lastError,
-                "Sin sesión activa (usando catálogo local)"
-            )
-            portalStatus.isManual -> "En línea · Sesión manual"
-            portalStatus.isShared -> "En línea · Cuenta compartida"
-            portalStatus.usesSeed -> "En línea · Respaldo (${portalStatus.usableSeeds} tokens)"
-            else -> "En línea · Activación propia"
-        }
-        val proxyTag = if (DnsXResolver.isUpstreamProxyActive()) " (Proxy activo)" else ""
         results += NetworkCheckResult(
-            label = "Capa 1 · Servicio Principal (TV y VOD)",
-            endpoint = "Sesión y catálogo cifrado$proxyTag",
-            status = sessionMode,
+            label = "Servicio Principal (TV y VOD)",
+            endpoint = "Conexión del catálogo",
+            status = if (sessionOk) {
+                "En línea"
+            } else {
+                M3uAndCatalogParser.sanitizeUserErrorMessage(
+                    portalStatus.lastError,
+                    "Sin sesión activa (usando catálogo local)"
+                )
+            },
             latencyMs = portalElapsed,
             isHealthy = sessionOk
         )
 
-        // Layer 2: Multi-DoH resolver pool reachability
-        val dohProbeStart = System.currentTimeMillis()
-        val dohSummary = runCatching { DnsXResolver.probeDohReachability() }.getOrNull()
-        val dohProbeMs = dohSummary?.fastestLatencyMs?.takeIf { it > 0L }
-            ?: (System.currentTimeMillis() - dohProbeStart)
-        results += NetworkCheckResult(
-            label = "Capa 2 · Red DoH Multi-Proveedor",
-            endpoint = "Pool cifrado DNS-over-HTTPS",
-            status = if (dohSummary != null && dohSummary.reachableCount > 0) {
-                "${dohSummary.reachableCount}/${dohSummary.totalChecked} activos"
-            } else {
-                "Sin acceso DoH"
-            },
-            latencyMs = dohProbeMs,
-            isHealthy = (dohSummary?.reachableCount ?: 0) > 0
-        )
-
-        // Layer 3: ISP DNS Poisoning / Hijacking detector (System DNS vs Encrypted DoH)
-        val dnsReport = runCatching {
-            DnsXResolver.lookupSystemVsDoh(portalStatus.preferredHost)
-        }.getOrNull()
-        val (dnsStatusText, dnsHealthy) = when (dnsReport?.verdict) {
-            "dns-distinto" -> "DNS del operador alterado — DoH activo" to true
-            "dns-local-falla" -> "DNS local bloqueado — DoH activo" to true
-            "ok" -> "Sin bloqueo DNS (Sistema y DoH coinciden)" to true
-            else -> "No se pudo verificar DNS seguro" to false
-        }
-        results += NetworkCheckResult(
-            label = "Capa 3 · Integridad DNS del Operador",
-            endpoint = "Detección de bloqueo / secuestro DNS",
-            status = dnsStatusText,
-            latencyMs = dnsReport?.dohMs ?: 0L,
-            isHealthy = dnsHealthy
-        )
-
-        // Layer 4a: Public IP egress / proxy verification
-        val ipStart = System.currentTimeMillis()
-        val ipResult = runCatching {
-            val req = Request.Builder()
-                .url("https://api.ipify.org/?format=json")
-                .header(
-                    "User-Agent",
-                    "${if (cu.mitvplus.raat.BuildConfig.IS_MOBILE) "MiTVPlus-Movil" else "MiTVPlus-TV"}/${cu.mitvplus.raat.BuildConfig.VERSION_NAME}"
-                )
-                .build()
-            DnsXResolver.executeCancellable(client, req).use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val ip = JSONObject(resp.body?.string().orEmpty()).optString("ip", "").trim()
-                if (ip.isEmpty()) error("sin IP")
-                ip
-            }
-        }
-        val ipElapsed = System.currentTimeMillis() - ipStart
-        results += NetworkCheckResult(
-            label = "Capa 4 · Salida IP y Túnel HTTP",
-            endpoint = if (DnsXResolver.isUpstreamProxyActive()) "Vía proxy HTTP configurado" else "Conexión directa de red",
-            status = ipResult.getOrNull()?.let { "IP pública: $it" } ?: "Sin respuesta de salida",
-            latencyMs = ipElapsed,
-            isHealthy = ipResult.isSuccess
-        )
-
-        // Layer 4b: Secondary Streaming & Catalog Edge Checks
+        // 2. Network reachability checks (shows only neutral functional descriptions in UI)
         val targets = listOf(
+            Triple("Resolución DNS segura", "Servicio de nombres", "https://cloudflare-dns.com/dns-query?name=lamovie.org&type=A"),
+            Triple("Resolución DNS de respaldo", "Servicio de respaldo", "https://dns.google/resolve?name=lamovie.org&type=A"),
             Triple("Señal Deportiva HD", "Canales deportivos en línea", "https://www.tvplusgratis.org/espn-en-vivo.php"),
-            Triple("Catálogo VOD Alternativo", "Biblioteca en línea", "https://lamovie.org/wp-api/v1/movies?page=1"),
-            Triple("Listas de Canales IPTV", "Sincronización de listas M3U", "https://iptv-org.github.io")
+            Triple("Catálogo VOD alternativo", "Biblioteca en línea", "https://lamovie.org/wp-api/v1/movies?page=1"),
+            Triple("Listas de canales", "Sincronización de listas", "https://iptv-org.github.io")
         )
         for ((label, displayEndpoint, url) in targets) {
             val start = System.currentTimeMillis()
@@ -762,21 +662,6 @@ class NetworkRepository(
                 )
             }
         }
-
-        // Layer 4c: Live Playback Telemetry Snapshot if active/recorded
-        val snap = LiveHlsBufferInterceptor.telemetrySnapshot()
-        if (snap.manifestCount > 0L || snap.errorCount > 0 || snap.updatedAtMs > 0L) {
-            val sniNote = if (snap.sniMaskActive) " · Camuflaje SNI" else ""
-            val flipNote = if (snap.protocolFlipCount > 0) " · ${snap.protocolFlipCount} cambios HTTP/HTTPS" else ""
-            results += NetworkCheckResult(
-                label = "Telemetría de Reproducción En Vivo",
-                endpoint = "HLS en tiempo real$sniNote$flipNote",
-                status = "${snap.manifestCount} listas · ${snap.errorCount} errores",
-                latencyMs = snap.avgLatencyMs,
-                isHealthy = snap.manifestCount > 0L && snap.lastHttpStatus in listOf(0, 200)
-            )
-        }
-
         results
     }
 

@@ -968,7 +968,6 @@ fun XuperTVApp(
                         preferences = preferences,
                         allVodItems = uiState.vodItems,
                         diagnosticResults = uiState.diagnosticResults,
-                        diagnosticActionMessage = uiState.diagnosticActionMessage,
                         isRunningDiagnostics = uiState.isRunningDiagnostics,
                         m3uStatusMessage = uiState.m3uStatusMessage,
                         isM3uBusy = uiState.isM3uBusy,
@@ -990,12 +989,6 @@ fun XuperTVApp(
                         onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
                         onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },
                         onRunDiagnostics = { viewModel.runNetworkDiagnostics() },
-                        onResetPortalIdentity = { viewModel.resetPortalIdentity() },
-                        onUpdateUpstreamProxy = { spec -> viewModel.updateUpstreamProxy(spec) },
-                        onSaveManualSession = { uid, tok, sn, bearer ->
-                            viewModel.saveManualSessionConfig(uid, tok, sn, bearer)
-                        },
-                        onClearManualSession = { viewModel.clearManualSessionConfig() },
                         onCheckForUpdates = { viewModel.checkForUpdates(autoPrompt = false) },
                         onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
                         onClearWatchHistory = { viewModel.clearWatchHistory() },

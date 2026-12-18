@@ -333,12 +333,7 @@ data class UserPreferencesState(
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val seasonalThemeMode: SeasonalThemeMode = SeasonalThemeMode.AUTO,
     val installedM3uSources: List<M3uAddonSource> = emptyList(),
-    val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList(),
-    val upstreamProxySpec: String = "",
-    val manualUserId: String = "",
-    val manualUserToken: String = "",
-    val manualSn: String = "",
-    val customKinoBearer: String = ""
+    val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList()
 ) {
     fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {
         val ov = perTitleAudioSubOverrides[mediaId] ?: return this

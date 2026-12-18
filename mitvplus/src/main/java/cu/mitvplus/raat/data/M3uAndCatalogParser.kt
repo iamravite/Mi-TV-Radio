@@ -971,11 +971,8 @@ object M3uAndCatalogParser {
 
     /**
      * Selects up to [count] items for the large top Hero Bento showcase:
-     * - On FEATURED/MOVIES/SERIES/NOVELAS, prioritizes the portal's release/estrenos row
-     *   (or row 0 if unavailable) in portal order, then newest/popular items.
-     * - On KIDS and ANIME, respects the section's own curated first row rather than
-     *   pulling cross-category 2026 releases.
-     * - Deduplicates by base program title so multiple seasons of the same series do not crowd the hero.
+     * - Prioritizes newest and most popular movies on FEATURED & MOVIES.
+     * - Prioritizes newest and highest-rated entries within SERIES, KIDS, ANIME, NOVELAS.
      */
     fun selectHeroItems(
         items: List<MediaItem>,
@@ -983,56 +980,8 @@ object M3uAndCatalogParser {
         count: Int = 6
     ): List<MediaItem> {
         if (items.isEmpty()) return emptyList()
-        val valid = items.filter {
-            it.landscapeUrl.isNotBlank() || it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank()
-        }.ifEmpty { items }
-
-        val explicitBanner = if (tab == HomeTab.FEATURED) {
-            valid.filter {
-                it.railName.equals("Destacados", ignoreCase = true) ||
-                    it.railName.equals("Cabecera · Destacados", ignoreCase = true)
-            }
-        } else {
-            emptyList()
-        }
-
-        val preferNewReleases = tab != HomeTab.KIDS && tab != HomeTab.ANIME
-        val curated = if (explicitBanner.isNotEmpty()) {
-            explicitBanner
-        } else {
-            val rowOrder = valid.map { it.railName.trim() }.filter { it.isNotEmpty() }.distinct()
-            val heroRow = if (preferNewReleases) {
-                rowOrder.firstOrNull { row ->
-                    RELEASE_RAIL_REGEX.containsMatchIn(row) || row.equals("2025", ignoreCase = true)
-                } ?: rowOrder.firstOrNull()
-            } else {
-                rowOrder.firstOrNull()
-            }
-            if (heroRow != null) {
-                valid.filter { item ->
-                    item.railName.trim().equals(heroRow, ignoreCase = true) ||
-                        item.effectiveRailNames.any { r -> r.trim().equals(heroRow, ignoreCase = true) }
-                }
-            } else {
-                emptyList()
-            }
-        }
-
-        val curatedIds = curated.mapTo(HashSet()) { it.id }
-        val others = rankNewestAndPopular(valid.filterNot { it.id in curatedIds }, tab)
-        val combined = curated + others
-
-        val picked = mutableListOf<MediaItem>()
-        val seenIds = HashSet<String>()
-        val seenBaseTitles = HashSet<String>()
-        for (item in combined) {
-            if (!seenIds.add(item.id)) continue
-            val baseKey = normalizeForSearch(cleanVodProgramTitle(item.title.ifBlank { item.alias }))
-            if (baseKey.isNotEmpty() && !seenBaseTitles.add(baseKey)) continue
-            picked += item
-            if (picked.size >= count) break
-        }
-        return picked
+        val ranked = rankNewestAndPopular(items, tab)
+        return ranked.distinctBy { it.id }.take(count)
     }
 
     /**
@@ -1940,7 +1889,6 @@ object M3uAndCatalogParser {
             "free.tv series", "free.series" -> "Series gratis"
             "free.kids" -> "Infantil gratis"
             "tv series" -> "Series de TV"
-            "2026" -> "Novedades 2026"
             "2026 peliculas teatrales", "2026 películas teatrales" -> "Estrenos 2026"
             else -> clean
         }
@@ -2026,7 +1974,7 @@ object M3uAndCatalogParser {
                         }
                     }
                 }
-                normTitle == "2026" || normTitle == "novedades 2026" || normTitle == "estrenos 2026" -> {
+                normTitle == "2026" || normTitle == "estrenos 2026" -> {
                     if (rawList.size >= 8) {
                         rawList
                     } else {
@@ -2076,29 +2024,10 @@ object M3uAndCatalogParser {
             curated
         }
 
-        val ordered = if (tab != HomeTab.KIDS && tab != HomeTab.ANIME && pruned.size > 3) {
-            val yearRails = mutableListOf<CatalogRail>()
-            val otherRails = mutableListOf<CatalogRail>()
-            for (rail in pruned) {
-                val n = normalizeForSearch(rail.title)
-                val isRelease2026 = rail.title != allRailTitle &&
-                    (n == "2026" || n == "novedades 2026" || n == "estrenos 2026" ||
-                        n.contains("estrenos") || n.contains("novedad"))
-                if (isRelease2026) yearRails += rail else otherRails += rail
-            }
-            if (yearRails.isNotEmpty() && otherRails.size > 3) {
-                otherRails.take(3) + yearRails + otherRails.drop(3)
-            } else {
-                pruned
-            }
+        return if (pruned.size == 1 && pool.size >= 4) {
+            pruned + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
         } else {
             pruned
-        }
-
-        return if (ordered.size == 1 && pool.size >= 4) {
-            ordered + CatalogRail("Recomendados en ${tab.label}", pool.reversed())
-        } else {
-            ordered
         }
     }
 }

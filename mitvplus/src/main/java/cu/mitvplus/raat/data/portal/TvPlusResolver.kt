@@ -26,12 +26,11 @@ class TvPlusResolver(
         val url: String,
         val headers: Map<String, String>,
         val expiresAtMs: Long,
-        val atMs: Long,
-        val prefix: String = ""
+        val atMs: Long
     )
 
     companion object {
-        private const val FORCE_KEEP_MS = 15_000L // 15s anti-double-tap guard; lets recovery genuinely refresh dead streams
+        private const val FORCE_KEEP_MS = 600_000L // 10 min
         private const val DEAD_COOLDOWN_MS = 60_000L
 
         private val PAGE_URLS: Map<String, String> = mapOf(
@@ -135,12 +134,7 @@ class TvPlusResolver(
 
                 val pageUrl = PAGE_URLS[normCode]
                     ?: "https://www.tvplusgratis.org/$normCode-en-vivo.php"
-                val basePrefixes = listOf("live", "live2", "live3", "live4")
-                val prefixes = if (force && hit != null && hit.prefix.isNotEmpty()) {
-                    basePrefixes.filterNot { it == hit.prefix } + hit.prefix
-                } else {
-                    basePrefixes
-                }
+                val prefixes = listOf("live", "live2", "live3", "live4")
                 val lastReasonRef = AtomicReference("")
                 val winner = coroutineScope {
                     val resultChan = Channel<ResolvedStream>(Channel.BUFFERED)
@@ -167,7 +161,6 @@ class TvPlusResolver(
                     firstValid
                 }
                 if (winner != null) {
-                    deadUntil.remove(normCode)
                     return@runCatching winner
                 }
 
@@ -203,7 +196,7 @@ class TvPlusResolver(
         val decodedBridge = decodeHtmlEntities(bridgeBody)
         val directPlaylist = findPlaylistUrl(decodedBridge)
         if (directPlaylist.isNotEmpty()) {
-            val stored = store(normCode, directPlaylist, bridgeUrl, prefix)
+            val stored = store(normCode, directPlaylist, bridgeUrl)
             return ResolvedStream(
                 url = stored.url,
                 headers = stored.headers,
@@ -238,7 +231,7 @@ class TvPlusResolver(
             mapOf("User-Agent" to "Mozilla/5.0", "Referer" to streamUrl)
         )
         if (manifestCode == 200 && manifestBody.contains("#EXTM3U", ignoreCase = true)) {
-            val stored = store(normCode, manifestUrl, streamUrl, prefix)
+            val stored = store(normCode, manifestUrl, streamUrl)
             return ResolvedStream(
                 url = stored.url,
                 headers = stored.headers,
@@ -250,7 +243,7 @@ class TvPlusResolver(
         return null
     }
 
-    private fun store(code: String, manifestUrl: String, referer: String, prefix: String): CachedChannel {
+    private fun store(code: String, manifestUrl: String, referer: String): CachedChannel {
         val now = System.currentTimeMillis()
         val expMs = expiryFromTokenMs(manifestUrl)
         val expiresAt = if (expMs > now) expMs - 60_000L else now + 45 * 60_000L
@@ -258,8 +251,7 @@ class TvPlusResolver(
             url = manifestUrl,
             headers = mapOf("User-Agent" to "Mozilla/5.0", "Referer" to referer),
             expiresAtMs = expiresAt,
-            atMs = now,
-            prefix = prefix
+            atMs = now
         )
         cache[code] = entry
         return entry

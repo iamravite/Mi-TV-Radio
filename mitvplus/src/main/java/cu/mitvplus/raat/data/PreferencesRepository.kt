@@ -69,11 +69,6 @@ class PreferencesRepository(private val context: Context) {
         val SEASONAL_THEME_MODE = stringPreferencesKey("seasonal_theme_mode")
         val YOUTUBE_SUBSCRIPTIONS_JSON = stringPreferencesKey("youtube_subscriptions_json")
         val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
-        val UPSTREAM_PROXY_SPEC = stringPreferencesKey("upstream_proxy_spec")
-        val MANUAL_USER_ID = stringPreferencesKey("manual_user_id")
-        val MANUAL_USER_TOKEN = stringPreferencesKey("manual_user_token")
-        val MANUAL_SN = stringPreferencesKey("manual_sn")
-        val CUSTOM_KINO_BEARER = stringPreferencesKey("custom_kino_bearer")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
@@ -106,12 +101,7 @@ class PreferencesRepository(private val context: Context) {
             subtitleBackground = enumOrDefault(prefs[Keys.SUBTITLE_BG], SubtitleBackground.OUTLINE),
             seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
             installedM3uSources = m3uSources,
-            youtubeSubscriptions = ytSubs,
-            upstreamProxySpec = prefs[Keys.UPSTREAM_PROXY_SPEC].orEmpty(),
-            manualUserId = prefs[Keys.MANUAL_USER_ID].orEmpty(),
-            manualUserToken = prefs[Keys.MANUAL_USER_TOKEN].orEmpty(),
-            manualSn = prefs[Keys.MANUAL_SN].orEmpty(),
-            customKinoBearer = prefs[Keys.CUSTOM_KINO_BEARER].orEmpty()
+            youtubeSubscriptions = ytSubs
         )
     }
 
@@ -425,22 +415,6 @@ class PreferencesRepository(private val context: Context) {
             subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
             subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
             seasonalThemeMode?.let { prefs[Keys.SEASONAL_THEME_MODE] = it.name }
-        }
-    }
-
-    suspend fun updateNetworkConfig(
-        upstreamProxySpec: String? = null,
-        manualUserId: String? = null,
-        manualUserToken: String? = null,
-        manualSn: String? = null,
-        customKinoBearer: String? = null
-    ) {
-        context.xuperDataStore.edit { prefs ->
-            upstreamProxySpec?.let { prefs[Keys.UPSTREAM_PROXY_SPEC] = it.trim() }
-            manualUserId?.let { prefs[Keys.MANUAL_USER_ID] = it.trim() }
-            manualUserToken?.let { prefs[Keys.MANUAL_USER_TOKEN] = it.trim() }
-            manualSn?.let { prefs[Keys.MANUAL_SN] = it.trim() }
-            customKinoBearer?.let { prefs[Keys.CUSTOM_KINO_BEARER] = it.trim() }
         }
     }
 

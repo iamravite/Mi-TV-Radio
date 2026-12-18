@@ -9,8 +9,6 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.model.BackupStreamUrl
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -238,10 +236,6 @@ internal class LiveResilientDataSource(
     private var teeOverflowed: Boolean = false
 
     private val cachedSourcesByUrl = HashMap<String, HttpDataSource>()
-    private val maskedSniHosts = HashSet<String>()
-    private val flippedProtocolHosts = HashSet<String>()
-    private val clearedDnsHosts = HashSet<String>()
-    private val hostSchemeOverrides = HashMap<String, String>()
 
     private fun isPlaylistUri(uri: Uri): Boolean {
         val raw = uri.toString().lowercase(Locale.US)
@@ -253,40 +247,6 @@ internal class LiveResilientDataSource(
         return host.isNotEmpty() && host in mirrorHostKeys
     }
 
-    private fun applySchemeOverride(uri: Uri, targetScheme: String?): Uri {
-        val cleanScheme = targetScheme?.lowercase(Locale.US)?.takeIf { it == "http" || it == "https" } ?: return uri
-        val curScheme = uri.scheme?.lowercase(Locale.US).orEmpty()
-        if (curScheme == cleanScheme) return uri
-        val host = uri.host.orEmpty()
-        val port = uri.port
-        val builder = uri.buildUpon().scheme(cleanScheme)
-        if ((cleanScheme == "https" && port == 80) || (cleanScheme == "http" && port == 443)) {
-            if (host.isNotBlank()) builder.encodedAuthority(host)
-        }
-        return builder.build()
-    }
-
-    private fun getOrCreateUpstream(mirror: LiveMirrorEndpoint, maskSni: Boolean): HttpDataSource {
-        val key = if (maskSni) "${mirror.url}#sni" else mirror.url
-        return cachedSourcesByUrl.getOrPut(key) {
-            if (maskSni) {
-                val ua = mirror.headers.entries
-                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                    ?: if (BuildConfig.IS_MOBILE) "MiTVPlus-Movil/${BuildConfig.VERSION_NAME}" else "MiTVPlus-TV/${BuildConfig.VERSION_NAME}"
-                OkHttpDataSource.Factory(DnsXResolver.playerStreamOkHttpClient(maskCacheFlySni = true))
-                    .setUserAgent(ua)
-                    .apply {
-                        if (mirror.headers.isNotEmpty()) {
-                            setDefaultRequestProperties(mirror.headers)
-                        }
-                    }
-                    .createDataSource()
-            } else {
-                (mirror.factory ?: endpointFactoryProvider(mirror)).createDataSource()
-            }
-        }
-    }
-
     private fun buildMirrorDataSpec(
         baseSpec: DataSpec,
         mirror: LiveMirrorEndpoint,
@@ -295,7 +255,7 @@ internal class LiveResilientDataSource(
     ): DataSpec {
         val origUri = baseSpec.uri
         val mirrorUri = Uri.parse(mirror.url)
-        val rawRewrittenUri = if (isSameMirrorGroup(origUri) || mirrors.size == 1) {
+        val rewrittenUri = if (isSameMirrorGroup(origUri) || mirrors.size == 1) {
             val origPath = origUri.encodedPath.orEmpty()
             val isRootPlaylist = isPlaylistRequest &&
                 (origUri.toString() == mirrors.firstOrNull()?.url || origPath in mirrorRootPaths)
@@ -314,8 +274,6 @@ internal class LiveResilientDataSource(
         } else {
             origUri
         }
-        val effectiveHost = rawRewrittenUri.host?.trim()?.lowercase(Locale.US).orEmpty()
-        val rewrittenUri = applySchemeOverride(rawRewrittenUri, hostSchemeOverrides[effectiveHost])
         val builder = baseSpec.buildUpon()
             .setUri(rewrittenUri)
             .setPosition(startPos)
@@ -432,7 +390,7 @@ internal class LiveResilientDataSource(
             }
         }
 
-        val maxAttempts = if (mirrorCount > 1) maxOf(5, minOf(mirrorCount * 3, 14)) else 5
+        val maxAttempts = if (mirrorCount > 1) mirrorCount * 2 else 2
         var lastErr: IOException? = null
         var retriedSameHost = false
         var attempt = 0
@@ -440,53 +398,23 @@ internal class LiveResilientDataSource(
         while (attempt < maxAttempts) {
             checkInterrupted()
             val mirror = mirrors[currentMirrorIdx]
-            val mirrorSpec = buildMirrorDataSpec(baseSpec, mirror, startPos, reqLen)
-            val host = mirrorSpec.uri.host?.trim()?.lowercase(Locale.US).orEmpty()
-            val useMaskedSni = host.isNotEmpty() && maskedSniHosts.contains(host)
-            val upstream = getOrCreateUpstream(mirror, maskSni = useMaskedSni)
+            val upstream = cachedSourcesByUrl.getOrPut(mirror.url) {
+                (mirror.factory ?: endpointFactoryProvider(mirror)).createDataSource()
+            }
             activeUpstream = upstream
-            val t0 = System.currentTimeMillis()
+            val mirrorSpec = buildMirrorDataSpec(baseSpec, mirror, startPos, reqLen)
 
             try {
                 val len = upstream.open(mirrorSpec)
-                val latency = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 upstreamOpened = true
                 openedUri = upstream.uri ?: mirrorSpec.uri
                 sessionState.setIndex(currentMirrorIdx, mirrorCount)
-                LiveHlsBufferInterceptor.recordNetworkSuccess(host, latency, useMaskedSni)
                 return len
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
-                val scheme = mirrorSpec.uri.scheme?.lowercase(Locale.US).orEmpty()
-                val isRecoverableEdgeCode = e.responseCode in setOf(403, 451, 502, 503, 504)
-                if (isRecoverableEdgeCode &&
-                    host.isNotEmpty() &&
-                    !maskedSniHosts.contains(host) &&
-                    DnsXResolver.isCacheFlyHost(host)
-                ) {
-                    Log.w(TAG, "CacheFly host $host returned ${e.responseCode}, retrying with masked SNI")
-                    maskedSniHosts.add(host)
-                    hostSchemeOverrides[host] = "https"
-                    attempt++
-                    continue
-                }
-                if (isRecoverableEdgeCode &&
-                    host.isNotEmpty() &&
-                    !flippedProtocolHosts.contains(host) &&
-                    (scheme == "http" || scheme == "https")
-                ) {
-                    flippedProtocolHosts.add(host)
-                    hostSchemeOverrides[host] = if (scheme == "https") "http" else "https"
-                    LiveHlsBufferInterceptor.recordProtocolFlip()
-                    attempt++
-                    continue
-                }
-                LiveHlsBufferInterceptor.recordNetworkError(host, e.responseCode, "HTTP ${e.responseCode}")
-                if (e.responseCode != 404 && e.responseCode != 410) {
-                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
-                }
+                VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
                 if (mirrorCount > 1) {
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
@@ -497,28 +425,12 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
-                val scheme = mirrorSpec.uri.scheme?.lowercase(Locale.US).orEmpty()
-                LiveHlsBufferInterceptor.recordNetworkError(host, 0, io.message ?: "error de conexión")
-                if (host.isNotEmpty() && !maskedSniHosts.contains(host) && DnsXResolver.isCacheFlyHost(host)) {
-                    Log.w(TAG, "CacheFly host $host failed (${io.message}), retrying with masked SNI")
-                    maskedSniHosts.add(host)
-                    hostSchemeOverrides[host] = "https"
-                } else if (host.isNotEmpty() && !flippedProtocolHosts.contains(host) && (scheme == "http" || scheme == "https")) {
-                    flippedProtocolHosts.add(host)
-                    hostSchemeOverrides[host] = if (scheme == "https") "http" else "https"
-                    LiveHlsBufferInterceptor.recordProtocolFlip()
-                } else if (host.isNotEmpty() && !clearedDnsHosts.contains(host)) {
-                    clearedDnsHosts.add(host)
-                    clearDnsForUrl(mirrorSpec.uri.toString())
-                } else if (!retriedSameHost && !isRetry && mirrorCount <= 2) {
+                if (!retriedSameHost && !isRetry) {
                     retriedSameHost = true
                 } else if (mirrorCount > 1) {
-                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
                     clearDnsForUrl(mirror.url)
                     currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
                     retriedSameHost = false
-                } else {
-                    VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 60_000L)
                 }
             }
 
