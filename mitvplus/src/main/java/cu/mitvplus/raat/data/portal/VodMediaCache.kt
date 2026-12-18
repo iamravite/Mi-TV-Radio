@@ -98,6 +98,7 @@ object VodMediaCache {
     private val resolutionCache = ConcurrentHashMap<String, CachedResolution>()
     private val inFlightVodResolves = ConcurrentHashMap<String, CompletableDeferred<Result<ResolvedStream>>>()
     private val vodHostDegradedUntil = ConcurrentHashMap<String, Long>()
+    private val liveHostBlockedUntil = ConcurrentHashMap<String, Long>()
     private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun extractVodHost(urlOrHost: String?): String {
@@ -117,7 +118,44 @@ object VodMediaCache {
         vodHostDegradedUntil[host] = System.currentTimeMillis() + cooldownMs.coerceAtLeast(5_000L)
     }
 
+    fun markLiveHostBlocked403(urlOrHost: String?, cooldownMs: Long = 180_000L) {
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return
+        liveHostBlockedUntil[host] = System.currentTimeMillis() + cooldownMs.coerceAtLeast(15_000L)
+    }
+
+    fun isLiveHostBlocked403(urlOrHost: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return false
+        val until = liveHostBlockedUntil[host] ?: return false
+        if (nowMs >= until) {
+            liveHostBlockedUntil.remove(host, until)
+            return false
+        }
+        return true
+    }
+
+    fun clearLiveHostDegraded(urlOrHost: String?) {
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return
+        vodHostDegradedUntil.remove(host)
+        liveHostBlockedUntil.remove(host)
+    }
+
+    fun liveCdnDegradationRank(urlOrHost: String?, nowMs: Long = System.currentTimeMillis()): Int {
+        if (isLiveHostBlocked403(urlOrHost, nowMs)) return 2
+        val host = extractVodHost(urlOrHost)
+        if (host.isEmpty()) return 0
+        val until = vodHostDegradedUntil[host] ?: return 0
+        if (nowMs >= until) {
+            vodHostDegradedUntil.remove(host, until)
+            return 0
+        }
+        return 1
+    }
+
     fun isVodCdnHostDegraded(urlOrHost: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isLiveHostBlocked403(urlOrHost, nowMs)) return true
         val host = extractVodHost(urlOrHost)
         if (host.isEmpty()) return false
         val until = vodHostDegradedUntil[host] ?: return false
@@ -130,6 +168,7 @@ object VodMediaCache {
 
     fun clearDegradedVodCdnHosts() {
         vodHostDegradedUntil.clear()
+        liveHostBlockedUntil.clear()
     }
 
     fun reorderHealthyMirrors(stream: ResolvedStream): ResolvedStream {

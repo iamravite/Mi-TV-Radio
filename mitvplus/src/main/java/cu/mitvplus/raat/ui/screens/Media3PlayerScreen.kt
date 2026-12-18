@@ -2292,7 +2292,11 @@ fun Media3PlayerHost(
                             ?: backups.getOrNull(backupIndex)?.url
                             ?: resolvedStream?.url
                         if (!failingLiveUrl.isNullOrBlank()) {
-                            VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 25_000L)
+                            if (blockedError) {
+                                VodMediaCache.markLiveHostBlocked403(failingLiveUrl, cooldownMs = 180_000L)
+                            } else {
+                                VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 6_000L)
+                            }
                         }
                         isBuffering = true
                         if (isDecoderOrRendererError) {
@@ -2312,7 +2316,11 @@ fun Media3PlayerHost(
                         ?: backups.getOrNull(backupIndex)?.url
                         ?: resolvedStream?.url
                     if (!failingLiveUrl.isNullOrBlank()) {
-                        VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 25_000L)
+                        if (blockedError) {
+                            VodMediaCache.markLiveHostBlocked403(failingLiveUrl, cooldownMs = 180_000L)
+                        } else {
+                            VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 6_000L)
+                        }
                     }
                     if (liveAutoRecoveryCount >= 1) {
                         autoResetNextRetry = true
@@ -3153,7 +3161,7 @@ fun Media3PlayerHost(
                     ?: resolvedStream?.url
                     ?: ""
                 if (failingLiveUrl.isNotBlank()) {
-                    VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 25_000L)
+                    VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 6_000L)
                 }
                 DnsXResolver.clearCache(runCatching { Uri.parse(failingLiveUrl).host }.getOrNull())
                 val backups = resolvedStream?.backupUrls.orEmpty()
@@ -3421,7 +3429,7 @@ fun Media3PlayerHost(
                                 ?: backups.getOrNull(backupIndex)?.url
                                 ?: resolvedStream?.url
                             if (!failingLiveUrl.isNullOrBlank()) {
-                                VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 25_000L)
+                                VodMediaCache.markVodCdnHostDegraded(failingLiveUrl, cooldownMs = 6_000L)
                             }
                             DnsXResolver.cancelAndCloseLiveStreamConnections()
                         }
@@ -3468,7 +3476,7 @@ fun Media3PlayerHost(
                                 ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
                                 ?: resolvedStream?.url
                             if (!activeUrl.isNullOrBlank()) {
-                                VodMediaCache.markVodCdnHostDegraded(activeUrl, cooldownMs = 25_000L)
+                                VodMediaCache.markVodCdnHostDegraded(activeUrl, cooldownMs = 6_000L)
                             }
                         }
                         activeStreamOverrideUrl = null

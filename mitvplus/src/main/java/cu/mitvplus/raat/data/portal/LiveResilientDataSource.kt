@@ -120,6 +120,8 @@ internal class LiveMirrorSessionState(initialIndex: Int = 0) {
     private val delegatedEdgeOwnerIdx = ConcurrentHashMap<String, Int>()
     private val hostPreferredScheme = ConcurrentHashMap<String, String>()
     private val hostMaskedSni = ConcurrentHashMap<String, Boolean>()
+    private val mirrorLastSuccessAtMs = ConcurrentHashMap<Int, Long>()
+    private val mirrorBlocked403Until = ConcurrentHashMap<Int, Long>()
 
     fun getIndex(size: Int): Int {
         if (size <= 0) return 0
@@ -136,6 +138,61 @@ internal class LiveMirrorSessionState(initialIndex: Int = 0) {
         val next = (expectedIdx + 1) % size
         indexRef.compareAndSet(expectedIdx, next)
         return indexRef.get().coerceIn(0, size - 1)
+    }
+
+    fun recordMirrorSuccess(mirrorIdx: Int) {
+        if (mirrorIdx >= 0) {
+            mirrorLastSuccessAtMs[mirrorIdx] = System.currentTimeMillis()
+            mirrorBlocked403Until.remove(mirrorIdx)
+        }
+    }
+
+    fun hasMirrorSucceeded(mirrorIdx: Int): Boolean =
+        mirrorIdx >= 0 && mirrorLastSuccessAtMs.containsKey(mirrorIdx)
+
+    fun markMirrorBlocked403(mirrorIdx: Int, cooldownMs: Long = 180_000L) {
+        if (mirrorIdx >= 0) {
+            mirrorBlocked403Until[mirrorIdx] = System.currentTimeMillis() + cooldownMs
+        }
+    }
+
+    fun isMirrorBlocked403(mirrorIdx: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = mirrorBlocked403Until[mirrorIdx] ?: return false
+        if (nowMs >= until) {
+            mirrorBlocked403Until.remove(mirrorIdx, until)
+            return false
+        }
+        return true
+    }
+
+    fun selectNextMirrorIndex(
+        currentIdx: Int,
+        failedMirrors: BooleanArray,
+        mirrors: List<LiveMirrorEndpoint>,
+        allowBlocked403: Boolean
+    ): Int? {
+        val size = mirrors.size
+        if (size <= 1) return null
+        val now = System.currentTimeMillis()
+        // First pass: unfailed, non-403-blocked mirrors ordered by degradation rank (0 before 1)
+        var bestFallbackDegraded: Int? = null
+        for (offset in 1 until size) {
+            val candidate = (currentIdx + offset) % size
+            if (failedMirrors[candidate]) continue
+            if (isMirrorBlocked403(candidate, now) || VodMediaCache.isLiveHostBlocked403(mirrors[candidate].url, now)) {
+                continue
+            }
+            val rank = VodMediaCache.liveCdnDegradationRank(mirrors[candidate].url, now)
+            if (rank == 0) return candidate
+            if (bestFallbackDegraded == null) bestFallbackDegraded = candidate
+        }
+        if (bestFallbackDegraded != null) return bestFallbackDegraded
+        if (!allowBlocked403) return null
+        for (offset in 1 until size) {
+            val candidate = (currentIdx + offset) % size
+            if (!failedMirrors[candidate]) return candidate
+        }
+        return null
     }
 
     fun recordRedirectHost(host: String?, mirrorIdx: Int) {
@@ -209,7 +266,9 @@ class LiveResilientDataSourceFactory(
 ) : DataSource.Factory {
 
     private val sessionState = LiveMirrorSessionState(
-        initialIndex = mirrors.indexOfFirst { !VodMediaCache.isVodCdnHostDegraded(it.url) }.coerceAtLeast(0)
+        initialIndex = mirrors.indices
+            .minByOrNull { VodMediaCache.liveCdnDegradationRank(mirrors[it].url) }
+            ?: 0
     )
 
     override fun createDataSource(): DataSource {
@@ -247,9 +306,10 @@ class LiveResilientDataSourceFactory(
                 }
             }
             if (all.size <= 1) return all
-            val healthy = all.filterNot { isHostDegraded(it.url) }
-            val degraded = all.filter { isHostDegraded(it.url) }
-            return healthy + degraded
+            return all.sortedBy { endpoint ->
+                val rank = VodMediaCache.liveCdnDegradationRank(endpoint.url)
+                if (rank > 0) rank else if (isHostDegraded(endpoint.url)) 1 else 0
+            }
         }
     }
 }
@@ -549,11 +609,16 @@ internal class LiveResilientDataSource(
         val baseInMirrorHosts = baseHost.isNotEmpty() && baseHost in mirrorHostKeys
 
         currentMirrorIdx = sessionState.getIndex(mirrorCount)
-        if (VodMediaCache.isVodCdnHostDegraded(mirrors[currentMirrorIdx].url)) {
-            val healthyIdx = mirrors.indexOfFirst { !VodMediaCache.isVodCdnHostDegraded(it.url) }
-            if (healthyIdx >= 0) {
-                currentMirrorIdx = healthyIdx
-                sessionState.setIndex(healthyIdx, mirrorCount)
+        if (sessionState.isMirrorBlocked403(currentMirrorIdx) ||
+            VodMediaCache.liveCdnDegradationRank(mirrors[currentMirrorIdx].url) > 0
+        ) {
+            val bestIdx = mirrors.indices.minByOrNull { idx ->
+                val sessionBlockPenalty = if (sessionState.isMirrorBlocked403(idx)) 10 else 0
+                sessionBlockPenalty + VodMediaCache.liveCdnDegradationRank(mirrors[idx].url)
+            }
+            if (bestIdx != null && bestIdx != currentMirrorIdx) {
+                currentMirrorIdx = bestIdx
+                sessionState.setIndex(bestIdx, mirrorCount)
             }
         }
 
@@ -564,19 +629,66 @@ internal class LiveResilientDataSource(
                 ?: sessionState.recordEdgeHostIfAbsent(baseHost, currentMirrorIdx)
         }
         if (!baseInMirrorHosts && baseHost.isNotEmpty() && initialOwnerIdx in 0 until mirrorCount && !isRetry) {
-            currentMirrorIdx = initialOwnerIdx
+            if (!sessionState.isMirrorBlocked403(initialOwnerIdx) &&
+                !VodMediaCache.isLiveHostBlocked403(mirrors[initialOwnerIdx].url)
+            ) {
+                currentMirrorIdx = initialOwnerIdx
+            }
         }
 
-        val maxAttempts = (mirrorCount * 3) + 4
+        val maxAttempts = (mirrorCount * 4) + 6
         val failedMirrors = BooleanArray(mirrorCount)
         var lastErr: IOException? = null
-        var retriedDnsRotate = false
+        var lastRetryableErr: IOException? = null
+        var dnsRotateCount = 0
         var retriedSchemeFlip = false
         var retriedMaskSni = false
         var schemeOverride: String? = sessionState.preferredSchemeFor(baseHost)
         var useMaskedSni = sessionState.usesMaskedSni(baseHost) && maskedSniFactoryProvider != null
         var attemptedCrossMirrorEdgeRewrite = false
         var attempt = 0
+
+        fun throwFinalFailure(): Nothing {
+            val finalErr = lastErr
+            if (finalErr is HttpDataSource.InvalidResponseCodeException &&
+                (finalErr.responseCode == 403 || finalErr.responseCode == 451)
+            ) {
+                if (lastRetryableErr != null) {
+                    throw lastRetryableErr!!
+                }
+                if (attemptedCrossMirrorEdgeRewrite) {
+                    throw IOException("Fallback CDN mirror rejected segment ($baseHost: HTTP ${finalErr.responseCode})")
+                }
+            }
+            throw finalErr ?: lastRetryableErr ?: IOException("Failed to open Live stream: ${baseSpec.uri}")
+        }
+
+        fun switchToNextMirror(reason: String, fallbackErr: IOException, isBlockedFailure: Boolean = false): Boolean {
+            if (mirrorCount <= 1) return false
+            if (sessionState.hasMirrorSucceeded(currentMirrorIdx) && !isBlockedFailure) {
+                return false
+            }
+            failedMirrors[currentMirrorIdx] = true
+            val allowBlockedFallback = lastRetryableErr == null && !sessionState.hasMirrorSucceeded(initialOwnerIdx)
+            val nextIdx = sessionState.selectNextMirrorIndex(
+                currentIdx = currentMirrorIdx,
+                failedMirrors = failedMirrors,
+                mirrors = mirrors,
+                allowBlocked403 = allowBlockedFallback
+            ) ?: return false
+            val prevIdx = currentMirrorIdx
+            currentMirrorIdx = nextIdx
+            sessionState.setIndex(nextIdx, mirrorCount)
+            LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, reason)
+            attemptedCrossMirrorEdgeRewrite = !baseInMirrorHosts && currentMirrorIdx != initialOwnerIdx
+            dnsRotateCount = 0
+            retriedSchemeFlip = false
+            retriedMaskSni = false
+            schemeOverride = null
+            useMaskedSni = false
+            if (failedMirrors.all { it }) return false
+            return true
+        }
 
         while (attempt < maxAttempts) {
             checkInterrupted()
@@ -595,7 +707,7 @@ internal class LiveResilientDataSource(
                 mirrorIdx = currentMirrorIdx,
                 startPos = startPos,
                 reqLen = reqLen,
-                resetRedirectedPlaylist = isRetry || retriedDnsRotate || retriedSchemeFlip || retriedMaskSni || attempt > 0,
+                resetRedirectedPlaylist = isRetry || dnsRotateCount > 0 || retriedSchemeFlip || retriedMaskSni || attempt > 0,
                 schemeOverride = schemeOverride,
                 forceMaskSni = useMaskedSni
             )
@@ -603,29 +715,20 @@ internal class LiveResilientDataSource(
             if (mirrorSpec.uri.toString().toHttpUrlOrNull() == null) {
                 val fixed = sanitizeUri(mirrorSpec.uri)
                 if (fixed.toString().toHttpUrlOrNull() == null) {
+                    val malformedErr = IOException("Malformed stream URL: ${mirrorSpec.uri}")
+                    lastErr = malformedErr
+                    lastRetryableErr = malformedErr
                     LiveDebugTelemetry.recordLoadError(
                         kind = if (isPlaylistRequest) "M3U" else "SEG",
                         host = baseHost,
                         detail = "InvalidUri: ${mirrorSpec.uri}",
                         willRetry = mirrorCount > 1
                     )
-                    if (mirrorCount > 1) {
-                        failedMirrors[currentMirrorIdx] = true
-                        if (failedMirrors.all { it }) {
-                            throw IOException("Malformed stream URL: ${mirrorSpec.uri}")
-                        }
-                        val prevIdx = currentMirrorIdx
-                        currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
-                        LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, "MalformedURL")
-                        schemeOverride = null
-                        useMaskedSni = false
-                        retriedDnsRotate = false
-                        retriedSchemeFlip = false
-                        retriedMaskSni = false
-                        attempt++
-                        continue
+                    if (!switchToNextMirror("MalformedURL", malformedErr)) {
+                        throwFinalFailure()
                     }
-                    throw IOException("Malformed stream URL: ${mirrorSpec.uri}")
+                    attempt++
+                    continue
                 }
             }
 
@@ -640,6 +743,7 @@ internal class LiveResilientDataSource(
             )
             activeUpstream = upstream
 
+            var usedDnsBackoff = false
             try {
                 var len = upstream.open(mirrorSpec)
                 upstreamOpened = true
@@ -650,13 +754,16 @@ internal class LiveResilientDataSource(
                 if (wasRedirected && baseInMirrorHosts) {
                     sessionState.recordRedirectHost(resolvedHost, currentMirrorIdx)
                 }
-                if (schemeOverride != null && targetHost.isNotEmpty()) {
-                    sessionState.setPreferredScheme(targetHost, schemeOverride)
+                val appliedScheme = schemeOverride
+                if (appliedScheme != null && targetHost.isNotEmpty()) {
+                    sessionState.setPreferredScheme(targetHost, appliedScheme)
                 }
                 if (canUseMaskedClient && targetHost.isNotEmpty()) {
                     sessionState.setMaskedSni(targetHost, true)
                     sessionState.setPreferredScheme(targetHost, "https")
                 }
+                sessionState.recordMirrorSuccess(currentMirrorIdx)
+                VodMediaCache.clearLiveHostDegraded(mirror.url)
                 LiveDebugTelemetry.recordHostAndMirror(
                     host = resolvedHost.ifEmpty { mirrorSpec.uri.host.orEmpty() },
                     mirrorIdx = currentMirrorIdx,
@@ -684,23 +791,27 @@ internal class LiveResilientDataSource(
                 closeUpstreamQuietly()
                 if (e.responseCode == 416) throw e
                 lastErr = e
+                if (e.responseCode >= 500 || e.responseCode == 408 || e.responseCode == 429) {
+                    lastRetryableErr = e
+                }
                 val failHost = mirrorSpec.uri.host.orEmpty()
                 val failKind = if (isPlaylistRequest) "M3U" else "SEG"
                 LiveDebugTelemetry.recordLoadError(failKind, failHost, "HTTP ${e.responseCode}", willRetry = true)
 
                 // If a cross-mirror rewritten delegated edge segment returns 404, the new mirror
-                // uses different segment filenames: keep the new healthy mirror selected, mark the
-                // original broken mirror degraded, and exit immediately so ExoPlayer reloads playlist.
+                // uses different segment filenames: keep the new mirror selected and throw a retryable
+                // IOException so ExoPlayer reloads the playlist on the new mirror instead of fatal 404.
                 if (attemptedCrossMirrorEdgeRewrite && e.responseCode == 404) {
                     mirrors.getOrNull(initialOwnerIdx)?.let { brokenMirror ->
-                        VodMediaCache.markVodCdnHostDegraded(brokenMirror.url, cooldownMs = 25_000L)
+                        VodMediaCache.markVodCdnHostDegraded(brokenMirror.url, cooldownMs = 8_000L)
                     }
                     sessionState.setIndex(currentMirrorIdx, mirrorCount)
-                    throw e
+                    throw IOException("Cross-mirror edge segment changed ($failHost: HTTP 404)")
                 }
 
                 // Step 1 (WebOS proxy.js rescue): CacheFly masked SNI on 403/451
-                if ((e.responseCode == 403 || e.responseCode == 451) &&
+                val isBlockedHttp = e.responseCode == 403 || e.responseCode == 451
+                if (isBlockedHttp &&
                     !retriedMaskSni &&
                     maskedSniFactoryProvider != null &&
                     DnsXResolver.isCacheFlyHost(failHost)
@@ -709,7 +820,7 @@ internal class LiveResilientDataSource(
                     useMaskedSni = true
                     DnsXResolver.evictLiveConnections()
                     LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "SNI cachefly.net")
-                } else if ((e.responseCode == 403 || e.responseCode == 451) &&
+                } else if (isBlockedHttp &&
                     !retriedSchemeFlip &&
                     mirrorSpec.uri.scheme?.lowercase(Locale.US).let { it == "http" || it == "https" }
                 ) {
@@ -719,44 +830,58 @@ internal class LiveResilientDataSource(
                     schemeOverride = flipScheme(mirrorSpec.uri.scheme)
                     DnsXResolver.evictLiveConnections()
                     LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "proto->$schemeOverride")
-                } else if (e.responseCode >= 500 && !retriedDnsRotate && !isProgressiveLiveStream) {
-                    // Step 3: On 500/502/503/504, evict pooled sockets & rotate DNS IP before abandoning host
-                    retriedDnsRotate = true
+                } else if (isBlockedHttp &&
+                    !retriedMaskSni &&
+                    maskedSniFactoryProvider != null
+                ) {
+                    // Step 2b: Try CacheFly masked SNI once even for new/unlisted CDN edge IPs before giving up 403
+                    retriedMaskSni = true
+                    useMaskedSni = true
+                    DnsXResolver.evictLiveConnections()
+                    LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "SNI cachefly.net")
+                } else if (e.responseCode >= 500 && dnsRotateCount < 2 && !isProgressiveLiveStream) {
+                    // Step 3: On 500/502/503/504, evict pooled sockets & rotate DNS IP up to 2 times before leaving mirror
+                    dnsRotateCount += 1
+                    usedDnsBackoff = true
                     DnsXResolver.evictLiveConnections()
                     DnsXResolver.rotateHostIp(failHost)
-                    LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "HTTP ${e.responseCode} IP-rot")
+                    LiveDebugTelemetry.recordMirrorRetry(
+                        currentMirrorIdx,
+                        mirrorCount,
+                        failHost,
+                        "HTTP ${e.responseCode} IP-rot#$dnsRotateCount"
+                    )
                 } else if (mirrorCount > 1) {
-                    failedMirrors[currentMirrorIdx] = true
-                    if (e.responseCode >= 500 || e.responseCode == 403 || e.responseCode == 410) {
-                        VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 25_000L)
+                    val isPinned = sessionState.hasMirrorSucceeded(currentMirrorIdx)
+                    if (isBlockedHttp) {
+                        sessionState.markMirrorBlocked403(currentMirrorIdx)
+                        VodMediaCache.markLiveHostBlocked403(mirror.url, cooldownMs = 180_000L)
+                    } else if (!isPinned && (e.responseCode >= 500 || e.responseCode == 410)) {
+                        VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 6_000L)
                     }
-                    if (failedMirrors.all { it }) throw e
-                    val prevIdx = currentMirrorIdx
-                    currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
-                    LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, "HTTP ${e.responseCode}")
-                    attemptedCrossMirrorEdgeRewrite = !baseInMirrorHosts && currentMirrorIdx != initialOwnerIdx
-                    retriedDnsRotate = false
-                    retriedSchemeFlip = false
-                    retriedMaskSni = false
-                    schemeOverride = null
-                    useMaskedSni = false
-                } else if (e.responseCode == 404 && !isPlaylistRequest && !isProgressiveLiveStream && !retriedDnsRotate) {
-                    retriedDnsRotate = true
+                    if (!switchToNextMirror("HTTP ${e.responseCode}", e, isBlockedFailure = isBlockedHttp)) {
+                        throwFinalFailure()
+                    }
+                } else if (e.responseCode == 404 && !isPlaylistRequest && !isProgressiveLiveStream && dnsRotateCount == 0) {
+                    dnsRotateCount += 1
+                    usedDnsBackoff = true
                     DnsXResolver.evictLiveConnections()
                     DnsXResolver.rotateHostIp(failHost)
                     LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "HTTP 404")
                 } else {
-                    throw e
+                    throwFinalFailure()
                 }
             } catch (io: IOException) {
                 closeUpstreamQuietly()
                 if (Thread.currentThread().isInterrupted) throw io
                 lastErr = io
+                lastRetryableErr = io
                 val failHost = mirrorSpec.uri.host.orEmpty()
                 val ioReason = "${io.javaClass.simpleName}: ${io.message.orEmpty()}"
 
-                if (!retriedDnsRotate && !isProgressiveLiveStream) {
-                    retriedDnsRotate = true
+                if (dnsRotateCount < 2 && !isProgressiveLiveStream) {
+                    dnsRotateCount += 1
+                    usedDnsBackoff = true
                     DnsXResolver.evictLiveConnections()
                     DnsXResolver.rotateHostIp(failHost)
                     LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, ioReason)
@@ -777,17 +902,12 @@ internal class LiveResilientDataSource(
                     DnsXResolver.evictLiveConnections()
                     LiveDebugTelemetry.recordMirrorRetry(currentMirrorIdx, mirrorCount, failHost, "proto->$schemeOverride")
                 } else if (mirrorCount > 1) {
-                    failedMirrors[currentMirrorIdx] = true
-                    if (failedMirrors.all { it }) throw io
-                    val prevIdx = currentMirrorIdx
-                    currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrorCount)
-                    LiveDebugTelemetry.recordMirrorSwitch(prevIdx, currentMirrorIdx, mirrorCount, ioReason)
-                    attemptedCrossMirrorEdgeRewrite = !baseInMirrorHosts && currentMirrorIdx != initialOwnerIdx
-                    retriedDnsRotate = false
-                    retriedSchemeFlip = false
-                    retriedMaskSni = false
-                    schemeOverride = null
-                    useMaskedSni = false
+                    if (!sessionState.hasMirrorSucceeded(currentMirrorIdx)) {
+                        VodMediaCache.markVodCdnHostDegraded(mirror.url, cooldownMs = 6_000L)
+                    }
+                    if (!switchToNextMirror(ioReason, io, isBlockedFailure = false)) {
+                        throwFinalFailure()
+                    }
                 } else {
                     LiveDebugTelemetry.recordLoadError(if (isPlaylistRequest) "M3U" else "SEG", failHost, ioReason, willRetry = false)
                     throw io
@@ -796,7 +916,12 @@ internal class LiveResilientDataSource(
 
             attempt++
             if (attempt < maxAttempts) {
-                val sleepMs = if (retriedDnsRotate || retriedSchemeFlip || retriedMaskSni) 65L else 35L
+                val sleepMs = when {
+                    usedDnsBackoff && dnsRotateCount >= 2 -> 240L
+                    usedDnsBackoff -> 120L
+                    retriedSchemeFlip || retriedMaskSni -> 65L
+                    else -> 35L
+                }
                 try {
                     Thread.sleep(sleepMs)
                 } catch (_: InterruptedException) {
@@ -805,7 +930,7 @@ internal class LiveResilientDataSource(
                 }
             }
         }
-        throw lastErr ?: IOException("Failed to open Live stream: ${baseSpec.uri}")
+        throwFinalFailure()
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -866,8 +991,19 @@ internal class LiveResilientDataSource(
                 // cleanly retry the segment from byte 0 on the next mirror instead.
                 if (!isProgressiveLiveStream && !isPlaylistRequest && currentPosition > 0L) {
                     closeUpstreamQuietly()
-                    if (mirrors.size > 1) {
-                        sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
+                    val activeHostNow = openedUri?.host ?: base.uri.host
+                    DnsXResolver.evictLiveConnections()
+                    DnsXResolver.rotateHostIp(activeHostNow)
+                    if (mirrors.size > 1 && !sessionState.hasMirrorSucceeded(currentMirrorIdx)) {
+                        val nextMidReadIdx = sessionState.selectNextMirrorIndex(
+                            currentIdx = currentMirrorIdx,
+                            failedMirrors = BooleanArray(mirrors.size) { it == currentMirrorIdx },
+                            mirrors = mirrors,
+                            allowBlocked403 = false
+                        )
+                        if (nextMidReadIdx != null) {
+                            sessionState.setIndex(nextMidReadIdx, mirrors.size)
+                        }
                     }
                     throw io
                 }
@@ -880,7 +1016,16 @@ internal class LiveResilientDataSource(
                     C.LENGTH_UNSET.toLong()
                 }
                 if (mirrors.size > 1) {
-                    currentMirrorIdx = sessionState.advanceFrom(currentMirrorIdx, mirrors.size)
+                    val nextIdx = sessionState.selectNextMirrorIndex(
+                        currentIdx = currentMirrorIdx,
+                        failedMirrors = BooleanArray(mirrors.size) { it == currentMirrorIdx },
+                        mirrors = mirrors,
+                        allowBlocked403 = true
+                    )
+                    if (nextIdx != null) {
+                        currentMirrorIdx = nextIdx
+                        sessionState.setIndex(nextIdx, mirrors.size)
+                    }
                 }
                 openWithMirrorFailover(
                     baseSpec = base,

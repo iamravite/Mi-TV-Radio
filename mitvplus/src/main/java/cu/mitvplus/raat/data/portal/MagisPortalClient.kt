@@ -2225,7 +2225,7 @@ class MagisPortalClient(
                 if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
                 val liveCdns = rawLiveCdns.sortedBy { cdn ->
                     val scheme = liveCdnSchemeFor(cdn.cflHost)
-                    if (VodMediaCache.isVodCdnHostDegraded("$scheme://${cdn.cflHost}/")) 1 else 0
+                    VodMediaCache.liveCdnDegradationRank("$scheme://${cdn.cflHost}/")
                 }
 
                 val primary = liveCdns.first()
