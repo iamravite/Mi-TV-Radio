@@ -2178,6 +2178,12 @@ class MagisPortalClient(
                     error("No se pudo conectar con TV")
                 }
 
+                // Start SLB fetch in parallel with startPlayLive so cold/forced channel opens
+                // do not pay two sequential portal round-trips.
+                val slbDeferred = CoroutineScope(currentCoroutineContext() + SupervisorJob(currentCoroutineContext()[Job])).async {
+                    runCatching { getSlbInfo(forceRefresh = force) }
+                        .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
+                }
                 val triedSeeds = mutableSetOf<String>()
                 if (usesSeed && activeSeed != null) {
                     triedSeeds += activeSeed!!.identity()
@@ -2304,7 +2310,10 @@ class MagisPortalClient(
                 }
 
                 val addrList = playRes?.optJSONArray("liveAddressList")
-                    ?: throw (lastErr ?: PortalException("live", "Señal temporalmente no disponible"))
+                if (addrList == null) {
+                    slbDeferred.cancel()
+                    throw (lastErr ?: PortalException("live", "Señal temporalmente no disponible"))
+                }
 
                 val validAddrs = mutableListOf<JSONObject>()
                 val seenAddrKeys = HashSet<String>()
@@ -2324,9 +2333,12 @@ class MagisPortalClient(
                 }
                 val firstAddr = validAddrs.firstOrNull()
                 val firstLicense = firstAddr?.optString("license", "")?.trim().orEmpty()
-                if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
+                if (firstLicense.isEmpty()) {
+                    slbDeferred.cancel()
+                    error("el portal no devolvió licencia para el canal")
+                }
 
-                val slb = getSlbInfo(forceRefresh = force)
+                val slb = slbDeferred.await().getOrElse { getSlbInfo(forceRefresh = force) }
                 val liveCdns = extractLiveCdns(slb)
                 if (liveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 
@@ -2370,7 +2382,7 @@ class MagisPortalClient(
                     StreamQualityVariant(
                         label = label,
                         heightPx = inferredH,
-                        streamUrl = "${liveCdnSchemeFor(primary.cflHost)}://${primary.cflHost}/live/$pCode.m3u8",
+                        streamUrl = "${primary.scheme.ifBlank { liveCdnSchemeFor(primary.cflHost) }}://${primary.cflHost}/live/$pCode.m3u8",
                         headers = makeHeaders(contentAuth, lic),
                         trackIndex = idx,
                         audioInfo = audio,
@@ -2420,7 +2432,7 @@ class MagisPortalClient(
                         contentAuth
                     }
                     BackupStreamUrl(
-                        url = "${liveCdnSchemeFor(cdn.cflHost)}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
+                        url = "${cdn.scheme.ifBlank { liveCdnSchemeFor(cdn.cflHost) }}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
                         headers = makeHeaders(bAuth, chosenLicense)
                     )
                 }
@@ -2504,7 +2516,7 @@ class MagisPortalClient(
     }
 
     private data class VodCdn(val bases: List<String>, val auth: String)
-    private data class LiveCdn(val cflHost: String, val authBase: String)
+    private data class LiveCdn(val cflHost: String, val authBase: String, val scheme: String = "")
 
     private fun withHttpsScheme(addr: String): String {
         val trimmed = addr.trim().trimEnd('/').replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
@@ -2550,12 +2562,18 @@ class MagisPortalClient(
         val cdnList = slb.optJSONArray("cdn_list") ?: return out
 
         fun addHost(addr: String, authBase: String) {
-            val host = addr.trim()
+            val trimmed = addr.trim()
+            val explicitScheme = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https"
+                trimmed.startsWith("http://", ignoreCase = true) -> "http"
+                else -> ""
+            }
+            val host = trimmed
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .substringBefore('/')
             if (host.isNotEmpty() && seen.add(host)) {
-                out += LiveCdn(host, authBase)
+                out += LiveCdn(host, authBase, explicitScheme)
             }
         }
 

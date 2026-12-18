@@ -59,11 +59,12 @@ object LiveLocalProxyServer {
         val isLive: Boolean,
         val is247: Boolean,
         val childIps: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
-        val hlsState: HlsSequenceState? = null,
+        val hlsStates: ConcurrentHashMap<String, HlsSequenceState> = ConcurrentHashMap(),
         @Volatile var manifestCount: Int = 0,
         @Volatile var maskSni: Boolean = false,
         @Volatile var retriedProtocol: Boolean = false,
         @Volatile var dnsRetry: Boolean = false,
+        @Volatile var ipRotations: Int = 0,
         val parentRef: ProxyRecord? = null
     )
 
@@ -217,8 +218,7 @@ object LiveLocalProxyServer {
             headers = headers,
             resolvedIp = resolvedIp,
             isLive = isLive,
-            is247 = is247,
-            hlsState = HlsSequenceState(isLive = isLive)
+            is247 = is247
         )
         synchronized(tokenLock) {
             tokens[tok] = rec
@@ -422,8 +422,11 @@ object LiveLocalProxyServer {
                     working.removeAt(startAt)
                     if (startAt < headerAt) headerAt--
                 }
+                val totalSegs = working.count { it.startsWith("#EXTINF") }
+                val effectiveDur = if (target > 0.0) target else 4.0
+                val safeOffset = (totalSegs * effectiveDur * 0.65).coerceIn(4.0, 15.0).toInt()
                 val insertPos = (headerAt + 1).coerceIn(0, working.size)
-                working.add(insertPos, "#EXT-X-START:TIME-OFFSET=-15")
+                working.add(insertPos, "#EXT-X-START:TIME-OFFSET=-$safeOffset")
             }
         }
 
@@ -606,7 +609,6 @@ object LiveLocalProxyServer {
                     resolvedIp = pinnedIp,
                     isLive = s.isLive,
                     is247 = s.is247,
-                    hlsState = s.hlsState,
                     maskSni = s.maskSni,
                     parentRef = s
                 )
@@ -756,8 +758,14 @@ object LiveLocalProxyServer {
                         }
                     }
 
-                    if (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
-                        statusCode == 429 || statusCode == 451 || statusCode >= 500
+                    val isChildSegment404 = rec.parentRef != null &&
+                        (statusCode == 404 || statusCode == 410) &&
+                        !isLikelyPlaylistUrl(finalUrl) &&
+                        !isLikelyPlaylistUrl(rec.url)
+
+                    if (!isChildSegment404 &&
+                        (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
+                            statusCode == 429 || statusCode == 451 || statusCode >= 500)
                     ) {
                         if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
                             shouldRetry = true
@@ -766,9 +774,7 @@ object LiveLocalProxyServer {
                     }
 
                     val ctLower = upstreamRes.header("Content-Type").orEmpty().lowercase()
-                    val urlLooksPlaylist = finalUrl.contains(".m3u8", ignoreCase = true) ||
-                        rec.url.contains(".m3u8", ignoreCase = true) ||
-                        Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(finalUrl)
+                    val urlLooksPlaylist = isLikelyPlaylistUrl(finalUrl) || isLikelyPlaylistUrl(rec.url)
                     val ctAmbiguous = ctLower.isEmpty() || "text/plain" in ctLower || "octet-stream" in ctLower
                     val outMime = when {
                         "mp4" in ctLower -> "video/mp4"
@@ -789,14 +795,21 @@ object LiveLocalProxyServer {
                         return
                     }
 
-                    val bodyLooksPlaylist = !isPlaylist &&
+                    val canSniffPlaylist = !isPlaylist &&
                         ctAmbiguous &&
                         statusCode in 200..299 &&
-                        rec.parentRef == null &&
+                        !isLikelyBinarySegmentUrl(finalUrl) &&
+                        !isLikelyBinarySegmentUrl(rec.url)
+                    val bodyLooksPlaylist = canSniffPlaylist &&
                         runCatching {
-                            val peek = upstreamRes.peekBody(1024L).string()
-                            peek.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U", ignoreCase = true) ||
-                                peek.contains("#EXTM3U", ignoreCase = true)
+                            val peekBytes = upstreamRes.peekBody(1024L).bytes()
+                            if (peekBytes.isEmpty() || peekBytes[0] == 0x47.toByte()) {
+                                false
+                            } else {
+                                val peek = String(peekBytes, StandardCharsets.UTF_8)
+                                peek.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U", ignoreCase = true) ||
+                                    peek.contains("#EXTM3U", ignoreCase = true)
+                            }
                         }.getOrDefault(false)
 
                     if (isPlaylist || bodyLooksPlaylist) {
@@ -822,12 +835,17 @@ object LiveLocalProxyServer {
                             return
                         }
                         rec.manifestCount += 1
+                        val statesMap = rec.parentRef?.hlsStates ?: rec.hlsStates
+                        val stateKey = finalUrl.substringBefore('#')
+                        val seqState = statesMap.computeIfAbsent(stateKey) {
+                            HlsSequenceState(isLive = rec.isLive)
+                        }
                         val rewritten = rewriteHlsManifest(
                             rawManifest = rawText,
                             token = token,
                             manifestUrl = finalUrl,
                             is247 = rec.isLive && rec.is247,
-                            state = rec.hlsState
+                            state = seqState
                         )
                         val outBytes = rewritten.toByteArray(StandardCharsets.UTF_8)
                         val hdrs = linkedMapOf(
@@ -875,39 +893,69 @@ object LiveLocalProxyServer {
         }
     }
 
+    private val PLAYLIST_URL_REGEX = Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE)
+    private val BINARY_SEG_EXT_REGEX = Regex("""\.(?:ts|m4s|aac|mp4|mp3|cmfv|cmfa|key)(?:$|\?|#)""", RegexOption.IGNORE_CASE)
+
+    private fun isLikelyPlaylistUrl(url: String): Boolean =
+        url.contains(".m3u8", ignoreCase = true) || PLAYLIST_URL_REGEX.containsMatchIn(url)
+
+    private fun isLikelyBinarySegmentUrl(url: String): Boolean =
+        BINARY_SEG_EXT_REGEX.containsMatchIn(url)
+
+    private fun flipSchemePreservingPort(rawUrl: String): String? {
+        val parsed = runCatching { URI(rawUrl) }.getOrNull() ?: return null
+        val scheme = parsed.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val rawPort = parsed.port
+        // Avoid flipping explicit custom non-standard ports (e.g. :8080) where TLS won't listen
+        if (rawPort > 0 && rawPort != 80 && rawPort != 443) return null
+        val newScheme = if (scheme == "https") "http" else "https"
+        return buildString {
+            append(newScheme).append("://").append(parsed.host.orEmpty())
+            append(parsed.rawPath?.ifEmpty { "/" } ?: "/")
+            if (!parsed.rawQuery.isNullOrEmpty()) append('?').append(parsed.rawQuery)
+        }
+    }
+
     /**
-     * Exact retry ladder from `proxy.js` `retryUpstream`:
-     * 1) Rotate cached IP via `dnsx.dial`
-     * 2) Enable `_maskSni` (`cachefly.net`) if CacheFly host
-     * 3) Protocol flip `https <-> http`
+     * Retry ladder:
+     * 1) Rotate cached IP via `dnsx.dial` (actually try alternate IPs first!)
+     * 2) Enable `_maskSni` (`cachefly.net`) if CacheFly host (never poison parentRef on non-403)
+     * 3) Protocol flip `https <-> http` (skipped when `maskSni` forces HTTPS on CacheFly)
      * 4) Clear DNS cache and re-resolve via DoH
      * 5) Advance to next URL in `backupUrls`
      */
     private fun retryUpstreamStep(rec: ProxyRecord, host: String, lastIp: String): Boolean {
         if (host.isNotEmpty()) {
             val cached = DnsXResolver.cached(host)
-            if (cached != null && cached.ips.size > 1) {
+            if (cached != null && cached.ips.size > 1 && rec.ipRotations < cached.ips.size - 1) {
+                rec.ipRotations += 1
                 rec.resolvedIp = DnsXResolver.dial(host, cached.ips)
+                return true
             }
         }
 
-        if (!rec.maskSni && DnsXResolver.isCacheFlyHost(host, listOf(rec.resolvedIp.ifEmpty { lastIp }))) {
+        val isCf = DnsXResolver.isCacheFlyHost(host, listOf(rec.resolvedIp.ifEmpty { lastIp }))
+        if (!rec.maskSni && isCf) {
             rec.maskSni = true
-            rec.parentRef?.maskSni = true
-            rec.resolvedIp = ""
+            if (rec.parentRef == null) {
+                rec.resolvedIp = ""
+            }
+            rec.ipRotations = 0
             return true
         }
 
-        if (!rec.retriedProtocol && (rec.url.startsWith("https://", ignoreCase = true) || rec.url.startsWith("http://", ignoreCase = true))) {
-            rec.retriedProtocol = true
-            rec.dnsRetry = false
-            rec.url = if (rec.url.startsWith("https://", ignoreCase = true)) {
-                "http://" + rec.url.substring(8)
-            } else {
-                "https://" + rec.url.substring(7)
+        if (!rec.retriedProtocol && !(rec.maskSni && isCf)) {
+            val flipped = flipSchemePreservingPort(rec.url)
+            if (flipped != null) {
+                rec.retriedProtocol = true
+                rec.dnsRetry = false
+                rec.url = flipped
+                rec.resolvedIp = ""
+                rec.ipRotations = 0
+                return true
             }
-            rec.resolvedIp = ""
-            return true
+            rec.retriedProtocol = true
         }
 
         if (!rec.dnsRetry && host.isNotEmpty() && !DnsXResolver.isIpv4(host) &&
@@ -916,6 +964,7 @@ object LiveLocalProxyServer {
             rec.dnsRetry = true
             DnsXResolver.clearCache(host)
             rec.resolvedIp = ""
+            rec.ipRotations = 0
             return true
         }
 
@@ -930,6 +979,7 @@ object LiveLocalProxyServer {
                 rec.retriedProtocol = false
                 rec.maskSni = false
                 rec.dnsRetry = false
+                rec.ipRotations = 0
                 return true
             }
         }

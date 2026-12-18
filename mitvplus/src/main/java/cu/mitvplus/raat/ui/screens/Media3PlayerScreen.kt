@@ -567,7 +567,7 @@ fun Media3PlayerHost(
         val loadControl = if (isLiveSession) {
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(20_000, 60_000, 1_500, 2_500)
+                .setBufferDurationsMs(20_000, 60_000, 1_500, 3_000)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setBackBuffer(15_000, false)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -1409,8 +1409,8 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(10_000L)
-                    .setMinOffsetMs(6_000L)
+                    .setTargetOffsetMs(12_000L)
+                    .setMinOffsetMs(8_000L)
                     .setMaxOffsetMs(45_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
@@ -4420,7 +4420,16 @@ fun Media3PlayerHost(
             waitingFirstVodFrame ||
             !hasRenderedCurrentStreamFrame
         var showSteadyRebufferLoader by remember(activeTarget) { mutableStateOf(rawShouldShowLoader) }
-        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired, errorMessage, lastUserVodSeekAtMs) {
+        var prevLiveFullSplash by remember(activeTarget) {
+            mutableStateOf(activeTarget is PlayerTarget.Live && (!hasRenderedCurrentStreamFrame || isResolvingStream))
+        }
+        LaunchedEffect(rawShouldShowLoader, immediateLoaderRequired, errorMessage, lastUserVodSeekAtMs, hasRenderedCurrentStreamFrame, isResolvingStream) {
+            val isLiveFullSplashNow = activeTarget is PlayerTarget.Live && (!hasRenderedCurrentStreamFrame || isResolvingStream)
+            val justExitedLiveSplash = prevLiveFullSplash && !isLiveFullSplashNow
+            prevLiveFullSplash = isLiveFullSplashNow
+            if (justExitedLiveSplash) {
+                showSteadyRebufferLoader = false
+            }
             if (errorMessage != null) {
                 showSteadyRebufferLoader = false
             } else if (immediateLoaderRequired && rawShouldShowLoader) {
