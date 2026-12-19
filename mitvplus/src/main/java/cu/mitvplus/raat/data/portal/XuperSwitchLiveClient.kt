@@ -229,6 +229,15 @@ class XuperSwitchLiveClient(
         .followSslRedirects(false)
         .build()
 
+    // Short-timeout client for probing non-CDN1 direct live edge URLs when /slb/v9/live returns 404.
+    private val directProbeHttpClient: OkHttpClient = baseHttpClient.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(7, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
     @Volatile
     private var session: ServiceSession? = null
 
@@ -934,6 +943,7 @@ class XuperSwitchLiveClient(
                 }
 
                 var decoded: JSONObject? = null
+                var sawHttp404 = false
                 for (slbBase in slbBases) {
                     val endpoint = XuperRangerCodec.slbUrl(
                         baseInput = slbBase,
@@ -951,6 +961,8 @@ class XuperSwitchLiveClient(
                         appVersion = apkVersion
                     )
                     val body = bodyResult.getOrElse { err ->
+                        val portalErr = (err as? LivePortalException)?.portalCode.orEmpty()
+                        if (portalErr == "http_404") sawHttp404 = true
                         val shortErr = err.message.orEmpty()
                             .replace("Servidor respondió ", "")
                             .ifBlank { "error de red" }
@@ -975,6 +987,73 @@ class XuperSwitchLiveClient(
 
                     decoded = runCatching { JSONObject(plain) }.getOrNull()
                     if (decoded != null) break
+                }
+
+                // Non-CDN1 servers (e.g. CDN 4) may not implement /slb/v9/live.
+                // When /slb/v9/live returns HTTP 404, try alternate SLB live routes and direct legacy edge playback.
+                val rescueNotes = mutableListOf<String>()
+                if (decoded == null && sawHttp404 && itemCdnType != "1") {
+                    val altRoutes = listOf(
+                        "/slb/v10/live" to "v10",
+                        "/slb/v8/live" to "v8",
+                        "/slb/v11/live" to "v11"
+                    )
+                    val primaryBase = slbBases.first()
+                    for ((altRoute, tagLabel) in altRoutes) {
+                        val altEndpoint = slbUrlWithRoute(primaryBase, altRoute, encoded) ?: continue
+                        val altBodyResult = executeRequest(
+                            url = altEndpoint,
+                            postBody = null,
+                            rangerId = rangerId,
+                            appVersion = apkVersion
+                        )
+                        val altBody = altBodyResult.getOrElse { err ->
+                            val codeTag = (err as? LivePortalException)?.portalCode
+                                ?.removePrefix("http_")
+                                .orEmpty()
+                                .ifBlank { "err" }
+                            rescueNotes += "$tagLabel:$codeTag"
+                            continue
+                        }
+                        val altPlain = XuperRangerCodec.rangerDecode(
+                            seed = keyBase64,
+                            mode = XuperRangerCodec.RangerMode.LIVE,
+                            wire = altBody,
+                            response = true
+                        ) ?: run {
+                            rescueNotes += "$tagLabel:dec"
+                            continue
+                        }
+                        val parsedAlt = runCatching { JSONObject(altPlain) }.getOrNull()
+                        if (parsedAlt?.optJSONArray("servers") != null) {
+                            decoded = parsedAlt
+                            break
+                        }
+                        rescueNotes += "$tagLabel:srv"
+                    }
+
+                    if (decoded == null) {
+                        val (directResult, directNote) = probeDirectLiveCdn(
+                            bases = slbBases,
+                            code = code,
+                            format = format,
+                            auth = auth,
+                            license = license,
+                            appId = appId,
+                            apkVersion = apkVersion,
+                            cdnType = itemCdnType,
+                            rangerId = rangerId
+                        )
+                        if (directResult != null) {
+                            return directResult
+                        }
+                        if (directNote.isNotBlank()) {
+                            rescueNotes += directNote
+                        }
+                        if (rescueNotes.isNotEmpty()) {
+                            lastStatus = "CDN ${itemCdnType.ifEmpty { "?" }} ($apkVersion): HTTP 404 · ${rescueNotes.joinToString(" · ")}"
+                        }
+                    }
                 }
 
                 val servers = decoded?.optJSONArray("servers") ?: continue
@@ -1058,6 +1137,128 @@ class XuperSwitchLiveClient(
             }
         }
         return SourceResult(status = lastStatus)
+    }
+
+    private fun slbUrlWithRoute(baseInput: String, route: String, encoded: String): String? {
+        val base = if ("://" in baseInput) baseInput else "https://$baseInput"
+        if (!XuperRangerCodec.isValidSource(base)) return null
+        val schemeEnd = base.indexOf("://")
+        if (schemeEnd < 0) return null
+        val authEnd = base.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3)
+        val origin = if (authEnd < 0) base else base.substring(0, authEnd)
+        return "$origin$route?auth=$encoded"
+    }
+
+    private fun directLivePaths(code: String, format: String): List<String> {
+        if (code.isEmpty() || code.length > 512 || code == "." || code == "..") return emptyList()
+        for (c in code) {
+            val v = c.code
+            if (v <= 32 || v >= 127 || c == '/' || c == '\\' || c == '?' || c == '#' || c == '"') {
+                return emptyList()
+            }
+        }
+        val lowFmt = format.trim().lowercase(Locale.ROOT)
+        return when (lowFmt) {
+            "m3u8", "hls" -> listOf("/live/$code.m3u8", "/live/$code.ts")
+            "mp4" -> listOf("/live/$code.mp4", "/live/$code.ts")
+            else -> listOf("/live/$code.ts", "/live/$code.m3u8")
+        }
+    }
+
+    private fun probeDirectLiveCdn(
+        bases: List<String>,
+        code: String,
+        format: String,
+        auth: String,
+        license: String,
+        appId: String,
+        apkVersion: String,
+        cdnType: String,
+        rangerId: String
+    ): Pair<SourceResult?, String> {
+        val paths = directLivePaths(code, format)
+        if (paths.isEmpty()) return null to "dir:codigo"
+
+        val normalizedBases = bases.mapNotNull { raw ->
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
+            withScheme.takeIf { XuperRangerCodec.isValidLiveMediaHost(it) }
+        }.distinct()
+        if (normalizedBases.isEmpty()) return null to "dir:host"
+
+        val momentMs = System.currentTimeMillis().toULong()
+        val signedAuth = if (auth.contains("token=")) {
+            XuperRangerCodec.rangerLiveContentAuth(auth, 0, momentMs)
+                .takeIf { it.isNotBlank() && it != auth && XuperRangerCodec.isValidHeaderValue(it) }
+        } else {
+            null
+        }
+        val authCandidates = listOfNotNull(auth, signedAuth)
+        var lastProbeNote = ""
+
+        for (path in paths) {
+            val mime = when {
+                path.endsWith(".m3u8") -> "application/x-mpegurl"
+                path.endsWith(".mp4") -> "video/mp4"
+                else -> "video/mp2t"
+            }
+            for (base in normalizedBases) {
+                val url = "$base$path"
+                for (authHeader in authCandidates) {
+                    val headers = linkedMapOf(
+                        "Content-Auth" to authHeader,
+                        "Content-License" to license,
+                        "User-Agent" to "Ranger/4.9.4-17294ac0",
+                        "App" to appId,
+                        "App-Version" to apkVersion,
+                        "Ranger-Id" to rangerId,
+                        "Pragma" to "akamai-x-cache-on"
+                    )
+                    val reqBuilder = Request.Builder().url(url).get()
+                    headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                    val outcome = try {
+                        directProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                            val cType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                            val looksLikeErrorPage = cType.contains("text/html") || cType.contains("application/json")
+                            when {
+                                resp.isSuccessful && !looksLikeErrorPage -> "ok"
+                                resp.isSuccessful -> "html"
+                                else -> "http_${resp.code}"
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        "red"
+                    }
+
+                    if (outcome == "ok") {
+                        val backups = normalizedBases.filter { it != base }.map { altBase ->
+                            BackupStreamUrl(
+                                url = "$altBase$path",
+                                headers = headers,
+                                cdnType = cdnType
+                            )
+                        }
+                        return SourceResult(
+                            ok = true,
+                            source = url,
+                            headers = headers,
+                            backups = backups,
+                            status = "directo",
+                            mimeType = mime,
+                            cdnType = cdnType
+                        ) to ""
+                    }
+                    lastProbeNote = "dir:${outcome.removePrefix("http_")}"
+                    // Only retry with signed Content-Auth if the raw auth header was rejected with 403/401.
+                    if (outcome != "http_403" && outcome != "http_401") break
+                }
+                if (lastProbeNote == "dir:red") continue
+            }
+        }
+        return null to lastProbeNote
     }
 
     private suspend fun resolveRangerLive(
@@ -1543,7 +1744,10 @@ class XuperSwitchLiveClient(
                     )
                 }
 
+                val isDirectEdge = res.status == "directo"
                 val label = when {
+                    isDirectEdge && resolvedViaLegacy && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · Directo · 49920"
+                    isDirectEdge && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · Directo"
                     resolvedViaLegacy && res.cdnType == "1" -> "SLB Tipo 1 · 49920"
                     resolvedViaLegacy && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · 49920"
                     resolvedViaLegacy -> "TV · 49920"
