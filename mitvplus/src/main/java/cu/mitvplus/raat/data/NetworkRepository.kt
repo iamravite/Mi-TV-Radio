@@ -409,7 +409,7 @@ class NetworkRepository(
     suspend fun fetchLiveChannelsForCategory(
         category: LiveCategoryInfo,
         maxPages: Int = 150,
-        pageSize: Int = 100,
+        pageSize: Int = 3000,
         shouldPause: () -> Boolean = { false },
         onPageLoaded: suspend (List<LiveChannel>) -> Unit = {}
     ): Result<List<LiveChannel>> = withContext(Dispatchers.IO) {

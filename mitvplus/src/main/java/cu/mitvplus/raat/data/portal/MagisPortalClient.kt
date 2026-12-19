@@ -29,7 +29,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,7 +39,6 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
@@ -370,8 +368,6 @@ class MagisPortalClient(
         private const val SEED_POOL_FRESH_MS = 600_000L
         private const val SEED_MAX = 200
         private const val SLB_TTL_MS = 300_000L
-        private const val LIVE_RESOLVE_CACHE_MS = 120_000L
-        private const val CARRIED_LIVE_SEED_TTL_MS = 3_600_000L // 1h
         private const val PLAY_TTL_MS = 60_000L
         private const val TREE_TTL_MS = 600_000L
         private const val SEARCH_TTL_MS = 180_000L
@@ -562,12 +558,12 @@ class MagisPortalClient(
     private var usesSeed: Boolean = false
     @Volatile
     private var isShared: Boolean = false
+    private val liveClient: XuperSwitchLiveClient = XuperSwitchLiveClient(
+        context = context,
+        baseHttpClient = client
+    )
     @Volatile
     private var activeSeed: SeedEntry? = null
-    @Volatile
-    private var carriedLiveSeed: SeedEntry? = null
-    @Volatile
-    private var carriedLiveSeedAtMs: Long = 0L
     @Volatile
     private var sessionAtMs: Long = 0L
     @Volatile
@@ -583,15 +579,7 @@ class MagisPortalClient(
     private val treeCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
     private val searchCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
     private val playCache = ConcurrentHashMap<String, CachedValue<JSONObject>>()
-    private val liveResolveCache = ConcurrentHashMap<String, CachedValue<ResolvedStream>>()
-    private val rangerLiveCache = ConcurrentHashMap<String, CachedValue<List<BackupStreamUrl>>>()
-    private val rangerVodCache = ConcurrentHashMap<String, CachedValue<List<BackupStreamUrl>>>()
-    private val liveChannelNameCache = ConcurrentHashMap<String, String>()
     private val preferredSchemeByHost = ConcurrentHashMap<String, String>()
-    @Volatile
-    private var liveCategoriesCache: List<LiveCategoryInfo>? = null
-    @Volatile
-    private var liveCategoriesAtMs: Long = 0L
     private val lastAutoResetAtMs = AtomicLong(0L)
     private val searchClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -607,15 +595,6 @@ class MagisPortalClient(
             .callTimeout(6000L, TimeUnit.MILLISECONDS)
             .build()
     }
-    private val rangerSlbClient: OkHttpClient by lazy {
-        client.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(4000L, TimeUnit.MILLISECONDS)
-            .readTimeout(4500L, TimeUnit.MILLISECONDS)
-            .callTimeout(5000L, TimeUnit.MILLISECONDS)
-            .build()
-    }
 
     init {
         loadLocalState()
@@ -623,7 +602,7 @@ class MagisPortalClient(
 
     fun status(): PortalStatus {
         val now = System.currentTimeMillis()
-        val liveSeed = activeSeed ?: validCarriedLiveSeed(now)
+        val liveSeed = activeSeed
         val dp = activeDeviceProfile
         return PortalStatus(
             ready = sessionReady && userId.isNotBlank() && userToken.isNotBlank(),
@@ -1278,8 +1257,6 @@ class MagisPortalClient(
             snToken = ""
             sn = ""
             activeSeed = null
-            carriedLiveSeed = null
-            carriedLiveSeedAtMs = 0L
             usesSeed = false
             isShared = false
             sessionAtMs = 0L
@@ -1288,9 +1265,7 @@ class MagisPortalClient(
             treeCache.clear()
             searchCache.clear()
             playCache.clear()
-            liveResolveCache.clear()
-            rangerLiveCache.clear()
-            rangerVodCache.clear()
+            liveClient.resetSession()
             activeDeviceProfile = generateRandomDeviceProfile(random)
             DnsXResolver.clearCache()
             DnsXResolver.clearLiveServerPenalties()
@@ -1479,9 +1454,7 @@ class MagisPortalClient(
         activeSeed = null
         usesSeed = false
         sessionAtMs = 0L
-        liveResolveCache.clear()
-        rangerLiveCache.clear()
-        rangerVodCache.clear()
+        liveClient.resetSession()
         clearStoredSession()
     }
 
@@ -1867,22 +1840,7 @@ class MagisPortalClient(
             if (license.isEmpty()) error("el portal no devolvió licencia de reproducción")
 
             val rawCdns = extractVodCdns(slb)
-            val chosenContentId = chosenTrack.optString("contentId", "").trim()
-            val hasHealthyDirectVod = rawCdns.any { cdn ->
-                cdn.bases.any { !VodMediaCache.isVodCdnHostDegraded(it) }
-            }
-            val rangerVodMirrors = withTimeoutOrNull(if (!hasHealthyDirectVod) 4500L else 1800L) {
-                resolveRangerVodBackups(
-                    slb = slb,
-                    mediaCode = chosenContentId,
-                    license = license,
-                    forceRefresh = force
-                )
-            }.orEmpty()
-            if (rawCdns.isEmpty() && rangerVodMirrors.isEmpty()) {
-                error("el portal no expuso CDN de vod libre")
-            }
-
+            if (rawCdns.isEmpty()) error("el portal no expuso CDN de vod libre")
             val nonDegradedCdns = rawCdns.filter { cdn ->
                 cdn.bases.any { !VodMediaCache.isVodCdnHostDegraded(it) }
             }
@@ -1900,33 +1858,20 @@ class MagisPortalClient(
                 .sortedBy { (idx, cdn) -> VodMediaCache.vodHostTier(cdn.bases.firstOrNull()) * 1000 + idx }
                 .map { it.value }
 
-            fun makeHeaders(auth: String, reqId: String = nextRangerId()) = buildMap {
-                put("Content-Auth", auth)
-                put("Content-License", license)
-                put("User-Agent", UA_CDN)
-                put("App", APP_ID)
-                put("App-Version", APK_VERSION)
-                if (reqId.isNotEmpty()) put("Ranger-Id", reqId)
-                put("Pragma", "akamai-x-cache-on")
-            }
+            fun makeHeaders(auth: String) = mapOf(
+                "Content-Auth" to auth,
+                "Content-License" to license,
+                "User-Agent" to UA_CDN,
+                "App" to APP_ID,
+                "App-Version" to APK_VERSION
+            )
 
-            val fallbackVodPrimary = rangerVodMirrors.firstOrNull()
             // Build selectable multi-resolution variants for every track returned by the portal
             val variants = ranked.mapIndexed { idx, tr ->
                 val fmt = tr.optString("videoFormat", "").trim().lowercase()
                 val ext = if (fmt == "ts") "ts" else "mp4"
                 val trContentId = tr.optString("contentId", "").trim()
-                val directBase = cdns.firstOrNull()?.bases?.firstOrNull()
-                val url = if (directBase != null) {
-                    "$directBase/vod/${trContentId}_media.$ext"
-                } else {
-                    fallbackVodPrimary?.url.orEmpty()
-                }
-                val varHeaders = if (cdns.isNotEmpty()) {
-                    makeHeaders(cdns.first().auth)
-                } else {
-                    fallbackVodPrimary?.headers ?: makeHeaders("")
-                }
+                val url = "${cdns.first().bases.first()}/vod/${trContentId}_media.$ext"
                 val h = trackHeight(tr)
                 val codec = tr.optString("encodeFormat", "").trim().uppercase().ifEmpty { "H264" }
                 val audio = tr.optString("audioInfo", "").trim().ifEmpty { "Latino" }
@@ -1936,7 +1881,7 @@ class MagisPortalClient(
                     label = "$displayHeight · $codec ($audio)",
                     heightPx = h.coerceAtLeast(360),
                     streamUrl = url,
-                    headers = varHeaders,
+                    headers = makeHeaders(cdns.first().auth),
                     trackIndex = idx,
                     audioInfo = audio,
                     codec = codec
@@ -1946,32 +1891,16 @@ class MagisPortalClient(
             val selectedVariant = variants[chosenIdx]
             val selectedFmt = chosenTrack.optString("videoFormat", "").trim().lowercase()
             val selectedExt = if (selectedFmt == "ts") "ts" else "mp4"
-            val pathSuffix = "/vod/${chosenContentId}_media.$selectedExt"
+            val pathSuffix = "/vod/${chosenTrack.optString("contentId", "").trim()}_media.$selectedExt"
 
-            val directMirrors = mutableListOf<BackupStreamUrl>()
-            cdns.forEach { cdn ->
-                cdn.bases.forEach { base ->
-                    directMirrors += BackupStreamUrl(url = "$base$pathSuffix", headers = makeHeaders(cdn.auth))
+            val backups = mutableListOf<BackupStreamUrl>()
+            cdns.forEachIndexed { cIdx, cdn ->
+                cdn.bases.forEachIndexed { bIdx, base ->
+                    if (!(cIdx == 0 && bIdx == 0)) {
+                        backups += BackupStreamUrl(url = "$base$pathSuffix", headers = makeHeaders(cdn.auth))
+                    }
                 }
             }
-            val promoteRangerVod = !hasHealthyDirectVod && rangerVodMirrors.isNotEmpty()
-            val orderedVodPool = if (promoteRangerVod) {
-                rangerVodMirrors + directMirrors
-            } else {
-                directMirrors + rangerVodMirrors
-            }.distinctBy { it.url }
-
-            val primaryVodUrl = if (promoteRangerVod) {
-                orderedVodPool.first().url
-            } else {
-                selectedVariant.streamUrl.ifBlank { orderedVodPool.firstOrNull()?.url.orEmpty() }
-            }
-            val primaryVodHeaders = if (promoteRangerVod) {
-                orderedVodPool.first().headers
-            } else {
-                selectedVariant.headers
-            }
-            val backups = orderedVodPool.filter { it.url.isNotBlank() && it.url != primaryVodUrl }
 
             val playRoot = playData.optJSONObject("play")
             val cdnBases = cdns.flatMap { it.bases }
@@ -1981,16 +1910,10 @@ class MagisPortalClient(
                 track = chosenTrack,
                 cdnBases = cdnBases
             )
-            val resolvedMime = when {
-                primaryVodUrl.contains(".m3u8", ignoreCase = true) -> "application/x-mpegurl"
-                primaryVodUrl.contains(".ts", ignoreCase = true) -> "video/mp2t"
-                selectedExt == "ts" -> "video/mp2t"
-                else -> "video/mp4"
-            }
             ResolvedStream(
-                url = primaryVodUrl,
-                headers = primaryVodHeaders,
-                mimeType = resolvedMime,
+                url = selectedVariant.streamUrl,
+                headers = selectedVariant.headers,
+                mimeType = if (selectedExt == "ts") "video/mp2t" else "video/mp4",
                 qualityVariants = variants,
                 selectedTrackIndex = chosenIdx,
                 subtitles = subtitles,
@@ -2048,67 +1971,11 @@ class MagisPortalClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Live TV Categories, Channels & sign_o3 Stream Resolution
+    // Live TV Categories, Channels & Stream Resolution (XuperSwitch 0.14.1 port)
     // ─────────────────────────────────────────────────────────────────────────────
 
-    suspend fun getLiveCategories(forceRefresh: Boolean = false): Result<List<LiveCategoryInfo>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val now = System.currentTimeMillis()
-            if (!forceRefresh && (now - liveCategoriesAtMs) < TREE_TTL_MS) {
-                liveCategoriesCache?.takeIf { it.isNotEmpty() }?.let { return@runCatching it }
-            }
-            val res = callWithSession(
-                "getNextColumns",
-                JSONObject().apply {
-                    put("columnCode", "masnew_live")
-                    put("pageNum", 1)
-                    put("pageSize", 200)
-                    put("version", "")
-                }
-            )
-            val list = res.optJSONArray("recommendList")
-            val out = mutableListOf<LiveCategoryInfo>()
-            if (list != null) {
-                for (i in 0 until list.length()) {
-                    val obj = list.optJSONObject(i) ?: continue
-                    val colId = obj.optString("columnId", "").trim()
-                    if (colId.isEmpty()) continue
-                    var name = obj.optString("name", "").ifBlank {
-                        obj.optString("title", "").ifBlank { obj.optString("alias", "Categoría ${i + 1}") }
-                    }.trim()
-                    if (name == "ChannelList" || colId == "76182") name = "Todos"
-                    if (name.equals("Vivo gratis", true) || name.equals("En vivo gratis", true)) {
-                        name = "Canales abiertos"
-                    }
-                    if (colId == "76208" || cu.mitvplus.raat.data.M3uAndCatalogParser.isProhibitedAdultText(name)) {
-                        continue
-                    }
-                    out += LiveCategoryInfo(
-                        id = colId,
-                        name = name,
-                        code = obj.optString("code", ""),
-                        isDirectvEspn = false,
-                        isAddon = false
-                    )
-                }
-            }
-            if (out.isNotEmpty()) {
-                if (out.none { it.isDirectvEspn || it.id == "directv_espn_live" }) {
-                    val insertIdx = if (out.size >= 2) 2 else out.size
-                    out.add(
-                        insertIdx,
-                        LiveCategoryInfo(id = "directv_espn_live", name = "DirecTV / ESPN", isDirectvEspn = true)
-                    )
-                }
-                out += LiveCategoryInfo(id = "addons", name = "Addons M3U", isAddon = true)
-                liveCategoriesCache = out
-                liveCategoriesAtMs = System.currentTimeMillis()
-            }
-            out
-        }.also {
-            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
-        }
-    }
+    suspend fun getLiveCategories(forceRefresh: Boolean = false): Result<List<LiveCategoryInfo>> =
+        liveClient.getLiveCategories(forceRefresh = forceRefresh)
 
     data class LiveChannelsPage(
         val channels: List<LiveChannel>,
@@ -2121,7 +1988,7 @@ class MagisPortalClient(
         columnId: String = "76182",
         categoryLabel: String = "Todos",
         pageNum: Int = 1,
-        pageSize: Int = 100
+        pageSize: Int = 3000
     ): Result<Pair<List<LiveChannel>, Boolean>> =
         getLiveChannelsPage(columnId, categoryLabel, pageNum, pageSize)
             .map { it.channels to it.hasMore }
@@ -2130,150 +1997,27 @@ class MagisPortalClient(
         columnId: String = "76182",
         categoryLabel: String = "Todos",
         pageNum: Int = 1,
-        pageSize: Int = 100
-    ): Result<LiveChannelsPage> = withContext(Dispatchers.IO) {
-        runCatching {
-            val clampedPage = pageNum.coerceAtLeast(1)
-            val clampedSize = pageSize.coerceIn(1, 250)
-            val colVal: Any = columnId.toIntOrNull() ?: columnId
-            val res = callWithSession(
-                "v6/getLiveData",
-                JSONObject().apply {
-                    put("columnId", colVal)
-                    put("dataVersion", "")
-                    put("pageSize", clampedSize)
-                    put("pageNum", clampedPage)
-                    put("expireTimeStr", "")
-                }
-            )
-            val arr = res.optJSONArray("channelList")
-            val rawCount = arr?.length() ?: 0
-            val totalCount = res.optInt("totalCount", res.optInt("total", -1))
-            val out = mutableListOf<LiveChannel>()
-            val seenCodes = HashSet<String>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val ch = arr.optJSONObject(i) ?: continue
-                    val code = ch.optString("channelCode", "").trim()
-                    if (code.isEmpty() || !seenCodes.add(code)) continue
-                    val name = ch.optString("name", "").ifBlank {
-                        ch.optString("alias", "Canal ${out.size + 1}")
-                    }.trim()
-                    val num = ch.optInt("channelNumber", ((clampedPage - 1) * clampedSize) + out.size + 1)
-                    var logo = ch.optString("posterUrl", "").trim()
-                    if (logo.isEmpty()) {
-                        logo = ch.optJSONArray("posterList")?.optJSONObject(0)?.optString("fileUrl", "").orEmpty().trim()
-                    }
-                    val isAdultItem = columnId == "76208" ||
-                        ch.optInt("isAdult", 0) == 1 ||
-                        cu.mitvplus.raat.data.M3uAndCatalogParser.isProhibitedAdultEntry(name, categoryLabel)
-                    if (isAdultItem) continue
-                    liveChannelNameCache[code] = name
-                    val resolvedCategory = cu.mitvplus.raat.data.M3uAndCatalogParser.inferChannelCategory(name, categoryLabel)
-                    out += LiveChannel(
-                        id = "portal_$code",
-                        number = num,
-                        name = name,
-                        category = resolvedCategory,
-                        logoUrl = logo,
-                        streamUrl = "portal:$code",
-                        is247 = resolvedCategory.contains("24/7") || name.contains("24/7"),
-                        sourceId = "portal",
-                        isAdult = false,
-                        channelCode = code,
-                        isPortal = true
-                    )
-                }
-            }
-            // Some portal nodes cap pageSize silently (e.g. 20 or 50 items even when requesting 100).
-            // Continue paging whenever rawCount > 0 and totalCount (if reported) has not yet been reached.
-            val hasMore = when {
-                rawCount <= 0 -> false
-                totalCount > 0 -> (clampedPage * rawCount) < totalCount
-                else -> true
-            }
+        pageSize: Int = 3000
+    ): Result<LiveChannelsPage> =
+        liveClient.getLiveChannelsPage(
+            columnId = columnId,
+            categoryLabel = categoryLabel,
+            pageNum = pageNum,
+            pageSize = pageSize
+        ).map { page ->
             LiveChannelsPage(
-                channels = out,
-                rawCount = rawCount,
-                totalCount = totalCount,
-                hasMore = hasMore
+                channels = page.channels,
+                rawCount = page.rawCount,
+                totalCount = page.totalCount,
+                hasMore = page.hasMore
             )
-        }.also {
-            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
         }
-    }
 
     fun invalidateLiveResolveCache(channelCode: String? = null) {
-        val clean = channelCode?.removePrefix("portal:")?.trim().orEmpty()
-        if (clean.isEmpty()) {
-            liveResolveCache.clear()
-            rangerLiveCache.clear()
-        } else {
-            val prefix = "$clean:"
-            liveResolveCache.keys.filter { it.startsWith(prefix) }.forEach {
-                liveResolveCache.remove(it)
-            }
-            val rangerPrefix = "$clean|"
-            rangerLiveCache.keys.filter { it.startsWith(rangerPrefix) }.forEach {
-                rangerLiveCache.remove(it)
-            }
+        if (channelCode.isNullOrBlank()) {
+            liveClient.invalidateChannelsCache()
         }
     }
-
-    private fun liveCdnSchemeFor(cflHost: String): String =
-        if (cflHost.trim().endsWith(":443")) "https" else "http"
-
-    private fun validCarriedLiveSeed(nowMs: Long = System.currentTimeMillis()): SeedEntry? {
-        val seed = carriedLiveSeed ?: return null
-        if (nowMs - carriedLiveSeedAtMs >= CARRIED_LIVE_SEED_TTL_MS || isSeedDead(seed)) {
-            carriedLiveSeed = null
-            carriedLiveSeedAtMs = 0L
-            return null
-        }
-        return seed
-    }
-
-    private suspend fun callStartPlayLiveWithSeed(seed: SeedEntry, bean: JSONObject): JSONObject {
-        val body = deviceDict().apply {
-            put("portalCode", PORTAL_CODE)
-            put("userId", seed.userId)
-            put("userToken", seed.userToken)
-            put("sn", seed.sn.lowercase())
-            val keys = bean.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                put(k, bean.get(k))
-            }
-        }
-        return postEncrypted("v4/startPlayLive", body)
-    }
-
-    private suspend fun callStartPlayLiveDirect(bean: JSONObject): JSONObject {
-        val body = deviceDict().apply {
-            put("portalCode", PORTAL_CODE)
-            put("userId", userId)
-            put("userToken", userToken)
-            val keys = bean.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                put(k, bean.get(k))
-            }
-        }
-        return postEncrypted("v4/startPlayLive", body)
-    }
-
-    private fun isPortal200001Error(ex: Exception?): Boolean {
-        val pe = ex as? PortalException ?: return false
-        return pe.portalCode == "portal200001" ||
-            pe.message.orEmpty().contains("200001") ||
-            pe.message.orEmpty().contains("版本已停止使用")
-    }
-
-    private fun isLiveSessionFatal(pe: PortalException): Boolean =
-        pe.portalCode == GEO_BLOCKED ||
-            pe.portalCode in SESSION_DEAD_CODES ||
-            isPortal200001Error(pe) ||
-            pe.message.orEmpty().contains(Regex("login|token|sesi[oó]n", RegexOption.IGNORE_CASE))
 
     suspend fun resolveLive(
         channelCode: String,
@@ -2281,466 +2025,10 @@ class MagisPortalClient(
         quickProbe: Boolean = false,
         preferredHeight: Int = 720,
         trackIndex: Int? = null
-    ): Result<ResolvedStream> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val cleanCode = channelCode.removePrefix("portal:").trim()
-                require(cleanCode.isNotEmpty()) { "channelCode vacío" }
-
-                val cacheKey = "$cleanCode:$preferredHeight:${trackIndex ?: -1}"
-                val now = System.currentTimeMillis()
-                if (force) {
-                    invalidateLiveResolveCache(cleanCode)
-                } else {
-                    liveResolveCache[cacheKey]?.takeIf { now - it.atMs < LIVE_RESOLVE_CACHE_MS }?.let { cached ->
-                        val cachedUrl = cached.value.url
-                        val penalizedPrimary = DnsXResolver.isLiveServerPenalized(cachedUrl)
-                        val missingProvenPrimary = !DnsXResolver.isLiveServerProven(cachedUrl) &&
-                            DnsXResolver.hasAnyProvenLiveServer()
-                        if (!penalizedPrimary && !missingProvenPrimary) {
-                            return@runCatching cached.value
-                        }
-                        liveResolveCache.remove(cacheKey)
-                    }
-                }
-
-                if (quickProbe && lastError.contains(GEO_BLOCKED, ignoreCase = true)) {
-                    throw PortalException(GEO_BLOCKED, lastError)
-                }
-
-                if (!ensureSession()) {
-                    error("No se pudo conectar con TV")
-                }
-
-                coroutineScope {
-                    val slbDeferred = if (!quickProbe) {
-                        async(Dispatchers.IO) {
-                            runCatching { getSlbInfo(forceRefresh = false) }
-                        }
-                    } else {
-                        null
-                    }
-                    try {
-                val triedSeeds = mutableSetOf<String>()
-                if (usesSeed && activeSeed != null) {
-                    triedSeeds += activeSeed!!.identity()
-                }
-
-                var playRes: JSONObject? = null
-                var lastErr: Exception? = null
-                val startBeans = if (quickProbe) {
-                    listOf(
-                        JSONObject().apply {
-                            put("channelCode", cleanCode)
-                            put("type", "1")
-                        }
-                    )
-                } else {
-                    listOf(
-                        JSONObject().apply {
-                            put("channelCode", cleanCode)
-                            put("type", "1")
-                        },
-                        JSONObject().apply {
-                            put("channelCode", cleanCode)
-                            put("columnId", "76182")
-                            put("type", "1")
-                        },
-                        JSONObject().apply {
-                            put("channelCode", cleanCode)
-                            put("columnId", 0)
-                            put("type", "1")
-                        }
-                    )
-                }
-
-                val carriedSeed = if (!usesSeed) validCarriedLiveSeed(now) else null
-                if (carriedSeed != null) {
-                    var carriedFailedSession = false
-                    for (bean in startBeans) {
-                        currentCoroutineContext().ensureActive()
-                        try {
-                            val r = callStartPlayLiveWithSeed(carriedSeed, bean)
-                            val addrList = r.optJSONArray("liveAddressList")
-                            if (addrList != null && addrList.length() > 0) {
-                                playRes = r
-                                carriedLiveSeedAtMs = System.currentTimeMillis()
-                                break
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (pe: PortalException) {
-                            lastErr = pe
-                            if (isLiveSessionFatal(pe)) {
-                                carriedFailedSession = true
-                                break
-                            }
-                            if (pe.portalCode == "network") break
-                        } catch (ex: Exception) {
-                            lastErr = ex
-                        }
-                    }
-                    if (playRes == null && carriedFailedSession) {
-                        markSeedDead(carriedSeed)
-                        carriedLiveSeed = null
-                        carriedLiveSeedAtMs = 0L
-                    }
-                }
-
-                // Bounded direct firstCall loop (matches magis.js v3.1.83-v3.1.85):
-                // avoids nesting callWithSession's 5-round retry inside startBeans × attempts.
-                if (playRes == null) {
-                    var seedRotations = 0
-                    var triedShared = isShared
-                    var sessionResetDone = false
-                    val maxIterations = if (quickProbe) 1 else 6
-                    for (iter in 0 until maxIterations) {
-                        currentCoroutineContext().ensureActive()
-                        var succeeded: JSONObject? = null
-                        var iterFatalErr: PortalException? = null
-                        for (bean in startBeans) {
-                            currentCoroutineContext().ensureActive()
-                            try {
-                                val r = callStartPlayLiveDirect(bean)
-                                val addrList = r.optJSONArray("liveAddressList")
-                                if (addrList != null && addrList.length() > 0) {
-                                    succeeded = r
-                                    break
-                                }
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (pe: PortalException) {
-                                lastErr = pe
-                                if (pe.portalCode == "network" || isLiveSessionFatal(pe)) {
-                                    iterFatalErr = pe
-                                    break
-                                }
-                            } catch (ex: Exception) {
-                                lastErr = ex
-                            }
-                        }
-                        if (succeeded != null) {
-                            playRes = succeeded
-                            if (usesSeed && activeSeed != null) {
-                                carriedLiveSeed = activeSeed
-                                carriedLiveSeedAtMs = System.currentTimeMillis()
-                            }
-                            break
-                        }
-                        if (quickProbe || iterFatalErr?.portalCode == "network") break
-                        if (usesSeed && activeSeed != null) {
-                            triedSeeds += activeSeed!!.identity()
-                            val lastPe = iterFatalErr ?: (lastErr as? PortalException)
-                            if (lastPe != null && isLiveSessionFatal(lastPe)) {
-                                markSeedDead(activeSeed)
-                                if (carriedLiveSeed?.identity() == activeSeed?.identity()) {
-                                    carriedLiveSeed = null
-                                    carriedLiveSeedAtMs = 0L
-                                }
-                            }
-                        }
-                        if (seedRotations < 3) {
-                            val nextSeed = pickSeed(triedSeeds)
-                            if (nextSeed != null) {
-                                seedRotations += 1
-                                triedSeeds += nextSeed.identity()
-                                adoptSeed(nextSeed)
-                                continue
-                            }
-                        }
-                        if (!triedShared) {
-                            triedShared = true
-                            if (loginSharedAccount()) {
-                                continue
-                            }
-                        }
-                        if (!sessionResetDone) {
-                            sessionResetDone = true
-                            resetSessionAfterFailure()
-                            if (ensureSession()) {
-                                continue
-                            }
-                        }
-                        break
-                    }
-                }
-
-                if (playRes == null && isPortal200001Error(lastErr)) {
-                    throw PortalException(
-                        "portal200001",
-                        "Señal temporalmente no disponible en el servidor. Reconectando..."
-                    )
-                }
-
-                val addrList = playRes?.optJSONArray("liveAddressList")
-                    ?: throw (lastErr ?: PortalException("live", "Señal temporalmente no disponible"))
-
-                val validAddrs = mutableListOf<JSONObject>()
-                val seenAddrKeys = HashSet<String>()
-                for (i in 0 until addrList.length()) {
-                    val item = addrList.optJSONObject(i) ?: continue
-                    val pCode = item.optString("playCode", "").trim()
-                    val lic = item.optString("license", "").trim()
-                    if (pCode.isNotEmpty() && lic.isNotEmpty()) {
-                        val dedupKey = "$pCode|${item.optString("quality")}|${item.optString("bitRate")}|$lic"
-                        if (seenAddrKeys.add(dedupKey)) {
-                            validAddrs += item
-                        }
-                    }
-                }
-                if (validAddrs.isEmpty()) {
-                    addrList.optJSONObject(0)?.let { validAddrs += it }
-                }
-                val firstAddr = validAddrs.firstOrNull()
-                val firstLicense = firstAddr?.optString("license", "")?.trim().orEmpty()
-                if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
-
-                val initialSlb = slbDeferred?.await()?.getOrNull() ?: getSlbInfo(forceRefresh = false)
-                var effectiveSlb = initialSlb
-                var rawLiveCdns = extractLiveCdns(effectiveSlb)
-                if (rawLiveCdns.isEmpty() && (effectiveSlb.optJSONArray("cdn_list")?.length() ?: 0) == 0) {
-                    effectiveSlb = getSlbInfo(forceRefresh = true)
-                    rawLiveCdns = extractLiveCdns(effectiveSlb)
-                }
-
-                val healthyLiveCdns = rawLiveCdns.filterNot { DnsXResolver.isLiveServerPenalized(it.cflHost) }
-                val rangerLiveDeferred = if (!quickProbe) {
-                    async(Dispatchers.IO) {
-                        val rangerTimeoutMs = if (healthyLiveCdns.isEmpty()) 4500L else 1800L
-                        withTimeoutOrNull(rangerTimeoutMs) {
-                            resolveRangerLiveBackups(
-                                slb = effectiveSlb,
-                                addrs = validAddrs,
-                                fallbackPlayCode = cleanCode,
-                                fallbackLicense = firstLicense,
-                                forceRefresh = force
-                            )
-                        }.orEmpty()
-                    }
-                } else {
-                    null
-                }
-
-                if (rawLiveCdns.isEmpty()) {
-                    val rangerOnly = rangerLiveDeferred?.await().orEmpty()
-                    if (rangerOnly.isEmpty()) error("el portal no expuso CDN de vivo")
-                    val primaryRanger = rangerOnly.first()
-                    val resolvedRangerOnly = ResolvedStream(
-                        url = primaryRanger.url,
-                        headers = primaryRanger.headers,
-                        mimeType = mimeTypeForLiveUrl(primaryRanger.url),
-                        qualityVariants = emptyList(),
-                        selectedTrackIndex = 0,
-                        backupUrls = rangerOnly.drop(1),
-                        sourceLabel = "TV HD"
-                    )
-                    liveResolveCache[cacheKey] = CachedValue(System.currentTimeMillis(), resolvedRangerOnly)
-                    return@coroutineScope resolvedRangerOnly
-                }
-
-                val candidateLiveCdns = if (healthyLiveCdns.isNotEmpty()) healthyLiveCdns else rawLiveCdns
-                val liveCdns = candidateLiveCdns.withIndex()
-                    .sortedWith(
-                        compareBy<IndexedValue<LiveCdn>> { (_, cdn) ->
-                            when {
-                                DnsXResolver.isLiveServerPenalized(cdn.cflHost) -> 2
-                                DnsXResolver.isLiveServerProven(cdn.cflHost) -> 0
-                                else -> 1
-                            }
-                        }.thenBy { (_, cdn) ->
-                            if (DnsXResolver.isLiveServerProven(cdn.cflHost)) {
-                                DnsXResolver.liveServerRttMs(cdn.cflHost)
-                            } else {
-                                0L
-                            }
-                        }.thenBy { it.index }
-                    )
-                    .map { it.value }
-
-                val primary = liveCdns.first()
-                for (cdn in liveCdns) {
-                    DnsXResolver.prewarmMediaHostAsync(cdn.cflHost.substringBefore(':'))
-                }
-                val startMoment = System.currentTimeMillis()
-                val contentAuth = buildLiveContentAuth(
-                    authBase = primary.authBase,
-                    requiresSignO3 = primary.requiresSignO3,
-                    startMoment = startMoment
-                )
-
-                fun makeHeaders(auth: String, license: String, reqId: String = nextRangerId()) = buildMap {
-                    put("Content-Auth", auth)
-                    put("Content-License", license)
-                    put("User-Agent", UA_CDN)
-                    put("App", APP_ID)
-                    put("App-Version", APK_VERSION)
-                    if (reqId.isNotEmpty()) put("Ranger-Id", reqId)
-                    put("Pragma", "akamai-x-cache-on")
-                    put("X-Buffer", "0")
-                }
-
-                val rawVariants = validAddrs.mapIndexed { idx, addr ->
-                    val pCode = addr.optString("playCode", "").trim().ifEmpty { cleanCode }
-                    val lic = addr.optString("license", "").trim().ifEmpty { firstLicense }
-                    val inferredH = inferLiveAddressHeight(addr, pCode)
-                    val codec = addr.optString("encodeFormat", "").trim().uppercase()
-                    val audio = addr.optString("audioInfo", "").trim()
-                    val rawQualityName = addr.optString("name", "").ifBlank {
-                        addr.optString("title", "").ifBlank {
-                            addr.optString("definition", "").ifBlank { addr.optString("quality", "") }
-                        }
-                    }.trim()
-                    val resText = when {
-                        inferredH > 0 -> "${inferredH}p"
-                        rawQualityName.isNotEmpty() && !rawQualityName.all { it.isDigit() } -> rawQualityName
-                        else -> "Señal ${idx + 1}"
-                    }
-                    val suffixParts = listOfNotNull(
-                        codec.takeIf { it.isNotEmpty() },
-                        audio.takeIf { it.isNotEmpty() }
-                    )
-                    val label = if (suffixParts.isNotEmpty()) "$resText · ${suffixParts.joinToString(" · ")}" else resText
-                    StreamQualityVariant(
-                        label = label,
-                        heightPx = inferredH,
-                        streamUrl = "${liveCdnSchemeFor(primary.cflHost)}://${primary.cflHost}/live/$pCode.m3u8",
-                        headers = makeHeaders(contentAuth, lic),
-                        trackIndex = idx,
-                        audioInfo = audio,
-                        codec = codec
-                    )
-                }
-
-                // Deduplicate functionally identical stream options, preferring H.264/AVC over H.265/HEVC at equal height
-                val dedupedVariants = rawVariants
-                    .distinctBy { "${it.streamUrl}|${it.heightPx}|${it.codec}|${it.audioInfo}" }
-                    .sortedWith(
-                        compareByDescending<StreamQualityVariant> { if (it.heightPx > 0) 1 else 0 }
-                            .thenByDescending { it.heightPx }
-                            .thenBy { v ->
-                                val c = v.codec.uppercase()
-                                when {
-                                    "264" in c || "AVC" in c -> 0
-                                    "265" in c || "HEVC" in c -> 2
-                                    else -> 1
-                                }
-                            }
-                    )
-                val labelCounts = dedupedVariants.groupingBy { it.label }.eachCount()
-                val seenLabels = mutableMapOf<String, Int>()
-                val variants = dedupedVariants.mapIndexed { idx, variant ->
-                    val count = labelCounts[variant.label] ?: 1
-                    val finalLabel = if (count > 1) {
-                        val ordinal = (seenLabels[variant.label] ?: 0) + 1
-                        seenLabels[variant.label] = ordinal
-                        "${variant.label} · Opción $ordinal"
-                    } else {
-                        variant.label
-                    }
-                    variant.copy(label = finalLabel, trackIndex = idx)
-                }
-
-                val effectiveResolveHeight = if (preferredHeight > 0) preferredHeight else 720
-                val chosenIdx = if (trackIndex != null && trackIndex in variants.indices) {
-                    trackIndex
-                } else {
-                    cu.mitvplus.raat.data.M3uAndCatalogParser.selectBestVariantIndex(variants, effectiveResolveHeight)
-                }
-                val chosenVariant = variants[chosenIdx]
-                val chosenPlayCode = chosenVariant.streamUrl
-                    .substringAfterLast("/live/", "")
-                    .substringBefore(".m3u8")
-                    .ifEmpty { cleanCode }
-                val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
-
-                fun buildCdnBackup(cdn: LiveCdn): BackupStreamUrl {
-                    val bAuth = if (cdn.authBase != primary.authBase || cdn.requiresSignO3 != primary.requiresSignO3) {
-                        buildLiveContentAuth(
-                            authBase = cdn.authBase,
-                            requiresSignO3 = cdn.requiresSignO3,
-                            startMoment = startMoment
-                        )
-                    } else {
-                        contentAuth
-                    }
-                    return BackupStreamUrl(
-                        url = "${liveCdnSchemeFor(cdn.cflHost)}://${cdn.cflHost}/live/$chosenPlayCode.m3u8",
-                        headers = makeHeaders(bAuth, chosenLicense)
-                    )
-                }
-                val cflCdnBackups = liveCdns.drop(1).filter { it.isCfl || it.isPreferredType4 }.map(::buildCdnBackup)
-                val otherCdnBackups = liveCdns.drop(1).filter { !it.isCfl && !it.isPreferredType4 }.map(::buildCdnBackup)
-                val rangerLiveRaw = rangerLiveDeferred?.await().orEmpty()
-                val healthyRangerBackups = rangerLiveRaw.filterNot { DnsXResolver.isLiveServerPenalized(it.url) }
-                val penalizedRangerBackups = rangerLiveRaw.filter { DnsXResolver.isLiveServerPenalized(it.url) }
-
-                val promoteRangerPrimary = healthyLiveCdns.isEmpty() && healthyRangerBackups.isNotEmpty()
-                val finalPrimaryUrl = if (promoteRangerPrimary) healthyRangerBackups.first().url else chosenVariant.streamUrl
-                val finalPrimaryHeaders = if (promoteRangerPrimary) healthyRangerBackups.first().headers else chosenVariant.headers
-                val finalMimeType = if (promoteRangerPrimary) mimeTypeForLiveUrl(finalPrimaryUrl) else "application/x-mpegurl"
-
-                val seenBackupUrls = HashSet<String>().apply { add(finalPrimaryUrl) }
-                fun addUnique(items: List<BackupStreamUrl>): List<BackupStreamUrl> =
-                    items.filter { it.url.isNotBlank() && seenBackupUrls.add(it.url) }
-
-                val uniqueCflBackups = addUnique(cflCdnBackups)
-                val uniqueVariantBackups = addUnique(
-                    variants.filterIndexed { idx, _ -> idx != chosenIdx }
-                        .map { v -> BackupStreamUrl(url = v.streamUrl, headers = v.headers) }
-                )
-                val uniqueOtherCdnBackups = addUnique(otherCdnBackups)
-                val uniqueHealthyRanger = addUnique(healthyRangerBackups)
-                val uniquePenalizedRanger = addUnique(penalizedRangerBackups)
-
-                val backups = if (promoteRangerPrimary) {
-                    uniqueHealthyRanger + uniqueCflBackups + uniqueVariantBackups + uniqueOtherCdnBackups + uniquePenalizedRanger
-                } else {
-                    uniqueCflBackups + uniqueVariantBackups + uniqueOtherCdnBackups + uniqueHealthyRanger + uniquePenalizedRanger
-                }
-
-                val resolved = ResolvedStream(
-                    url = finalPrimaryUrl,
-                    headers = finalPrimaryHeaders,
-                    mimeType = finalMimeType,
-                    qualityVariants = if (variants.size > 1) variants else emptyList(),
-                    selectedTrackIndex = chosenIdx,
-                    backupUrls = backups,
-                    sourceLabel = "TV HD"
-                )
-                liveResolveCache[cacheKey] = CachedValue(System.currentTimeMillis(), resolved)
-                resolved
-                    } finally {
-                        slbDeferred?.cancel()
-                    }
-                }
-            }.also {
-                if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
-            }
-        }
-
-    private fun inferLiveAddressHeight(addr: JSONObject, playCode: String): Int {
-        val direct = trackHeight(addr)
-        if (direct > 0) return direct
-        val rawQ = addr.optString("quality", "").trim().lowercase()
-        when (rawQ) {
-            "4", "uhd", "4k" -> return 2160
-            "3", "fhd" -> return 1080
-            "2", "hd", "high" -> return 720
-            "1", "sd", "fluent", "low" -> return 480
-            "0" -> return 360
-        }
-        val descriptorText = listOf(
-            addr.optString("definition"),
-            addr.optString("clarity"),
-            addr.optString("name"),
-            addr.optString("title"),
-            addr.optString("desc"),
-            playCode
-        ).filter { it.isNotBlank() }.joinToString(" ")
-        val bitrate = addr.optLong("bitRate", addr.optLong("bitrate", 0L))
-        return cu.mitvplus.raat.data.M3uAndCatalogParser.parseResolutionHeight(
-            rawText = descriptorText,
-            bitrateBps = bitrate
+    ): Result<ResolvedStream> {
+        return liveClient.resolveLive(
+            channelCode = channelCode,
+            trackIndex = trackIndex
         )
     }
 
@@ -2781,26 +2069,6 @@ class MagisPortalClient(
     }
 
     private data class VodCdn(val bases: List<String>, val auth: String)
-    private data class LiveCdn(
-        val cflHost: String,
-        val authBase: String,
-        val isCfl: Boolean = false,
-        val isPreferredType4: Boolean = false,
-        val requiresSignO3: Boolean = true
-    )
-
-    private fun buildLiveContentAuth(
-        authBase: String,
-        requiresSignO3: Boolean,
-        startMoment: Long
-    ): String {
-        val cleanAuth = authBase.trim()
-        if (cleanAuth.isEmpty() || !requiresSignO3 || "sign2=" in cleanAuth) return cleanAuth
-        val tokenHex = Regex("""token=([0-9a-fA-F]{32})""").find(cleanAuth)?.groupValues?.getOrNull(1).orEmpty()
-        if (tokenHex.isEmpty()) return cleanAuth
-        val sig = signO3(tokenHex, startMoment)
-        return "$cleanAuth&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$sig"
-    }
 
     private fun withHttpsScheme(addr: String): String {
         val trimmed = addr.trim().trimEnd('/').replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
@@ -2815,7 +2083,6 @@ class MagisPortalClient(
             for (i in 0 until cdnList.length()) {
                 val cdn = cdnList.optJSONObject(i) ?: continue
                 if (cdn.optString("tag").trim() != "vod") continue
-                if (cdn.optString("cdn_type").trim() == "1") continue
                 val urls = cdn.optJSONArray("url_list") ?: continue
                 for (j in 0 until urls.length()) {
                     val uObj = urls.optJSONObject(j) ?: continue
@@ -2839,468 +2106,6 @@ class MagisPortalClient(
             }
         }
         return out
-    }
-
-    private fun extractLiveCdns(slb: JSONObject): List<LiveCdn> {
-        val out = mutableListOf<LiveCdn>()
-        val seen = HashSet<String>()
-        val cdnList = slb.optJSONArray("cdn_list") ?: return out
-
-        fun addHost(
-            addr: String,
-            authBase: String,
-            isCfl: Boolean,
-            isPreferredType4: Boolean = false,
-            requiresSignO3: Boolean = true
-        ) {
-            val host = addr.trim()
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .substringBefore('/')
-            if (host.isNotEmpty() && seen.add(host)) {
-                out += LiveCdn(
-                    cflHost = host,
-                    authBase = authBase,
-                    isCfl = isCfl,
-                    isPreferredType4 = isPreferredType4,
-                    requiresSignO3 = requiresSignO3
-                )
-            }
-        }
-
-        // 1) Prioridad: cdn_type = "4" (comportamiento nativo Roku + spared_addr)
-        for (i in 0 until cdnList.length()) {
-            val cdn = cdnList.optJSONObject(i) ?: continue
-            if (cdn.optString("tag") != "live") continue
-            if (cdn.optString("cdn_type").trim() != "4") continue
-            val urls = cdn.optJSONArray("url_list") ?: continue
-            if (urls.length() == 0) continue
-            val firstObj = urls.optJSONObject(0) ?: continue
-            val uStr = firstObj.optString("url", "").trim()
-            if (uStr.isNotEmpty()) {
-                val isCfl = firstObj.optString("sign_type") == "cfl" || uStr.contains("sign_type=cfl")
-                addHost(
-                    addr = cdn.optString("main_addr"),
-                    authBase = uStr,
-                    isCfl = isCfl,
-                    isPreferredType4 = true,
-                    requiresSignO3 = isCfl
-                )
-                addHost(
-                    addr = cdn.optString("spared_addr"),
-                    authBase = uStr,
-                    isCfl = isCfl,
-                    isPreferredType4 = true,
-                    requiresSignO3 = isCfl
-                )
-            }
-        }
-
-        // 2) Respaldo: sign_type = "cfl" con firma sign_o3
-        for (i in 0 until cdnList.length()) {
-            val cdn = cdnList.optJSONObject(i) ?: continue
-            if (cdn.optString("tag") != "live") continue
-            val urls = cdn.optJSONArray("url_list") ?: continue
-            for (j in 0 until urls.length()) {
-                val uObj = urls.optJSONObject(j) ?: continue
-                val uStr = uObj.optString("url", "")
-                if (uObj.optString("sign_type") == "cfl" || uStr.contains("sign_type=cfl")) {
-                    addHost(cdn.optString("main_addr"), uStr, isCfl = true)
-                    addHost(cdn.optString("spared_addr"), uStr, isCfl = true)
-                }
-            }
-        }
-
-        // 3) Respaldo: entradas con token= y firma sign_o3 (excluyendo cdn_type=1 que requiere Ranger SLB)
-        for (i in 0 until cdnList.length()) {
-            val cdn = cdnList.optJSONObject(i) ?: continue
-            if (cdn.optString("tag") != "live") continue
-            if (cdn.optString("cdn_type").trim() == "1") continue
-            val urls = cdn.optJSONArray("url_list") ?: continue
-            for (j in 0 until urls.length()) {
-                val uObj = urls.optJSONObject(j) ?: continue
-                val uStr = uObj.optString("url", "")
-                if (uStr.contains("token=")) {
-                    addHost(cdn.optString("main_addr"), uStr, isCfl = false)
-                    addHost(cdn.optString("spared_addr"), uStr, isCfl = false)
-                }
-            }
-        }
-        return out
-    }
-
-    private fun nextRangerId(): String {
-        val uidNum = userId.trim().toULongOrNull()?.toLong() ?: 0L
-        val androidNum = activeDeviceProfile.androidId.trim().toULongOrNull(16)?.toLong() ?: 0L
-        val seconds = (System.currentTimeMillis() / 1000L) and 0xFFFFFFFFL
-        val nonce = random.nextInt().toLong() and 0xFFFFFFFFL
-        return RangerCodec.rangerRequestId(uidNum, androidNum, seconds, nonce)
-    }
-
-    private fun mimeTypeForLiveUrl(url: String): String = when {
-        url.contains(".m3u8", ignoreCase = true) -> "application/x-mpegurl"
-        url.contains(".mp4", ignoreCase = true) -> "video/mp4"
-        else -> "video/mp2t"
-    }
-
-    private fun extractQueryParam(rawUrl: String, key: String): String {
-        val qIdx = rawUrl.indexOf('?')
-        var start = if (qIdx >= 0) qIdx + 1 else 0
-        while (start < rawUrl.length) {
-            val end = rawUrl.indexOf('&', start)
-            val eq = rawUrl.indexOf('=', start)
-            if (eq >= 0 && (end < 0 || eq < end) && rawUrl.substring(start, eq) == key) {
-                return if (end < 0) rawUrl.substring(eq + 1) else rawUrl.substring(eq + 1, end)
-            }
-            if (end < 0) break
-            start = end + 1
-        }
-        return ""
-    }
-
-    private fun preserveHttpOrDefaultHttps(addr: String): String {
-        val trimmed = addr.trim().trimEnd('/')
-        if (trimmed.isEmpty()) return ""
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
-    }
-
-    private fun buildRangerSlbEndpointUrl(baseAddr: String, mode: RangerMode, encodedAuth: String): String {
-        val normalizedBase = preserveHttpOrDefaultHttps(baseAddr)
-        if (normalizedBase.isEmpty()) return ""
-        val parsed = normalizedBase.toHttpUrlOrNull() ?: return ""
-        return parsed.newBuilder()
-            .encodedPath(mode.route)
-            .query(null)
-            .encodedQuery("auth=$encodedAuth")
-            .fragment(null)
-            .build()
-            .toString()
-    }
-
-    private fun isValidNonLoopbackHttpUrl(url: String): Boolean {
-        val trimmed = url.trim()
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            return false
-        }
-        val host = trimmed.toHttpUrlOrNull()?.host?.lowercase()
-            ?: runCatching { URI(trimmed).host?.lowercase() }.getOrNull()
-            ?: return false
-        return host.isNotEmpty() &&
-            host != "localhost" &&
-            host != "::1" &&
-            host != "[::1]" &&
-            !host.startsWith("127.")
-    }
-
-    private fun fetchRangerSlbJson(baseAddr: String, mode: RangerMode, encodedAuth: String, reqId: String): JSONObject? {
-        val endpoint = buildRangerSlbEndpointUrl(baseAddr, mode, encodedAuth)
-        if (endpoint.isEmpty()) return null
-        val req = Request.Builder()
-            .url(endpoint)
-            .get()
-            .header("Content-Type", "application/octet-stream")
-            .header("App", APP_ID)
-            .header("App-Version", APK_VERSION)
-            .header("Ranger-Id", reqId)
-            .header("User-Agent", USER_AGENT)
-            .build()
-        val rawBody = runCatching {
-            rangerSlbClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                res.body?.string()
-            }
-        }.getOrNull()?.trim().orEmpty()
-        if (rawBody.isEmpty()) return null
-        val plain = RangerCodec.decode(CLIENT_META_SALT, mode, rawBody, response = true) ?: return null
-        return runCatching { JSONObject(plain) }.getOrNull()
-    }
-
-    private suspend fun resolveRangerLiveBackups(
-        slb: JSONObject,
-        addrs: List<JSONObject>,
-        fallbackPlayCode: String,
-        fallbackLicense: String,
-        forceRefresh: Boolean = false
-    ): List<BackupStreamUrl> {
-        val cdnList = slb.optJSONArray("cdn_list") ?: return emptyList()
-        val firstAddr = addrs.firstOrNull()
-        val primaryPlayCode = firstAddr?.optString("playCode", "")?.trim().orEmpty().ifEmpty { fallbackPlayCode }
-        val cacheKey = "$fallbackPlayCode|$primaryPlayCode"
-        val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            rangerLiveCache[cacheKey]?.takeIf { now - it.atMs < 45_000L }?.let { cached ->
-                if (cached.value.isNotEmpty()) return cached.value
-            }
-        }
-
-        data class RangerLiveTask(
-            val addrs: List<String>,
-            val cdnType: String,
-            val authUrl: String,
-            val playCode: String,
-            val avFormat: String,
-            val license: String
-        )
-
-        val tasks = mutableListOf<RangerLiveTask>()
-        val seenTaskKeys = HashSet<String>()
-        val targetAddrs = if (addrs.isNotEmpty()) addrs else listOf(JSONObject())
-
-        for (addr in targetAddrs) {
-            val addrPlayCode = addr.optString("playCode", "").trim().ifEmpty { fallbackPlayCode }
-            val addrLicense = addr.optString("license", "").trim().ifEmpty { fallbackLicense }
-            val addrTag = addr.optString("tag", "").trim()
-            val addrCdnType = addr.optString("cdnType", "").trim()
-            val addrAvFormat = addr.optString("AVFormat", "").trim()
-            if (addrPlayCode.isEmpty() || addrLicense.isEmpty()) continue
-
-            for (i in 0 until cdnList.length()) {
-                val cdn = cdnList.optJSONObject(i) ?: continue
-                if (cdn.optString("tag").trim() != "live") continue
-                val cdnType = cdn.optString("cdn_type").trim()
-                val matchesCdnType = when {
-                    cdnType == "1" -> true
-                    addrCdnType.isNotEmpty() && addrCdnType != "4" -> cdnType == addrCdnType
-                    else -> false
-                }
-                if (!matchesCdnType) continue
-
-                val urls = cdn.optJSONArray("url_list") ?: continue
-                val hostCandidates = listOf(
-                    cdn.optString("main_addr", "").trim(),
-                    cdn.optString("spared_addr", "").trim()
-                ).filter { it.isNotEmpty() }.distinct()
-                if (hostCandidates.isEmpty()) continue
-
-                for (j in 0 until urls.length()) {
-                    val uObj = urls.optJSONObject(j) ?: continue
-                    val entryTag = uObj.optString("tag", "").trim()
-                    val tagMatches = when {
-                        addrTag.isNotEmpty() -> entryTag == addrTag
-                        else -> entryTag == "free" || j == 0
-                    }
-                    if (!tagMatches) continue
-                    val authUrl = uObj.optString("url", "").trim()
-                    if (authUrl.isEmpty()) continue
-                    val dedup = "${hostCandidates.first()}|$cdnType|$authUrl|$addrPlayCode|$addrAvFormat"
-                    if (seenTaskKeys.add(dedup)) {
-                        tasks += RangerLiveTask(
-                            addrs = hostCandidates,
-                            cdnType = cdnType,
-                            authUrl = authUrl,
-                            playCode = addrPlayCode,
-                            avFormat = addrAvFormat,
-                            license = addrLicense
-                        )
-                    }
-                }
-            }
-        }
-
-        if (tasks.isEmpty()) return emptyList()
-
-        val collected = mutableListOf<BackupStreamUrl>()
-        val seenMediaUrls = HashSet<String>()
-        for (task in tasks.take(4)) {
-            currentCoroutineContext().ensureActive()
-            val encodedAuth = RangerCodec.encode(CLIENT_META_SALT, RangerMode.LIVE, task.authUrl, response = false)
-                ?: continue
-            val sortedAddrs = task.addrs.sortedBy { if (DnsXResolver.isLiveServerPenalized(it)) 1 else 0 }
-            var decodedJson: JSONObject? = null
-            var usedReqId = ""
-            for (addr in sortedAddrs) {
-                currentCoroutineContext().ensureActive()
-                val reqId = nextRangerId()
-                val parsed = fetchRangerSlbJson(addr, RangerMode.LIVE, encodedAuth, reqId)
-                if (parsed != null) {
-                    decodedJson = parsed
-                    usedReqId = reqId
-                    break
-                }
-            }
-            val servers = decodedJson?.optJSONArray("servers") ?: continue
-            for (sIdx in 0 until servers.length()) {
-                val rawMediaUrl = servers.optJSONObject(sIdx)?.optString("media_url", "")?.trim().orEmpty()
-                if (!isValidNonLoopbackHttpUrl(rawMediaUrl)) continue
-                val effectiveUrl = if (task.cdnType == "1") {
-                    RangerCodec.rewriteSlbLiveMediaUrl(rawMediaUrl, task.playCode, task.avFormat)
-                } else {
-                    rawMediaUrl
-                }
-                if (effectiveUrl.isEmpty() || !isValidNonLoopbackHttpUrl(effectiveUrl)) continue
-                if (!seenMediaUrls.add(effectiveUrl)) continue
-
-                // Native BuildReq signs original media_url Uri::resource() before cdn_type=1 path rewrite.
-                val origResource = RangerCodec.extractUriResource(rawMediaUrl)
-                val momentMs = System.currentTimeMillis()
-                val contentAuth = RangerCodec.rangerLiveContentAuth(origResource, instance = 0, momentMs = momentMs)
-                if (contentAuth.isEmpty()) continue
-
-                val mediaHost = effectiveUrl.toHttpUrlOrNull()?.host.orEmpty()
-                if (mediaHost.isNotEmpty() && !DnsXResolver.isIpv4(mediaHost)) {
-                    DnsXResolver.prewarmMediaHostAsync(mediaHost)
-                }
-                val streamHeaders = buildMap {
-                    put("Content-Auth", contentAuth)
-                    put("Content-License", task.license)
-                    put("User-Agent", UA_CDN)
-                    put("App", APP_ID)
-                    put("App-Version", APK_VERSION)
-                    if (usedReqId.isNotEmpty()) put("Ranger-Id", usedReqId)
-                    put("Pragma", "akamai-x-cache-on")
-                    put("X-Buffer", "0")
-                }
-                collected += BackupStreamUrl(url = effectiveUrl, headers = streamHeaders)
-            }
-        }
-        val ordered = collected.withIndex()
-            .sortedWith(
-                compareBy<IndexedValue<BackupStreamUrl>> { (_, b) ->
-                    when {
-                        DnsXResolver.isLiveServerPenalized(b.url) -> 2
-                        DnsXResolver.isLiveServerProven(b.url) -> 0
-                        else -> 1
-                    }
-                }.thenBy { (_, b) ->
-                    if (DnsXResolver.isLiveServerProven(b.url)) DnsXResolver.liveServerRttMs(b.url) else 0L
-                }.thenBy { it.index }
-            )
-            .map { it.value }
-        if (ordered.isNotEmpty()) {
-            rangerLiveCache[cacheKey] = CachedValue(System.currentTimeMillis(), ordered)
-        }
-        return ordered
-    }
-
-    private suspend fun resolveRangerVodBackups(
-        slb: JSONObject,
-        mediaCode: String,
-        license: String,
-        forceRefresh: Boolean = false
-    ): List<BackupStreamUrl> {
-        if (mediaCode.isEmpty() || license.isEmpty()) return emptyList()
-        val cacheKey = "$mediaCode|${license.hashCode()}"
-        val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            rangerVodCache[cacheKey]?.takeIf { now - it.atMs < 60_000L }?.let { cached ->
-                if (cached.value.isNotEmpty()) return cached.value
-            }
-        }
-
-        val cdnList = slb.optJSONArray("cdn_list") ?: return emptyList()
-        val licAppId = extractQueryParam(license, "app_id")
-        val licTag = extractQueryParam(license, "tag")
-
-        data class RangerVodTask(
-            val addrs: List<String>,
-            val authUrl: String
-        )
-
-        val tasks = mutableListOf<RangerVodTask>()
-        val seenTaskKeys = HashSet<String>()
-        for (i in 0 until cdnList.length()) {
-            val cdn = cdnList.optJSONObject(i) ?: continue
-            if (cdn.optString("tag").trim() != "vod") continue
-            val cdnType = cdn.optString("cdn_type").trim()
-            if (cdnType != "1") continue
-            val urls = cdn.optJSONArray("url_list") ?: continue
-            val hostCandidates = listOf(
-                cdn.optString("main_addr", "").trim(),
-                cdn.optString("spared_addr", "").trim()
-            ).filter { it.isNotEmpty() }.distinct()
-            if (hostCandidates.isEmpty()) continue
-
-            for (j in 0 until urls.length()) {
-                val uObj = urls.optJSONObject(j) ?: continue
-                val authUrl = uObj.optString("url", "").trim()
-                if (authUrl.isEmpty()) continue
-                if (licAppId.isNotEmpty() || licTag.isNotEmpty()) {
-                    val authAppId = extractQueryParam(authUrl, "app_id")
-                    val authTag = extractQueryParam(authUrl, "tag")
-                    if (licAppId.isNotEmpty() && authAppId.isNotEmpty() && authAppId != licAppId) continue
-                    if (licTag.isNotEmpty() && authTag.isNotEmpty() && authTag != licTag) continue
-                } else if (uObj.optString("tag", "").trim() != "free") {
-                    continue
-                }
-                val dedup = "${hostCandidates.first()}|$authUrl"
-                if (seenTaskKeys.add(dedup)) {
-                    tasks += RangerVodTask(addrs = hostCandidates, authUrl = authUrl)
-                }
-            }
-        }
-
-        if (tasks.isEmpty()) return emptyList()
-
-        val collected = mutableListOf<BackupStreamUrl>()
-        val seenMediaUrls = HashSet<String>()
-        for (task in tasks.take(3)) {
-            currentCoroutineContext().ensureActive()
-            val reqJson = JSONArray().put(
-                JSONObject().apply {
-                    put("auth", task.authUrl)
-                    put("license", license)
-                    put("media_code", mediaCode)
-                }
-            ).toString()
-            val encodedAuth = RangerCodec.encode(CLIENT_META_SALT, RangerMode.VOD, reqJson, response = false)
-                ?: continue
-            val sortedAddrs = task.addrs.sortedBy {
-                if (VodMediaCache.isVodCdnHostDegraded(preserveHttpOrDefaultHttps(it))) 1 else 0
-            }
-            var decodedJson: JSONObject? = null
-            var usedReqId = ""
-            for (addr in sortedAddrs) {
-                currentCoroutineContext().ensureActive()
-                val reqId = nextRangerId()
-                val parsed = fetchRangerSlbJson(addr, RangerMode.VOD, encodedAuth, reqId)
-                if (parsed != null) {
-                    decodedJson = parsed
-                    usedReqId = reqId
-                    break
-                }
-            }
-            val playInfos = decodedJson?.optJSONArray("play_infos") ?: continue
-            for (pIdx in 0 until playInfos.length()) {
-                val info = playInfos.optJSONObject(pIdx) ?: continue
-                if (info.optString("media_code", "").trim() != mediaCode) continue
-                if (info.optString("status_code", "").trim() != "200") continue
-                val servers = info.optJSONArray("servers") ?: continue
-                for (sIdx in 0 until servers.length()) {
-                    val mediaUrl = servers.optJSONObject(sIdx)?.optString("media_url", "")?.trim().orEmpty()
-                    if (!isValidNonLoopbackHttpUrl(mediaUrl)) continue
-                    if (!seenMediaUrls.add(mediaUrl)) continue
-                    val mediaHost = mediaUrl.toHttpUrlOrNull()?.host.orEmpty()
-                    if (mediaHost.isNotEmpty() && !DnsXResolver.isIpv4(mediaHost)) {
-                        DnsXResolver.prewarmMediaHostAsync(mediaHost)
-                    }
-                    val streamHeaders = buildMap {
-                        put("Content-Auth", task.authUrl)
-                        put("Content-License", license)
-                        put("User-Agent", UA_CDN)
-                        put("App", APP_ID)
-                        put("App-Version", APK_VERSION)
-                        if (usedReqId.isNotEmpty()) put("Ranger-Id", usedReqId)
-                        put("Pragma", "akamai-x-cache-on")
-                    }
-                    collected += BackupStreamUrl(url = mediaUrl, headers = streamHeaders)
-                }
-            }
-        }
-        val ordered = collected.withIndex()
-            .sortedBy { (idx, b) -> VodMediaCache.vodHostTier(b.url) * 1000 + idx }
-            .map { it.value }
-        if (ordered.isNotEmpty()) {
-            rangerVodCache[cacheKey] = CachedValue(System.currentTimeMillis(), ordered)
-        }
-        return ordered
     }
 
     private fun collectVodTracks(episode: JSONObject): List<JSONObject> {

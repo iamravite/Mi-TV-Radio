@@ -812,9 +812,7 @@ fun Media3PlayerHost(
         if (activeStreamOverrideUrl == null && backups.isNotEmpty() && liveBackupTryCount < 8) {
             val startIdx = (backupIndex + 1).coerceAtLeast(0)
             if (startIdx < backups.size) {
-                val nextBackupIdx = (startIdx until backups.size).firstOrNull { idx ->
-                    !DnsXResolver.isLiveServerPenalized(backups[idx].url)
-                } ?: startIdx
+                val nextBackupIdx = startIdx
                 liveBackupTryCount += 1
                 liveDecodeCooldownUntilMs = now + 700L
                 liveStallRetries = 0
@@ -1375,18 +1373,10 @@ fun Media3PlayerHost(
         val isYouTubeVodTarget = (activeTarget as? PlayerTarget.Vod)?.item?.isYouTube == true ||
             YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(targetUrl)
         val activeVariantForMedia = selectedVariantIndex?.let { stream.qualityVariants.getOrNull(it) }
-        val looksLikeExplicitNonHlsTarget = Regex(
-            """\.(?:ts|mp4|mkv|aac)(?:$|\?|#)""",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(targetUrl) && !targetUrl.contains(".m3u8", ignoreCase = true)
-        val looksLikeHls = if (looksLikeExplicitNonHlsTarget) {
-            false
-        } else {
-            (activeVariantForMedia?.isHls == true) ||
-                stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
-                targetUrl.contains(".m3u8", ignoreCase = true) ||
-                Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
-        }
+        val looksLikeHls = (activeVariantForMedia?.isHls == true) ||
+            stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
+            targetUrl.contains(".m3u8", ignoreCase = true) ||
+            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
 
         val liveTarget = activeTarget as? PlayerTarget.Live
         val activeMirrorsForLive = if (liveTarget != null &&

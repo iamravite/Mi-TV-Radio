@@ -77,7 +77,6 @@ object LiveLocalProxyServer {
         @Volatile var retriedProtocol: Boolean = false,
         @Volatile var dnsRetry: Boolean = false,
         @Volatile var ipRotations: Int = 0,
-        @Volatile var freshSocketRetry: Boolean = false,
         @Volatile var hasServedSuccess: Boolean = false,
         val parentRef: ProxyRecord? = null
     )
@@ -150,28 +149,12 @@ object LiveLocalProxyServer {
             .build()
     }
 
-    private data class CachedRedirect(val targetUrl: String, val expiresAtMs: Long)
-
-    private val redirectCache = ConcurrentHashMap<String, CachedRedirect>()
-
     private val manifestUpstreamClient by lazy {
         baseUpstreamClient.newBuilder()
             .connectTimeout(MANIFEST_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(MANIFEST_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(MANIFEST_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
-    }
-
-    private val freshSocketPool by lazy { ConnectionPool(0, 1, TimeUnit.MILLISECONDS) }
-
-    private fun pruneRedirectCacheIfNeeded() {
-        if (redirectCache.size <= 64) return
-        val now = System.currentTimeMillis()
-        redirectCache.entries.removeIf { it.value.expiresAtMs <= now }
-        while (redirectCache.size > 64) {
-            val firstKey = redirectCache.keys.firstOrNull() ?: break
-            redirectCache.remove(firstKey)
-        }
     }
 
     private data class PinnedIpDns(val host: String, val ip: String) : Dns {
@@ -1045,12 +1028,8 @@ object LiveLocalProxyServer {
             var attempts = 0
             while (!clientSocket.isClosed && activeToken == token && attempts < maxAttempts) {
                 attempts += 1
-                val rawEffectiveRecUrl = redirectCache[rec.url]
-                    ?.takeIf { System.currentTimeMillis() < it.expiresAtMs }
-                    ?.targetUrl
-                    ?: rec.url
                 val resolvedIp = resolveHostIp(rec)
-                val sanitizedRecUrl = sanitizeUrlForHttp(rawEffectiveRecUrl)
+                val sanitizedRecUrl = sanitizeUrlForHttp(rec.url)
                 val httpUrl = sanitizedRecUrl.toHttpUrlOrNull()
                 val parsedUri = if (httpUrl == null) {
                     runCatching { URI(sanitizedRecUrl) }.getOrNull()
@@ -1061,7 +1040,6 @@ object LiveLocalProxyServer {
                     ?.trim()
                     .orEmpty()
                 if (origHost.isEmpty()) {
-                    redirectCache.remove(rec.url)
                     if (attempts < maxAttempts && retryUpstreamStep(rec, "", resolvedIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                         continue
                     }
@@ -1093,7 +1071,6 @@ object LiveLocalProxyServer {
                     }
                 }
 
-                val useFreshSocket = rec.freshSocketRetry
                 val builtReq = runCatching {
                     val reqBuilder = Request.Builder().url(requestUrl)
                     if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
@@ -1108,14 +1085,10 @@ object LiveLocalProxyServer {
                     }
                     reqHeaders["range"]?.let { reqBuilder.header("Range", it) }
                     reqHeaders["if-range"]?.let { reqBuilder.header("If-Range", it) }
-                    if (useFreshSocket) {
-                        reqBuilder.header("Connection", "close")
-                    }
                     reqBuilder.header("Accept-Encoding", "identity")
                     reqBuilder.build()
                 }.getOrNull()
                 if (builtReq == null) {
-                    redirectCache.remove(rec.url)
                     if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                         continue
                     }
@@ -1130,13 +1103,10 @@ object LiveLocalProxyServer {
                 }
                 val pinnedDns = PinnedIpDns(origHost, targetIp)
                 val baseClient = if (isManifestRequest) manifestUpstreamClient else baseUpstreamClient
-                val clientBuilder = baseClient.newBuilder()
+                val client = baseClient.newBuilder()
                     .dns(pinnedDns)
                     .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)
-                if (useFreshSocket) {
-                    clientBuilder.connectionPool(freshSocketPool)
-                }
-                val client = clientBuilder.build()
+                    .build()
 
                 val call = client.newCall(builtReq)
                 conn.call = call
@@ -1146,7 +1116,6 @@ object LiveLocalProxyServer {
                     call.execute()
                 } catch (_: Exception) {
                     if (activeToken != token || clientSocket.isClosed) return
-                    redirectCache.remove(rec.url)
                     if (DnsXResolver.isIpv4(targetIp)) {
                         DnsXResolver.markLiveEndpointFailure(targetIp)
                     }
@@ -1164,12 +1133,6 @@ object LiveLocalProxyServer {
                 response.use { upstreamRes ->
                     val statusCode = upstreamRes.code
                     val finalUrl = upstreamRes.request.url.toString()
-                    if (statusCode in 502..504 && !rec.freshSocketRetry && attempts < maxAttempts) {
-                        rec.freshSocketRetry = true
-                        upstreamPool.evictAll()
-                        shouldRetry = true
-                        return@use
-                    }
                     if (!rec.maskSni &&
                         DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp)) &&
                         (statusCode == 403 || statusCode == 451)
@@ -1193,7 +1156,6 @@ object LiveLocalProxyServer {
                         (statusCode == 403 || statusCode == 404 || statusCode == 410 ||
                             statusCode == 429 || statusCode == 451 || statusCode >= 500)
                     ) {
-                        redirectCache.remove(rec.url)
                         if (DnsXResolver.isIpv4(targetIp)) {
                             DnsXResolver.markLiveEndpointFailure(targetIp)
                         }
@@ -1205,15 +1167,6 @@ object LiveLocalProxyServer {
                             rec.parentRef?.childIps?.remove(origHost)
                         }
                     } else if (statusCode in 200..299) {
-                        rec.freshSocketRetry = false
-                        if (upstreamRes.priorResponse != null &&
-                            !isManifestRequest &&
-                            finalUrl != rec.url &&
-                            finalUrl.startsWith("http", ignoreCase = true)
-                        ) {
-                            redirectCache[rec.url] = CachedRedirect(finalUrl, System.currentTimeMillis() + 60_000L)
-                            pruneRedirectCacheIfNeeded()
-                        }
                         val rttMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
                         if (DnsXResolver.isIpv4(targetIp)) {
                             DnsXResolver.markLiveEndpointSuccess(targetIp, rttMs)
@@ -1451,33 +1404,14 @@ object LiveLocalProxyServer {
 
         val root = rec.parentRef ?: rec
         if ((!serverConfirmed || allowSilentLiveManifestFailover) && root.backupIndex < root.backupUrls.size) {
-            fun backupCompatibleWithMode(candidateUrl: String): Boolean {
-                if (!isManifestRequest) {
-                    // Progressive stream (.ts/.mp4) should not silently switch to .m3u8 inside the same MediaSource
-                    return !isLikelyPlaylistUrl(candidateUrl) || isLikelyPlaylistUrl(rec.url)
-                }
-                // Manifest/HLS stream must skip explicit non-HLS (.ts/.mp4) backups so Media3PlayerScreen switches MediaSource
-                return !(isLikelyBinarySegmentUrl(candidateUrl) && !isLikelyPlaylistUrl(candidateUrl))
-            }
             val remainingStart = root.backupIndex
             val hasHealthyRemaining = (remainingStart until root.backupUrls.size).any { idx ->
                 val candidateUrl = root.backupUrls[idx].url
-                candidateUrl.isNotEmpty() &&
-                    backupCompatibleWithMode(candidateUrl) &&
-                    !DnsXResolver.isLiveServerPenalized(candidateUrl)
+                candidateUrl.isNotEmpty() && !DnsXResolver.isLiveServerPenalized(candidateUrl)
             }
             while (root.backupIndex < root.backupUrls.size) {
-                val idx = root.backupIndex
-                val next = root.backupUrls[idx]
-                if (next.url.isEmpty()) {
-                    root.backupIndex += 1
-                    continue
-                }
-                if (!backupCompatibleWithMode(next.url)) {
-                    // Leave incompatible container backup unconsumed for Media3PlayerScreen's container-aware failover
-                    break
-                }
-                root.backupIndex += 1
+                val next = root.backupUrls[root.backupIndex++]
+                if (next.url.isEmpty()) continue
                 if (hasHealthyRemaining && DnsXResolver.isLiveServerPenalized(next.url)) {
                     continue
                 }
@@ -1496,7 +1430,6 @@ object LiveLocalProxyServer {
                 rec.maskSni = resolution.maskSni
                 rec.dnsRetry = false
                 rec.ipRotations = 0
-                rec.freshSocketRetry = false
                 if (rec.parentRef != null) {
                     root.url = next.url
                     root.resolvedIp = ""
@@ -1504,7 +1437,6 @@ object LiveLocalProxyServer {
                     root.retriedProtocol = false
                     root.dnsRetry = false
                     root.ipRotations = 0
-                    root.freshSocketRetry = false
                     root.childPlaylistRedirects[logicalStreamKeyUrl] = BackupEntry(
                         url = resolution.targetUrl,
                         headers = next.headers.ifEmpty { root.headers }
