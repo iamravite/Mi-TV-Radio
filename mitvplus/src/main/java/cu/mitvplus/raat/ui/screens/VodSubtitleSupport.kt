@@ -286,12 +286,16 @@ internal object VodSubtitleSupport {
         isYouTubeVod: Boolean,
         isLongYouTubeVod: Boolean,
         inInitialVodPrep: Boolean,
-        inPostSeekGrace: Boolean
-    ): Int = when {
-        isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 36
-        isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
-        isYouTubeVod -> 16
-        else -> 65
+        inPostSeekGrace: Boolean,
+        unstableNetworkMode: Boolean = false
+    ): Int {
+        val base = when {
+            isLongYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 36
+            isYouTubeVod && (inInitialVodPrep || inPostSeekGrace) -> 24
+            isYouTubeVod -> 16
+            else -> 65
+        }
+        return if (unstableNetworkMode) (base + 25).coerceAtLeast(35) else base
     }
 
     fun isVodStreamTokenStale(
@@ -351,11 +355,20 @@ internal object VodSubtitleSupport {
     fun resolveVodLoadRetryCount(
         isLiveTarget: Boolean,
         isYouTubeVod: Boolean,
-        @Suppress("UNUSED_PARAMETER") hasBackupMirrors: Boolean
-    ): Int = when {
-        isYouTubeVod -> 5
-        !isLiveTarget -> 6
-        else -> 4
+        @Suppress("UNUSED_PARAMETER") hasBackupMirrors: Boolean,
+        unstableNetworkMode: Boolean = false
+    ): Int = if (unstableNetworkMode) {
+        when {
+            isYouTubeVod -> 10
+            !isLiveTarget -> 12
+            else -> 8
+        }
+    } else {
+        when {
+            isYouTubeVod -> 5
+            !isLiveTarget -> 6
+            else -> 4
+        }
     }
 
     fun shouldShowPlayerLoader(

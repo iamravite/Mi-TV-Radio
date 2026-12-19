@@ -883,7 +883,12 @@ object VodMediaCache {
                     val ratio = (resumePositionMs.toDouble() / estimatedDurationMs.toDouble()).coerceIn(0.01, 0.98)
                     val approxStart = ((totalLengthBytes.toDouble() * ratio).toLong() - PREWARM_RESUME_BACKTRACK_BYTES)
                         .coerceIn(PREWARM_RANGE_END_BYTE + 1L, (totalLengthBytes - PREWARM_TAIL_BYTES - 1L).coerceAtLeast(0L))
-                    val approxLen = minOf(PREWARM_RESUME_WINDOW_BYTES, (totalLengthBytes - approxStart).coerceAtLeast(0L))
+                    val resumeWindowBytes = if (DnsXResolver.isUnstableNetworkMode()) {
+                        PREWARM_RESUME_WINDOW_BYTES * 2L
+                    } else {
+                        PREWARM_RESUME_WINDOW_BYTES
+                    }
+                    val approxLen = minOf(resumeWindowBytes, (totalLengthBytes - approxStart).coerceAtLeast(0L))
                     if (approxLen > 65_536L) {
                         val resumeDs = dataSourceFactory.createDataSource()
                         val resumeSpec = DataSpec.Builder()

@@ -41,15 +41,23 @@ object LiveLocalProxyServer {
     private const val MAX_TOKENS = 6
     private const val UPSTREAM_CONNECT_TIMEOUT_MS = 5_000L
     private const val UPSTREAM_READ_TIMEOUT_MS = 16_000L
+    private const val UNSTABLE_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000L
+    private const val UNSTABLE_UPSTREAM_READ_TIMEOUT_MS = 26_000L
     private const val MANIFEST_CONNECT_TIMEOUT_MS = 4_000L
     private const val MANIFEST_READ_TIMEOUT_MS = 8_000L
     private const val MANIFEST_CALL_TIMEOUT_MS = 8_500L
+    private const val UNSTABLE_MANIFEST_CONNECT_TIMEOUT_MS = 8_000L
+    private const val UNSTABLE_MANIFEST_READ_TIMEOUT_MS = 18_000L
+    private const val UNSTABLE_MANIFEST_CALL_TIMEOUT_MS = 20_000L
     private const val MAX_FORWARD_ATTEMPTS = 8
     private const val MAX_MANIFEST_FORWARD_ATTEMPTS = 12
     private const val LIVE_SLIDING_MAX_KEEP = 24
+    private const val UNSTABLE_LIVE_SLIDING_MAX_KEEP = 36
     private const val LIVE_SLIDING_MIN_WINDOW = 6
     private const val LIVE_SLIDING_MAX_WINDOW = 12
+    private const val UNSTABLE_LIVE_SLIDING_MAX_WINDOW = 16
     private const val LIVE_SLIDING_MAX_STALE_SERVES = 2
+    private const val UNSTABLE_LIVE_SLIDING_MAX_STALE_SERVES = 6
     private const val LIVE_SEEN_KEYS_MAX = 120
 
     private val RNG = SecureRandom()
@@ -155,6 +163,41 @@ object LiveLocalProxyServer {
             .readTimeout(MANIFEST_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .callTimeout(MANIFEST_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    private val unstableBaseUpstreamClient by lazy {
+        baseUpstreamClient.newBuilder()
+            .connectTimeout(UNSTABLE_UPSTREAM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(UNSTABLE_UPSTREAM_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val unstableManifestUpstreamClient by lazy {
+        unstableBaseUpstreamClient.newBuilder()
+            .connectTimeout(UNSTABLE_MANIFEST_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(UNSTABLE_MANIFEST_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(UNSTABLE_MANIFEST_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private fun currentBaseUpstreamClient(): OkHttpClient =
+        if (DnsXResolver.isUnstableNetworkMode()) unstableBaseUpstreamClient else baseUpstreamClient
+
+    private fun currentManifestUpstreamClient(): OkHttpClient =
+        if (DnsXResolver.isUnstableNetworkMode()) unstableManifestUpstreamClient else manifestUpstreamClient
+
+    private fun currentMaxWindow(): Int =
+        if (DnsXResolver.isUnstableNetworkMode()) UNSTABLE_LIVE_SLIDING_MAX_WINDOW else LIVE_SLIDING_MAX_WINDOW
+
+    private fun currentMaxKeep(): Int =
+        if (DnsXResolver.isUnstableNetworkMode()) UNSTABLE_LIVE_SLIDING_MAX_KEEP else LIVE_SLIDING_MAX_KEEP
+
+    private fun currentMaxStaleServes(): Int =
+        if (DnsXResolver.isUnstableNetworkMode()) UNSTABLE_LIVE_SLIDING_MAX_STALE_SERVES else LIVE_SLIDING_MAX_STALE_SERVES
+
+    fun evictUpstreamConnections() {
+        runCatching { upstreamPool.evictAll() }
     }
 
     private data class PinnedIpDns(val host: String, val ip: String) : Dns {
@@ -448,7 +491,7 @@ object LiveLocalProxyServer {
     private fun renderSlidingWindowManifest(state: HlsSequenceState): String {
         val n = state.cachedSegments.size
         if (n == 0) return ""
-        val windowN = state.lastWindowCount.coerceIn(LIVE_SLIDING_MIN_WINDOW, LIVE_SLIDING_MAX_WINDOW)
+        val windowN = state.lastWindowCount.coerceIn(LIVE_SLIDING_MIN_WINDOW, currentMaxWindow())
         val startI = (n - windowN).coerceAtLeast(0)
         val firstSeg = state.cachedSegments[startI]
         var discInPrefix = 0
@@ -500,7 +543,7 @@ object LiveLocalProxyServer {
     private fun tryRenderStaleLiveManifest(state: HlsSequenceState?): String? {
         if (state == null || !state.isLive) return null
         synchronized(state.lock) {
-            if (state.cachedSegments.isEmpty() || state.staleServeCount >= LIVE_SLIDING_MAX_STALE_SERVES) {
+            if (state.cachedSegments.isEmpty() || state.staleServeCount >= currentMaxStaleServes()) {
                 return null
             }
             state.staleServeCount += 1
@@ -685,7 +728,7 @@ object LiveLocalProxyServer {
                 state.cachedSegments.isNotEmpty()
             var needsSwitchDiscontinuity = switchedCdn
             state.activeCdnKey = effectiveCdnKey
-            state.lastWindowCount = parsedSegs.size.coerceIn(LIVE_SLIDING_MIN_WINDOW, LIVE_SLIDING_MAX_WINDOW)
+            state.lastWindowCount = parsedSegs.size.coerceIn(LIVE_SLIDING_MIN_WINDOW, currentMaxWindow())
 
             for (seg in parsedSegs) {
                 val key = canonicalSegKey(effectiveCdnKey, seg.rawSegUrl)
@@ -715,7 +758,8 @@ object LiveLocalProxyServer {
                         hasDiscontinuity = hasDisc
                     )
                 )
-                while (state.cachedSegments.size > LIVE_SLIDING_MAX_KEEP) {
+                val maxKeep = currentMaxKeep()
+                while (state.cachedSegments.size > maxKeep) {
                     val dropped = state.cachedSegments.removeFirst()
                     if (dropped.hasDiscontinuity) {
                         state.discSeqBase += 1L
@@ -942,7 +986,7 @@ object LiveLocalProxyServer {
             } else {
                 DnsXResolver.trustAllSslSocketFactory
             }
-            val client = manifestUpstreamClient.newBuilder()
+            val client = currentManifestUpstreamClient().newBuilder()
                 .dns(PinnedIpDns(origHost, targetIp))
                 .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)
                 .build()
@@ -1108,7 +1152,7 @@ object LiveLocalProxyServer {
                     DnsXResolver.trustAllSslSocketFactory
                 }
                 val pinnedDns = PinnedIpDns(origHost, targetIp)
-                val baseClient = if (isManifestRequest) manifestUpstreamClient else baseUpstreamClient
+                val baseClient = if (isManifestRequest) currentManifestUpstreamClient() else currentBaseUpstreamClient()
                 val client = baseClient.newBuilder()
                     .dns(pinnedDns)
                     .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)

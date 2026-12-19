@@ -542,6 +542,7 @@ fun Media3PlayerHost(
     var sameServerStallRecoveries by remember(activeTarget, backupIndex, retryCounter) {
         mutableIntStateOf(0)
     }
+    val unstableNetworkMode = preferences.unstableNetworkMode
     val networkChangeVersion by DnsXResolver.networkChangeVersion.collectAsStateWithLifecycle()
     var handledNetworkChangeVersion by remember { mutableLongStateOf(networkChangeVersion) }
     var showPlayerSettingsModal by remember { mutableStateOf(false) }
@@ -569,29 +570,49 @@ fun Media3PlayerHost(
     // - Generous AudioTrack PCM buffer stabilizes FFmpeg software-audio clock so MediaCodecVideoRenderer never micro-stutters.
     // - VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF prevents FireOS 7 panel VSYNC hiccups.
     // - playerInstanceNonce allows recreating ExoPlayer/MediaCodec cleanly if a live hardware video decoder wedges.
-    val bandwidthMeter = remember(isLiveSession, playerInstanceNonce) {
+    val bandwidthMeter = remember(isLiveSession, playerInstanceNonce, unstableNetworkMode) {
         DefaultBandwidthMeter.Builder(context)
             .setInitialBitrateEstimate(if (isLiveSession) 3_000_000L else 8_000_000L)
             .setResetOnNetworkTypeChange(true)
             .build()
     }
-    val exoPlayer = remember(isLiveSession, playerInstanceNonce) {
+    val exoPlayer = remember(isLiveSession, playerInstanceNonce, unstableNetworkMode) {
         val loadControl = if (isLiveSession) {
-            DefaultLoadControl.Builder()
-                .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(45_000, 300_000, 1_500, 3_000)
-                .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(30_000, false)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
+            if (unstableNetworkMode) {
+                DefaultLoadControl.Builder()
+                    .setAllocator(DefaultAllocator(true, 64 * 1024))
+                    .setBufferDurationsMs(90_000, 360_000, 3_000, 9_000)
+                    .setTargetBufferBytes(C.LENGTH_UNSET)
+                    .setBackBuffer(60_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            } else {
+                DefaultLoadControl.Builder()
+                    .setAllocator(DefaultAllocator(true, 64 * 1024))
+                    .setBufferDurationsMs(45_000, 300_000, 1_500, 3_000)
+                    .setTargetBufferBytes(C.LENGTH_UNSET)
+                    .setBackBuffer(30_000, false)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            }
         } else {
-            DefaultLoadControl.Builder()
-                .setAllocator(DefaultAllocator(true, 64 * 1024))
-                .setBufferDurationsMs(45_000, 300_000, 1_200, 2_500)
-                .setTargetBufferBytes(C.LENGTH_UNSET)
-                .setBackBuffer(120_000, true)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
+            if (unstableNetworkMode) {
+                DefaultLoadControl.Builder()
+                    .setAllocator(DefaultAllocator(true, 64 * 1024))
+                    .setBufferDurationsMs(120_000, 420_000, 2_500, 10_000)
+                    .setTargetBufferBytes(C.LENGTH_UNSET)
+                    .setBackBuffer(150_000, true)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            } else {
+                DefaultLoadControl.Builder()
+                    .setAllocator(DefaultAllocator(true, 64 * 1024))
+                    .setBufferDurationsMs(45_000, 300_000, 1_200, 2_500)
+                    .setTargetBufferBytes(C.LENGTH_UNSET)
+                    .setBackBuffer(120_000, true)
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            }
         }
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -615,22 +636,40 @@ fun Media3PlayerHost(
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             setEnableAudioTrackPlaybackParams(false)
             setEnableDecoderFallback(true)
-            setAllowedVideoJoiningTimeMs(2_500L)
+            setAllowedVideoJoiningTimeMs(if (unstableNetworkMode) 4_000L else 2_500L)
         }
         val adaptiveFactory = if (isLiveSession) {
-            AdaptiveTrackSelection.Factory(
-                10_000, // minDurationForQualityIncreaseMs (avoid premature jumps on Starlink bursts)
-                4_000,  // maxDurationForQualityDecreaseMs (step down quickly if throughput dips)
-                16_000, // minDurationToRetainAfterDiscardMs
-                0.65f   // bandwidthFraction (conservative headroom for Starlink Mini jitter)
-            )
+            if (unstableNetworkMode) {
+                AdaptiveTrackSelection.Factory(
+                    22_000, // slower quality ramp-up on unstable links
+                    2_000,  // step down quickly when throughput drops
+                    24_000, // retain more buffered video after discard
+                    0.50f   // conservative headroom for jitter/micro-outages
+                )
+            } else {
+                AdaptiveTrackSelection.Factory(
+                    10_000, // minDurationForQualityIncreaseMs (avoid premature jumps on Starlink bursts)
+                    4_000,  // maxDurationForQualityDecreaseMs (step down quickly if throughput dips)
+                    16_000, // minDurationToRetainAfterDiscardMs
+                    0.65f   // bandwidthFraction (conservative headroom for Starlink Mini jitter)
+                )
+            }
         } else {
-            AdaptiveTrackSelection.Factory(
-                6_000, // minDurationForQualityIncreaseMs
-                3_500, // maxDurationForQualityDecreaseMs
-                14_000, // minDurationToRetainAfterDiscardMs
-                0.70f // bandwidthFraction
-            )
+            if (unstableNetworkMode) {
+                AdaptiveTrackSelection.Factory(
+                    18_000,
+                    2_000,
+                    22_000,
+                    0.55f
+                )
+            } else {
+                AdaptiveTrackSelection.Factory(
+                    6_000, // minDurationForQualityIncreaseMs
+                    3_500, // maxDurationForQualityDecreaseMs
+                    14_000, // minDurationToRetainAfterDiscardMs
+                    0.70f // bandwidthFraction
+                )
+            }
         }
         val trackSelector = DefaultTrackSelector(context, adaptiveFactory).apply {
             setParameters(
@@ -829,10 +868,11 @@ fun Media3PlayerHost(
             }
         }
 
-        if (liveDecodeRetries >= 3) return false
+        val maxLiveRetries = if (unstableNetworkMode) 8 else 3
+        if (liveDecodeRetries >= maxLiveRetries) return false
         liveDecodeRetries += 1
         liveBackupTryCount = 0
-        liveDecodeCooldownUntilMs = now + 1_500L
+        liveDecodeCooldownUntilMs = now + (if (unstableNetworkMode) 2_200L else 1_500L)
         liveStallRetries = 0
         if (blockedOrAuthError) {
             autoResetNextRetry = true
@@ -854,8 +894,16 @@ fun Media3PlayerHost(
 
     LaunchedEffect(liveRecoveryTriggerNonce, activeTarget) {
         if (liveRecoveryTriggerNonce <= 0 || activeTarget !is PlayerTarget.Live) return@LaunchedEffect
-        delay(250L)
+        val recoveryDelayMs = if (unstableNetworkMode) {
+            (600L * liveDecodeRetries.coerceIn(1, 5))
+        } else {
+            250L
+        }
+        delay(recoveryDelayMs)
         LiveLocalProxyServer.abortMedia()
+        if (unstableNetworkMode) {
+            LiveLocalProxyServer.evictUpstreamConnections()
+        }
         activeStreamOverrideUrl = null
         activeVariantHeaders = null
         isResolvingStream = true
@@ -1540,8 +1588,8 @@ fun Media3PlayerHost(
             DefaultDataSource.Factory(
                 context,
                 DefaultHttpDataSource.Factory()
-                    .setConnectTimeoutMs(8_000)
-                    .setReadTimeoutMs(25_000)
+                    .setConnectTimeoutMs(if (unstableNetworkMode) 12_000 else 8_000)
+                    .setReadTimeoutMs(if (unstableNetworkMode) 32_000 else 25_000)
                     .setAllowCrossProtocolRedirects(true)
                     .setTransferListener(bandwidthMeter)
             )
@@ -1552,11 +1600,23 @@ fun Media3PlayerHost(
             mediaItemBuilder.setMimeType(inferredMime)
         }
         if (activeTarget is PlayerTarget.Live) {
+            val targetOffset = when {
+                unstableNetworkMode && useDirectPublicHls -> 26_000L
+                unstableNetworkMode -> 22_000L
+                useDirectPublicHls -> 18_000L
+                else -> 10_000L
+            }
+            val minOffset = when {
+                unstableNetworkMode && useDirectPublicHls -> 12_000L
+                unstableNetworkMode -> 8_000L
+                useDirectPublicHls -> 8_000L
+                else -> 3_000L
+            }
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(if (useDirectPublicHls) 18_000L else 10_000L)
-                    .setMinOffsetMs(if (useDirectPublicHls) 8_000L else 3_000L)
-                    .setMaxOffsetMs(120_000L)
+                    .setTargetOffsetMs(targetOffset)
+                    .setMinOffsetMs(minOffset)
+                    .setMaxOffsetMs(if (unstableNetworkMode) 180_000L else 120_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
@@ -1579,11 +1639,16 @@ fun Media3PlayerHost(
         val maxLoadRetries = VodSubtitleSupport.resolveVodLoadRetryCount(
             isLiveTarget = isLiveTarget,
             isYouTubeVod = isYouTubeVodTarget,
-            hasBackupMirrors = hasVodBackups
+            hasBackupMirrors = hasVodBackups,
+            unstableNetworkMode = unstableNetworkMode
         )
         val resilientLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(maxLoadRetries) {
             override fun getMinimumLoadableRetryCount(dataType: Int): Int =
-                if (isLiveTarget && confirmedLiveServerRef.get()) 12 else maxLoadRetries
+                if (isLiveTarget && confirmedLiveServerRef.get()) {
+                    if (unstableNetworkMode) 20 else 12
+                } else {
+                    maxLoadRetries
+                }
 
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
                 val ex = loadErrorInfo.exception
@@ -1607,16 +1672,29 @@ fun Media3PlayerHost(
                     if (ex is HttpDataSource.InvalidResponseCodeException && ex.responseCode == 416) {
                         return C.TIME_UNSET
                     }
-                    return when (loadErrorInfo.errorCount) {
-                        1 -> 500L
-                        2 -> 1_000L
-                        3 -> 1_500L
-                        4 -> 2_000L
-                        5 -> 2_500L
-                        6 -> 3_000L
-                        7 -> 3_500L
-                        8, 9, 10 -> 4_000L
-                        else -> C.TIME_UNSET
+                    return if (unstableNetworkMode) {
+                        when (loadErrorInfo.errorCount) {
+                            1 -> 500L
+                            2 -> 1_000L
+                            3 -> 1_500L
+                            4 -> 2_200L
+                            5 -> 3_000L
+                            6, 7 -> 4_000L
+                            in 8..18 -> 5_000L
+                            else -> C.TIME_UNSET
+                        }
+                    } else {
+                        when (loadErrorInfo.errorCount) {
+                            1 -> 500L
+                            2 -> 1_000L
+                            3 -> 1_500L
+                            4 -> 2_000L
+                            5 -> 2_500L
+                            6 -> 3_000L
+                            7 -> 3_500L
+                            8, 9, 10 -> 4_000L
+                            else -> C.TIME_UNSET
+                        }
                     }
                 }
                 if (ex is HttpDataSource.InvalidResponseCodeException &&
@@ -1633,6 +1711,7 @@ fun Media3PlayerHost(
                         loadErrorInfo.errorCount <= 1 -> 350L
                         loadErrorInfo.errorCount <= 2 -> 800L
                         loadErrorInfo.errorCount <= 3 -> 1_500L
+                        unstableNetworkMode && loadErrorInfo.errorCount <= 6 -> 3_000L
                         else -> C.TIME_UNSET
                     }
                 }
@@ -1643,9 +1722,11 @@ fun Media3PlayerHost(
                         )
                 ) {
                     return when {
-                        loadErrorInfo.errorCount <= 1 -> 350L
-                        loadErrorInfo.errorCount <= 2 -> 800L
-                        loadErrorInfo.errorCount <= 3 -> 1_500L
+                        loadErrorInfo.errorCount <= 1 -> if (unstableNetworkMode) 500L else 350L
+                        loadErrorInfo.errorCount <= 2 -> if (unstableNetworkMode) 1_000L else 800L
+                        loadErrorInfo.errorCount <= 3 -> if (unstableNetworkMode) 1_800L else 1_500L
+                        unstableNetworkMode && loadErrorInfo.errorCount <= 5 -> 2_800L
+                        unstableNetworkMode -> 4_000L
                         else -> C.TIME_UNSET
                     }
                 }
@@ -1654,20 +1735,23 @@ fun Media3PlayerHost(
                         loadErrorInfo.errorCount <= 1 -> 250L
                         loadErrorInfo.errorCount <= 2 -> 550L
                         loadErrorInfo.errorCount <= 3 -> 1_000L
+                        unstableNetworkMode && loadErrorInfo.errorCount >= 6 -> 3_500L
                         else -> 1_600L
                     }
                     !isLiveTarget -> when {
-                        loadErrorInfo.errorCount <= 1 -> 350L
-                        loadErrorInfo.errorCount <= 2 -> 900L
-                        loadErrorInfo.errorCount <= 3 -> 1_800L
-                        loadErrorInfo.errorCount <= 4 -> 3_000L
-                        loadErrorInfo.errorCount <= 5 -> 4_500L
+                        loadErrorInfo.errorCount <= 1 -> if (unstableNetworkMode) 500L else 350L
+                        loadErrorInfo.errorCount <= 2 -> if (unstableNetworkMode) 1_100L else 900L
+                        loadErrorInfo.errorCount <= 3 -> if (unstableNetworkMode) 2_000L else 1_800L
+                        loadErrorInfo.errorCount <= 4 -> if (unstableNetworkMode) 3_500L else 3_000L
+                        loadErrorInfo.errorCount <= 5 -> if (unstableNetworkMode) 5_000L else 4_500L
+                        unstableNetworkMode -> 7_000L
                         else -> 6_000L
                     }
                     else -> when {
                         loadErrorInfo.errorCount <= 1 -> 300L
                         loadErrorInfo.errorCount <= 2 -> 600L
                         loadErrorInfo.errorCount <= 3 -> 1_200L
+                        unstableNetworkMode -> 2_500L
                         else -> 2_000L
                     }
                 }
@@ -1711,7 +1795,7 @@ fun Media3PlayerHost(
                 .setSubtitleParserFactory(liveSubtitleParserFactory)
                 .experimentalParseSubtitlesDuringExtraction(false)
                 .setAllowChunklessPreparation(VodSubtitleSupport.resolveLiveAllowChunklessPreparation())
-                .setTimestampAdjusterInitializationTimeoutMs(8_000L)
+                .setTimestampAdjusterInitializationTimeoutMs(if (unstableNetworkMode) 14_000L else 8_000L)
                 .setLoadErrorHandlingPolicy(resilientLoadErrorPolicy)
                 .createMediaSource(builtMediaItem)
         } else {
@@ -2420,11 +2504,19 @@ fun Media3PlayerHost(
                     backupIndex = nextBackupIdx
                     return
                 }
-                if (vodTarget != null && vodAutoRecoveryCount < 4) {
-                    if (vodTarget.item.isYouTube || blockedError || isStaleVodToken || vodAutoRecoveryCount >= 1) {
+                val maxVodAutoRecoveries = if (unstableNetworkMode) 8 else 4
+                if (vodTarget != null && vodAutoRecoveryCount < maxVodAutoRecoveries) {
+                    val silentRecover = unstableNetworkMode &&
+                        !blockedError &&
+                        !isStaleVodToken &&
+                        !vodTarget.item.isYouTube &&
+                        hasRenderedCurrentStreamFrame
+                    if (vodTarget.item.isYouTube || blockedError || isStaleVodToken || (!silentRecover && vodAutoRecoveryCount >= 1)) {
                         autoResetNextRetry = true
                     }
-                    if (vodTarget.item.isYouTube || blockedError || vodAutoRecoveryCount >= 1) {
+                    if (silentRecover) {
+                        isBuffering = true
+                    } else if (vodTarget.item.isYouTube || blockedError || vodAutoRecoveryCount >= 1) {
                         hasRenderedCurrentStreamFrame = false
                         isBuffering = true
                         exoPlayer.volume = 0f
@@ -2737,11 +2829,14 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             errorMessage = null
             LiveLocalProxyServer.abortMedia()
+            LiveLocalProxyServer.evictUpstreamConnections()
+            DnsXResolver.evictIdleConnections()
             delay(180L)
             activeStreamOverrideUrl = null
             activeVariantHeaders = null
             retryCounter += 1
         } else if (activeTarget is PlayerTarget.Vod) {
+            DnsXResolver.evictVodConnections()
             val stalledOrErrored = errorMessage != null ||
                 exoPlayer.playbackState == Player.STATE_IDLE ||
                 isBuffering ||
@@ -3008,7 +3103,7 @@ fun Media3PlayerHost(
                     liveWatchIntervalMs = 30_000L
                     continue
                 }
-                if (liveStallRetries < 3) {
+                if (liveStallRetries < (if (unstableNetworkMode) 8 else 3)) {
                     liveStallRetries += 1
                     if (liveRecoverFromError()) {
                         break
@@ -3228,7 +3323,8 @@ fun Media3PlayerHost(
                     isYouTubeVod = isYouTubeVod,
                     isLongYouTubeVod = isLongYouTubeVod,
                     inInitialVodPrep = inInitialVodPrep,
-                    inPostSeekGrace = inPostSeekGrace
+                    inPostSeekGrace = inPostSeekGrace,
+                    unstableNetworkMode = unstableNetworkMode
                 )
 
                 if (stalledSeconds >= switchThreshold ||
@@ -3289,11 +3385,17 @@ fun Media3PlayerHost(
                             }
                         }
                         backupIndex = nextBackupIdx
-                    } else if (vodAutoRecoveryCount < 6) {
-                        if (vodTarget != null && (vodTarget.item.isYouTube || isStaleVodToken || vodAutoRecoveryCount >= 1)) {
+                    } else if (vodAutoRecoveryCount < (if (unstableNetworkMode) 10 else 6)) {
+                        val silentRecover = unstableNetworkMode &&
+                            !isStaleVodToken &&
+                            vodTarget?.item?.isYouTube != true &&
+                            hasRenderedCurrentStreamFrame
+                        if (vodTarget != null && (vodTarget.item.isYouTube || isStaleVodToken || (!silentRecover && vodAutoRecoveryCount >= 1))) {
                             autoResetNextRetry = true
                         }
-                        if (vodTarget != null && (vodTarget.item.isYouTube || vodAutoRecoveryCount >= 1)) {
+                        if (silentRecover) {
+                            isBuffering = true
+                        } else if (vodTarget != null && (vodTarget.item.isYouTube || vodAutoRecoveryCount >= 1)) {
                             hasRenderedCurrentStreamFrame = false
                             playerInstanceNonce += 1
                         }

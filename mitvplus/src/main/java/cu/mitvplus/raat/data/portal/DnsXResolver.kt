@@ -160,6 +160,9 @@ object DnsXResolver : Dns {
     private var mode: String = "auto"
 
     @Volatile
+    private var unstableNetworkMode: Boolean = false
+
+    @Volatile
     private var dohDownUntil: Long = 0L
 
     private val sharedClientInit = AtomicBoolean(false)
@@ -195,6 +198,12 @@ object DnsXResolver : Dns {
     private fun now(): Long = System.currentTimeMillis()
 
     fun mode(): String = mode
+
+    fun isUnstableNetworkMode(): Boolean = unstableNetworkMode
+
+    fun setUnstableNetworkMode(enabled: Boolean) {
+        unstableNetworkMode = enabled
+    }
 
     fun setMode(newMode: String) {
         val normalized = when (newMode.trim().lowercase()) {
@@ -980,6 +989,7 @@ object DnsXResolver : Dns {
         dohDownUntil = 0L
         cancelPlayerStreamCalls()
         LiveLocalProxyServer.abortMedia()
+        LiveLocalProxyServer.evictUpstreamConnections()
         evictIdleConnections()
         _networkChangeVersion.value = _networkChangeVersion.value + 1L
     }
@@ -1090,6 +1100,7 @@ object DnsXResolver : Dns {
                 if (directLiveHlsClientInit.get()) runCatching { directLiveHlsClient.connectionPool.evictAll() }
                 if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
                 if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.connectionPool.evictAll() }
+                LiveLocalProxyServer.evictUpstreamConnections()
             }
         }
     }

@@ -286,7 +286,8 @@ internal class VodResilientDataSource(
                     }
                     clearDnsForUrl(failingUrl)
                 }
-                if (reopenAtCurrentOffset(preferNextMirror = mirrors.size > 1)) {
+                val unstable = DnsXResolver.isUnstableNetworkMode()
+                if (reopenAtCurrentOffset(preferNextMirror = !unstable && mirrors.size > 1)) {
                     continue
                 }
                 throw io
@@ -318,14 +319,17 @@ internal class VodResilientDataSource(
                 }
                 bytesTransferred(readCount)
 
+                val unstable = DnsXResolver.isUnstableNetworkMode()
+                val throttleWindowMs = if (unstable) 12_000L else VodResilientDataSourceFactory.MIN_THROTTLE_WINDOW_MS
+                val minBytesPerSec = if (unstable) 20_000L else VodResilientDataSourceFactory.MIN_SUSTAINED_BYTES_PER_SEC
                 val elapsedMs = (System.nanoTime() - chunkOpenedNanoTime) / 1_000_000L
                 if (!slowChunkRotatedOnce &&
                     chunkBytesRemaining > 128 * 1024L &&
-                    elapsedMs >= VodResilientDataSourceFactory.MIN_THROTTLE_WINDOW_MS &&
+                    elapsedMs >= throttleWindowMs &&
                     chunkBytesRead >= 64 * 1024L
                 ) {
                     val bytesPerSec = (chunkBytesRead * 1000L) / elapsedMs.coerceAtLeast(1L)
-                    if (bytesPerSec < VodResilientDataSourceFactory.MIN_SUSTAINED_BYTES_PER_SEC) {
+                    if (bytesPerSec < minBytesPerSec) {
                         slowChunkRotatedOnce = true
                         mirrors.getOrNull(currentMirrorIdx)?.url?.let { slowUrl ->
                             VodMediaCache.markVodCdnHostDegraded(slowUrl)
@@ -403,7 +407,12 @@ internal class VodResilientDataSource(
         if (reqLen <= 0L) return false
 
         val mirrorCount = mirrors.size.coerceAtLeast(1)
-        val maxAttempts = if (initial) maxOf(3, mirrorCount + 1) else maxOf(4, mirrorCount * 2)
+        val unstable = DnsXResolver.isUnstableNetworkMode()
+        val maxAttempts = if (unstable) {
+            if (initial) maxOf(6, mirrorCount * 2 + 2) else maxOf(8, mirrorCount * 3)
+        } else {
+            if (initial) maxOf(3, mirrorCount + 1) else maxOf(4, mirrorCount * 2)
+        }
         var lastErr: IOException? = null
         var attempt = 0
         var retriedSameHost = false
@@ -493,11 +502,22 @@ internal class VodResilientDataSource(
 
             attempt++
             if (attempt < maxAttempts) {
-                val backoffMs = when {
-                    mirrorCount > 1 && !retriedSameHost -> 80L
-                    attempt == 1 -> 150L
-                    attempt == 2 -> 350L
-                    else -> 650L
+                val backoffMs = if (unstable) {
+                    when (attempt) {
+                        1 -> 250L
+                        2 -> 600L
+                        3 -> 1_200L
+                        4 -> 2_200L
+                        5 -> 3_500L
+                        else -> 4_500L
+                    }
+                } else {
+                    when {
+                        mirrorCount > 1 && !retriedSameHost -> 80L
+                        attempt == 1 -> 150L
+                        attempt == 2 -> 350L
+                        else -> 650L
+                    }
                 }
                 try {
                     Thread.sleep(backoffMs)
@@ -512,11 +532,12 @@ internal class VodResilientDataSource(
 
     private fun reopenAtCurrentOffset(preferNextMirror: Boolean): Boolean {
         closeUpstreamQuietly()
+        val unstable = DnsXResolver.isUnstableNetworkMode()
         if (preferNextMirror && mirrors.size > 1) {
             currentMirrorIdx = (currentMirrorIdx + 1) % mirrors.size
         }
         return try {
-            Thread.sleep(if (preferNextMirror) 80L else 140L)
+            Thread.sleep(if (unstable) 300L else if (preferNextMirror) 80L else 140L)
             openNextChunk(initial = false)
         } catch (_: EndOfStreamRangeException) {
             false

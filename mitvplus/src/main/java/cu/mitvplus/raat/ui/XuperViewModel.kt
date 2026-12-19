@@ -400,6 +400,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
                 DnsXResolver.setMode(prefs.dnsMode)
+                DnsXResolver.setUnstableNetworkMode(prefs.unstableNetworkMode)
                 scheduleLiveProjectionRecompute(prefs)
             }
         }
@@ -2778,6 +2779,13 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.setDnsMode(normalized)
             val snapshot = withContext(Dispatchers.IO) { buildPortalSessionSnapshot() }
             _uiState.update { it.copy(portalSessionInfo = snapshot) }
+        }
+    }
+
+    fun setUnstableNetworkMode(enabled: Boolean) {
+        DnsXResolver.setUnstableNetworkMode(enabled)
+        viewModelScope.launch {
+            prefsRepo.setUnstableNetworkMode(enabled)
         }
     }
 

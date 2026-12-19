@@ -70,6 +70,7 @@ class PreferencesRepository(private val context: Context) {
         val YOUTUBE_SUBSCRIPTIONS_JSON = stringPreferencesKey("youtube_subscriptions_json")
         val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
         val DNS_MODE = stringPreferencesKey("dns_mode")
+        val UNSTABLE_NETWORK_MODE = booleanPreferencesKey("unstable_network_mode")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
@@ -103,7 +104,8 @@ class PreferencesRepository(private val context: Context) {
             seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
             installedM3uSources = m3uSources,
             youtubeSubscriptions = ytSubs,
-            dnsMode = prefs[Keys.DNS_MODE] ?: "auto"
+            dnsMode = prefs[Keys.DNS_MODE] ?: "auto",
+            unstableNetworkMode = prefs[Keys.UNSTABLE_NETWORK_MODE] ?: false
         )
     }
 
@@ -428,6 +430,12 @@ class PreferencesRepository(private val context: Context) {
         }
         context.xuperDataStore.edit { prefs ->
             prefs[Keys.DNS_MODE] = normalized
+        }
+    }
+
+    suspend fun setUnstableNetworkMode(enabled: Boolean) {
+        context.xuperDataStore.edit { prefs ->
+            prefs[Keys.UNSTABLE_NETWORK_MODE] = enabled
         }
     }
 

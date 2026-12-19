@@ -997,6 +997,7 @@ fun XuperTVApp(
                         onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },
                         onRunDiagnostics = { viewModel.runNetworkDiagnostics() },
                         onSetDnsMode = { mode -> viewModel.setDnsMode(mode) },
+                        onSetUnstableNetworkMode = { enabled -> viewModel.setUnstableNetworkMode(enabled) },
                         onRefreshSessionInfo = { viewModel.refreshPortalSessionInfo() },
                         onResetSession = { viewModel.resetPortalSession() },
                         onCheckForUpdates = { viewModel.checkForUpdates(autoPrompt = false) },

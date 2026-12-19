@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -175,6 +176,7 @@ fun SettingsScreen(
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
     onSetDnsMode: (String) -> Unit = {},
+    onSetUnstableNetworkMode: (Boolean) -> Unit = {},
     onRefreshSessionInfo: () -> Unit = {},
     onResetSession: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
@@ -405,8 +407,10 @@ fun SettingsScreen(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
                             dnsMode = preferences.dnsMode,
+                            unstableNetworkMode = preferences.unstableNetworkMode,
                             sessionInfo = portalSessionInfo,
                             onSetDnsMode = onSetDnsMode,
+                            onSetUnstableNetworkMode = onSetUnstableNetworkMode,
                             onRefreshSessionInfo = onRefreshSessionInfo,
                             onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
@@ -602,10 +606,12 @@ fun SettingsScreen(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
                             dnsMode = preferences.dnsMode,
+                            unstableNetworkMode = preferences.unstableNetworkMode,
                             sessionInfo = portalSessionInfo,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
                             onSetDnsMode = onSetDnsMode,
+                            onSetUnstableNetworkMode = onSetUnstableNetworkMode,
                             onRefreshSessionInfo = onRefreshSessionInfo,
                             onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
@@ -1892,10 +1898,12 @@ private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
     isRunning: Boolean,
     dnsMode: String = "auto",
+    unstableNetworkMode: Boolean = false,
     sessionInfo: PortalSessionInfoUiState = PortalSessionInfoUiState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
     onSetDnsMode: (String) -> Unit = {},
+    onSetUnstableNetworkMode: (Boolean) -> Unit = {},
     onRefreshSessionInfo: () -> Unit = {},
     onResetSession: () -> Unit = {},
     onRunDiagnostics: () -> Unit
@@ -1960,6 +1968,20 @@ private fun DiagnosticsPanel(
                 isSelected = dnsMode == "system",
                 onClick = { onSetDnsMode("system") },
                 testTag = "diagnostics_dns_direct_button"
+            )
+            XuperTvPillButton(
+                text = "Modo Normal",
+                icon = Icons.Filled.NetworkCheck,
+                isSelected = !unstableNetworkMode,
+                onClick = { onSetUnstableNetworkMode(false) },
+                testTag = "diagnostics_network_normal_button"
+            )
+            XuperTvPillButton(
+                text = "Modo Inestable",
+                icon = Icons.Filled.Tune,
+                isSelected = unstableNetworkMode,
+                onClick = { onSetUnstableNetworkMode(true) },
+                testTag = "diagnostics_network_unstable_button"
             )
         }
 
@@ -2090,7 +2112,7 @@ private fun DiagnosticsPanel(
                     }
                     HorizontalDivider(color = CinemaBorder.copy(alpha = 0.6f))
                     Text(
-                        text = "Modo: ${sessionInfo.modeLabel} · Versión portal: ${sessionInfo.apkVersion} · DNS: ${if (dnsMode == "system") "Directo" else "DoH (Seguro)"}",
+                        text = "Modo: ${sessionInfo.modeLabel} · Versión portal: ${sessionInfo.apkVersion} · DNS: ${if (dnsMode == "system") "Directo" else "DoH (Seguro)"} · Red: ${if (unstableNetworkMode) "Inestable" else "Normal"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextPrimary
                     )
