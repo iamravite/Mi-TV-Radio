@@ -18,6 +18,9 @@ import org.json.JSONArray
  */
 object SampleCatalogProvider {
 
+    private val SNAPSHOT_YEAR_REGEX = Regex("""(19\d{2}|20\d{2})""")
+    private val SNAPSHOT_RECENT_YEAR_REGEX = Regex("""(202[4-7])""")
+
     val defaultLiveCategories: List<LiveCategoryInfo> = listOf(
         LiveCategoryInfo(id = "76182", name = "Todos", code = "ba397e42-b664-11ed-8c55-768dd7bc60d3"),
         LiveCategoryInfo(id = "76206", name = "Deportes", code = "dc520f12-b664-11ed-8b54-768dd7bc60d3"),
@@ -623,8 +626,8 @@ object SampleCatalogProvider {
     }
 
     private fun parseSnapshotYear(rawYear: String, rowName: String): Int {
-        Regex("""(19\d{2}|20\d{2})""").find(rawYear)?.value?.toIntOrNull()?.let { return it }
-        Regex("""(202[4-7])""").find(rowName)?.value?.toIntOrNull()?.let { return it }
+        SNAPSHOT_YEAR_REGEX.find(rawYear)?.value?.toIntOrNull()?.let { return it }
+        SNAPSHOT_RECENT_YEAR_REGEX.find(rowName)?.value?.toIntOrNull()?.let { return it }
         return 0
     }
 

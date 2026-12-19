@@ -1,5 +1,6 @@
 package cu.mitvplus.raat.util
 
+import android.util.Base64
 import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -12,6 +13,9 @@ object CubaTimeUtils {
     private val DIACRITICS_REGEX = Regex("\\p{Mn}+")
     private val NON_ALNUM_SPACE_REGEX = Regex("[^a-z0-9\\s]")
     private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private val CLOCK_12H_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("hh:mm a", Locale.US)
+    }
 
     private val COUNTRY_TIMEZONE_IDS: Map<String, String> = mapOf(
         "colombia" to "America/Bogota",
@@ -92,11 +96,20 @@ object CubaTimeUtils {
         "south korea" to "Asia/Seoul"
     )
 
-    private fun normalizeCountryKey(raw: String): String {
+    fun decodeBase64Utf8(encoded: String): String =
+        String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+
+    fun normalizeAsciiWords(
+        raw: String,
+        replaceAmpersandWithSpace: Boolean = false
+    ): String {
         val decomposed = Normalizer.normalize(raw.trim(), Normalizer.Form.NFD)
         val noAccents = DIACRITICS_REGEX.replace(decomposed, "").lowercase(Locale.ROOT)
-        return MULTI_SPACE_REGEX.replace(NON_ALNUM_SPACE_REGEX.replace(noAccents, " "), " ").trim()
+        val prepared = if (replaceAmpersandWithSpace) noAccents.replace('&', ' ') else noAccents
+        return MULTI_SPACE_REGEX.replace(NON_ALNUM_SPACE_REGEX.replace(prepared, " "), " ").trim()
     }
+
+    private fun normalizeCountryKey(raw: String): String = normalizeAsciiWords(raw)
 
     fun resolveCountryTimeZone(categoryOrCountry: String): TimeZone? {
         val key = normalizeCountryKey(categoryOrCountry)
@@ -106,8 +119,17 @@ object CubaTimeUtils {
         return TimeZone.getTimeZone(tzId)
     }
 
+    fun formatDurationClock(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0) String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
     fun formatClock12h(timeZone: TimeZone, epochMs: Long = System.currentTimeMillis()): String {
-        val sdf = SimpleDateFormat("hh:mm a", Locale.US)
+        val sdf = requireNotNull(CLOCK_12H_FORMAT.get())
         sdf.timeZone = timeZone
         return sdf.format(Date(epochMs))
     }

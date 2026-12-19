@@ -1,7 +1,7 @@
 package cu.mitvplus.raat.data
 
 import cu.mitvplus.raat.data.model.LiveChannel
-import java.text.Normalizer
+import cu.mitvplus.raat.util.CubaTimeUtils
 
 /**
  * Matches the 52 favorite channels (#3 through #54) requested by the user screenshots
@@ -71,19 +71,8 @@ object DefaultFavoriteChannels {
         PresetChannelRule("venevision_hd") { it.startsWith("venevision") }
     )
 
-    private val DIACRITICS_REGEX = Regex("""\p{Mn}+""")
-    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9\s]""")
-    private val WHITESPACE_REGEX = Regex("""\s+""")
-
-    fun normalizeChannelName(raw: String): String {
-        val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
-        return decomposed
-            .replace(DIACRITICS_REGEX, "")
-            .replace('&', ' ')
-            .replace(NON_ALNUM_REGEX, " ")
-            .replace(WHITESPACE_REGEX, " ")
-            .trim()
-    }
+    fun normalizeChannelName(raw: String): String =
+        CubaTimeUtils.normalizeAsciiWords(raw, replaceAmpersandWithSpace = true)
 
     /**
      * Finds newly matching preset favorite channel IDs and their corresponding preset keys

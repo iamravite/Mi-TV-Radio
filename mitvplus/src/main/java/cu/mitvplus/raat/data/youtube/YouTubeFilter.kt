@@ -3,7 +3,6 @@ package cu.mitvplus.raat.data.youtube
 import cu.mitvplus.raat.util.CubaTimeUtils
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -28,6 +27,46 @@ object YouTubeFilter {
     )
 
     private val SHORTS_TAG_REGEX = Regex("(^|\\s)#shorts?(\\b|$)|(^|\\s)#reels?(\\b|$)", RegexOption.IGNORE_CASE)
+    private val ISO_TIMESTAMP_REGEX = Regex("""^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""")
+    private val ISO_DATE_ONLY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private val DMY_DATE_REGEX = Regex("""^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$""")
+    private val RELATIVE_UNIT_REGEX = Regex(
+        """(\d+|un|una|a|an)\s+(segundos?|segs?|seconds?|secs?|minutos?|mins?|minutes?|horas?|hrs?|hours?|dias?|days?|semanas?|weeks?|meses?|mes|months?|anos?|years?|s|m|h|d|w)\b"""
+    )
+    private val NAMED_MONTH_DAY_FIRST_REGEX = Regex("""\b(\d{1,2})\s+(?:de\s+)?([a-z]{3,12})\s+(?:de\s+)?(\d{4})\b""")
+    private val NAMED_MONTH_MONTH_FIRST_REGEX = Regex("""\b([a-z]{3,12})\s+(\d{1,2})\s+(\d{4})\b""")
+    private val UTC_TZ = TimeZone.getTimeZone("UTC")
+    private val ISO_DATETIME_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = UTC_TZ
+            isLenient = false
+        }
+    }
+    private val ISO_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = CubaTimeUtils.CUBA_TIMEZONE
+            isLenient = false
+        }
+    }
+    private val DD_MM_YYYY_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply {
+            timeZone = CubaTimeUtils.CUBA_TIMEZONE
+        }
+    }
+    private val NAMED_MONTH_MAP = mapOf(
+        "ene" to 0, "enero" to 0, "jan" to 0, "january" to 0,
+        "feb" to 1, "febrero" to 1, "february" to 1,
+        "mar" to 2, "marzo" to 2, "march" to 2,
+        "abr" to 3, "abril" to 3, "apr" to 3, "april" to 3,
+        "may" to 4, "mayo" to 4,
+        "jun" to 5, "junio" to 5, "june" to 5,
+        "jul" to 6, "julio" to 6, "july" to 6,
+        "ago" to 7, "agosto" to 7, "aug" to 7, "august" to 7,
+        "sep" to 8, "sept" to 8, "septiembre" to 8, "september" to 8,
+        "oct" to 9, "octubre" to 9, "october" to 9,
+        "nov" to 10, "noviembre" to 10, "november" to 10,
+        "dic" to 11, "diciembre" to 11, "dec" to 11, "december" to 11
+    )
 
     fun isShortOrReelUrl(url: String?): Boolean {
         val clean = url?.trim()?.lowercase().orEmpty()
@@ -193,17 +232,11 @@ object YouTubeFilter {
     fun parseIsoTimestampMs(rawIso: String): Long {
         val clean = rawIso.trim()
         if (clean.isBlank()) return 0L
-        val utc = TimeZone.getTimeZone("UTC")
-        // Normalize "+00:00" or "-05:00" offsets or trailing 'Z'
-        val isoRegex = Regex("""^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""")
-        val m = isoRegex.find(clean)
+        val m = ISO_TIMESTAMP_REGEX.find(clean)
         if (m != null) {
             val baseStr = "${m.groupValues[1]}T${m.groupValues[2]}"
             val tzStr = m.groupValues[3]
-            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
-                timeZone = utc
-                isLenient = false
-            }
+            val sdf = requireNotNull(ISO_DATETIME_FORMAT.get())
             val baseMs = runCatching { sdf.parse(baseStr)?.time }.getOrNull() ?: return 0L
             val offsetMs = when {
                 tzStr.isBlank() || tzStr == "Z" -> 0L
@@ -217,11 +250,8 @@ object YouTubeFilter {
             }
             return baseMs - offsetMs
         }
-        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) {
-            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-                timeZone = CubaTimeUtils.CUBA_TIMEZONE
-                isLenient = false
-            }
+        if (ISO_DATE_ONLY_REGEX.matches(clean)) {
+            val sdf = requireNotNull(ISO_DATE_FORMAT.get())
             val dayStartMs = runCatching { sdf.parse(clean)?.time ?: 0L }.getOrDefault(0L)
             return if (dayStartMs > 0L) dayStartMs + 12L * 3_600_000L else 0L
         }
@@ -239,7 +269,7 @@ object YouTubeFilter {
         if (isoMs > 0L) return isoMs
 
         // Direct numeric dd-MM-yyyy or dd/MM/yyyy
-        Regex("""^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$""").find(raw)?.let { m ->
+        DMY_DATE_REGEX.find(raw)?.let { m ->
             val dd = m.groupValues[1].toIntOrNull() ?: 0
             val mm = m.groupValues[2].toIntOrNull() ?: 0
             val yyyy = m.groupValues[3].toIntOrNull() ?: 0
@@ -269,10 +299,7 @@ object YouTubeFilter {
         // Spanish/English textual date e.g. "10 abr 2025", "10 de abril de 2025", "Apr 10, 2025"
         parseNamedMonthDateMs(norm)?.let { return it }
 
-        val unitRegex = Regex(
-            """(\d+|un|una|a|an)\s+(segundos?|segs?|seconds?|secs?|minutos?|mins?|minutes?|horas?|hrs?|hours?|dias?|days?|semanas?|weeks?|meses?|mes|months?|anos?|years?|s|m|h|d|w)\b"""
-        )
-        val match = unitRegex.find(norm)
+        val match = RELATIVE_UNIT_REGEX.find(norm)
         if (match != null) {
             val countToken = match.groupValues[1]
             val count = countToken.toLongOrNull() ?: 1L
@@ -295,25 +322,11 @@ object YouTubeFilter {
     }
 
     private fun parseNamedMonthDateMs(norm: String): Long? {
-        val monthMap = mapOf(
-            "ene" to 0, "enero" to 0, "jan" to 0, "january" to 0,
-            "feb" to 1, "febrero" to 1, "february" to 1,
-            "mar" to 2, "marzo" to 2, "march" to 2,
-            "abr" to 3, "abril" to 3, "apr" to 3, "april" to 3,
-            "may" to 4, "mayo" to 4,
-            "jun" to 5, "junio" to 5, "june" to 5,
-            "jul" to 6, "julio" to 6, "july" to 6,
-            "ago" to 7, "agosto" to 7, "aug" to 7, "august" to 7,
-            "sep" to 8, "sept" to 8, "septiembre" to 8, "september" to 8,
-            "oct" to 9, "octubre" to 9, "october" to 9,
-            "nov" to 10, "noviembre" to 10, "november" to 10,
-            "dic" to 11, "diciembre" to 11, "dec" to 11, "december" to 11
-        )
         // Pattern 1: "10 (de) abr (de) 2025"
-        val dayFirst = Regex("""\b(\d{1,2})\s+(?:de\s+)?([a-z]{3,12})\s+(?:de\s+)?(\d{4})\b""").find(norm)
+        val dayFirst = NAMED_MONTH_DAY_FIRST_REGEX.find(norm)
         if (dayFirst != null) {
             val day = dayFirst.groupValues[1].toIntOrNull()
-            val month = monthMap[dayFirst.groupValues[2]]
+            val month = NAMED_MONTH_MAP[dayFirst.groupValues[2]]
             val year = dayFirst.groupValues[3].toIntOrNull()
             if (day != null && month != null && year != null && day in 1..31 && year in 1970..2100) {
                 val cal = Calendar.getInstance(CubaTimeUtils.CUBA_TIMEZONE, Locale.US).apply {
@@ -325,9 +338,9 @@ object YouTubeFilter {
             }
         }
         // Pattern 2: "apr 10 2025"
-        val monthFirst = Regex("""\b([a-z]{3,12})\s+(\d{1,2})\s+(\d{4})\b""").find(norm)
+        val monthFirst = NAMED_MONTH_MONTH_FIRST_REGEX.find(norm)
         if (monthFirst != null) {
-            val month = monthMap[monthFirst.groupValues[1]]
+            val month = NAMED_MONTH_MAP[monthFirst.groupValues[1]]
             val day = monthFirst.groupValues[2].toIntOrNull()
             val year = monthFirst.groupValues[3].toIntOrNull()
             if (day != null && month != null && year != null && day in 1..31 && year in 1970..2100) {
@@ -357,10 +370,7 @@ object YouTubeFilter {
     ): String {
         val ts = effectivePublishedTimestampMs(video, nowMs)
         if (ts > 0L) {
-            val sdf = SimpleDateFormat("dd-MM-yyyy", Locale.US).apply {
-                timeZone = CubaTimeUtils.CUBA_TIMEZONE
-            }
-            return sdf.format(Date(ts))
+            return requireNotNull(DD_MM_YYYY_FORMAT.get()).format(Date(ts))
         }
         return video.publishedText.trim()
     }
@@ -376,12 +386,6 @@ object YouTubeFilter {
         return String.format(Locale.US, "%dh:%02dm", hours, minutes)
     }
 
-    private fun normalizeForSearch(raw: String): String {
-        val decomposed = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
-        return decomposed
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-    }
+    private fun normalizeForSearch(raw: String): String =
+        CubaTimeUtils.normalizeAsciiWords(raw)
 }

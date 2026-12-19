@@ -365,14 +365,14 @@ class NetworkRepository(
 
     private suspend fun rescueVodViaMirror(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
         val cleanTitle = item.title
-            .replace(Regex("""\s*\(\d{4}\)$"""), "")
-            .replace(Regex("""\s*\[.*?\]$"""), "")
+            .replace(TRAILING_YEAR_REGEX, "")
+            .replace(TRAILING_BRACKET_REGEX, "")
             .trim()
         if (cleanTitle.length < 2) return null
         val simplifiedTitle = cleanTitle
             .replace(':', ' ')
             .replace('-', ' ')
-            .replace(Regex("""\s+"""), " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
         var hits = vodMirrorClient.search(cleanTitle).getOrDefault(emptyList())
         if (hits.isEmpty() && simplifiedTitle.isNotBlank() && !simplifiedTitle.equals(cleanTitle, ignoreCase = true)) {
@@ -741,5 +741,11 @@ class NetworkRepository(
             depth++
         }
         return false
+    }
+
+    private companion object {
+        val TRAILING_YEAR_REGEX = Regex("""\s*\(\d{4}\)$""")
+        val TRAILING_BRACKET_REGEX = Regex("""\s*\[.*?]$""")
+        val MULTI_SPACE_REGEX = Regex("""\s+""")
     }
 }

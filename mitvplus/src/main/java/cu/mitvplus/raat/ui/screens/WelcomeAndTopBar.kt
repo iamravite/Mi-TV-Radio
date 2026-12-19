@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
@@ -82,8 +80,6 @@ import cu.mitvplus.raat.ui.components.YouTubeMenuIcon
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
-import cu.mitvplus.raat.ui.theme.CinemaScrimDark
-import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextPrimary
@@ -646,7 +642,7 @@ fun AppMobileTopBar(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(mobileTabs) { tab ->
+            items(mobileTabs, key = { it.name }) { tab ->
                 val (label, icon) = when (tab) {
                     HomeTab.LIVE -> "TV Vivo" to Icons.Filled.LiveTv
                     HomeTab.FEATURED -> "Inicio" to Icons.Filled.AutoAwesome

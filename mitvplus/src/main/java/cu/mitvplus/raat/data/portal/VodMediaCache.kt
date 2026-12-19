@@ -57,6 +57,7 @@ object VodMediaCache {
     private const val RESOLVED_TTL_MS = 15L * 60_000L
     private const val PREWARM_RANGE_END_BYTE = 524_287L
     private const val PREWARM_TAIL_BYTES = 262_144L
+    private val HLS_URL_HINT_REGEX = Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE)
     private const val PREWARM_RESUME_WINDOW_BYTES = 1_572_864L // 1.5 MB around saved resume offset
     private const val PREWARM_RESUME_BACKTRACK_BYTES = 262_144L
     private const val CACHE_FRAGMENT_BYTES = 4L * 1024L * 1024L
@@ -561,7 +562,7 @@ object VodMediaCache {
             targetUrl.startsWith("https://", ignoreCase = true)
         val looksLikeHls = isHls ||
             targetUrl.contains(".m3u8", ignoreCase = true) ||
-            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
+            HLS_URL_HINT_REGEX.containsMatchIn(targetUrl)
 
         val effectiveHttpFactory: DataSource.Factory = if (!looksLikeHls &&
             !isYouTube &&
@@ -691,38 +692,6 @@ object VodMediaCache {
             activeNextEpisodePrewarmJob?.cancel()
             activeNextEpisodePrewarmJob = null
         }
-    }
-
-    private fun parseMasterHlsVariants(masterText: String, baseUrl: String): List<Pair<Int, String>> {
-        val base = runCatching { okhttp3.HttpUrl.Companion.run { baseUrl.toHttpUrlOrNull() } }.getOrNull()
-            ?: return emptyList()
-        val lines = masterText.split(Regex("""\r?\n"""))
-        val out = mutableListOf<Pair<Int, String>>()
-        var pendingHeight = -1
-        for (raw in lines) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                val resMatch = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE).find(line)
-                pendingHeight = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            } else if (!line.startsWith("#") && pendingHeight >= 0) {
-                val resolved = base.resolve(line)?.toString()?.trim().orEmpty()
-                if (resolved.isNotEmpty()) {
-                    out += pendingHeight to resolved
-                }
-                pendingHeight = -1
-            }
-        }
-        return out
-    }
-
-    private fun selectMasterVariantUrl(variants: List<Pair<Int, String>>, preferredHeight: Int): String? {
-        if (variants.isEmpty()) return null
-        if (preferredHeight <= 0) return variants.maxByOrNull { it.first }?.second ?: variants.first().second
-        val sorted = variants.sortedBy { it.first }
-        return sorted.lastOrNull { it.first in 1..preferredHeight }?.second
-            ?: sorted.firstOrNull { it.first > preferredHeight }?.second
-            ?: variants.first().second
     }
 
     private suspend fun prewarmSingleVod(

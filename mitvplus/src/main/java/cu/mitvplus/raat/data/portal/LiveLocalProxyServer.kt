@@ -28,7 +28,7 @@ import javax.net.ssl.X509TrustManager
 import kotlin.math.ceil
 
 /**
- * Proxy HTTP local en 127.0.0.1:0 portado 1:1 de `proxy.js` (MiTVPlus).
+ * Proxy HTTP local en 127.0.0.1:0 para reproducción HLS/Live TV.
  * - Resuelve host por [DnsXResolver], marca IP literal + SNI real (o `cachefly.net` si `_maskSni`)
  * - Fija `childIps[childHost] = ips[0]` por token para no saltar de CDN entre segmentos
  * - Reescribe manifiestos HLS (`/hls/<token>/<b64url>`), recorta bordes 24/7 (`#EXT-X-START:TIME-OFFSET=-15`)
@@ -43,6 +43,11 @@ object LiveLocalProxyServer {
     private const val UPSTREAM_READ_TIMEOUT_MS = 16_000L
     private const val UNSTABLE_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000L
     private const val UNSTABLE_UPSTREAM_READ_TIMEOUT_MS = 26_000L
+    private val CHANNEL_247_REGEX = Regex("""24[\s/\-]?7""", RegexOption.IGNORE_CASE)
+    private val HLS_URL_HINT_REGEX = Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE)
+    private val LINE_SPLIT_REGEX = Regex("""\r?\n""")
+    private val HLS_CHILD_ROUTE_REGEX = Regex("""^/hls/([a-f0-9]{24})/([A-Za-z0-9_-]+)$""")
+    private val MEDIA_ROUTE_REGEX = Regex("""^/media/([a-f0-9]{24})(?:/([^?#]*))?(?:[?#].*)?$""")
     private const val MANIFEST_CONNECT_TIMEOUT_MS = 4_000L
     private const val MANIFEST_READ_TIMEOUT_MS = 8_000L
     private const val MANIFEST_CALL_TIMEOUT_MS = 8_500L
@@ -254,7 +259,7 @@ object LiveLocalProxyServer {
         isHlsHint: Boolean
     ): String {
         val p = ensureStarted()
-        val is247 = Regex("""24[\s/\-]?7""", RegexOption.IGNORE_CASE).containsMatchIn(channelName)
+        val is247 = CHANNEL_247_REGEX.containsMatchIn(channelName)
         val backups = backupUrls
             .withIndex()
             .sortedBy { (idx, b) -> (if (b.cdnType == "1") 0 else 1) * 1000 + idx }
@@ -280,7 +285,7 @@ object LiveLocalProxyServer {
         )
         val looksHls = isHlsHint ||
             url.contains(".m3u8", ignoreCase = true) ||
-            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+            HLS_URL_HINT_REGEX.containsMatchIn(url)
         val suffix = if (looksHls) "stream.m3u8" else "stream.ts"
         return "http://127.0.0.1:$p/media/$token/$suffix"
     }
@@ -460,7 +465,7 @@ object LiveLocalProxyServer {
     }
 
     private fun chooseMasterVariantUrl(rawManifest: String, baseUrl: String, maxPreferredHeight: Int = 760): String? {
-        val lines = rawManifest.removePrefix("\uFEFF").split(Regex("""\r?\n"""))
+        val lines = rawManifest.removePrefix("\uFEFF").split(LINE_SPLIT_REGEX)
         data class VariantCand(val url: String, val height: Int, val index: Int)
         val cands = ArrayList<VariantCand>()
         var pendingHeight = 0
@@ -562,7 +567,7 @@ object LiveLocalProxyServer {
     ): String {
         val lines = rawManifest
             .removePrefix("\uFEFF")
-            .split(Regex("""\r?\n"""))
+            .split(LINE_SPLIT_REGEX)
             .toMutableList()
 
         var finite = false
@@ -858,7 +863,7 @@ object LiveLocalProxyServer {
             }
 
             val pathNoQuery = reqPath.substringBefore('?')
-            val hlsMatch = Regex("""^/hls/([a-f0-9]{24})/([A-Za-z0-9_-]+)$""").find(pathNoQuery)
+            val hlsMatch = HLS_CHILD_ROUTE_REGEX.find(pathNoQuery)
             if (hlsMatch != null) {
                 val tok = hlsMatch.groupValues[1]
                 val s = tokens[tok]
@@ -911,7 +916,7 @@ object LiveLocalProxyServer {
                 return
             }
 
-            val mediaMatch = Regex("""^/media/([a-f0-9]{24})(?:/([^?#]*))?(?:[?#].*)?$""").find(reqPath)
+            val mediaMatch = MEDIA_ROUTE_REGEX.find(reqPath)
             if (mediaMatch != null) {
                 val tok = mediaMatch.groupValues[1]
                 val rec = tokens[tok]

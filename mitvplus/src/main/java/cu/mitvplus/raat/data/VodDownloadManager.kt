@@ -69,6 +69,13 @@ object VodDownloadManager {
     const val MAX_FRAGMENTS_PER_FILE = 5
     private const val DIRECT_FRAGMENTS = MAX_FRAGMENTS_PER_FILE
     private const val HLS_PARALLEL_WORKERS = MAX_FRAGMENTS_PER_FILE
+    private val INVALID_SEGMENT_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
+    private val HLS_RESOLUTION_REGEX = Regex("RESOLUTION=(\\d+)x(\\d+)", RegexOption.IGNORE_CASE)
+    private val HLS_BANDWIDTH_REGEX = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
+    private val HLS_URI_REGEX = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+    private val HLS_METHOD_REGEX = Regex("METHOD=([^,]+)", RegexOption.IGNORE_CASE)
+    private val HLS_IV_REGEX = Regex("IV=0x([0-9a-fA-F]+)", RegexOption.IGNORE_CASE)
 
     private val USER_AGENT_TEMPLATES = listOf(
         { r: Random -> "Mozilla/5.0 (Linux; Android ${10 + r.nextInt(5)}; SM-S${901 + r.nextInt(28)}B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${121 + r.nextInt(12)}.0.${6100 + r.nextInt(500)}.${40 + r.nextInt(90)} Mobile Safari/537.36" },
@@ -138,8 +145,8 @@ object VodDownloadManager {
 
     fun sanitizeSegment(raw: String): String {
         val cleaned = raw
-            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]+"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(INVALID_SEGMENT_CHARS_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
             .trim('.')
             .take(80)
@@ -208,8 +215,8 @@ object VodDownloadManager {
         while (idx < lines.size) {
             val line = lines[idx]
             if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                val resMatch = Regex("RESOLUTION=(\\d+)x(\\d+)", RegexOption.IGNORE_CASE).find(line)
-                val bwMatch = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE).find(line)
+                val resMatch = HLS_RESOLUTION_REGEX.find(line)
+                val bwMatch = HLS_BANDWIDTH_REGEX.find(line)
                 val widthPx = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 val rawHeight = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
                 val bitrateBps = bwMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
@@ -1496,24 +1503,24 @@ object VodDownloadManager {
                     mediaSequence = line.substringAfter(":").trim().toLongOrNull() ?: 0L
                 }
                 line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
-                    val uriAttr = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                    val uriAttr = HLS_URI_REGEX.find(line)?.groupValues?.getOrNull(1)
                     if (!uriAttr.isNullOrBlank()) {
                         mapUrl = resolveRelativeUrl(resolvedPlaylistUrl, uriAttr)
                     }
                 }
                 line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
-                    val method = Regex("METHOD=([^,]+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)?.trim()
+                    val method = HLS_METHOD_REGEX.find(line)?.groupValues?.getOrNull(1)?.trim()
                     keyMethod = method
                     if (method.equals("NONE", ignoreCase = true)) {
                         keyBytes = null
                         explicitIv = null
                     } else if (method.equals("AES-128", ignoreCase = true)) {
-                        val keyUriRaw = Regex("URI=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        val keyUriRaw = HLS_URI_REGEX.find(line)?.groupValues?.getOrNull(1)
                         if (!keyUriRaw.isNullOrBlank()) {
                             val keyUrl = resolveRelativeUrl(resolvedPlaylistUrl, keyUriRaw)
                             keyBytes = fetchBytesWithRetry(client, keyUrl, headers, identity, taskTag, preferOrigUa, isCancelled)
                         }
-                        val ivRaw = Regex("IV=0x([0-9a-fA-F]+)", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        val ivRaw = HLS_IV_REGEX.find(line)?.groupValues?.getOrNull(1)
                         explicitIv = ivRaw?.let { hexToBytes(it.padStart(32, '0')) }
                     }
                 }

@@ -38,11 +38,20 @@ internal object PlayerSettingsSupport {
     private val BITRATE_REGEX = Regex("""\b\d+(?:[.,]\d+)?\s*(?:mbps|kbps|bps)\b""", RegexOption.IGNORE_CASE)
     private val CHANNEL_LAYOUT_REGEX = Regex("""\b(?:\d+(?:\.\d+)?\s*ch|2\.0|2\.1|5\.1|6\.1|7\.1)\b""", RegexOption.IGNORE_CASE)
     private val RESOLUTION_TOKEN_REGEX = Regex("""\b(?:2160|1440|1080|720|576|480|360|240)p\b""", RegexOption.IGNORE_CASE)
+    private val DIACRITICS_REGEX = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val NON_ALNUM_SLUG_REGEX = Regex("""[^a-z0-9]+""")
+    private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
+    private val EMPTY_BRACKETS_REGEX = Regex("""\[\s*]""")
+    private val SEPARATORS_REGEX = Regex("""[·|•/\\]+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+    private val SOURCE_OPTION_REGEX = Regex("""^(?:fuente|opci[oó]n)\s*\d+$""", RegexOption.IGNORE_CASE)
+    private val AD_WORD_REGEX = Regex("""\bad\b""")
+    private val GENERIC_AUDIO_REGEX = Regex("""^audio\s*\d*$""")
 
     fun toTestTagSlug(raw: String): String {
         val normalized = Normalizer.normalize(raw.trim().lowercase(), Normalizer.Form.NFD)
-            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
-            .replace(Regex("""[^a-z0-9]+"""), "_")
+            .replace(DIACRITICS_REGEX, "")
+            .replace(NON_ALNUM_SLUG_REGEX, "_")
             .trim('_')
         return normalized.ifEmpty { "opcion" }
     }
@@ -54,10 +63,10 @@ internal object PlayerSettingsSupport {
         cleaned = CODEC_OR_TECH_REGEX.replace(cleaned, " ")
         cleaned = CHANNEL_LAYOUT_REGEX.replace(cleaned, " ")
         cleaned = cleaned
-            .replace(Regex("""\(\s*\)"""), " ")
-            .replace(Regex("""\[\s*]"""), " ")
-            .replace(Regex("""[·|•/\\]+"""), " ")
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(EMPTY_PARENS_REGEX, " ")
+            .replace(EMPTY_BRACKETS_REGEX, " ")
+            .replace(SEPARATORS_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim(' ', '-', ':', '·', '|', '(', ')', '[', ']')
         return cleaned
     }
@@ -84,7 +93,7 @@ internal object PlayerSettingsSupport {
                     "4k" in low || "uhd" in low || "ultra" in low -> "2160p"
                     "fhd" in low || "full hd" in low -> "1080p"
                     low == "hd" || low == "sd" || "alta" in low || "estándar" in low || "estandar" in low -> "Detectando…"
-                    Regex("""^(?:fuente|opci[oó]n)\s*\d+$""", RegexOption.IGNORE_CASE).matches(stripped) -> stripped
+                    SOURCE_OPTION_REGEX.matches(stripped) -> stripped
                     else -> "Detectando…"
                 }
             }
@@ -101,9 +110,9 @@ internal object PlayerSettingsSupport {
         val stripped = stripTechnicalJargon(withoutRes)
         val low = stripped.lowercase()
         val isDescriptive = "descript" in low || "audiodes" in low || "narr" in low ||
-            Regex("""\bad\b""").containsMatchIn(trimmed.lowercase())
+            AD_WORD_REGEX.containsMatchIn(trimmed.lowercase())
 
-        if (low.isEmpty() || low == "und" || Regex("""^audio\s*\d*$""").matches(low)) {
+        if (low.isEmpty() || low == "und" || GENERIC_AUDIO_REGEX.matches(low)) {
             return if (fallbackNumber <= 1) "Audio original" else "Audio $fallbackNumber"
         }
 

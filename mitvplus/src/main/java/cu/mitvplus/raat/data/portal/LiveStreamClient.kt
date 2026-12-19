@@ -96,6 +96,14 @@ class LiveStreamClient(
         private const val OUTDATED_VERSION = "portal200001"
         private const val JSON_MEDIA_TYPE = "application/json;charset=utf-8"
 
+        private val TRACK_RESOLUTION_REGEX = Regex("""(?i)\b(2160|1440|1080|720|576|480|360|240)p?\b""")
+        private val AUDIO_LATAM_REGEX = Regex("""latino|latam|419|am[eé]rica latina""")
+        private val AUDIO_SPANISH_REGEX = Regex("""^(es|spa|esp)\b|español|spanish""")
+        private val AUDIO_SPAIN_REGEX = Regex("""españa|espana|castellano""")
+        private val AUDIO_ENGLISH_REGEX = Regex("""^(en|eng|ing)\b|english|ingl[eé]s""")
+        private val AUDIO_PORTUGUESE_REGEX = Regex("""^(pt|por|bra)\b|portugu[eé]s|brasil""")
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+
         private fun formatMacFromBytes(bytes: ByteArray): String {
             bytes[0] = ((bytes[0].toInt() and 0xFE) or 0x02).toByte()
             return bytes.joinToString(":") { b -> String.format(Locale.ROOT, "%02x", b.toInt() and 0xFF) }
@@ -319,10 +327,7 @@ class LiveStreamClient(
     }
 
     private val REQ_ID_HEADER: String by lazy {
-        String(
-            android.util.Base64.decode("UmFuZ2VyLUlk", android.util.Base64.DEFAULT),
-            Charsets.UTF_8
-        )
+        cu.mitvplus.raat.util.CubaTimeUtils.decodeBase64Utf8("UmFuZ2VyLUlk")
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -413,7 +418,7 @@ class LiveStreamClient(
 
         var lastFailure: LivePortalException? = null
         var body: String? = null
-        // Retry at most 2 hosts, and only on transport/HTTP failure (service.cpp line 33128).
+        // Retry at most 2 hosts on transport/HTTP failure.
         for (hostRaw in portalHosts.take(2)) {
             var base = hostRaw.trim().trimEnd('/')
             if (base.isEmpty()) continue
@@ -444,17 +449,17 @@ class LiveStreamClient(
         if (!response.has("data") || response.isNull("data")) {
             throw LivePortalException("empty", "Respuesta sin data.")
         }
-        val dataObj = when (val dataRaw = response.opt("data")) {
-            is String -> {
+        val dataRaw = response.opt("data")
+        return when {
+            dataRaw is String -> {
                 val plain = StreamCodec.decodeResponseData(dataRaw, keyBase64)
                     ?: throw LivePortalException("decode", "No se pudo decodificar data.")
                 runCatching { JSONObject(plain) }.getOrNull()
                     ?: throw LivePortalException("parse", "Datos de respuesta no reconocidos.")
             }
-            is JSONObject -> dataRaw
+            dataRaw is JSONObject -> dataRaw
             else -> throw LivePortalException("parse", "Datos de respuesta no reconocidos.")
         }
-        return dataObj
     }
 
     private fun identityPayload(s: ServiceSession): JSONObject = JSONObject().apply {
@@ -464,7 +469,7 @@ class LiveStreamClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Bootstrap (exact port of service.cpp service_bootstrap())
+    // Bootstrap
     // ─────────────────────────────────────────────────────────────────────────────
 
     private fun buildCommon(deviceId: String, sn: String): JSONObject = JSONObject().apply {
@@ -614,7 +619,7 @@ class LiveStreamClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Live Categories (exact port of service.cpp service_root() Live branch)
+    // Live Categories
     // ─────────────────────────────────────────────────────────────────────────────
 
     suspend fun getLiveCategories(forceRefresh: Boolean = false): Result<List<LiveCategoryInfo>> =
@@ -715,7 +720,7 @@ class LiveStreamClient(
         }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Live Channels (exact port of service.cpp service_channels())
+    // Live Channels
     // ─────────────────────────────────────────────────────────────────────────────
 
     suspend fun getLiveChannelsPage(
@@ -819,7 +824,7 @@ class LiveStreamClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Live Playback Resolution (exact port of service.cpp service_source() & resolve_ranger())
+    // Live Playback Resolution
     // ─────────────────────────────────────────────────────────────────────────────
 
     private fun isSlbOk(metadata: JSONObject?): Boolean {
@@ -998,8 +1003,7 @@ class LiveStreamClient(
                         }
                     }
 
-                    // Sign the ORIGINAL server resource (before cdn_type == "1" path rewrite),
-                    // matching service.cpp lines 33274-33278.
+                    // Sign the original server resource before cdn_type == "1" path rewrite.
                     val resource = StreamCodec.extractResource(originalSource)
                     val momentMs = System.currentTimeMillis().toULong()
                     val contentAuth = StreamCodec.rangerLiveContentAuth(resource, 0, momentMs)
@@ -1103,9 +1107,8 @@ class LiveStreamClient(
         ).filter { it.isNotBlank() }
 
         if (heightPx == 0) {
-            val resRegex = Regex("""(?i)\b(2160|1440|1080|720|576|480|360|240)p?\b""")
             for (cand in rawCandidates) {
-                val m = resRegex.find(cand)
+                val m = TRACK_RESOLUTION_REGEX.find(cand)
                 if (m != null) {
                     heightPx = m.groupValues[1].toIntOrNull() ?: 0
                     if (heightPx > 0) break
@@ -1283,7 +1286,7 @@ class LiveStreamClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // VOD Playback Resolution (exact port of service.cpp vod_source() & resolve_ranger(Vod))
+    // VOD Playback Resolution
     // Prioritizes cdn_type == "1" while collecting all backup mirrors for resilient seeking.
     // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1345,18 +1348,18 @@ class LiveStreamClient(
                 tr.optString("audio").ifBlank { tr.optString("language") }
             }.lowercase(Locale.ROOT)
             if (a.isEmpty()) return 0
-            if (a.contains(Regex("""latino|latam|419|am[eé]rica latina"""))) return 0
-            if (a.contains(Regex("""^(es|spa|esp)\b|español|spanish"""))) {
-                return if (a.contains(Regex("""españa|espana|castellano"""))) 400 else 50
+            if (AUDIO_LATAM_REGEX.containsMatchIn(a)) return 0
+            if (AUDIO_SPANISH_REGEX.containsMatchIn(a)) {
+                return if (AUDIO_SPAIN_REGEX.containsMatchIn(a)) 400 else 50
             }
-            if (a.contains(Regex("""^(en|eng|ing)\b|english|ingl[eé]s"""))) return 250
-            if (a.contains(Regex("""^(pt|por|bra)\b|portugu[eé]s|brasil"""))) return 1500
+            if (AUDIO_ENGLISH_REGEX.containsMatchIn(a)) return 250
+            if (AUDIO_PORTUGUESE_REGEX.containsMatchIn(a)) return 1500
             return 300
         }
 
         fun score(tr: JSONObject): Int {
             val h = extractVodTrackHeight(tr)
-            val enc = tr.optString("encodeFormat").lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+            val enc = tr.optString("encodeFormat").lowercase(Locale.ROOT).replace(NON_ALNUM_REGEX, "")
             val fmt = tr.optString("videoFormat").lowercase(Locale.ROOT)
             var sc = when {
                 enc.contains("h264") || enc.contains("avc") -> 0

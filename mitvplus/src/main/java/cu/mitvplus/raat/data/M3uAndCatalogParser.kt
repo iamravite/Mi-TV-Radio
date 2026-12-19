@@ -6,9 +6,9 @@ import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.util.CubaTimeUtils
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
 
@@ -25,12 +25,8 @@ object M3uAndCatalogParser {
     )
 
     private val PROVIDER_WORD_REGEX: Regex by lazy {
-        val pattern = String(
-            android.util.Base64.decode(
-                "KHh1cGVydHZ8bWFnaXN0dnxtYWdpc1xzKnBvcnRhbHxtb3ZpZXpvbmV8dHZwbHVzfGtpbm8p",
-                android.util.Base64.DEFAULT
-            ),
-            Charsets.UTF_8
+        val pattern = CubaTimeUtils.decodeBase64Utf8(
+            "KHh1cGVydHZ8bWFnaXN0dnxtYWdpc1xzKnBvcnRhbHxtb3ZpZXpvbmV8dHZwbHVzfGtpbm8p"
         )
         Regex(pattern, RegexOption.IGNORE_CASE)
     }
@@ -42,13 +38,25 @@ object M3uAndCatalogParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val ADULT_WORD_REGEX = Regex("""\badult\b""", RegexOption.IGNORE_CASE)
+    private val OPEN_SEASON_REGEX = Regex("""\bopen\s+season\b""", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+    private val HTTP_ERROR_CODE_REGEX = Regex("""\b[45]\d{2}\b""")
+    private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
+    private val YMD_DATE_REGEX = Regex("""(19\d{2}|20\d{2})[-/](\d{1,2})(?:[-/](\d{1,2}))?""")
+    private val HMS_TIME_REGEX = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""")
+    private val DMY_DATE_REGEX = Regex("""(\d{1,2})[-/](\d{1,2})[-/](19\d{2}|20\d{2})""")
+    private val GROUP_TITLE_ATTR_REGEX = Regex("""group-title\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val TVG_LOGO_ATTR_REGEX = Regex("""tvg-logo\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+    private val HAVANA_TIMEZONE = java.util.TimeZone.getTimeZone("America/Havana")
+
     fun isProhibitedAdultText(text: String): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return false
         val withoutSafeBrand = clean.replace("adult swim", "", ignoreCase = true)
         if (ADULT_CONTENT_REGEX.containsMatchIn(withoutSafeBrand)) return true
         return withoutSafeBrand.contains("76208") ||
-            Regex("""\badult\b""", RegexOption.IGNORE_CASE).containsMatchIn(withoutSafeBrand)
+            ADULT_WORD_REGEX.containsMatchIn(withoutSafeBrand)
     }
 
     fun isProhibitedAdultEntry(vararg fields: String?): Boolean {
@@ -91,10 +99,7 @@ object M3uAndCatalogParser {
     fun hasExplicitSeasonOrEpisodeMarker(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return false
-        val withoutMovieFalsePositive = trimmed.replace(
-            Regex("""\bopen\s+season\b""", RegexOption.IGNORE_CASE),
-            ""
-        )
+        val withoutMovieFalsePositive = trimmed.replace(OPEN_SEASON_REGEX, "")
         return VOD_SEASON_EPISODE_PAIR_REGEX.containsMatchIn(withoutMovieFalsePositive) ||
             VOD_TRAILING_SEASON_SPACE_EP_REGEX.containsMatchIn(withoutMovieFalsePositive) ||
             VOD_X_EPISODE_REGEX.containsMatchIn(withoutMovieFalsePositive) ||
@@ -114,7 +119,7 @@ object M3uAndCatalogParser {
         cleaned = VOD_TRAILING_EPISODIO_REGEX.replace(cleaned, " ")
         cleaned = VOD_TRAILING_SEASON_CODE_REGEX.replace(cleaned, "")
         return cleaned
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim(' ', '-', '·', ':', '|', '/', ',', '_')
     }
 
@@ -305,7 +310,7 @@ object M3uAndCatalogParser {
         if (!PROVIDER_WORD_REGEX.containsMatchIn(trimmed)) return trimmed
         val cleaned = trimmed
             .replace(PROVIDER_WORD_REGEX, "")
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim(' ', '-', '·', ':', '|', '.', ',')
         return cleaned.ifEmpty { fallback }
     }
@@ -357,7 +362,7 @@ object M3uAndCatalogParser {
         ) {
             return "Sin conexión estable con el servicio. Revisa tu internet e inténtalo de nuevo."
         }
-        if ("http " in lower && Regex("""\b[45]\d{2}\b""").containsMatchIn(lower)) {
+        if ("http " in lower && HTTP_ERROR_CODE_REGEX.containsMatchIn(lower)) {
             return "El servicio no está disponible temporalmente. Intenta de nuevo en unos momentos."
         }
 
@@ -377,8 +382,8 @@ object M3uAndCatalogParser {
         cleaned = EXCEPTION_CLASS_REGEX.replace(cleaned, "")
         cleaned = PROVIDER_WORD_REGEX.replace(cleaned, "")
         cleaned = cleaned
-            .replace(Regex("""\(\s*\)"""), "")
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(EMPTY_PARENS_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim(' ', '-', '·', ':', '|', '.', ',', '/', '(', ')')
 
         return if (cleaned.length < 12 || cleaned.endsWith("al", ignoreCase = true) || cleaned.endsWith("con", ignoreCase = true)) {
@@ -435,7 +440,11 @@ object M3uAndCatalogParser {
     }
 
     private fun extractAttr(line: String, attrName: String): String {
-        val regex = Regex("""$attrName\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+        val regex = when (attrName) {
+            "group-title" -> GROUP_TITLE_ATTR_REGEX
+            "tvg-logo" -> TVG_LOGO_ATTR_REGEX
+            else -> Regex("""$attrName\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
+        }
         return regex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
@@ -655,25 +664,24 @@ object M3uAndCatalogParser {
                 else -> 0L
             }
         }
-        val tz = java.util.TimeZone.getTimeZone("America/Havana")
-        val ymd = Regex("""(19\d{2}|20\d{2})[-/](\d{1,2})(?:[-/](\d{1,2}))?""").find(clean)
+        val ymd = YMD_DATE_REGEX.find(clean)
         if (ymd != null) {
             val y = ymd.groupValues[1].toIntOrNull() ?: return 0L
             val m = (ymd.groupValues[2].toIntOrNull() ?: 1).coerceIn(1, 12)
             val d = (ymd.groupValues[3].toIntOrNull() ?: 1).coerceIn(1, 31)
-            val hms = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""").find(clean)
-            val cal = java.util.Calendar.getInstance(tz).apply {
+            val hms = HMS_TIME_REGEX.find(clean)
+            val cal = java.util.Calendar.getInstance(HAVANA_TIMEZONE).apply {
                 clear()
                 set(y, m - 1, d, hms?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0, hms?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0, hms?.groupValues?.getOrNull(3)?.toIntOrNull() ?: 0)
             }
             return cal.timeInMillis
         }
-        val dmy = Regex("""(\d{1,2})[-/](\d{1,2})[-/](19\d{2}|20\d{2})""").find(clean)
+        val dmy = DMY_DATE_REGEX.find(clean)
         if (dmy != null) {
             val d = (dmy.groupValues[1].toIntOrNull() ?: 1).coerceIn(1, 31)
             val m = (dmy.groupValues[2].toIntOrNull() ?: 1).coerceIn(1, 12)
             val y = dmy.groupValues[3].toIntOrNull() ?: return 0L
-            val cal = java.util.Calendar.getInstance(tz).apply {
+            val cal = java.util.Calendar.getInstance(HAVANA_TIMEZONE).apply {
                 clear()
                 set(y, m - 1, d, 0, 0, 0)
             }
@@ -857,14 +865,8 @@ object M3uAndCatalogParser {
         RegexOption.IGNORE_CASE
     )
 
-    fun normalizeForSearch(text: String): String {
-        val decomposed = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
-        return decomposed
-            .replace(Regex("""\p{Mn}+"""), "")
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-    }
+    fun normalizeForSearch(text: String): String =
+        CubaTimeUtils.normalizeAsciiWords(text)
 
     private val RES_DIM_REGEX = Regex("""\d{3,4}\s*[x×]\s*(\d{3,4})""")
     private val RES_2160_REGEX = Regex("""\b(4k|uhd|2160p?)\b""", RegexOption.IGNORE_CASE)
@@ -1183,7 +1185,7 @@ object M3uAndCatalogParser {
                 continue
             }
 
-            if (isSingleGenreQuery && wholeQueryGenreGroup != null) {
+            if (isSingleGenreQuery) {
                 val isExactTitle = requiredSeriesFilter == null &&
                     (normTitle == effectiveNorm || (normAlias.isNotEmpty() && normAlias == effectiveNorm))
                 val genreHit = normGenresList.any { g ->

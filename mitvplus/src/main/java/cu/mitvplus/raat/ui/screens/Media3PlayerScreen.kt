@@ -51,12 +51,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -163,7 +161,6 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.compose.ui.text.font.FontFamily
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
@@ -180,7 +177,6 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.imageLoader
@@ -224,7 +220,6 @@ import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
-import cu.mitvplus.raat.ui.theme.LiveEmerald
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.SubtitleCyan
@@ -243,6 +238,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private val PORTAL_UNSUPPORTED_ERROR_REGEX = Regex("""200001|portal200001|版本已停止使用""")
+private val PLAYER_HLS_HINT_REGEX = Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE)
 
 /**
  * Fullscreen Media3 player host for Live TV & VOD playback.
@@ -1295,7 +1293,7 @@ fun Media3PlayerHost(
                 val portalCode = (err as? PortalApiClient.PortalException)?.portalCode.orEmpty()
                 if (activeTarget is PlayerTarget.Live &&
                     !liveRetrying200001 &&
-                    Regex("""200001|portal200001|版本已停止使用""").containsMatchIn("$portalCode $rawErr")
+                    PORTAL_UNSUPPORTED_ERROR_REGEX.containsMatchIn("$portalCode $rawErr")
                 ) {
                     liveRetrying200001 = true
                     isResolvingStream = false
@@ -1452,7 +1450,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Step 2: Prepare MediaSource (Live TV via local LiveLocalProxyServer 1:1 with MiTVPlus proxy.js; VOD via OkHttpDataSource + VodMediaCache)
+    // Step 2: Prepare MediaSource (Live TV via local LiveLocalProxyServer; VOD via OkHttpDataSource + VodMediaCache)
     LaunchedEffect(resolvedStream, activeStreamOverrideUrl, variantSelectionNonce, subtitleReloadNonce, backupIndex, bypassVodCache, exoPlayer) {
         val stream = resolvedStream ?: return@LaunchedEffect
         val chosenBackup = if (backupIndex >= 0) stream.backupUrls.getOrNull(backupIndex) else null
@@ -1501,7 +1499,7 @@ fun Media3PlayerHost(
         val looksLikeHls = (activeVariantForMedia?.isHls == true) ||
             stream.mimeType?.contains("mpegurl", ignoreCase = true) == true ||
             targetUrl.contains(".m3u8", ignoreCase = true) ||
-            Regex("""(?:format=m3u8|type=m3u8|/m3u8(?:/|$|\?))""", RegexOption.IGNORE_CASE).containsMatchIn(targetUrl)
+            PLAYER_HLS_HINT_REGEX.containsMatchIn(targetUrl)
 
         val liveTarget = activeTarget as? PlayerTarget.Live
         val activeMirrorsForLive = if (liveTarget != null &&
@@ -3296,7 +3294,7 @@ fun Media3PlayerHost(
                     vodTargetNow?.item?.youtubeDurationSeconds?.toLong()?.times(1_000L) ?: 0L
                 )
                 val isLongYouTubeVod = isYouTubeVod &&
-                    vodTargetNow?.item?.isYouTubeLive != true &&
+                    vodTargetNow.item.isYouTubeLive != true &&
                     effectiveVodDurMs >= 45L * 60_000L
                 val activeUrlNow = (activeStreamOverrideUrl
                     ?: resolvedStream?.backupUrls?.getOrNull(backupIndex)?.url
@@ -7356,14 +7354,7 @@ private fun pickPreferredAdaptiveTrack(
     return tracks.getOrNull(idx)
 }
 
-private fun formatDuration(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
-    return if (h > 0) String.format("%02d:%02d:%02d", h, m, s)
-    else String.format("%02d:%02d", m, s)
-}
+private fun formatDuration(ms: Long): String = CubaTimeUtils.formatDurationClock(ms)
 
 @Composable
 private fun PlayerTopClockBadge() {

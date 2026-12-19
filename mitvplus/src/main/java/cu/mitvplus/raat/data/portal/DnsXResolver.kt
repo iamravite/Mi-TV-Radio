@@ -12,6 +12,7 @@ import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -1025,11 +1026,8 @@ object DnsXResolver : Dns {
     fun cancelAndCloseLiveStreamConnections() {
         cancelLiveStreamCalls()
         socketTeardownExecutor.execute {
-            if (livePlayerClientInit.get()) {
-                runCatching { livePlayerStreamClient.connectionPool.evictAll() }
-            }
-            if (directLiveHlsClientInit.get()) {
-                runCatching { directLiveHlsClient.connectionPool.evictAll() }
+            if (livePlayerClientInit.get() || directLiveHlsClientInit.get()) {
+                runCatching { liveConnectionPool.evictAll() }
             }
         }
     }
@@ -1045,68 +1043,82 @@ object DnsXResolver : Dns {
     fun evictVodConnections() {
         runCatching {
             socketTeardownExecutor.execute {
-                if (vodPlayerClientInit.get()) {
-                    runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
+                if (vodPlayerClientInit.get() || youtubeVodClientInit.get()) {
+                    runCatching { vodConnectionPool.evictAll() }
                 }
             }
         }
     }
 
+    private fun cancelTaggedCalls(client: OkHttpClient, tag: String) {
+        val dispatcher = client.dispatcher
+        for (call in dispatcher.queuedCalls()) {
+            if (call.request().tag() == tag) call.cancel()
+        }
+        for (call in dispatcher.runningCalls()) {
+            if (call.request().tag() == tag) call.cancel()
+        }
+    }
+
     fun cancelPlaybackResolutionCalls() {
-        if (portalClientInit.get()) {
-            val d = portalClient.dispatcher
-            d.queuedCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
-            d.runningCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
-        }
-        if (sharedClientInit.get()) {
-            val d = sharedClient.dispatcher
-            d.queuedCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
-            d.runningCalls().filter { it.request().tag() == PLAYBACK_RESOLVE_TAG }.forEach { it.cancel() }
-        }
+        if (portalClientInit.get()) cancelTaggedCalls(portalClient, PLAYBACK_RESOLVE_TAG)
+        if (sharedClientInit.get()) cancelTaggedCalls(sharedClient, PLAYBACK_RESOLVE_TAG)
         cancelPlayerStreamCalls()
     }
 
     fun cancelCatalogSyncCalls() {
-        if (portalClientInit.get()) {
-            val d = portalClient.dispatcher
-            d.queuedCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
-            d.runningCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
-        }
-        if (sharedClientInit.get()) {
-            val d = sharedClient.dispatcher
-            d.queuedCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
-            d.runningCalls().filter { it.request().tag() == CATALOG_SYNC_TAG }.forEach { it.cancel() }
-        }
+        if (portalClientInit.get()) cancelTaggedCalls(portalClient, CATALOG_SYNC_TAG)
+        if (sharedClientInit.get()) cancelTaggedCalls(sharedClient, CATALOG_SYNC_TAG)
     }
 
     fun cancelDownloadTaskCalls(taskId: String) {
         if (!downloadClientInit.get()) return
-        val dispatcher = downloadClient.dispatcher
-        for (call in dispatcher.queuedCalls()) {
-            if (call.request().tag() == taskId) call.cancel()
-        }
-        for (call in dispatcher.runningCalls()) {
-            if (call.request().tag() == taskId) call.cancel()
-        }
+        cancelTaggedCalls(downloadClient, taskId)
     }
 
     fun evictIdleConnections() {
         runCatching {
             socketTeardownExecutor.execute {
-                if (sharedClientInit.get()) runCatching { sharedClient.connectionPool.evictAll() }
-                if (portalClientInit.get()) runCatching { portalClient.connectionPool.evictAll() }
-                if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
-                if (livePlayerClientInit.get()) runCatching { livePlayerStreamClient.connectionPool.evictAll() }
-                if (directLiveHlsClientInit.get()) runCatching { directLiveHlsClient.connectionPool.evictAll() }
-                if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
-                if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.connectionPool.evictAll() }
+                if (sharedClientInit.get() || portalClientInit.get() || imageClientInit.get()) {
+                    runCatching { generalConnectionPool.evictAll() }
+                }
+                if (livePlayerClientInit.get() || directLiveHlsClientInit.get()) {
+                    runCatching { liveConnectionPool.evictAll() }
+                }
+                if (vodPlayerClientInit.get() || youtubeVodClientInit.get()) {
+                    runCatching { vodConnectionPool.evictAll() }
+                }
+                if (downloadClientInit.get()) {
+                    runCatching { downloadConnectionPool.evictAll() }
+                }
                 LiveLocalProxyServer.evictUpstreamConnections()
             }
         }
     }
 
+    private val sharedHttpExecutor by lazy {
+        Executors.newCachedThreadPool { r ->
+            Thread(r, "dnsx-http").apply { isDaemon = true }
+        }
+    }
+
+    private val generalConnectionPool by lazy { ConnectionPool(16, 120, TimeUnit.SECONDS) }
+    private val vodConnectionPool by lazy { ConnectionPool(28, 180, TimeUnit.SECONDS) }
+    private val liveConnectionPool by lazy { ConnectionPool(16, 180, TimeUnit.SECONDS) }
+    private val downloadConnectionPool by lazy { ConnectionPool(32, 60, TimeUnit.SECONDS) }
+
+    private val identityAcceptEncodingInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        val updated = if (req.header("Accept-Encoding") == null) {
+            req.newBuilder().header("Accept-Encoding", "identity").build()
+        } else {
+            req
+        }
+        chain.proceed(updated)
+    }
+
     private fun buildBoundedDispatcher(maxTotal: Int, maxPerHost: Int): Dispatcher =
-        Dispatcher().apply {
+        Dispatcher(sharedHttpExecutor).apply {
             maxRequests = maxTotal
             maxRequestsPerHost = maxPerHost
         }
@@ -1171,7 +1183,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 16, maxPerHost = 6))
-            .connectionPool(ConnectionPool(12, 120, TimeUnit.SECONDS))
+            .connectionPool(generalConnectionPool)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -1183,7 +1195,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(portalDns)
             .dispatcher(buildBoundedDispatcher(maxTotal = 32, maxPerHost = 12))
-            .connectionPool(ConnectionPool(16, 180, TimeUnit.SECONDS))
+            .connectionPool(generalConnectionPool)
             .protocols(listOf(Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
@@ -1201,17 +1213,9 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 64, maxPerHost = 24))
-            .connectionPool(ConnectionPool(32, 180, TimeUnit.SECONDS))
+            .connectionPool(vodConnectionPool)
             .protocols(listOf(Protocol.HTTP_1_1))
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val updated = if (req.header("Accept-Encoding") == null) {
-                    req.newBuilder().header("Accept-Encoding", "identity").build()
-                } else {
-                    req
-                }
-                chain.proceed(updated)
-            }
+            .addInterceptor(identityAcceptEncodingInterceptor)
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as X509TrustManager
@@ -1227,30 +1231,10 @@ object DnsXResolver : Dns {
 
     private val youtubeVodPlayerStreamClient: OkHttpClient by lazy {
         youtubeVodClientInit.set(true)
-        OkHttpClient.Builder()
-            .dns(this)
+        vodPlayerStreamClient.newBuilder()
             .dispatcher(buildBoundedDispatcher(maxTotal = 48, maxPerHost = 20))
-            .connectionPool(ConnectionPool(24, 180, TimeUnit.SECONDS))
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val updated = if (req.header("Accept-Encoding") == null) {
-                    req.newBuilder().header("Accept-Encoding", "identity").build()
-                } else {
-                    req
-                }
-                chain.proceed(updated)
-            }
-            .sslSocketFactory(
-                trustAllSslSocketFactory,
-                trustAllManagers[0] as X509TrustManager
-            )
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
             .build()
     }
 
@@ -1259,7 +1243,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
-            .connectionPool(ConnectionPool(10, 120, TimeUnit.SECONDS))
+            .connectionPool(liveConnectionPool)
             .protocols(listOf(Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
@@ -1278,7 +1262,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
-            .connectionPool(ConnectionPool(16, 180, TimeUnit.SECONDS))
+            .connectionPool(liveConnectionPool)
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -1294,7 +1278,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 72, maxPerHost = 60))
-            .connectionPool(ConnectionPool(52, 60, TimeUnit.SECONDS))
+            .connectionPool(downloadConnectionPool)
             .protocols(listOf(Protocol.HTTP_1_1))
             .sslSocketFactory(
                 trustAllSslSocketFactory,
@@ -1314,7 +1298,7 @@ object DnsXResolver : Dns {
         OkHttpClient.Builder()
             .dns(this)
             .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 10))
-            .connectionPool(ConnectionPool(16, 60, TimeUnit.SECONDS))
+            .connectionPool(generalConnectionPool)
             .sslSocketFactory(
                 trustAllSslSocketFactory,
                 trustAllManagers[0] as X509TrustManager

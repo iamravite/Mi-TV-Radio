@@ -5,7 +5,6 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,11 +53,9 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -105,24 +102,21 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.MediaItem
-import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import cu.mitvplus.raat.ui.components.AppIconButton
 import cu.mitvplus.raat.ui.components.AppPosterCard
 import cu.mitvplus.raat.ui.components.AppPillButton
+import cu.mitvplus.raat.ui.components.rememberFocusRequesterMap
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
-import cu.mitvplus.raat.ui.theme.CinemaScrimDark
 import cu.mitvplus.raat.ui.theme.CinemaScrimDeep
 import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
-import cu.mitvplus.raat.ui.theme.CinemaSurfaceHigh
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
-import cu.mitvplus.raat.ui.theme.LiveEmerald
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.TextPrimary
@@ -170,10 +164,9 @@ fun VodCategoryHomeContent(
         isCompactScale -> 162.dp
         else -> 146.dp
     }
-    val focusRequesters = remember(tab) { mutableMapOf<String, FocusRequester>() }
+    val focusRequesters = rememberFocusRequesterMap(tab)
     val retryFocusRequester = remember(tab) { FocusRequester() }
-    fun requesterFor(key: String): FocusRequester =
-        focusRequesters.getOrPut(key) { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrCreate(key)
     fun rowStateFor(key: String): LazyListState =
         rowListStates.getOrPut(key) { LazyListState() }
 
@@ -1184,7 +1177,7 @@ fun LiveTvHomeContent(
         isCompactScale -> 28.dp
         else -> 20.dp
     }
-    val liveFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val liveFocusRequesters = rememberFocusRequesterMap()
     val liveSearchFocusRequester = remember { FocusRequester() }
     val liveFavFocusRequester = remember { FocusRequester() }
     val liveSortFocusRequester = remember { FocusRequester() }
@@ -1196,8 +1189,7 @@ fun LiveTvHomeContent(
     var currentColCount by remember { mutableIntStateOf(3) }
     val isBannerVisible = !favoritesOnly && !livePortalStatusMessage.isNullOrBlank()
 
-    fun requesterFor(key: String): FocusRequester =
-        liveFocusRequesters.getOrPut(key) { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester = liveFocusRequesters.getOrCreate(key)
 
     fun focusHeaderTarget(preferredCol: Int): Boolean {
         val candidates = when {
@@ -1251,7 +1243,7 @@ fun LiveTvHomeContent(
                 visibleItems.any { item -> channels.getOrNull(item.index)?.id == rememberedId }
             val selectedVisible = visibleItems.any { item -> channels.getOrNull(item.index)?.id == selectedChannelId }
             when {
-                rememberedVisible && rememberedKey != null -> rememberedKey
+                rememberedVisible -> rememberedKey
                 selectedVisible -> "home_live_ch_$selectedChannelId"
                 visibleItems.isNotEmpty() -> {
                     val firstVisIdx = (visibleItems.minByOrNull { it.index }?.index ?: 0)

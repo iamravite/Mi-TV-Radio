@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -1007,3 +1006,13 @@ private fun NoPosterFallback(item: MediaItem) {
         }
     }
 }
+
+class FocusRequesterMap {
+    private val map = mutableMapOf<String, FocusRequester>()
+    operator fun get(key: String): FocusRequester? = map[key]
+    fun getOrCreate(key: String): FocusRequester = map.getOrPut(key) { FocusRequester() }
+}
+
+@Composable
+fun rememberFocusRequesterMap(key1: Any? = Unit): FocusRequesterMap =
+    remember(key1) { FocusRequesterMap() }

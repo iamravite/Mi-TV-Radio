@@ -613,7 +613,7 @@ object StreamCodec {
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // URL / Header / Search Validation (1:1 with service.cpp & catalog.cpp)
+    // URL / Header / Search Validation
     // ─────────────────────────────────────────────────────────────────────────────
 
     fun isValidHeaderValue(value: String): Boolean {
@@ -671,8 +671,7 @@ object StreamCodec {
     }
 
     /**
-     * Extracts the URI resource (path + query + fragment), matching libcurl/Uri::resource()
-     * behavior in service.cpp lines 33274-33276.
+     * Extracts the URI resource (path + query + fragment).
      */
     fun extractResource(url: String): String {
         val schemeEnd = url.indexOf("://")
@@ -685,7 +684,7 @@ object StreamCodec {
 
     /**
      * Replaces only the path segment of an HTTP(S) URL while preserving scheme, authority,
-     * query, and fragment — exact match to service.cpp lines 33268-33270.
+     * query, and fragment.
      */
     fun replaceUrlPath(url: String, newPath: String): String {
         val schemeEnd = url.indexOf("://")
@@ -697,7 +696,7 @@ object StreamCodec {
         return prefix + newPath + suffix
     }
 
-    /** Exact port of service.cpp query_value() used by VOD Ranger app_id/tag matching. */
+    /** Extracts a query parameter value from a URL or query string. */
     fun queryValue(input: String, key: String): String {
         val qIdx = input.indexOf('?')
         var start = if (qIdx < 0) 0 else qIdx + 1

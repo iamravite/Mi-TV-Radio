@@ -19,7 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -41,7 +40,6 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -51,7 +49,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.roundToInt
 
 /**
  * Complete encrypted client for MiTV+ portal endpoints.
@@ -99,10 +96,8 @@ class PortalApiClient(
     private data class CachedValue<T>(val atMs: Long, val value: T)
 
     companion object {
-        private fun b64(encoded: String): String = String(
-            android.util.Base64.decode(encoded, android.util.Base64.DEFAULT),
-            Charsets.UTF_8
-        )
+        private fun b64(encoded: String): String =
+            cu.mitvplus.raat.util.CubaTimeUtils.decodeBase64Utf8(encoded)
 
         private const val KEY_HEX = "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"
         private const val PORTAL_CODE = "masnew"
@@ -1000,14 +995,6 @@ class PortalApiClient(
         return picked
     }
 
-    private fun randomHex(bytesCount: Int): String {
-        val b = ByteArray(bytesCount)
-        random.nextBytes(b)
-        return b.toByteString().hex().lowercase()
-    }
-
-    private fun randomMac(): String = generateRandomMac(random)
-
     private fun deviceDict(profile: DeviceProfile = activeDeviceProfile): JSONObject = JSONObject().apply {
         put("loginType", "2")
         put("appLanguage", "es")
@@ -1450,18 +1437,6 @@ class PortalApiClient(
             }
         }
         throw PortalException("session", "No se pudo renovar la sesión")
-    }
-
-    private fun resetSessionAfterFailure() {
-        sessionReady = false
-        userId = ""
-        userToken = ""
-        snToken = ""
-        activeSeed = null
-        usesSeed = false
-        sessionAtMs = 0L
-        liveClient.resetSession()
-        clearStoredSession()
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

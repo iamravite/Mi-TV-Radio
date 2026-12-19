@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -106,7 +105,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.Coil
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
@@ -131,6 +129,7 @@ import cu.mitvplus.raat.ui.components.SeasonalParticlesOverlay
 import cu.mitvplus.raat.ui.components.VodPreviewPlayerBox
 import cu.mitvplus.raat.ui.components.AppPosterCard
 import cu.mitvplus.raat.ui.components.AppPillButton
+import cu.mitvplus.raat.ui.components.rememberFocusRequesterMap
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
@@ -149,7 +148,6 @@ import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.AppCrimson
 import cu.mitvplus.raat.ui.theme.AppCrimsonBright
 import cu.mitvplus.raat.ui.theme.AppCrimsonDark
 import cu.mitvplus.raat.ui.theme.AppGold
@@ -209,10 +207,9 @@ fun VodDetailScreen(
         isCompactScale -> 40.dp
         else -> 30.dp
     }
-    val focusRequesters = remember(item.id) { mutableMapOf<String, FocusRequester>() }
+    val focusRequesters = rememberFocusRequesterMap(item.id)
     val detailScope = rememberCoroutineScope()
-    fun requesterFor(key: String): FocusRequester =
-        focusRequesters.getOrPut(key) { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrCreate(key)
 
     val historyEntry: WatchHistoryEntry? = preferences.watchHistory[item.id]
     val resumeEpisode = remember(item, historyEntry) {
@@ -460,7 +457,7 @@ fun VodDetailScreen(
 
     val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
     val previewEpisode = resumeEpisode ?: item.seasons.firstOrNull()?.episodes?.firstOrNull()
-    val previewStartMs = if (hasResumeProgress && historyEntry != null &&
+    val previewStartMs = if (hasResumeProgress &&
         (previewEpisode == null || historyEntry.episodeId == previewEpisode.id)
     ) {
         historyEntry.positionMs
@@ -2530,10 +2527,9 @@ fun SectionExplorerScreen(
         isCompactScale -> 36.dp
         else -> 28.dp
     }
-    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val focusRequesters = rememberFocusRequesterMap()
     val backFocusRequester = remember { FocusRequester() }
-    fun requesterFor(key: String): FocusRequester =
-        focusRequesters.getOrPut(key) { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrCreate(key)
 
     val genres = remember(items) {
         listOf("Todos") + items.flatMap { it.genres }.distinct().sorted()
@@ -2646,7 +2642,7 @@ fun SectionExplorerScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(genres) { genre ->
+            items(genres, key = { it }) { genre ->
                 val isFirst = genre == genres.firstOrNull()
                 AppPillButton(
                     text = genre,

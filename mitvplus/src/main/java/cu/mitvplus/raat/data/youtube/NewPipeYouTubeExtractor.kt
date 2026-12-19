@@ -49,6 +49,8 @@ internal object NewPipeYouTubeExtractor {
     private const val MWEB_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
+    private val RESOLUTION_P_REGEX = Regex("""(\d{3,4})p""")
+
     @Volatile
     private var initialized = false
     private val initLock = Any()
@@ -614,7 +616,7 @@ internal object NewPipeYouTubeExtractor {
         if (direct > 0) return direct
         val fromItag = stream.itagItem?.height ?: 0
         if (fromItag > 0) return fromItag
-        val match = Regex("""(\d{3,4})p""").find(stream.resolution.orEmpty())
+        val match = RESOLUTION_P_REGEX.find(stream.resolution.orEmpty())
         return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
     }
 

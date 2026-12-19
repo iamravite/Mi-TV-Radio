@@ -33,13 +33,7 @@ class SportsBridgeResolver(
         private const val STREAM_TIMEOUT_MS = 6_000L
 
         private val BASE_URL: String by lazy {
-            String(
-                android.util.Base64.decode(
-                    "aHR0cHM6Ly93d3cudHZwbHVzZ3JhdGlzLm9yZw==",
-                    android.util.Base64.DEFAULT
-                ),
-                Charsets.UTF_8
-            )
+            cu.mitvplus.raat.util.CubaTimeUtils.decodeBase64Utf8("aHR0cHM6Ly93d3cudHZwbHVzZ3JhdGlzLm9yZw==")
         }
 
         fun baseUrl(): String = BASE_URL

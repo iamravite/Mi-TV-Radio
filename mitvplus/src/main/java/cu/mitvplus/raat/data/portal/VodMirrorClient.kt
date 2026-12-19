@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Backup VOD provider & stream resolver ported from respaldo VOD.js (lamovie.org -> videoapp.zip / vimeos.net).
+ * Backup VOD provider & stream resolver.
  * Handles two-step pg_challenge form POST + XVSPlaybackGuard extraction, as well as pure-Kotlin
  * Dean Edwards (p,a,c,k,e,d) unpacker fallback for packed HLS players.
  */
@@ -46,6 +46,37 @@ class VodMirrorClient(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
         private const val CACHE_TTL_MS = 300_000L
 
+        private val HIDDEN_INPUT_REGEX = Regex("""<input\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        private val INPUT_NAME_REGEX = Regex("""name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val INPUT_VALUE_REGEX = Regex("""value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+        private val HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
+        private val PACKED_SCRIPT_REGEX = Regex(
+            """eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)"""
+        )
+        private val WORD_TOKEN_REGEX = Regex("""\b\w+\b""")
+        private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val FORM_ACTION_REGEX = Regex("""<form\b[^>]*\baction=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val UNPACKED_M3U8_REGEX = Regex("""file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""")
+        private val SUBTITLE_JS_URL_REGEX = Regex(
+            """["']?(?:file|src|url)["']?\s*:\s*["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        private val SUBTITLE_JS_LABEL_REGEX = Regex(
+            """["']?(?:label|srclang|lang|language|title)["']?\s*:\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        private val SUBTITLE_JS_KIND_REGEX = Regex(
+            """["']?kind["']?\s*:\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        private val JS_OBJECT_BLOCK_REGEX = Regex("""\{[^{}]{10,700}\}""")
+        private val HTML_TRACK_TAG_REGEX = Regex("""<track\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        private val TRACK_SRC_ATTR_REGEX = Regex("""\bsrc=["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
+        private val TRACK_LABEL_ATTR_REGEX = Regex("""\b(?:label|srclang)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val TRACK_KIND_ATTR_REGEX = Regex("""\bkind=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val PAREN_YEAR_REGEX = Regex("""\((\d{4})\)""")
+        private val RECENT_YEAR_REGEX = Regex("""(202[4-7])""")
+
         fun isVodMirrorId(id: String?): Boolean = id?.startsWith("mz_") == true
 
         fun decodeEntities(str: String): String {
@@ -60,13 +91,10 @@ class VodMirrorClient(
 
         fun parseHiddenInputs(html: String): List<Pair<String, String>> {
             val fields = mutableListOf<Pair<String, String>>()
-            val inputRe = Regex("""<input\b([^>]*)>""", RegexOption.IGNORE_CASE)
-            val nameRe = Regex("""name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            val valRe = Regex("""value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
-            for (m in inputRe.findAll(html)) {
+            for (m in HIDDEN_INPUT_REGEX.findAll(html)) {
                 val attrs = m.groupValues[1]
-                val name = nameRe.find(attrs)?.groupValues?.getOrNull(1) ?: continue
-                val rawVal = valRe.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                val name = INPUT_NAME_REGEX.find(attrs)?.groupValues?.getOrNull(1) ?: continue
+                val rawVal = INPUT_VALUE_REGEX.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
                 fields += name to decodeEntities(rawVal)
             }
             return fields
@@ -98,7 +126,7 @@ class VodMirrorClient(
                 val url = obj.optString("url", "").trim()
                 val cred = obj.optString("credential", "").trim()
                 if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
-                if (!Regex("^[0-9a-f]{64}$").matches(cred)) return null
+                if (!HEX_64_REGEX.matches(cred)) return null
                 url to cred
             }.getOrNull()
         }
@@ -108,10 +136,7 @@ class VodMirrorClient(
          * without requiring a JS engine on Android.
          */
         fun unpackDeanEdwards(html: String): String? {
-            val re = Regex(
-                """eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)"""
-            )
-            val match = re.find(html) ?: return null
+            val match = PACKED_SCRIPT_REGEX.find(html) ?: return null
             val payload = match.groupValues[1]
                 .replace("\\'", "'")
                 .replace("\\\\", "\\")
@@ -134,7 +159,7 @@ class VodMirrorClient(
                 lookup[key] = replacement
             }
 
-            return Regex("""\b\w+\b""").replace(payload) { m ->
+            return WORD_TOKEN_REGEX.replace(payload) { m ->
                 lookup[m.value] ?: m.value
             }
         }
@@ -345,8 +370,7 @@ class VodMirrorClient(
                     val resolved = when {
                         embedUrl.contains("videoapp.zip") -> {
                             val (_, html) = fetchText(embedUrl, mapOf("Referer" to "https://lamovie.org/"))
-                            val iframeUrl = Regex("""<iframe[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
-                                .find(html)?.groupValues?.getOrNull(1)
+                            val iframeUrl = IFRAME_SRC_REGEX.find(html)?.groupValues?.getOrNull(1)
                             if (iframeUrl != null) handleVimeos(iframeUrl) else null
                         }
                         embedUrl.contains("vimeos.net") -> handleVimeos(embedUrl)
@@ -370,8 +394,7 @@ class VodMirrorClient(
 
         val fields = parseHiddenInputs(html)
         if (fields.any { it.first == "pg_challenge" }) {
-            val formAction = Regex("""<form\b[^>]*\baction=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)
+            val formAction = FORM_ACTION_REGEX.find(html)?.groupValues?.getOrNull(1)
                 ?.let { runCatching { URI(vUrl).resolve(decodeEntities(it)).toString() }.getOrNull() }
                 ?: vUrl
             val encodedBody = fields.joinToString("&") { (k, v) ->
@@ -402,7 +425,7 @@ class VodMirrorClient(
         }
 
         val unpacked = unpackDeanEdwards(html) ?: return null
-        val m3u8 = Regex("""file:\s*["'](https?://[^"']+\.m3u8[^"']*)["']""").find(unpacked)?.groupValues?.getOrNull(1)
+        val m3u8 = UNPACKED_M3U8_REGEX.find(unpacked)?.groupValues?.getOrNull(1)
             ?: return null
         val subs = extractSubtitleTracksFromScript(unpacked, vUrl)
         return ResolvedStream(
@@ -439,46 +462,28 @@ class VodMirrorClient(
             }
         }
 
-        val urlPattern = Regex(
-            """["']?(?:file|src|url)["']?\s*:\s*["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""",
-            RegexOption.IGNORE_CASE
-        )
-        val labelPattern = Regex(
-            """["']?(?:label|srclang|lang|language|title)["']?\s*:\s*["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        )
-        val kindPattern = Regex(
-            """["']?kind["']?\s*:\s*["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        )
-
         // 1. Parse JS/JSON track object literals regardless of key order
-        val blockRe = Regex("""\{[^{}]{10,700}\}""")
-        for (blockMatch in blockRe.findAll(normalizedScript)) {
+        for (blockMatch in JS_OBJECT_BLOCK_REGEX.findAll(normalizedScript)) {
             val block = blockMatch.value
-            val kind = kindPattern.find(block)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
+            val kind = SUBTITLE_JS_KIND_REGEX.find(block)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
             if (kind == "thumbnails" || kind == "chapters" || kind == "metadata") continue
-            val rawUrl = urlPattern.find(block)?.groupValues?.getOrNull(1) ?: continue
+            val rawUrl = SUBTITLE_JS_URL_REGEX.find(block)?.groupValues?.getOrNull(1) ?: continue
             val url = resolveUrl(rawUrl)
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
-            val rawLabel = labelPattern.find(block)?.groupValues?.getOrNull(1).orEmpty()
+            val rawLabel = SUBTITLE_JS_LABEL_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()
             val fmt = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "vtt").lowercase()
             subs += SubtitleTrackInfo(language = mapLanguageLabel(rawLabel), url = url, format = fmt)
         }
 
         // 2. Parse HTML <track ...> elements
-        val trackTagRe = Regex("""<track\b([^>]*)>""", RegexOption.IGNORE_CASE)
-        val srcAttrRe = Regex("""\bsrc=["']([^"']+\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-        val labelAttrRe = Regex("""\b(?:label|srclang)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val kindAttrRe = Regex("""\bkind=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        for (tagMatch in trackTagRe.findAll(normalizedScript)) {
+        for (tagMatch in HTML_TRACK_TAG_REGEX.findAll(normalizedScript)) {
             val attrs = tagMatch.groupValues[1]
-            val kind = kindAttrRe.find(attrs)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
+            val kind = TRACK_KIND_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.trim()?.lowercase().orEmpty()
             if (kind == "thumbnails" || kind == "chapters" || kind == "metadata") continue
-            val rawUrl = srcAttrRe.find(attrs)?.groupValues?.getOrNull(1) ?: continue
+            val rawUrl = TRACK_SRC_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1) ?: continue
             val url = resolveUrl(rawUrl)
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
-            val rawLabel = labelAttrRe.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+            val rawLabel = TRACK_LABEL_ATTR_REGEX.find(attrs)?.groupValues?.getOrNull(1).orEmpty()
             val fmt = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "vtt").lowercase()
             subs += SubtitleTrackInfo(language = mapLanguageLabel(rawLabel), url = url, format = fmt)
         }
@@ -541,8 +546,8 @@ class VodMirrorClient(
 
         val relDate = post.optString("release_date", "")
         val year = relDate.take(4).toIntOrNull()?.takeIf { it in 1900..2100 }
-            ?: Regex("""\((\d{4})\)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-            ?: Regex("""(202[4-7])""").find(fallbackRow)?.value?.toIntOrNull()
+            ?: PAREN_YEAR_REGEX.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: RECENT_YEAR_REGEX.find(fallbackRow)?.value?.toIntOrNull()
             ?: 0
         val releaseDateMs = M3uAndCatalogParser.parseCatalogDateMs(relDate)
         val catalogPublishedAtMs = listOf(

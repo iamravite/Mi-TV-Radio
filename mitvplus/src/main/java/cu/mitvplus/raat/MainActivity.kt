@@ -2,7 +2,6 @@ package cu.mitvplus.raat
 
 import android.Manifest
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -10,7 +9,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -95,7 +93,6 @@ import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.PortalApiClient
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
@@ -123,9 +120,7 @@ import cu.mitvplus.raat.ui.screens.YouTubeHomeContent
 import androidx.compose.ui.graphics.Color
 import cu.mitvplus.raat.ui.components.SeasonalAtmosphereLayer
 import cu.mitvplus.raat.ui.theme.CinemaBackground
-import cu.mitvplus.raat.ui.theme.CinemaBorder
 import cu.mitvplus.raat.ui.theme.CinemaSurface
-import cu.mitvplus.raat.ui.theme.LiveEmerald
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.SeasonalThemeResolver

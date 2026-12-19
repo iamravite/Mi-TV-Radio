@@ -80,6 +80,12 @@ internal sealed interface VodEndAction {
 
 @OptIn(UnstableApi::class)
 internal object VodSubtitleSupport {
+    private val SRT_COMMA_TIME_REGEX = Regex("""(\d{1,2}:\d{2}:\d{2}),(\d{3})""")
+    private val BLANK_BLOCK_SPLIT_REGEX = Regex("""\n{2,}""")
+    private val VTT_FULL_TIME_REGEX = Regex("""(\d{2}:\d{2}:\d{2})\.(\d{3})""")
+    private val VTT_SHORT_TIME_REGEX = Regex("""(?<!\d:)(\d{2}:\d{2})\.(\d{3})""")
+    private val HTML_TAG_STRIP_REGEX = Regex("""<[^>]+>""")
+    private val ASS_OVERRIDE_REGEX = Regex("""\{\\[^}]+\}""")
 
     fun isClosedCaptionMimeOrLabel(
         mime: String?,
@@ -865,21 +871,20 @@ internal object VodSubtitleSupport {
     private fun convertSrtBodyToWebVtt(srtText: String): String {
         val lines = srtText.lines()
         val out = StringBuilder("WEBVTT\n\n")
-        val timeRegex = Regex("""(\d{1,2}:\d{2}:\d{2}),(\d{3})""")
         for (line in lines) {
             out.append(
-                if ("-->" in line) timeRegex.replace(line, "$1.$2") else line
+                if ("-->" in line) SRT_COMMA_TIME_REGEX.replace(line, "$1.$2") else line
             ).append('\n')
         }
         return out.toString()
     }
 
     private fun convertWebVttToSrt(vttText: String): String {
-        val blocks = vttText.split(Regex("""\n{2,}"""))
+        val blocks = vttText.split(BLANK_BLOCK_SPLIT_REGEX)
         val out = StringBuilder()
         var index = 1
-        val fullTimeRegex = Regex("""(\d{2}:\d{2}:\d{2})\.(\d{3})""")
-        val shortTimeRegex = Regex("""(?<!\d:)(\d{2}:\d{2})\.(\d{3})""")
+        val fullTimeRegex = VTT_FULL_TIME_REGEX
+        val shortTimeRegex = VTT_SHORT_TIME_REGEX
         for (block in blocks) {
             val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
             if (lines.isEmpty()) continue
@@ -1166,10 +1171,10 @@ internal object VodSubtitleSupport {
         val lowStart = text.trimStart().take(64).lowercase()
         if (lowStart.startsWith("<!doctype") || lowStart.startsWith("<html")) return emptyList()
 
-        val tagStripRegex = Regex("""<[^>]+>""")
-        val assOverrideRegex = Regex("""\{\\[^}]+\}""")
+        val tagStripRegex = HTML_TAG_STRIP_REGEX
+        val assOverrideRegex = ASS_OVERRIDE_REGEX
         val out = ArrayList<ExternalSubtitleCue>(256)
-        val blocks = text.split(Regex("""\n{2,}"""))
+        val blocks = text.split(BLANK_BLOCK_SPLIT_REGEX)
         for (block in blocks) {
             val lines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
             if (lines.isEmpty()) continue

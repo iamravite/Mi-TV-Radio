@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +92,7 @@ import cu.mitvplus.raat.data.youtube.YouTubeFilter
 import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import cu.mitvplus.raat.ui.components.AppIconButton
 import cu.mitvplus.raat.ui.components.AppPillButton
+import cu.mitvplus.raat.ui.components.rememberFocusRequesterMap
 import cu.mitvplus.raat.ui.components.YouTubeLogoIcon
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
@@ -148,9 +148,8 @@ fun YouTubeHomeContent(
     val gridState = rememberLazyGridState()
     val channelRowState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
-    fun requesterFor(key: String): FocusRequester =
-        focusRequesters.getOrPut(key) { FocusRequester() }
+    val focusRequesters = rememberFocusRequesterMap()
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrCreate(key)
 
     var downloadTargetMedia by remember { mutableStateOf<MediaItem?>(null) }
     var unsubButtonHadFocus by remember { mutableStateOf(false) }
@@ -379,7 +378,7 @@ fun YouTubeHomeContent(
                 key = { _, sub -> "yt_chip_${sub.stableKey}" }
             ) { _, sub ->
                 val focusKey = "yt_chip_${sub.stableKey}"
-                val isSelected = !isAllFilter && selectedChannelKey != null && (
+                val isSelected = !isAllFilter && (
                     selectedChannelKey.equals(sub.stableKey, ignoreCase = true) ||
                         selectedChannelKey.equals(sub.channelId, ignoreCase = true) ||
                         selectedChannelKey.equals(sub.handle, ignoreCase = true)

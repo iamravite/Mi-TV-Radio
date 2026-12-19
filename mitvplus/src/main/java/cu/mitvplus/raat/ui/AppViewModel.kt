@@ -31,14 +31,12 @@ import cu.mitvplus.raat.data.model.LiveCategoryInfo
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.MediaItem
-import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.NetworkCheckResult
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.SubtitleBackground
 import cu.mitvplus.raat.data.model.SubtitleColor
 import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
-import cu.mitvplus.raat.data.model.WatchHistoryEntry
 import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
 import cu.mitvplus.raat.data.youtube.YouTubeRepository

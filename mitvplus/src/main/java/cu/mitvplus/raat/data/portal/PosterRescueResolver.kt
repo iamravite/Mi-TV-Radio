@@ -40,6 +40,17 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PosterRescueResolver {
 
+    private val TRADEMARK_REGEX = Regex("""[®™]""")
+    private val TRAILING_YEAR_PAREN_REGEX = Regex("""\s*\(\d{4}\)\s*$""")
+    private val TRAILING_BRACKETS_REGEX = Regex("""\s*\[.*?]\s*$""")
+    private val TRAILING_SEASON_REGEX = Regex("""\s+(?:T|S|Temp\.?|Temporada|Season)\s*\d+\s*$""", RegexOption.IGNORE_CASE)
+    private val DOUBLE_SPACE_REGEX = Regex("""\s{2,}""")
+    private val DIACRITICS_MN_REGEX = Regex("""\p{Mn}+""")
+    private val APOSTROPHE_REGEX = Regex("""['’"`´]""")
+    private val NON_ALNUM_SPACE_REGEX = Regex("""[^a-z0-9\s]""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val LEADING_ARTICLE_REGEX = Regex("""^(the|a|an|el|la|los|las|un|una)\s+""")
+
     data class HorizontalPreviewArtwork(
         val imageUrl: String,
         val logoUrl: String = "",
@@ -598,27 +609,27 @@ object PosterRescueResolver {
 
     internal fun cleanSearchTitle(raw: String): String {
         return raw.trim()
-            .replace(Regex("""[®™]"""), "")
-            .replace(Regex("""\s*\(\d{4}\)\s*$"""), "")
-            .replace(Regex("""\s*\[.*?\]\s*$"""), "")
-            .replace(Regex("""\s+(?:T|S|Temp\.?|Temporada|Season)\s*\d+\s*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s{2,}"""), " ")
+            .replace(TRADEMARK_REGEX, "")
+            .replace(TRAILING_YEAR_PAREN_REGEX, "")
+            .replace(TRAILING_BRACKETS_REGEX, "")
+            .replace(TRAILING_SEASON_REGEX, "")
+            .replace(DOUBLE_SPACE_REGEX, " ")
             .trim()
     }
 
     internal fun normalizeForMatch(text: String): String {
         val decomposed = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
         return decomposed
-            .replace(Regex("""\p{Mn}+"""), "")
+            .replace(DIACRITICS_MN_REGEX, "")
             .replace('&', ' ')
-            .replace(Regex("""['’"`´]"""), "")
-            .replace(Regex("""[^a-z0-9\s]"""), " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(APOSTROPHE_REGEX, "")
+            .replace(NON_ALNUM_SPACE_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
             .trim()
     }
 
     internal fun stripLeadingArticle(norm: String): String {
-        return norm.replaceFirst(Regex("""^(the|a|an|el|la|los|las|un|una)\s+"""), "").trim()
+        return norm.replaceFirst(LEADING_ARTICLE_REGEX, "").trim()
     }
 
     internal fun computeTitleSimilarity(candidateNorm: String, referenceNorm: String): Double {

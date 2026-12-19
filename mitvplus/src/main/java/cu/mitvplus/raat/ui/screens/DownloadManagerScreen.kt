@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,18 +72,15 @@ import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
-import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.CinemaSurfaceElevated
 import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.LiveEmerald
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.StatusAmber
-import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.AppCrimson
 import cu.mitvplus.raat.ui.theme.AppCrimsonBright
-import cu.mitvplus.raat.ui.theme.AppCrimsonDark
 import cu.mitvplus.raat.ui.theme.AppGold
 
 private enum class DownloadFilterTab(val label: String) {
@@ -228,7 +224,7 @@ fun DownloadManagerScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(DownloadFilterTab.entries) { tab ->
+            items(DownloadFilterTab.entries, key = { it.name }) { tab ->
                 AppPillButton(
                     text = tab.label,
                     isSelected = activeFilter == tab,

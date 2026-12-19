@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -110,6 +109,7 @@ import cu.mitvplus.raat.ui.PrecomputedSearchResults
 import cu.mitvplus.raat.ui.components.AppIconButton
 import cu.mitvplus.raat.ui.components.AppPosterCard
 import cu.mitvplus.raat.ui.components.AppPillButton
+import cu.mitvplus.raat.ui.components.rememberFocusRequesterMap
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
@@ -126,7 +126,6 @@ import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
 import cu.mitvplus.raat.ui.theme.AppCrimson
 import cu.mitvplus.raat.ui.theme.AppCrimsonBright
-import cu.mitvplus.raat.ui.theme.AppCrimsonDark
 import cu.mitvplus.raat.ui.theme.AppGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -284,7 +283,7 @@ fun SearchScreen(
         }
     }
 
-    val resultFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val resultFocusRequesters = rememberFocusRequesterMap()
     val backFocusRequester = remember { FocusRequester() }
     val kbFirstAlphaRequester = remember { FocusRequester() }
     val mobileSearchInputRequester = remember { FocusRequester() }
@@ -292,8 +291,7 @@ fun SearchScreen(
     var lastFocusedSuggestionIndex by remember { mutableIntStateOf(0) }
     val suggestionRowState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    fun requesterFor(key: String): FocusRequester =
-        resultFocusRequesters.getOrPut(key) { FocusRequester() }
+    fun requesterFor(key: String): FocusRequester = resultFocusRequesters.getOrCreate(key)
 
     fun focusKeyboardFallback(): Boolean {
         return runCatching {

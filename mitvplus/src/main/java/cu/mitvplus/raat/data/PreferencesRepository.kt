@@ -157,12 +157,12 @@ class PreferencesRepository(private val context: Context) {
                 backdropUrl = entry.backdropUrl.ifBlank { prev?.backdropUrl.orEmpty() },
                 streamUrl = entry.streamUrl.ifBlank { prev?.streamUrl.orEmpty() },
                 episodeTitle = if (sameEpisode) {
-                    entry.episodeTitle.ifBlank { prev?.episodeTitle.orEmpty() }
+                    entry.episodeTitle.ifBlank { prev.episodeTitle }
                 } else {
                     entry.episodeTitle
                 },
                 episodeSeriesId = if (sameEpisode) {
-                    entry.episodeSeriesId.ifBlank { prev?.episodeSeriesId.orEmpty() }
+                    entry.episodeSeriesId.ifBlank { prev.episodeSeriesId }
                 } else {
                     entry.episodeSeriesId
                 },

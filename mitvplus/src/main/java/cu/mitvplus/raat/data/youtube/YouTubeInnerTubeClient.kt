@@ -352,10 +352,7 @@ class YouTubeInnerTubeClient(
 
                 val profile = playerProfiles.firstOrNull { it.name == strategy } ?: continue
                 val (visitorData, signatureTimestamp) = if (profile.isBrowserClient) {
-                    if (watchSession == null) {
-                        watchSession = fetchWatchPageSession(cleanId)
-                    }
-                    watchSession!!
+                    watchSession ?: fetchWatchPageSession(cleanId).also { watchSession = it }
                 } else {
                     ensureVisitorData() to 0
                 }
@@ -397,9 +394,7 @@ class YouTubeInnerTubeClient(
                 }
             }
 
-            if (winningStrategy != null) {
-                YouTubeStrategyHealth.markLastStrategyUsed(cleanId, winningStrategy!!)
-            }
+            winningStrategy?.let { YouTubeStrategyHealth.markLastStrategyUsed(cleanId, it) }
 
             // Only fetch an IOS HLS backup eagerly when primary resolution produced no muxed/HLS backups
             // and the video is not a long (>=45m) VOD, avoiding multi-second /watch HTML stalls on startup.
@@ -1009,7 +1004,7 @@ class YouTubeInnerTubeClient(
             okHttp.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val raw = resp.body?.string().orEmpty()
-                    val match = Regex("""Cg[a-zA-Z0-9_%-]{10,}""").find(raw)?.value
+                    val match = VISITOR_SW_REGEX.find(raw)?.value
                     if (!match.isNullOrBlank()) {
                         cachedVisitorData = match
                         visitorDataFetchedAtMs = now
@@ -1034,13 +1029,13 @@ class YouTubeInnerTubeClient(
             okHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use
                 val html = resp.body?.string().orEmpty()
-                val vMatch = Regex(""""visitorData"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+                val vMatch = WATCH_VISITOR_REGEX.find(html)?.groupValues?.getOrNull(1)
                 if (!vMatch.isNullOrBlank()) {
                     visitor = vMatch
                     cachedVisitorData = vMatch
                     visitorDataFetchedAtMs = System.currentTimeMillis()
                 }
-                val stsMatch = Regex(""""STS"\s*:\s*(\d{4,6})""").find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val stsMatch = WATCH_STS_REGEX.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 if (stsMatch != null && stsMatch > 0) {
                     sts = stsMatch
                 }
@@ -1454,14 +1449,14 @@ class YouTubeInnerTubeClient(
             okHttp.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val html = resp.body?.string().orEmpty()
-                val channelId = Regex("\"externalId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+                val channelId = EXTERNAL_ID_REGEX
                     .find(html)?.groupValues?.getOrNull(1)
-                    ?: Regex("\"channelId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+                    ?: CHANNEL_ID_REGEX
                         .find(html)?.groupValues?.getOrNull(1)
                     ?: ""
-                val ogTitle = Regex("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"")
+                val ogTitle = OG_TITLE_REGEX
                     .find(html)?.groupValues?.getOrNull(1).orEmpty()
-                val ogImage = Regex("<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"")
+                val ogImage = OG_IMAGE_REGEX
                     .find(html)?.groupValues?.getOrNull(1).orEmpty()
                 if (channelId.isBlank() && ogImage.isBlank()) return@use null
                 HtmlChannelMeta(
@@ -1622,5 +1617,12 @@ class YouTubeInnerTubeClient(
 
     companion object {
         private const val TAG = "YouTubeInnerTube"
+        private val VISITOR_SW_REGEX = Regex("""Cg[a-zA-Z0-9_%-]{10,}""")
+        private val WATCH_VISITOR_REGEX = Regex(""""visitorData"\s*:\s*"([^"]+)"""")
+        private val WATCH_STS_REGEX = Regex(""""STS"\s*:\s*(\d{4,6})""")
+        private val EXTERNAL_ID_REGEX = Regex("\"externalId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+        private val CHANNEL_ID_REGEX = Regex("\"channelId\"\\s*:\\s*\"(UC[a-zA-Z0-9_-]{18,})\"")
+        private val OG_TITLE_REGEX = Regex("<meta\\s+property=\"og:title\"\\s+content=\"([^\"]+)\"")
+        private val OG_IMAGE_REGEX = Regex("<meta\\s+property=\"og:image\"\\s+content=\"([^\"]+)\"")
     }
 }

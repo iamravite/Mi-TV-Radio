@@ -329,7 +329,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(SettingsPanel.entries) { panel ->
+                    items(SettingsPanel.entries, key = { it.name }) { panel ->
                         val shortLabel = when (panel) {
                             SettingsPanel.PLAYBACK -> "Reproducción"
                             SettingsPanel.SUBTITLES -> "Subtítulos"
@@ -2213,7 +2213,7 @@ private fun DiagnosticsPanel(
                     }
                 }
             } else {
-                items(results) { check ->
+                items(results, key = { "${it.label}_${it.endpoint}" }) { check ->
                     var rowFocused by remember { mutableStateOf(false) }
                     val cardBg = if (rowFocused) AppCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)
                     val cardBorderColor = when {
