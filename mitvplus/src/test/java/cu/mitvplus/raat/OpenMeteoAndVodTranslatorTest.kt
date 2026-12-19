@@ -61,6 +61,16 @@ class OpenMeteoAndVodTranslatorTest {
     }
 
     @Test
+    fun parseGoogleTranslateJoinsMultiSegmentResponses() {
+        val raw = """[[["Dos astrónomos de bajo nivel deben realizar una gira mediática. ","Two low-level astronomers must go on a media tour. ",null,null,10],["Para advertir a la humanidad de un cometa.","To warn mankind of a comet.",null,null,10]],null,"en"]"""
+        assertEquals(
+            "Dos astrónomos de bajo nivel deben realizar una gira mediática. Para advertir a la humanidad de un cometa.",
+            VodTranslator.parseGoogleTranslateResponse(raw)
+        )
+        assertNull(VodTranslator.parseGoogleTranslateResponse("not-json"))
+    }
+
+    @Test
     fun parseLingvaAndMyMemoryResponsesDecodeEntitiesAndRejectWarnings() {
         val lingva = VodTranslator.parseLingvaResponse("""{"translation":"El &quot;rey&quot; vuelve&#39;s"}""")
         assertEquals("El \"rey\" vuelve's", lingva)
@@ -75,10 +85,32 @@ class OpenMeteoAndVodTranslatorTest {
         )
         assertNull(myMemoryWarn)
 
+        val myMemoryLimit = VodTranslator.parseMyMemoryResponse(
+            """{"responseStatus":200,"responseData":{"translatedText":"QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS"}}"""
+        )
+        assertNull(myMemoryLimit)
+
         val myMemoryErr = VodTranslator.parseMyMemoryResponse(
             """{"responseStatus":403,"responseData":{"translatedText":"Forbidden"}}"""
         )
         assertNull(myMemoryErr)
+    }
+
+    @Test
+    fun splitIntoChunksRespectsSentenceBoundariesAndMaxChars() {
+        val longText = buildString {
+            repeat(6) { idx ->
+                append("Sentence number ").append(idx + 1)
+                append(" describes an important turning point in the story for the main characters. ")
+            }
+        }.trim()
+        val chunks = VodTranslator.splitIntoChunks(longText, maxChars = 180)
+        assertTrue(chunks.size >= 3)
+        assertTrue(chunks.all { it.length <= 180 })
+        assertEquals(
+            VodTranslator.normalizeForComparison(longText),
+            VodTranslator.normalizeForComparison(chunks.joinToString(" "))
+        )
     }
 
     @Test
