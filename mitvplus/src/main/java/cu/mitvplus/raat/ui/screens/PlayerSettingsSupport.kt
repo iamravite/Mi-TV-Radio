@@ -358,12 +358,19 @@ internal object PlayerSettingsSupport {
             }
 
             if (pool.size > 1) {
-                val baseLabels = pool.map { (_, variant) ->
-                    friendlyQualityLabel(variant.heightPx, variant.label)
+                val effectiveHeights = pool.map { (origIdx, variant) ->
+                    when {
+                        variant.heightPx > 0 -> variant.heightPx
+                        origIdx == activeVariantIdx && detectedVideoHeight > 0 -> detectedVideoHeight
+                        else -> 0
+                    }
+                }
+                val baseLabels = pool.mapIndexed { pos, (_, variant) ->
+                    friendlyQualityLabel(effectiveHeights[pos], variant.label)
                 }
                 val countsByBase = baseLabels.groupingBy { it.lowercase() }.eachCount()
                 val seenByBase = mutableMapOf<String, Int>()
-                return pool.mapIndexed { pos, (origIdx, variant) ->
+                return pool.mapIndexed { pos, (origIdx, _) ->
                     val base = baseLabels[pos]
                     val key = base.lowercase()
                     val bCount = countsByBase[key] ?: 1
@@ -372,9 +379,9 @@ internal object PlayerSettingsSupport {
                     val finalLabel = if (bCount > 1) "$base · Opción $ord" else base
                     UnifiedQualityOption(
                         label = finalLabel,
-                        heightPx = variant.heightPx,
+                        heightPx = effectiveHeights[pos],
                         isSelected = origIdx == activeVariantIdx,
-                        testTag = "quality_variant_${variant.heightPx}_$origIdx",
+                        testTag = "quality_variant_${effectiveHeights[pos]}_$origIdx",
                         variantIndex = origIdx
                     )
                 }

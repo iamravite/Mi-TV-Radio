@@ -37,16 +37,8 @@ import kotlin.math.min
  */
 class XuperSwitchLiveClient(
     private val context: Context? = null,
-    baseHttpClient: OkHttpClient = DnsXResolver.portalOkHttpClient(),
-    private val legacySlbProvider: (suspend (forceRefresh: Boolean) -> LegacySlbSnapshot?)? = null,
-    private val legacyLiveAddressesProvider: (suspend (channelCode: String) -> JSONArray?)? = null
+    baseHttpClient: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
-    data class LegacySlbSnapshot(
-        val metadata: JSONObject,
-        val userId: String,
-        val apkVersion: String
-    )
-
     class LivePortalException(val portalCode: String, message: String) : Exception(message)
 
     data class LiveChannelsPage(
@@ -229,15 +221,6 @@ class XuperSwitchLiveClient(
         .followSslRedirects(false)
         .build()
 
-    // Short-timeout client for probing non-CDN1 direct live edge URLs when /slb/v9/live returns 404.
-    private val directProbeHttpClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(7, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-
     @Volatile
     private var session: ServiceSession? = null
 
@@ -342,8 +325,7 @@ class XuperSwitchLiveClient(
     private fun executeRequest(
         url: String,
         postBody: String? = null,
-        rangerId: String = "",
-        appVersion: String = XuperRangerCodec.APK_VERSION
+        rangerId: String = ""
     ): Result<String> {
         val isResolver = postBody == null && rangerId.isNotEmpty()
         if (!XuperRangerCodec.isValidSource(url) ||
@@ -359,8 +341,8 @@ class XuperSwitchLiveClient(
             if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
                 builder.header("apk", XuperRangerCodec.APP_ID)
             }
-            if (XuperRangerCodec.isValidHeaderValue(appVersion)) {
-                builder.header("apkVer", appVersion)
+            if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
+                builder.header("apkVer", XuperRangerCodec.APK_VERSION)
             }
             builder.header("spkgVer", XuperRangerCodec.SPKG_VER)
         } else {
@@ -371,8 +353,8 @@ class XuperSwitchLiveClient(
                 if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
                     builder.header("App", XuperRangerCodec.APP_ID)
                 }
-                if (XuperRangerCodec.isValidHeaderValue(appVersion)) {
-                    builder.header("App-Version", appVersion)
+                if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
+                    builder.header("App-Version", XuperRangerCodec.APK_VERSION)
                 }
                 if (XuperRangerCodec.isValidHeaderValue(rangerId)) {
                     builder.header("Ranger-Id", rangerId)
@@ -864,20 +846,25 @@ class XuperSwitchLiveClient(
         return false
     }
 
-    private fun resolveRangerLiveWithMetadata(
-        keyBase64: String,
-        appId: String,
-        apkVersion: String,
-        userId: String,
-        metadata: JSONObject,
+    private suspend fun resolveRangerLive(
+        s: ServiceSession,
         code: String,
         license: String,
         tag: String,
         cdnType: String,
-        format: String
+        format: String,
+        forceSlbRefresh: Boolean = false
     ): SourceResult {
         if (code.isEmpty() || code.length > 8192 || !XuperRangerCodec.isValidHeaderValue(license)) {
             return SourceResult(status = "Ranger: fuente sin identificador o licencia válida.")
+        }
+
+        val metadata = try {
+            getSlbInfoCached(s, forceRefresh = forceSlbRefresh)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ex: Exception) {
+            return SourceResult(status = ex.message ?: "Ranger: no se pudo consultar getSlbInfo.")
         }
 
         if (!isSlbOk(metadata)) {
@@ -919,7 +906,7 @@ class XuperSwitchLiveClient(
                 if (!XuperRangerCodec.isValidHeaderValue(auth)) continue
 
                 val encoded = XuperRangerCodec.rangerEncode(
-                    seed = keyBase64,
+                    seed = s.keyBase64,
                     mode = XuperRangerCodec.RangerMode.LIVE,
                     plain = auth,
                     response = false
@@ -928,7 +915,7 @@ class XuperSwitchLiveClient(
                     continue
                 }
 
-                val uidLong = userId.toULongOrNull() ?: 0uL
+                val uidLong = jsonText(s.identity, "userId").toULongOrNull() ?: 0uL
                 val nonce = random.nextInt().toUInt()
                 val nowSec = (System.currentTimeMillis() / 1000L).toUInt()
                 val rangerId = XuperRangerCodec.rangerRequestId(
@@ -943,7 +930,6 @@ class XuperSwitchLiveClient(
                 }
 
                 var decoded: JSONObject? = null
-                var sawHttp404 = false
                 for (slbBase in slbBases) {
                     val endpoint = XuperRangerCodec.slbUrl(
                         baseInput = slbBase,
@@ -954,24 +940,14 @@ class XuperSwitchLiveClient(
                         continue
                     }
 
-                    val bodyResult = executeRequest(
-                        url = endpoint,
-                        postBody = null,
-                        rangerId = rangerId,
-                        appVersion = apkVersion
-                    )
+                    val bodyResult = executeRequest(url = endpoint, postBody = null, rangerId = rangerId)
                     val body = bodyResult.getOrElse { err ->
-                        val portalErr = (err as? LivePortalException)?.portalCode.orEmpty()
-                        if (portalErr == "http_404") sawHttp404 = true
-                        val shortErr = err.message.orEmpty()
-                            .replace("Servidor respondió ", "")
-                            .ifBlank { "error de red" }
-                        lastStatus = "CDN ${itemCdnType.ifEmpty { "?" }} ($apkVersion): $shortErr"
+                        lastStatus = "Ranger/CDN: ${err.message}"
                         continue
                     }
 
                     val plain = XuperRangerCodec.rangerDecode(
-                        seed = keyBase64,
+                        seed = s.keyBase64,
                         mode = XuperRangerCodec.RangerMode.LIVE,
                         wire = body,
                         response = true
@@ -987,73 +963,6 @@ class XuperSwitchLiveClient(
 
                     decoded = runCatching { JSONObject(plain) }.getOrNull()
                     if (decoded != null) break
-                }
-
-                // Non-CDN1 servers (e.g. CDN 4) may not implement /slb/v9/live.
-                // When /slb/v9/live returns HTTP 404, try alternate SLB live routes and direct legacy edge playback.
-                val rescueNotes = mutableListOf<String>()
-                if (decoded == null && sawHttp404 && itemCdnType != "1") {
-                    val altRoutes = listOf(
-                        "/slb/v10/live" to "v10",
-                        "/slb/v8/live" to "v8",
-                        "/slb/v11/live" to "v11"
-                    )
-                    val primaryBase = slbBases.first()
-                    for ((altRoute, tagLabel) in altRoutes) {
-                        val altEndpoint = slbUrlWithRoute(primaryBase, altRoute, encoded) ?: continue
-                        val altBodyResult = executeRequest(
-                            url = altEndpoint,
-                            postBody = null,
-                            rangerId = rangerId,
-                            appVersion = apkVersion
-                        )
-                        val altBody = altBodyResult.getOrElse { err ->
-                            val codeTag = (err as? LivePortalException)?.portalCode
-                                ?.removePrefix("http_")
-                                .orEmpty()
-                                .ifBlank { "err" }
-                            rescueNotes += "$tagLabel:$codeTag"
-                            continue
-                        }
-                        val altPlain = XuperRangerCodec.rangerDecode(
-                            seed = keyBase64,
-                            mode = XuperRangerCodec.RangerMode.LIVE,
-                            wire = altBody,
-                            response = true
-                        ) ?: run {
-                            rescueNotes += "$tagLabel:dec"
-                            continue
-                        }
-                        val parsedAlt = runCatching { JSONObject(altPlain) }.getOrNull()
-                        if (parsedAlt?.optJSONArray("servers") != null) {
-                            decoded = parsedAlt
-                            break
-                        }
-                        rescueNotes += "$tagLabel:srv"
-                    }
-
-                    if (decoded == null) {
-                        val (directResult, directNote) = probeDirectLiveCdn(
-                            bases = slbBases,
-                            code = code,
-                            format = format,
-                            auth = auth,
-                            license = license,
-                            appId = appId,
-                            apkVersion = apkVersion,
-                            cdnType = itemCdnType,
-                            rangerId = rangerId
-                        )
-                        if (directResult != null) {
-                            return directResult
-                        }
-                        if (directNote.isNotBlank()) {
-                            rescueNotes += directNote
-                        }
-                        if (rescueNotes.isNotEmpty()) {
-                            lastStatus = "CDN ${itemCdnType.ifEmpty { "?" }} ($apkVersion): HTTP 404 · ${rescueNotes.joinToString(" · ")}"
-                        }
-                    }
                 }
 
                 val servers = decoded?.optJSONArray("servers") ?: continue
@@ -1095,8 +1004,8 @@ class XuperSwitchLiveClient(
                     val headers = linkedMapOf(
                         "Content-Auth" to contentAuth,
                         "Content-License" to license,
-                        "App" to appId,
-                        "App-Version" to apkVersion,
+                        "App" to s.appId,
+                        "App-Version" to s.apkVersion,
                         "Ranger-Id" to rangerId,
                         "Pragma" to "akamai-x-cache-on"
                     )
@@ -1139,160 +1048,6 @@ class XuperSwitchLiveClient(
         return SourceResult(status = lastStatus)
     }
 
-    private fun slbUrlWithRoute(baseInput: String, route: String, encoded: String): String? {
-        val base = if ("://" in baseInput) baseInput else "https://$baseInput"
-        if (!XuperRangerCodec.isValidSource(base)) return null
-        val schemeEnd = base.indexOf("://")
-        if (schemeEnd < 0) return null
-        val authEnd = base.indexOfAny(charArrayOf('/', '?', '#'), schemeEnd + 3)
-        val origin = if (authEnd < 0) base else base.substring(0, authEnd)
-        return "$origin$route?auth=$encoded"
-    }
-
-    private fun directLivePaths(code: String, format: String): List<String> {
-        if (code.isEmpty() || code.length > 512 || code == "." || code == "..") return emptyList()
-        for (c in code) {
-            val v = c.code
-            if (v <= 32 || v >= 127 || c == '/' || c == '\\' || c == '?' || c == '#' || c == '"') {
-                return emptyList()
-            }
-        }
-        val lowFmt = format.trim().lowercase(Locale.ROOT)
-        return when (lowFmt) {
-            "m3u8", "hls" -> listOf("/live/$code.m3u8", "/live/$code.ts")
-            "mp4" -> listOf("/live/$code.mp4", "/live/$code.ts")
-            else -> listOf("/live/$code.ts", "/live/$code.m3u8")
-        }
-    }
-
-    private fun probeDirectLiveCdn(
-        bases: List<String>,
-        code: String,
-        format: String,
-        auth: String,
-        license: String,
-        appId: String,
-        apkVersion: String,
-        cdnType: String,
-        rangerId: String
-    ): Pair<SourceResult?, String> {
-        val paths = directLivePaths(code, format)
-        if (paths.isEmpty()) return null to "dir:codigo"
-
-        val normalizedBases = bases.mapNotNull { raw ->
-            val trimmed = raw.trim().trimEnd('/')
-            if (trimmed.isEmpty()) return@mapNotNull null
-            val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
-            withScheme.takeIf { XuperRangerCodec.isValidLiveMediaHost(it) }
-        }.distinct()
-        if (normalizedBases.isEmpty()) return null to "dir:host"
-
-        val momentMs = System.currentTimeMillis().toULong()
-        val signedAuth = if (auth.contains("token=")) {
-            XuperRangerCodec.rangerLiveContentAuth(auth, 0, momentMs)
-                .takeIf { it.isNotBlank() && it != auth && XuperRangerCodec.isValidHeaderValue(it) }
-        } else {
-            null
-        }
-        val authCandidates = listOfNotNull(auth, signedAuth)
-        var lastProbeNote = ""
-
-        for (path in paths) {
-            val mime = when {
-                path.endsWith(".m3u8") -> "application/x-mpegurl"
-                path.endsWith(".mp4") -> "video/mp4"
-                else -> "video/mp2t"
-            }
-            for (base in normalizedBases) {
-                val url = "$base$path"
-                for (authHeader in authCandidates) {
-                    val headers = linkedMapOf(
-                        "Content-Auth" to authHeader,
-                        "Content-License" to license,
-                        "User-Agent" to "Ranger/4.9.4-17294ac0",
-                        "App" to appId,
-                        "App-Version" to apkVersion,
-                        "Ranger-Id" to rangerId,
-                        "Pragma" to "akamai-x-cache-on"
-                    )
-                    val reqBuilder = Request.Builder().url(url).get()
-                    headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-                    val outcome = try {
-                        directProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                            val cType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                            val looksLikeErrorPage = cType.contains("text/html") || cType.contains("application/json")
-                            when {
-                                resp.isSuccessful && !looksLikeErrorPage -> "ok"
-                                resp.isSuccessful -> "html"
-                                else -> "http_${resp.code}"
-                            }
-                        }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        "red"
-                    }
-
-                    if (outcome == "ok") {
-                        val backups = normalizedBases.filter { it != base }.map { altBase ->
-                            BackupStreamUrl(
-                                url = "$altBase$path",
-                                headers = headers,
-                                cdnType = cdnType
-                            )
-                        }
-                        return SourceResult(
-                            ok = true,
-                            source = url,
-                            headers = headers,
-                            backups = backups,
-                            status = "directo",
-                            mimeType = mime,
-                            cdnType = cdnType
-                        ) to ""
-                    }
-                    lastProbeNote = "dir:${outcome.removePrefix("http_")}"
-                    // Only retry with signed Content-Auth if the raw auth header was rejected with 403/401.
-                    if (outcome != "http_403" && outcome != "http_401") break
-                }
-                if (lastProbeNote == "dir:red") continue
-            }
-        }
-        return null to lastProbeNote
-    }
-
-    private suspend fun resolveRangerLive(
-        s: ServiceSession,
-        code: String,
-        license: String,
-        tag: String,
-        cdnType: String,
-        format: String,
-        forceSlbRefresh: Boolean = false
-    ): SourceResult {
-        val metadata = try {
-            getSlbInfoCached(s, forceRefresh = forceSlbRefresh)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (ex: Exception) {
-            return SourceResult(status = ex.message ?: "Ranger: no se pudo consultar getSlbInfo.")
-        }
-        return resolveRangerLiveWithMetadata(
-            keyBase64 = s.keyBase64,
-            appId = s.appId,
-            apkVersion = s.apkVersion,
-            userId = jsonText(s.identity, "userId"),
-            metadata = metadata,
-            code = code,
-            license = license,
-            tag = tag,
-            cdnType = cdnType,
-            format = format
-        )
-    }
-
-    private enum class LiveRouteKind { DIRECT, SWITCH_43404, LEGACY_49920 }
-
     private fun isDirectHttpAddress(address: JSONObject?): Boolean {
         if (address == null) return false
         val c = jsonText(address, "playCode")
@@ -1319,22 +1074,22 @@ class XuperSwitchLiveClient(
 
     private fun extractLiveAddressQuality(
         address: JSONObject?,
-        idx: Int,
-        hasMultiple: Boolean,
-        isLegacy49920: Boolean = false
+        idx: Int
     ): Pair<String, Int> {
         if (address == null) return "Fuente ${idx + 1}" to 0
-        var heightPx = address.optInt("height", 0)
-            .takeIf { it in 144..2160 }
-            ?: address.optInt("videoHeight", 0).takeIf { it in 144..2160 }
-            ?: address.optInt("video_height", 0).takeIf { it in 144..2160 }
+        var heightPx = listOf("height", "videoHeight", "video_height", "pixelHeight")
+            .firstNotNullOfOrNull { key -> address.optInt(key, 0).takeIf { it in 144..2160 } }
             ?: 0
 
         val rawCandidates = listOf(
             jsonText(address, "quality"),
+            jsonText(address, "qualityName"),
             jsonText(address, "resolution"),
+            jsonText(address, "videoResolution"),
             jsonText(address, "definition"),
+            jsonText(address, "definitionName"),
             jsonText(address, "videoQuality"),
+            jsonText(address, "mediaQuality"),
             jsonText(address, "name"),
             jsonText(address, "label"),
             jsonText(address, "desc")
@@ -1362,88 +1117,21 @@ class XuperSwitchLiveClient(
             }
         }
 
-        val cdnType = jsonText(address, "cdnType")
-        val cdnSuffix = if (hasMultiple) {
-            buildString {
-                if (cdnType.isNotEmpty()) append(" · CDN ").append(cdnType)
-                if (isLegacy49920) append(" · 49920")
-            }
-        } else {
-            ""
-        }
         val label = when {
-            heightPx > 0 -> "${heightPx}p$cdnSuffix"
+            heightPx > 0 -> "${heightPx}p"
             rawCandidates.isNotEmpty() -> {
-                val clean = rawCandidates.first()
-                val low = clean.lowercase(Locale.ROOT)
-                val normalized = when {
+                val low = rawCandidates.first().lowercase(Locale.ROOT)
+                when {
+                    low == "fhd" || "full hd" in low -> "1080p"
+                    low == "uhd" || low == "4k" -> "4K"
                     low == "hd" -> "HD"
                     low == "sd" -> "SD"
-                    low == "fhd" -> "1080p"
-                    low == "uhd" || low == "4k" -> "4K"
                     else -> "Fuente ${idx + 1}"
                 }
-                "$normalized$cdnSuffix"
             }
-            else -> "Fuente ${idx + 1}$cdnSuffix"
+            else -> "Fuente ${idx + 1}"
         }
         return label to heightPx
-    }
-
-    private suspend fun resolveViaLegacyAddresses(
-        s: ServiceSession,
-        cleanCode: String,
-        legacyCtx: LegacySlbSnapshot,
-        preferredCdnType: String? = null
-    ): Pair<SourceResult, JSONObject?>? {
-        val legacyAddrs = legacyLiveAddressesProvider?.invoke(cleanCode) ?: return null
-        if (legacyAddrs.length() == 0) return null
-
-        val candidateIndices = (0 until legacyAddrs.length()).filter { i ->
-            val addr = legacyAddrs.optJSONObject(i) ?: return@filter false
-            if (isDirectHttpAddress(addr)) return@filter true
-            val lic = jsonText(addr, "license")
-            if (lic.isEmpty()) return@filter false
-            hasCompatibleLiveCdnRoute(
-                metadata = legacyCtx.metadata,
-                tag = jsonText(addr, "tag"),
-                cdnType = jsonText(addr, "cdnType")
-            )
-        }
-        if (candidateIndices.isEmpty()) return null
-
-        val ordered = candidateIndices.sortedBy { i ->
-            val addr = legacyAddrs.optJSONObject(i)
-            val ct = jsonText(addr, "cdnType")
-            when {
-                !preferredCdnType.isNullOrEmpty() && ct == preferredCdnType -> 0
-                ct == "1" -> 1
-                else -> 2
-            }
-        }
-
-        for (i in ordered) {
-            val addr = legacyAddrs.optJSONObject(i) ?: continue
-            if (isDirectHttpAddress(addr)) {
-                return directSourceResult(jsonText(addr, "playCode")) to addr
-            }
-            val res = resolveRangerLiveWithMetadata(
-                keyBase64 = s.keyBase64,
-                appId = s.appId,
-                apkVersion = legacyCtx.apkVersion,
-                userId = legacyCtx.userId,
-                metadata = legacyCtx.metadata,
-                code = jsonText(addr, "playCode"),
-                license = jsonText(addr, "license"),
-                tag = jsonText(addr, "tag"),
-                cdnType = jsonText(addr, "cdnType"),
-                format = jsonText(addr, "AVFormat")
-            )
-            if (res.ok && res.source.isNotEmpty()) {
-                return res to addr
-            }
-        }
-        return null
     }
 
     suspend fun resolveLive(
@@ -1466,43 +1154,13 @@ class XuperSwitchLiveClient(
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
 
-            val data = try {
-                apiPost(
-                    portalHosts = s.portalHosts,
-                    keyBase64 = s.keyBase64,
-                    common = s.common,
-                    route = "/api/portalCore/v4/startPlayLive",
-                    payload = payload
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (ex: Exception) {
-                // If 43404 startPlayLive fails completely, try full 49920 fallback.
-                val legacyCtx = legacySlbProvider?.invoke(force)
-                val legacyHit = if (legacyCtx != null) {
-                    resolveViaLegacyAddresses(s, cleanCode, legacyCtx)
-                } else {
-                    null
-                }
-                if (legacyHit != null) {
-                    val (res, _) = legacyHit
-                    return@runCatching ResolvedStream(
-                        url = res.source,
-                        headers = res.headers,
-                        mimeType = res.mimeType,
-                        qualityVariants = emptyList(),
-                        selectedTrackIndex = 0,
-                        backupUrls = res.backups,
-                        sourceLabel = when {
-                            res.cdnType == "1" -> "SLB Tipo 1 · 49920"
-                            res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · 49920"
-                            else -> "TV · 49920"
-                        },
-                        cdnType = res.cdnType
-                    )
-                }
-                throw ex
-            }
+            val data = apiPost(
+                portalHosts = s.portalHosts,
+                keyBase64 = s.keyBase64,
+                common = s.common,
+                route = "/api/portalCore/v4/startPlayLive",
+                payload = payload
+            )
 
             val addresses = data.optJSONArray("liveAddressList")
                 ?: throw LivePortalException("no_addresses", "Fuente de TV no disponible.")
@@ -1510,221 +1168,78 @@ class XuperSwitchLiveClient(
                 throw LivePortalException("no_addresses", "Fuente de TV no disponible.")
             }
 
-            var legacySlbLoaded = false
-            var legacySlbCache: LegacySlbSnapshot? = null
-            suspend fun ensureLegacySlb(forceRefresh: Boolean = false): LegacySlbSnapshot? {
-                if (!legacySlbLoaded || forceRefresh) {
-                    legacySlbLoaded = true
-                    legacySlbCache = legacySlbProvider?.invoke(forceRefresh)
-                }
-                return legacySlbCache
-            }
-
-            // Classify each entry by which SLB actually supports its (cdn_type, tag) route.
-            // Drop any dead entry unsupported by both 43404 and 49920.
-            data class PlannedLiveEntry(val origIdx: Int, val routeKind: LiveRouteKind)
-            val plannedEntries = mutableListOf<PlannedLiveEntry>()
-            for (idx in 0 until addresses.length()) {
-                val addr = addresses.optJSONObject(idx) ?: continue
-                if (isDirectHttpAddress(addr)) {
-                    plannedEntries += PlannedLiveEntry(idx, LiveRouteKind.DIRECT)
-                    continue
-                }
+            val allPlayable = (0 until addresses.length()).filter { idx ->
+                val addr = addresses.optJSONObject(idx) ?: return@filter false
+                if (isDirectHttpAddress(addr)) return@filter true
                 val lic = jsonText(addr, "license")
-                if (lic.isEmpty()) continue
-                val tag = jsonText(addr, "tag")
-                val cdnType = jsonText(addr, "cdnType")
-                when {
-                    hasCompatibleLiveCdnRoute(primarySlb, tag, cdnType) -> {
-                        plannedEntries += PlannedLiveEntry(idx, LiveRouteKind.SWITCH_43404)
-                    }
-                    hasCompatibleLiveCdnRoute(ensureLegacySlb(false)?.metadata, tag, cdnType) -> {
-                        plannedEntries += PlannedLiveEntry(idx, LiveRouteKind.LEGACY_49920)
-                    }
-                    primarySlb == null -> {
-                        // Keep entry if 43404 SLB query temporarily failed so resolution can retry.
-                        plannedEntries += PlannedLiveEntry(idx, LiveRouteKind.SWITCH_43404)
-                    }
-                }
+                if (lic.isEmpty()) return@filter false
+                primarySlb == null || hasCompatibleLiveCdnRoute(
+                    metadata = primarySlb,
+                    tag = jsonText(addr, "tag"),
+                    cdnType = jsonText(addr, "cdnType")
+                )
             }
-
-            if (plannedEntries.isEmpty()) {
-                val legacyCtx = ensureLegacySlb(force)
-                val legacyHit = if (legacyCtx != null) {
-                    resolveViaLegacyAddresses(s, cleanCode, legacyCtx)
-                } else {
-                    null
-                }
-                if (legacyHit != null) {
-                    val (res, _) = legacyHit
-                    return@runCatching ResolvedStream(
-                        url = res.source,
-                        headers = res.headers,
-                        mimeType = res.mimeType,
-                        qualityVariants = emptyList(),
-                        selectedTrackIndex = 0,
-                        backupUrls = res.backups,
-                        sourceLabel = when {
-                            res.cdnType == "1" -> "SLB Tipo 1 · 49920"
-                            res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · 49920"
-                            else -> "TV · 49920"
-                        },
-                        cdnType = res.cdnType
-                    )
-                }
+            if (allPlayable.isEmpty()) {
                 throw LivePortalException("no_addresses", "Fuente de TV no disponible.")
             }
 
-            val variantMeta = plannedEntries.map { entry ->
-                entry to extractLiveAddressQuality(
-                    address = addresses.optJSONObject(entry.origIdx),
-                    idx = entry.origIdx,
-                    hasMultiple = plannedEntries.size > 1,
-                    isLegacy49920 = entry.routeKind == LiveRouteKind.LEGACY_49920
-                )
+            // Prefer working CDN 1 / direct entries and hide non-responding non-CDN1 routes (e.g. CDN 4 HTTP 404).
+            val preferredEntries = allPlayable.filter { idx ->
+                val addr = addresses.optJSONObject(idx)
+                isDirectHttpAddress(addr) || jsonText(addr, "cdnType") == "1"
             }
+            val playableIndices = if (preferredEntries.isNotEmpty()) preferredEntries else allPlayable
 
-            val targetEntries = if (trackIndex != null) {
-                val match = plannedEntries.firstOrNull { it.origIdx == trackIndex }
-                    ?: throw LivePortalException("bad_variant", "Fuente de TV no disponible.")
-                listOf(match)
+            val variantMeta = playableIndices.map { idx ->
+                idx to extractLiveAddressQuality(addresses.optJSONObject(idx), idx)
+            }
+            val targetIndices = if (trackIndex != null) {
+                if (trackIndex !in playableIndices) {
+                    throw LivePortalException("bad_variant", "Fuente de TV no disponible.")
+                }
+                listOf(trackIndex)
             } else {
-                // Prioritize cdn_type == "1" on 43404 first, then other 43404, then direct, then 49920.
-                plannedEntries.withIndex()
-                    .sortedBy { (pos, entry) ->
-                        val addr = addresses.optJSONObject(entry.origIdx)
-                        val isCdn1 = jsonText(addr, "cdnType") == "1"
-                        val tier = when (entry.routeKind) {
-                            LiveRouteKind.SWITCH_43404 -> if (isCdn1) 0 else 1
-                            LiveRouteKind.DIRECT -> 2
-                            LiveRouteKind.LEGACY_49920 -> if (isCdn1) 3 else 4
-                        }
-                        tier * 1000 + pos
-                    }
-                    .map { it.value }
+                playableIndices.sortedBy { idx ->
+                    val addr = addresses.optJSONObject(idx)
+                    if (jsonText(addr, "cdnType") == "1") 0 else 1
+                }
             }
 
             var lastErrStatus = "Ranger: no se recibió una URL directa ni una licencia utilizable."
-            for (entry in targetEntries) {
-                val idx = entry.origIdx
+            for (idx in targetIndices) {
                 val address = addresses.optJSONObject(idx) ?: continue
                 val code = jsonText(address, "playCode")
                 val license = jsonText(address, "license")
                 val tag = jsonText(address, "tag")
                 val cdnType = jsonText(address, "cdnType")
                 val format = jsonText(address, "AVFormat")
-                var resolvedViaLegacy = false
 
-                var res: SourceResult = when (entry.routeKind) {
-                    LiveRouteKind.DIRECT -> directSourceResult(code)
-                    LiveRouteKind.SWITCH_43404 -> {
-                        var attempt = resolveRangerLive(
+                val res: SourceResult = if (license.isNotEmpty()) {
+                    var attempt = resolveRangerLive(
+                        s = s,
+                        code = code,
+                        license = license,
+                        tag = tag,
+                        cdnType = cdnType,
+                        format = format,
+                        forceSlbRefresh = force
+                    )
+                    if ((!attempt.ok || attempt.source.isEmpty()) && !force) {
+                        attempt = resolveRangerLive(
                             s = s,
                             code = code,
                             license = license,
                             tag = tag,
                             cdnType = cdnType,
                             format = format,
-                            forceSlbRefresh = force
+                            forceSlbRefresh = true
                         )
-                        if ((!attempt.ok || attempt.source.isEmpty()) && !force) {
-                            attempt = resolveRangerLive(
-                                s = s,
-                                code = code,
-                                license = license,
-                                tag = tag,
-                                cdnType = cdnType,
-                                format = format,
-                                forceSlbRefresh = true
-                            )
-                        }
-                        if (!attempt.ok || attempt.source.isEmpty()) {
-                            // Hybrid fallback: retry non-CDN1 (or failed 43404) with 49920 SLB/session.
-                            val primaryErr = attempt.status.ifBlank { "CDN ${cdnType.ifEmpty { "?" }} (43404): sin respuesta" }
-                            var legacyNote = ""
-                            val legacyCtx = ensureLegacySlb(false)
-                            if (legacyCtx != null && hasCompatibleLiveCdnRoute(legacyCtx.metadata, tag, cdnType)) {
-                                val legAttempt = resolveRangerLiveWithMetadata(
-                                    keyBase64 = s.keyBase64,
-                                    appId = s.appId,
-                                    apkVersion = legacyCtx.apkVersion,
-                                    userId = legacyCtx.userId,
-                                    metadata = legacyCtx.metadata,
-                                    code = code,
-                                    license = license,
-                                    tag = tag,
-                                    cdnType = cdnType,
-                                    format = format
-                                )
-                                if (legAttempt.ok && legAttempt.source.isNotEmpty()) {
-                                    attempt = legAttempt
-                                    resolvedViaLegacy = true
-                                } else {
-                                    legacyNote = legAttempt.status
-                                }
-                            } else {
-                                legacyNote = if (legacyCtx == null) {
-                                    "49920: sin sesión"
-                                } else {
-                                    "49920: sin ruta CDN ${cdnType.ifEmpty { "?" }}"
-                                }
-                            }
-                            if ((!attempt.ok || attempt.source.isEmpty()) && legacyCtx != null) {
-                                val legHit = resolveViaLegacyAddresses(
-                                    s = s,
-                                    cleanCode = cleanCode,
-                                    legacyCtx = legacyCtx,
-                                    preferredCdnType = cdnType.takeIf { it.isNotEmpty() }
-                                )
-                                if (legHit != null) {
-                                    attempt = legHit.first
-                                    resolvedViaLegacy = true
-                                }
-                            }
-                            if (!attempt.ok || attempt.source.isEmpty()) {
-                                val combined = if (legacyNote.isNotBlank() && legacyNote != primaryErr) {
-                                    "$primaryErr · $legacyNote"
-                                } else {
-                                    primaryErr
-                                }
-                                attempt = attempt.copy(status = combined)
-                            }
-                        }
-                        attempt
                     }
-                    LiveRouteKind.LEGACY_49920 -> {
-                        val legacyCtx = ensureLegacySlb(force)
-                        var attempt = if (legacyCtx != null) {
-                            resolveRangerLiveWithMetadata(
-                                keyBase64 = s.keyBase64,
-                                appId = s.appId,
-                                apkVersion = legacyCtx.apkVersion,
-                                userId = legacyCtx.userId,
-                                metadata = legacyCtx.metadata,
-                                code = code,
-                                license = license,
-                                tag = tag,
-                                cdnType = cdnType,
-                                format = format
-                            )
-                        } else {
-                            SourceResult(status = "Sesión 49920 no disponible para este servidor.")
-                        }
-                        if ((!attempt.ok || attempt.source.isEmpty()) && legacyCtx != null) {
-                            // License from 43404 startPlayLive may not match 49920 userId; fetch 49920 startPlayLive.
-                            val legHit = resolveViaLegacyAddresses(
-                                s = s,
-                                cleanCode = cleanCode,
-                                legacyCtx = legacyCtx,
-                                preferredCdnType = cdnType.takeIf { it.isNotEmpty() }
-                            )
-                            if (legHit != null) {
-                                attempt = legHit.first
-                            }
-                        }
-                        resolvedViaLegacy = attempt.ok && attempt.source.isNotEmpty()
-                        attempt
-                    }
+                    attempt
+                } else if (isDirectHttpAddress(address)) {
+                    directSourceResult(code)
+                } else {
+                    continue
                 }
 
                 if (!res.ok || res.source.isEmpty()) {
@@ -1732,27 +1247,16 @@ class XuperSwitchLiveClient(
                     continue
                 }
 
-                val selectedListIdx = variantMeta.indexOfFirst { it.first.origIdx == idx }.coerceAtLeast(0)
-                val variants = variantMeta.map { (planned, meta) ->
+                val selectedListIdx = variantMeta.indexOfFirst { it.first == idx }.coerceAtLeast(0)
+                val variants = variantMeta.map { (origIdx, meta) ->
                     val (label, heightPx) = meta
                     StreamQualityVariant(
                         label = label,
                         heightPx = heightPx,
-                        streamUrl = if (planned.origIdx == idx) res.source else "",
-                        headers = if (planned.origIdx == idx) res.headers else emptyMap(),
-                        trackIndex = planned.origIdx
+                        streamUrl = if (origIdx == idx) res.source else "",
+                        headers = if (origIdx == idx) res.headers else emptyMap(),
+                        trackIndex = origIdx
                     )
-                }
-
-                val isDirectEdge = res.status == "directo"
-                val label = when {
-                    isDirectEdge && resolvedViaLegacy && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · Directo · 49920"
-                    isDirectEdge && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · Directo"
-                    resolvedViaLegacy && res.cdnType == "1" -> "SLB Tipo 1 · 49920"
-                    resolvedViaLegacy && res.cdnType.isNotEmpty() -> "TV · CDN ${res.cdnType} · 49920"
-                    resolvedViaLegacy -> "TV · 49920"
-                    res.cdnType == "1" -> "SLB Tipo 1"
-                    else -> "TV en vivo"
                 }
 
                 return@runCatching ResolvedStream(
@@ -1762,7 +1266,7 @@ class XuperSwitchLiveClient(
                     qualityVariants = if (variants.size > 1) variants else emptyList(),
                     selectedTrackIndex = selectedListIdx,
                     backupUrls = res.backups,
-                    sourceLabel = label,
+                    sourceLabel = if (res.cdnType == "1") "SLB Tipo 1" else "TV en vivo",
                     cdnType = res.cdnType
                 )
             }

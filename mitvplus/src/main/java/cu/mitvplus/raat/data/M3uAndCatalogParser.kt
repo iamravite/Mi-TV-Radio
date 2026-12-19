@@ -350,19 +350,7 @@ object M3uAndCatalogParser {
             return "Sin conexión estable con el servicio. Revisa tu internet e inténtalo de nuevo."
         }
         if ("http " in lower && Regex("""\b[45]\d{2}\b""").containsMatchIn(lower)) {
-            val hasLeak = URL_LEAK_REGEX.containsMatchIn(text) ||
-                IP_PORT_LEAK_REGEX.containsMatchIn(text) ||
-                HOST_PORT_LEAK_REGEX.containsMatchIn(text) ||
-                PROVIDER_WORD_REGEX.containsMatchIn(text)
-            if (text.startsWith("CDN ", ignoreCase = true) && !hasLeak) {
-                return text
-            }
-            val code = Regex("""\b([45]\d{2})\b""").find(lower)?.groupValues?.get(1)
-            return if (code != null) {
-                "El servicio no está disponible temporalmente (HTTP $code). Intenta de nuevo en unos momentos."
-            } else {
-                "El servicio no está disponible temporalmente. Intenta de nuevo en unos momentos."
-            }
+            return "El servicio no está disponible temporalmente. Intenta de nuevo en unos momentos."
         }
 
         val hasOriginLeak = URL_LEAK_REGEX.containsMatchIn(text) ||
