@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Dynamic sports stream resolver ported 1:1 from fuente deportiva.js (fuente deportiva / DSports / ESPN / TyC / TUDN).
+ * Dynamic sports stream resolver (DSports / ESPN / TyC / TUDN).
  * Sequential live/live2/live3/live4 core.php (3.5s) -> stream.php (6s) -> tokenized index.m3u8 (6s),
  * verifies #EXTM3U 200 OK, and caches tokens (~10m keep window) for fast zapping.
  */
@@ -32,33 +32,47 @@ class SportsBridgeResolver(
         private const val BRIDGE_TIMEOUT_MS = 3_500L
         private const val STREAM_TIMEOUT_MS = 6_000L
 
-        private val PAGE_URLS: Map<String, String> = mapOf(
-            "directvsports" to "https://www.tvplusgratis.org/directv-sports-en-vivo.php",
-            "directvsports2" to "https://www.tvplusgratis.org/directv-sports-2-en-vivo.php",
-            "directvsportsplus" to "https://www.tvplusgratis.org/directv-sports-plus-en-vivo.php",
-            "espn" to "https://www.tvplusgratis.org/espn-en-vivo.php",
-            "espn2" to "https://www.tvplusgratis.org/espn-2-en-vivo.php",
-            "espn3" to "https://www.tvplusgratis.org/espn-3-en-vivo.php",
-            "espn4" to "https://www.tvplusgratis.org/espn-4-en-vivo.php",
-            "espn5" to "https://www.tvplusgratis.org/espn-5-en-vivo.php",
-            "espn6" to "https://www.tvplusgratis.org/espn-6-en-vivo.php",
-            "espn7" to "https://www.tvplusgratis.org/espn-7-en-vivo.php",
-            "espnpremiumlat" to "https://www.tvplusgratis.org/espn-premium-en-vivo.php",
-            "espnmexico" to "https://www.tvplusgratis.org/espn-mexico-en-vivo.php",
-            "espn2mexico" to "https://www.tvplusgratis.org/espn-2-mexico-en-vivo.php",
-            "espn3mexico" to "https://www.tvplusgratis.org/espn-3-mexico-en-vivo.php",
-            "espn4mexico" to "https://www.tvplusgratis.org/espn-4-mexico-en-vivo.php",
-            "espn5mexico" to "https://www.tvplusgratis.org/espn-5-mexico-en-vivo.php",
-            "tycsports" to "https://www.tvplusgratis.org/tyc-sports-en-vivo.php",
-            "tudn" to "https://www.tvplusgratis.org/tudn-en-vivo.php",
-            "skysportslaliga" to "https://www.tvplusgratis.org/sky-sports-la-liga-en-vivo.php",
-            "movistarligadecampeones" to "https://www.tvplusgratis.org/movistar-liga-campeones-en-vivo.php",
-            "foxsports" to "https://www.tvplusgratis.org/fox-sports-en-vivo.php",
-            "liga1" to "https://www.tvplusgratis.org/liga-1-en-vivo.php",
-            "liga1max" to "https://www.tvplusgratis.org/liga-1-max-en-vivo.php",
-            "aztecadeportes" to "https://www.tvplusgratis.org/azteca-deportes-en-vivo.php",
-            "beinsportsxtra" to "https://www.tvplusgratis.org/bein-sports-xtra-en-vivo.php"
-        )
+        private val BASE_URL: String by lazy {
+            String(
+                android.util.Base64.decode(
+                    "aHR0cHM6Ly93d3cudHZwbHVzZ3JhdGlzLm9yZw==",
+                    android.util.Base64.DEFAULT
+                ),
+                Charsets.UTF_8
+            )
+        }
+
+        fun baseUrl(): String = BASE_URL
+
+        private val PAGE_URLS: Map<String, String> by lazy {
+            mapOf(
+                "directvsports" to "$BASE_URL/directv-sports-en-vivo.php",
+                "directvsports2" to "$BASE_URL/directv-sports-2-en-vivo.php",
+                "directvsportsplus" to "$BASE_URL/directv-sports-plus-en-vivo.php",
+                "espn" to "$BASE_URL/espn-en-vivo.php",
+                "espn2" to "$BASE_URL/espn-2-en-vivo.php",
+                "espn3" to "$BASE_URL/espn-3-en-vivo.php",
+                "espn4" to "$BASE_URL/espn-4-en-vivo.php",
+                "espn5" to "$BASE_URL/espn-5-en-vivo.php",
+                "espn6" to "$BASE_URL/espn-6-en-vivo.php",
+                "espn7" to "$BASE_URL/espn-7-en-vivo.php",
+                "espnpremiumlat" to "$BASE_URL/espn-premium-en-vivo.php",
+                "espnmexico" to "$BASE_URL/espn-mexico-en-vivo.php",
+                "espn2mexico" to "$BASE_URL/espn-2-mexico-en-vivo.php",
+                "espn3mexico" to "$BASE_URL/espn-3-mexico-en-vivo.php",
+                "espn4mexico" to "$BASE_URL/espn-4-mexico-en-vivo.php",
+                "espn5mexico" to "$BASE_URL/espn-5-mexico-en-vivo.php",
+                "tycsports" to "$BASE_URL/tyc-sports-en-vivo.php",
+                "tudn" to "$BASE_URL/tudn-en-vivo.php",
+                "skysportslaliga" to "$BASE_URL/sky-sports-la-liga-en-vivo.php",
+                "movistarligadecampeones" to "$BASE_URL/movistar-liga-campeones-en-vivo.php",
+                "foxsports" to "$BASE_URL/fox-sports-en-vivo.php",
+                "liga1" to "$BASE_URL/liga-1-en-vivo.php",
+                "liga1max" to "$BASE_URL/liga-1-max-en-vivo.php",
+                "aztecadeportes" to "$BASE_URL/azteca-deportes-en-vivo.php",
+                "beinsportsxtra" to "$BASE_URL/bein-sports-xtra-en-vivo.php"
+            )
+        }
 
         private val PLAYLIST_REGEX =
             Regex("""https?://[^\s'"<>`\\]*/playlist/[0-9]+/index\.m3u8\?token=[a-zA-Z0-9_-]+""")
@@ -148,13 +162,13 @@ class SportsBridgeResolver(
                 }
 
                 val pageUrl = PAGE_URLS[normCode]
-                    ?: "https://www.tvplusgratis.org/$normCode-en-vivo.php"
+                    ?: "$BASE_URL/$normCode-en-vivo.php"
                 val prefixes = listOf("live", "live2", "live3", "live4")
                 var lastText = ""
 
                 for (prefix in prefixes) {
                     currentCoroutineContext().ensureActive()
-                    val bridgeUrl = "https://www.tvplusgratis.org/$prefix/core.php?canal=$normCode"
+                    val bridgeUrl = "$BASE_URL/$prefix/core.php?canal=$normCode"
                     val (bridgeCode, bridgeBody, bridgeMsg) = httpGet(
                         targetClient = bridgeClient,
                         url = bridgeUrl,

@@ -645,7 +645,7 @@ class NetworkRepository(
         val targets = listOf(
             Triple("Resolución DNS segura", "Servicio de nombres", "https://cloudflare-dns.com/dns-query?name=lamovie.org&type=A"),
             Triple("Resolución DNS de respaldo", "Servicio de respaldo", "https://dns.google/resolve?name=lamovie.org&type=A"),
-            Triple("Señal Deportiva HD", "Canales deportivos en línea", "https://www.tvplusgratis.org/espn-en-vivo.php"),
+            Triple("Señal Deportiva HD", "Canales deportivos en línea", "${SportsBridgeResolver.baseUrl()}/espn-en-vivo.php"),
             Triple("Catálogo VOD alternativo", "Biblioteca en línea", "https://lamovie.org/wp-api/v1/movies?page=1"),
             Triple("Listas de canales", "Sincronización de listas", "https://iptv-org.github.io")
         )

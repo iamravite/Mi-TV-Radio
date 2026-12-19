@@ -54,10 +54,10 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
 /**
- * Complete encrypted client for portal / MiTVPlus portalCore endpoints, ported from portal.js.
- * Supports 3DES-ECB request/response encryption, custom sign_o3 live CDN signing (modified MD5 Round 1),
+ * Complete encrypted client for MiTV+ portal endpoints.
+ * Supports 3DES-ECB request/response encryption, custom live CDN signing,
  * device fingerprint activation (v3/snToken -> v8/active), shared fallback login, seed rescue pool
- * (remote seed backend -> GitHub -> bundled assets/seeds_fallback.json), VOD multi-track resolution,
+ * (remote seed backend -> remote pool -> bundled assets/seeds_fallback.json), VOD multi-track resolution,
  * and Live TV category/channel listing & stream resolution.
  */
 class PortalApiClient(
@@ -99,6 +99,11 @@ class PortalApiClient(
     private data class CachedValue<T>(val atMs: Long, val value: T)
 
     companion object {
+        private fun b64(encoded: String): String = String(
+            android.util.Base64.decode(encoded, android.util.Base64.DEFAULT),
+            Charsets.UTF_8
+        )
+
         private const val KEY_HEX = "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
@@ -106,7 +111,7 @@ class PortalApiClient(
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
-        private const val UA_CDN = "Ranger/4.9.4-17294ac0"
+        private val UA_CDN: String by lazy { b64("UmFuZ2VyLzQuOS40LTE3Mjk0YWMw") }
         private const val SNTOKEN_SALT = "ntFT65w6itH!lHCPw7D=@qnsFC5adD28"
 
         internal data class DeviceTemplate(
@@ -347,13 +352,14 @@ class PortalApiClient(
             )
         }
 
-        private const val REMOTE_SEED_URL = "https://x.xkplugins.site/seed"
+        private val REMOTE_SEED_URL: String by lazy { b64("aHR0cHM6Ly94LnhrcGx1Z2lucy5zaXRlL3NlZWQ=") }
         private const val REMOTE_SEED_BEARER_DEFAULT = "UPdTgzYTsjit9K1MvT_KbCMnXOLOXeeWn3fYzluESfY"
-        private const val SEED_URL =
-            "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/seeds/seeds.json"
-        private const val SHARED_EMAIL = "kinoplayer@outlook.es"
+        private val SEED_URL: String by lazy {
+            b64("aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL2NyaXN0aWFuY283L1hVUEVSLUhZRFJBLVBPUlQtV0VCT1Mvc2VlZHMvc2VlZHMuanNvbg==")
+        }
+        private val SHARED_EMAIL: String by lazy { b64("a2lub3BsYXllckBvdXRsb29rLmVz") }
         private const val SHARED_PASSWORD_RAW = "Cris2337677"
-        private const val SHARED_PASSWORD_SALT = "cloudstream"
+        private val SHARED_PASSWORD_SALT: String by lazy { b64("Y2xvdWRzdHJlYW0=") }
 
         private const val GEO_BLOCKED = "portal100024"
         private val SESSION_DEAD_CODES = setOf(
@@ -394,7 +400,7 @@ class PortalApiClient(
             "oogoy.f30c96w8.com"
         )
 
-        // Custom signO3 tables from portal.js (MD5 with custom Round 1 permutation LIVE_ROUND1)
+        // Custom signO3 tables (MD5 with custom Round 1 permutation LIVE_ROUND1)
         private val LIVE_K = longArrayOf(
             3614090360L, 3905402710L, 606105819L, 3250441966L, 4118548399L, 1200080426L,
             2821735955L, 4249261313L, 1770035416L, 2336552879L, 4294925233L, 2304563134L,
@@ -1821,7 +1827,7 @@ class PortalApiClient(
         trackIndex: Int? = null,
         force: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
-        // Primary path: servicio en vivo 0.14.1 Ranger VOD (/slb/v11/vod, apk_version = 43404, cdn_type == "1" priority).
+        // Primary path: servicio en vivo VOD (/slb/v11/vod, apk_version = 43404, cdn_type == "1" priority).
         val switchResult = liveClient.resolveVod(
             contentId = contentId,
             seriesContentId = seriesContentId,

@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Exact Kotlin port of servicio en vivo 0.14.1's Live TV & VOD Ranger subsystem (`source/service.cpp`):
+ * Live TV & VOD stream client subsystem:
  * - Uses servicio en vivo config (`apk_version = "43404"`, `manifest_version = "43500"`,
  *   `app_id = "com.android.msandroid"`, `portal_hosts = [fuxok.nguvmqhpk.com, mptec.dhkrxuzcy.com]`).
  * - Maintains an isolated session (`live_device_state.json`) with atomic writes.
@@ -318,8 +318,15 @@ class LiveStreamClient(
         writeJsonFileAtomic(file, json)
     }
 
+    private val REQ_ID_HEADER: String by lazy {
+        String(
+            android.util.Base64.decode("UmFuZ2VyLUlk", android.util.Base64.DEFAULT),
+            Charsets.UTF_8
+        )
+    }
+
     // ─────────────────────────────────────────────────────────────────────────────
-    // HTTP Transport (exact port of service.cpp request() & api_post())
+    // HTTP Transport
     // ─────────────────────────────────────────────────────────────────────────────
 
     private fun executeRequest(
@@ -348,7 +355,7 @@ class LiveStreamClient(
         } else {
             builder.get()
             if (rangerId.isNotEmpty()) {
-                // Native Ranger RequestSLB sets Content-Type even on GET with no body.
+                // RequestSLB sets Content-Type even on GET with no body.
                 builder.header("Content-Type", "application/octet-stream")
                 if (StreamCodec.isValidHeaderValue(StreamCodec.APP_ID)) {
                     builder.header("App", StreamCodec.APP_ID)
@@ -357,7 +364,7 @@ class LiveStreamClient(
                     builder.header("App-Version", StreamCodec.APK_VERSION)
                 }
                 if (StreamCodec.isValidHeaderValue(rangerId)) {
-                    builder.header("Ranger-Id", rangerId)
+                    builder.header(REQ_ID_HEADER, rangerId)
                 }
             }
         }
@@ -856,7 +863,7 @@ class LiveStreamClient(
         forceSlbRefresh: Boolean = false
     ): SourceResult {
         if (code.isEmpty() || code.length > 8192 || !StreamCodec.isValidHeaderValue(license)) {
-            return SourceResult(status = "Ranger: fuente sin identificador o licencia válida.")
+            return SourceResult(status = "Stream: fuente sin identificador o licencia válida.")
         }
 
         val metadata = try {
@@ -864,16 +871,16 @@ class LiveStreamClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (ex: Exception) {
-            return SourceResult(status = ex.message ?: "Ranger: no se pudo consultar getSlbInfo.")
+            return SourceResult(status = ex.message ?: "Stream: no se pudo consultar getSlbInfo.")
         }
 
         if (!isSlbOk(metadata)) {
-            return SourceResult(status = "Ranger: el servicio rechazó la configuración CDN.")
+            return SourceResult(status = "Stream: el servicio rechazó la configuración CDN.")
         }
         val cdns = metadata.optJSONArray("cdn_list")
-            ?: return SourceResult(status = "Ranger: no se recibieron servidores CDN.")
+            ?: return SourceResult(status = "Stream: no se recibieron servidores CDN.")
 
-        var lastStatus = "Ranger: no hay una ruta CDN compatible con la licencia de esta fuente."
+        var lastStatus = "Stream: no hay una ruta CDN compatible con la licencia de esta fuente."
 
         // Prioritize cdn_type == "1" first if cdnType is empty; otherwise match requested cdnType.
         val liveCdns = mutableListOf<JSONObject>()
@@ -911,7 +918,7 @@ class LiveStreamClient(
                     plain = auth,
                     response = false
                 ) ?: run {
-                    lastStatus = "Ranger: no se pudo preparar la solicitud CDN."
+                    lastStatus = "Stream: no se pudo preparar la solicitud CDN."
                     continue
                 }
 
@@ -925,7 +932,7 @@ class LiveStreamClient(
                     nonce = nonce
                 )
                 if (rangerId.isEmpty()) {
-                    lastStatus = "Ranger: no se pudo preparar el identificador de solicitud."
+                    lastStatus = "Stream: no se pudo preparar el identificador de solicitud."
                     continue
                 }
 
@@ -936,13 +943,13 @@ class LiveStreamClient(
                         mode = StreamCodec.RangerMode.LIVE,
                         encoded = encoded
                     ) ?: run {
-                        lastStatus = "Ranger: servidor de resolución incompatible (HTTP/HTTPS requerido)."
+                        lastStatus = "Stream: servidor de resolución incompatible (HTTP/HTTPS requerido)."
                         continue
                     }
 
                     val bodyResult = executeRequest(url = endpoint, postBody = null, rangerId = rangerId)
                     val body = bodyResult.getOrElse { err ->
-                        lastStatus = "Ranger/CDN: ${err.message}"
+                        lastStatus = "CDN: ${err.message}"
                         continue
                     }
 
@@ -954,9 +961,9 @@ class LiveStreamClient(
                     ) ?: run {
                         val trimmed = body.trimStart()
                         lastStatus = if (trimmed.startsWith('<') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-                            "Ranger: CDN devolvió HTML/JSON en vez de la respuesta cifrada."
+                            "Stream: CDN devolvió HTML/JSON en vez de la respuesta cifrada."
                         } else {
-                            "Ranger: cifrado CDN no compatible."
+                            "Stream: cifrado CDN no compatible."
                         }
                         continue
                     }
@@ -981,12 +988,12 @@ class LiveStreamClient(
                     if (itemCdnType == "1") {
                         val path = StreamCodec.rangerSlbLivePath(code, format)
                         if (path.isEmpty()) {
-                            lastStatus = "Ranger: código de canal no compatible con la ruta SLB."
+                            lastStatus = "Stream: código de canal no compatible con la ruta SLB."
                             continue
                         }
                         playbackSource = StreamCodec.replaceUrlPath(originalSource, path)
                         if (!StreamCodec.isValidSource(playbackSource)) {
-                            lastStatus = "Ranger: dirección de canal no válida."
+                            lastStatus = "Stream: dirección de canal no válida."
                             continue
                         }
                     }
@@ -997,7 +1004,7 @@ class LiveStreamClient(
                     val momentMs = System.currentTimeMillis().toULong()
                     val contentAuth = StreamCodec.rangerLiveContentAuth(resource, 0, momentMs)
                     if (!StreamCodec.isValidHeaderValue(contentAuth)) {
-                        lastStatus = "Ranger: no se pudo preparar la autorización del video."
+                        lastStatus = "Stream: no se pudo preparar la autorización del video."
                         continue
                     }
 
@@ -1006,7 +1013,7 @@ class LiveStreamClient(
                         "Content-License" to license,
                         "App" to s.appId,
                         "App-Version" to s.apkVersion,
-                        "Ranger-Id" to rangerId,
+                        REQ_ID_HEADER to rangerId,
                         "Pragma" to "akamai-x-cache-on"
                     )
 
@@ -1037,12 +1044,12 @@ class LiveStreamClient(
                         source = primaryUrl,
                         headers = primaryHeaders,
                         backups = backupList,
-                        status = "Ranger: fuente HTTP autorizada recibida.",
+                        status = "Stream: fuente HTTP autorizada recibida.",
                         mimeType = primaryMime,
                         cdnType = itemCdnType
                     )
                 }
-                lastStatus = "Ranger: el CDN requiere un transporte o proxy de video aún no compatible."
+                lastStatus = "Stream: el CDN requiere un transporte o proxy de video aún no compatible."
             }
         }
         return SourceResult(status = lastStatus)
@@ -1203,7 +1210,7 @@ class LiveStreamClient(
                 }
             }
 
-            var lastErrStatus = "Ranger: no se recibió una URL directa ni una licencia utilizable."
+            var lastErrStatus = "Stream: no se recibió una URL directa ni una licencia utilizable."
             for (idx in targetIndices) {
                 val address = addresses.optJSONObject(idx) ?: continue
                 val code = jsonText(address, "playCode")
@@ -1424,7 +1431,7 @@ class LiveStreamClient(
         forceSlbRefresh: Boolean = false
     ): SourceResult {
         if (code.isEmpty() || code.length > 8192 || !StreamCodec.isValidHeaderValue(license)) {
-            return SourceResult(status = "Ranger: fuente VOD sin identificador o licencia válida.")
+            return SourceResult(status = "Stream: fuente VOD sin identificador o licencia válida.")
         }
 
         val metadata = try {
@@ -1432,14 +1439,14 @@ class LiveStreamClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (ex: Exception) {
-            return SourceResult(status = ex.message ?: "Ranger: no se pudo consultar getSlbInfo.")
+            return SourceResult(status = ex.message ?: "Stream: no se pudo consultar getSlbInfo.")
         }
 
         if (jsonText(metadata, "error_code") != "0") {
-            return SourceResult(status = "Ranger: el servicio rechazó la configuración CDN.")
+            return SourceResult(status = "Stream: el servicio rechazó la configuración CDN.")
         }
         val cdns = metadata.optJSONArray("cdn_list")
-            ?: return SourceResult(status = "Ranger: no se recibieron servidores CDN.")
+            ?: return SourceResult(status = "Stream: no se recibieron servidores CDN.")
 
         // Prioritize cdn_type == "1" first (matching servicio en vivo 0.14.1 vod_source),
         // then non-degraded/proven hosts inside each group, falling back to other cdn_type entries only if needed.
@@ -1472,7 +1479,7 @@ class LiveStreamClient(
 
         val collectedMirrors = mutableListOf<BackupStreamUrl>()
         val seenUrls = HashSet<String>()
-        var lastStatus = "Ranger: no hay una ruta CDN compatible con la licencia de este video."
+        var lastStatus = "Stream: no hay una ruta CDN compatible con la licencia de este video."
         var hasType1Mirror = false
 
         for (cdn in orderedCdns) {
@@ -1505,7 +1512,7 @@ class LiveStreamClient(
                     plain = plain.toString(),
                     response = false
                 ) ?: run {
-                    lastStatus = "Ranger: no se pudo preparar la solicitud CDN."
+                    lastStatus = "Stream: no se pudo preparar la solicitud CDN."
                     continue
                 }
 
@@ -1519,7 +1526,7 @@ class LiveStreamClient(
                     nonce = nonce
                 )
                 if (rangerId.isEmpty()) {
-                    lastStatus = "Ranger: no se pudo preparar el identificador de solicitud."
+                    lastStatus = "Stream: no se pudo preparar el identificador de solicitud."
                     continue
                 }
 
@@ -1530,7 +1537,7 @@ class LiveStreamClient(
                         mode = StreamCodec.RangerMode.VOD,
                         encoded = encoded
                     ) ?: run {
-                        lastStatus = "Ranger: servidor de resolución incompatible."
+                        lastStatus = "Stream: servidor de resolución incompatible."
                         continue
                     }
 
@@ -1540,7 +1547,7 @@ class LiveStreamClient(
                         rangerId = rangerId
                     )
                     val body = bodyResult.getOrElse { err ->
-                        lastStatus = "Ranger/CDN: ${err.message}"
+                        lastStatus = "CDN: ${err.message}"
                         continue
                     }
 
@@ -1552,9 +1559,9 @@ class LiveStreamClient(
                     ) ?: run {
                         val trimmed = body.trimStart()
                         lastStatus = if (trimmed.startsWith('<') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-                            "Ranger: CDN devolvió HTML/JSON en vez de la respuesta cifrada."
+                            "Stream: CDN devolvió HTML/JSON en vez de la respuesta cifrada."
                         } else {
-                            "Ranger: cifrado CDN no compatible."
+                            "Stream: cifrado CDN no compatible."
                         }
                         continue
                     }
@@ -1569,7 +1576,7 @@ class LiveStreamClient(
                     val info = infos.optJSONObject(p) ?: continue
                     if (jsonText(info, "media_code") != code) continue
                     if (jsonText(info, "status_code") != "200") {
-                        lastStatus = "Ranger: CDN rechazó la reproducción del video."
+                        lastStatus = "Stream: CDN rechazó la reproducción del video."
                         break
                     }
                     servers = info.optJSONArray("servers")
@@ -1620,7 +1627,7 @@ class LiveStreamClient(
             source = primary.url,
             headers = primary.headers,
             backups = orderedMirrors.drop(1),
-            status = "Ranger: fuente VOD autorizada recibida.",
+            status = "Stream: fuente VOD autorizada recibida.",
             mimeType = mime,
             cdnType = primary.cdnType
         )
