@@ -10,9 +10,9 @@ import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.MagisPortalClient
-import cu.mitvplus.raat.data.portal.MovieZoneClient
-import cu.mitvplus.raat.data.portal.TvPlusResolver
+import cu.mitvplus.raat.data.portal.PortalApiClient
+import cu.mitvplus.raat.data.portal.VodMirrorClient
+import cu.mitvplus.raat.data.portal.SportsBridgeResolver
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,9 +34,9 @@ class NetworkRepository(
     private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
 
-    val portalClient = MagisPortalClient(context, client)
-    val tvPlusResolver = TvPlusResolver(client)
-    val movieZoneClient = MovieZoneClient(client)
+    val portalClient = PortalApiClient(context, client)
+    val sportsBridgeResolver = SportsBridgeResolver(client)
+    val vodMirrorClient = VodMirrorClient(client)
 
     suspend fun fetchPortalCatalogForTab(tab: HomeTab): Result<List<MediaItem>> =
         withContext(Dispatchers.IO + DnsXResolver.CatalogSyncTag()) {
@@ -102,8 +102,8 @@ class NetworkRepository(
                 }
             }
 
-            // Backup provider: MovieZone scoped strictly to the opened tab
-            val mzItems = movieZoneClient.fetchHome(mzRoot, 1).getOrDefault(emptyList())
+            // Backup provider: respaldo VOD scoped strictly to the opened tab
+            val mzItems = vodMirrorClient.fetchHome(mzRoot, 1).getOrDefault(emptyList())
             if (mzItems.isNotEmpty()) {
                 val normalizedMz = M3uAndCatalogParser.normalizeCatalogItems(mzItems)
                 return@runCatching when (tab) {
@@ -143,9 +143,9 @@ class NetworkRepository(
                 }
             }
 
-            // Backup provider: MovieZone
-            val mzMovies = movieZoneClient.fetchHome("movies", 1).getOrDefault(emptyList())
-            val mzSeries = movieZoneClient.fetchHome("series", 1).getOrDefault(emptyList())
+            // Backup provider: respaldo VOD
+            val mzMovies = vodMirrorClient.fetchHome("movies", 1).getOrDefault(emptyList())
+            val mzSeries = vodMirrorClient.fetchHome("series", 1).getOrDefault(emptyList())
             val mzCombined = mzMovies + mzSeries
             if (mzCombined.isNotEmpty()) {
                 return@runCatching M3uAndCatalogParser.normalizeCatalogItems(mzCombined)
@@ -169,7 +169,7 @@ class NetworkRepository(
             }
             val mzDeferred = async {
                 withTimeoutOrNull(4500L) {
-                    movieZoneClient.search(clean).getOrDefault(emptyList())
+                    vodMirrorClient.search(clean).getOrDefault(emptyList())
                 }.orEmpty()
             }
             val portalResults = portalDeferred.await()
@@ -179,11 +179,11 @@ class NetworkRepository(
     }
 
     suspend fun fetchMediaDetail(item: MediaItem): MediaItem = withContext(Dispatchers.IO) {
-        if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
+        if (item.isExternalVod || VodMirrorClient.isVodMirrorId(item.id)) {
             if (item.seasons.isNotEmpty() || !item.isSeriesLike) {
                 return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(item)
             }
-            val seasons = movieZoneClient.fetchSeasons(item.id, item.title).getOrDefault(emptyList())
+            val seasons = vodMirrorClient.fetchSeasons(item.id, item.title).getOrDefault(emptyList())
             val enrichedMz = if (seasons.isNotEmpty()) item.copy(seasons = seasons, portalType = "teleplay") else item
             return@withContext M3uAndCatalogParser.ensureConsistentMediaClassification(enrichedMz)
         }
@@ -266,10 +266,10 @@ class NetworkRepository(
 
         val resolveNetworkBlock: suspend () -> Result<ResolvedStream> = {
             val shouldForceFresh = force || autoResetOnBlock
-            if (item.isMovieZone || MovieZoneClient.isMovieZoneId(item.id)) {
+            if (item.isExternalVod || VodMirrorClient.isVodMirrorId(item.id)) {
                 val targetId = episode?.id ?: item.id
                 val seriesId = if (episode != null) item.id else null
-                val mzResult = movieZoneClient.resolve(targetId, seriesId, force = shouldForceFresh)
+                val mzResult = vodMirrorClient.resolve(targetId, seriesId, force = shouldForceFresh)
                 mzResult.getOrNull()?.let { resolved ->
                     VodMediaCache.putCachedResolvedStream(
                         mediaId = item.id,
@@ -319,8 +319,8 @@ class NetworkRepository(
                     }
                     portalResult
                 } else {
-                    // Rescue via MovieZone when Magis fails for a movie/episode
-                    val rescueResult = rescueVodViaMovieZone(item, episode)
+                    // Rescue via respaldo VOD when portal fails for a movie/episode
+                    val rescueResult = rescueVodViaMirror(item, episode)
                     if (rescueResult != null) {
                         val rescued = rescueResult.copy(sourceLabel = "Respaldo HD")
                         VodMediaCache.putCachedResolvedStream(
@@ -355,7 +355,7 @@ class NetworkRepository(
         episode: EpisodeItem?,
         excludedUrls: Set<String> = emptySet()
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
-        val rescued = rescueVodViaMovieZone(item, episode)
+        val rescued = rescueVodViaMirror(item, episode)
         if (rescued != null && rescued.url.isNotBlank() && rescued.url !in excludedUrls) {
             Result.success(rescued.copy(sourceLabel = "Respaldo HD"))
         } else {
@@ -363,7 +363,7 @@ class NetworkRepository(
         }
     }
 
-    private suspend fun rescueVodViaMovieZone(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
+    private suspend fun rescueVodViaMirror(item: MediaItem, episode: EpisodeItem?): ResolvedStream? {
         val cleanTitle = item.title
             .replace(Regex("""\s*\(\d{4}\)$"""), "")
             .replace(Regex("""\s*\[.*?\]$"""), "")
@@ -374,9 +374,9 @@ class NetworkRepository(
             .replace('-', ' ')
             .replace(Regex("""\s+"""), " ")
             .trim()
-        var hits = movieZoneClient.search(cleanTitle).getOrDefault(emptyList())
+        var hits = vodMirrorClient.search(cleanTitle).getOrDefault(emptyList())
         if (hits.isEmpty() && simplifiedTitle.isNotBlank() && !simplifiedTitle.equals(cleanTitle, ignoreCase = true)) {
-            hits = movieZoneClient.search(simplifiedTitle).getOrDefault(emptyList())
+            hits = vodMirrorClient.search(simplifiedTitle).getOrDefault(emptyList())
         }
         val match = hits.firstOrNull { candidate ->
             candidate.title.contains(cleanTitle, ignoreCase = true) ||
@@ -388,18 +388,18 @@ class NetworkRepository(
         } ?: hits.firstOrNull() ?: return null
 
         if (episode != null) {
-            val seasons = movieZoneClient.fetchSeasons(match.id).getOrDefault(emptyList())
+            val seasons = vodMirrorClient.fetchSeasons(match.id).getOrDefault(emptyList())
             val season = seasons.firstOrNull { it.seasonNumber == episode.seasonNumber } ?: seasons.firstOrNull()
             val epMatch = season?.episodes?.firstOrNull { it.episodeNumber == episode.episodeNumber }
                 ?: season?.episodes?.firstOrNull()
             if (epMatch != null) {
-                return movieZoneClient.resolve(epMatch.id, match.id).getOrNull()
+                return vodMirrorClient.resolve(epMatch.id, match.id).getOrNull()
             }
         }
-        return movieZoneClient.resolve(match.id, null).getOrNull()
+        return vodMirrorClient.resolve(match.id, null).getOrNull()
     }
 
-    fun portalStatus(): MagisPortalClient.PortalStatus = portalClient.status()
+    fun portalStatus(): PortalApiClient.PortalStatus = portalClient.status()
 
     suspend fun fetchLiveCategories(forceRefresh: Boolean = false): List<LiveCategoryInfo> = withContext(Dispatchers.IO) {
         val portalCats = portalClient.getLiveCategories(forceRefresh = forceRefresh).getOrDefault(emptyList())
@@ -429,7 +429,7 @@ class NetworkRepository(
                 while (shouldPause()) {
                     delay(450L)
                 }
-                var pageResult: Result<MagisPortalClient.LiveChannelsPage>? = null
+                var pageResult: Result<PortalApiClient.LiveChannelsPage>? = null
                 val maxAttempts = if (pageNum == 1) 1 else 3
                 for (attempt in 1..maxAttempts) {
                     val res = portalClient.getLiveChannelsPage(
@@ -503,8 +503,8 @@ class NetworkRepository(
         autoResetOnBlock: Boolean = false
     ): Result<ResolvedStream> =
         withContext(Dispatchers.IO + DnsXResolver.PlaybackResolveTag()) {
-            if (channel.isTvPlus || channel.streamUrl.startsWith("tvplus:", ignoreCase = true)) {
-                val tvResult = tvPlusResolver.resolve(channel.streamUrl, force || autoResetOnBlock)
+            if (channel.isSportsBridge || channel.streamUrl.startsWith("sports:", ignoreCase = true)) {
+                val tvResult = sportsBridgeResolver.resolve(channel.streamUrl, force || autoResetOnBlock)
                 if (tvResult.isSuccess) return@withContext preResolveLiveHost(tvResult)
                 if (channel.channelCode.isNotBlank()) {
                     if (autoResetOnBlock) {
@@ -714,7 +714,7 @@ class NetworkRepository(
         var cur: Throwable? = err
         var depth = 0
         while (cur != null && depth < 6) {
-            if (cur is MagisPortalClient.PortalException) {
+            if (cur is PortalApiClient.PortalException) {
                 val code = cur.portalCode.lowercase()
                 if (code == "portal100024" || code == "portal200001" ||
                     code.startsWith("aaa100") || code == "session" || code == "live" || code == "vod"

@@ -91,8 +91,8 @@ import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
 import cu.mitvplus.raat.data.youtube.YouTubeFilter
 import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
-import cu.mitvplus.raat.ui.components.XuperIconButton
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppIconButton
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.YouTubeLogoIcon
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
@@ -108,10 +108,10 @@ import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 import kotlinx.coroutines.launch
 
 @Composable
@@ -285,7 +285,7 @@ fun YouTubeHomeContent(
             }
 
             if (selectedSub != null) {
-                XuperTvPillButton(
+                AppPillButton(
                     text = "Suscrito",
                     icon = Icons.Filled.Check,
                     isSelected = true,
@@ -345,7 +345,7 @@ fun YouTubeHomeContent(
         ) {
             item(key = "yt_chip_all") {
                 val focusKey = "yt_chip_all"
-                XuperTvPillButton(
+                AppPillButton(
                     text = "Todos (${subscriptions.size})",
                     icon = Icons.Filled.NotificationsActive,
                     isSelected = isAllFilter,
@@ -433,7 +433,7 @@ fun YouTubeHomeContent(
                             .widthIn(max = 460.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(CinemaSurface)
-                            .border(1.dp, XuperCrimsonBright, RoundedCornerShape(16.dp))
+                            .border(1.dp, AppCrimsonBright, RoundedCornerShape(16.dp))
                             .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -443,7 +443,7 @@ fun YouTubeHomeContent(
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Reintentar",
                             icon = Icons.Filled.Refresh,
                             isSelected = true,
@@ -487,7 +487,7 @@ fun YouTubeHomeContent(
                             style = MaterialTheme.typography.titleMedium,
                             color = TextSecondary
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Reintentar",
                             icon = Icons.Filled.Refresh,
                             isSelected = true,
@@ -610,13 +610,13 @@ private fun YouTubeChannelChip(
     val context = LocalContext.current
     var isFocused by remember { mutableStateOf(false) }
     val bgColor = when {
-        isSelected -> XuperCrimsonDark.copy(alpha = 0.85f)
+        isSelected -> AppCrimsonDark.copy(alpha = 0.85f)
         isFocused -> CinemaSurfaceElevated
         else -> CinemaSurface
     }
     val borderColor = when {
         isFocused -> FocusRingWhite
-        isSelected -> XuperGold
+        isSelected -> AppGold
         else -> CinemaBorder
     }
 
@@ -636,7 +636,7 @@ private fun YouTubeChannelChip(
             modifier = Modifier
                 .size(22.dp)
                 .clip(CircleShape)
-                .background(XuperCrimson.copy(alpha = 0.75f)),
+                .background(AppCrimson.copy(alpha = 0.75f)),
             contentAlignment = Alignment.Center
         ) {
             if (subscription.avatarUrl.isNotBlank()) {
@@ -666,7 +666,7 @@ private fun YouTubeChannelChip(
             text = subscription.name,
             style = MaterialTheme.typography.labelLarge,
             fontSize = 12.5.sp,
-            color = if (isSelected) XuperGold else TextPrimary,
+            color = if (isSelected) AppGold else TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -753,7 +753,7 @@ private fun YouTubeVideoCard(
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(XuperCrimsonBright)
+                            .background(AppCrimsonBright)
                             .padding(horizontal = 7.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -804,7 +804,7 @@ private fun YouTubeVideoCard(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(watchProgress)
-                                .background(XuperCrimsonBright)
+                                .background(AppCrimsonBright)
                         )
                     }
                 }
@@ -822,8 +822,8 @@ private fun YouTubeVideoCard(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(XuperCrimsonDark)
-                        .border(1.dp, XuperGold.copy(alpha = 0.4f), CircleShape),
+                        .background(AppCrimsonDark)
+                        .border(1.dp, AppGold.copy(alpha = 0.4f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (video.channelAvatarUrl.isNotBlank()) {
@@ -844,7 +844,7 @@ private fun YouTubeVideoCard(
                         Text(
                             text = video.channelName.take(1).uppercase().ifBlank { "Y" },
                             style = MaterialTheme.typography.labelMedium,
-                            color = XuperGold,
+                            color = AppGold,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -903,7 +903,7 @@ private fun YouTubeVideoCard(
                             .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(CinemaSurfaceElevated)
-                            .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .border(1.dp, AppGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                             .clickable(onClick = onDownload)
                             .testTag("yt_download_${video.videoId}"),
                         contentAlignment = Alignment.Center
@@ -911,7 +911,7 @@ private fun YouTubeVideoCard(
                         Icon(
                             imageVector = Icons.Filled.Download,
                             contentDescription = "Descargar video o MP3",
-                            tint = XuperGold,
+                            tint = AppGold,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -958,7 +958,7 @@ fun YouTubeDownloadFormatDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(CinemaSurface)
-                    .border(1.5.dp, XuperGold, RoundedCornerShape(18.dp))
+                    .border(1.5.dp, AppGold, RoundedCornerShape(18.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -983,7 +983,7 @@ fun YouTubeDownloadFormatDialog(
                             text = "Descargar de YouTube",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = XuperGold
+                            color = AppGold
                         )
                         Text(
                             text = media.title,
@@ -993,7 +993,7 @@ fun YouTubeDownloadFormatDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    XuperIconButton(
+                    AppIconButton(
                         icon = Icons.Filled.Close,
                         contentDescription = "Cerrar",
                         onClick = onDismiss,
@@ -1011,7 +1011,7 @@ fun YouTubeDownloadFormatDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircularProgressIndicator(
-                                color = XuperCrimsonBright,
+                                color = AppCrimsonBright,
                                 modifier = Modifier.size(28.dp),
                                 strokeWidth = 3.dp
                             )
@@ -1035,9 +1035,9 @@ fun YouTubeDownloadFormatDialog(
                             Text(
                                 text = errorMessage,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = XuperCrimsonBright
+                                color = AppCrimsonBright
                             )
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Reintentar",
                                 icon = Icons.Filled.Refresh,
                                 isSelected = true,
@@ -1080,13 +1080,13 @@ fun YouTubeDownloadFormatDialog(
                                     onClick = { onSelectFormat(fmt) },
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (fmt.isAudioOnly) {
-                                        XuperCrimsonDark.copy(alpha = 0.55f)
+                                        AppCrimsonDark.copy(alpha = 0.55f)
                                     } else {
                                         CinemaSurfaceElevated
                                     },
                                     border = BorderStroke(
                                         width = 1.dp,
-                                        color = if (fmt.isAudioOnly) XuperGold else CinemaBorder
+                                        color = if (fmt.isAudioOnly) AppGold else CinemaBorder
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1107,7 +1107,7 @@ fun YouTubeDownloadFormatDialog(
                                                 Icons.Filled.VideoFile
                                             },
                                             contentDescription = null,
-                                            tint = if (fmt.isAudioOnly) XuperGold else XuperCrimsonBright,
+                                            tint = if (fmt.isAudioOnly) AppGold else AppCrimsonBright,
                                             modifier = Modifier.size(22.dp)
                                         )
                                         Column(
@@ -1118,7 +1118,7 @@ fun YouTubeDownloadFormatDialog(
                                                 text = fmt.label,
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (fmt.isAudioOnly) XuperGold else TextPrimary
+                                                color = if (fmt.isAudioOnly) AppGold else TextPrimary
                                             )
                                             Text(
                                                 text = subtitle,
@@ -1129,7 +1129,7 @@ fun YouTubeDownloadFormatDialog(
                                         Icon(
                                             imageVector = Icons.Filled.Download,
                                             contentDescription = "Descargar ${fmt.label}",
-                                            tint = XuperGold,
+                                            tint = AppGold,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }

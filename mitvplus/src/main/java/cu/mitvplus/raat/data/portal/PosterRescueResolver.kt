@@ -29,13 +29,13 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Multi-layer artwork recovery and horizontal preview resolution for Mi TV + catalog items:
- * 1. Tracks the currently active Magis image CDN host whenever live portal calls succeed,
+ * 1. Tracks the currently active portal image CDN host whenever live portal calls succeed,
  *    rewriting expired snapshot `/public/images/<uuid>` hosts (e.g. `dio3ka.lpsyujwj.xyz` -> active CDN).
  * 2. Skips known dead image CDN domains immediately instead of wasting seconds on DNS timeouts.
- * 3. Resolves portrait posters via IMDb Suggestion CDN & MovieZone (`lamovie.org`).
+ * 3. Resolves portrait posters via IMDb Suggestion CDN & respaldo VOD (`lamovie.org`).
  * 4. Resolves distinct horizontal poster artwork (with clearlogo title treatment when available)
  *    for the detail preview card via catalog `landscapeUrl`, Cinemeta/MetaHub, TVMaze,
- *    MovieZone backdrops, AniList banners, and IMDb stills, keeping the fullscreen detail
+ *    respaldo VOD backdrops, AniList banners, and IMDb stills, keeping the fullscreen detail
  *    backdrop visually distinct from the preview card.
  */
 object PosterRescueResolver {
@@ -68,7 +68,7 @@ object PosterRescueResolver {
     }
 
     @Volatile
-    private var activeMagisImageOrigin: String? = null
+    private var activePortalImageOrigin: String? = null
 
     @Volatile
     private var diskCacheDir: File? = null
@@ -109,18 +109,18 @@ object PosterRescueResolver {
         }
     }
 
-    fun recordActiveMagisImageOriginFromUrl(url: String) {
+    fun recordActivePortalImageOriginFromUrl(url: String) {
         val trimmed = url.trim()
         if (!trimmed.contains("/public/images/", ignoreCase = true)) return
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return
         val host = uri.host?.lowercase().orEmpty()
         if (host.isEmpty() || host in deadHosts) return
         val scheme = uri.scheme?.lowercase().takeIf { it == "https" || it == "http" } ?: "https"
-        activeMagisImageOrigin = "$scheme://$host"
+        activePortalImageOrigin = "$scheme://$host"
     }
 
-    fun setActiveMagisImageOriginForTest(origin: String?) {
-        activeMagisImageOrigin = origin?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    fun setActivePortalImageOriginForTest(origin: String?) {
+        activePortalImageOrigin = origin?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
     }
 
     fun initDiskCache(filesDir: File, nowMs: Long = System.currentTimeMillis()) {
@@ -243,11 +243,11 @@ object PosterRescueResolver {
         diskCacheDir = null
         deadHosts.clear()
         deadHosts.add("dio3ka.lpsyujwj.xyz")
-        activeMagisImageOrigin = null
+        activePortalImageOrigin = null
     }
 
-    fun rewriteToActiveMagisOrigin(url: String): String? {
-        val origin = activeMagisImageOrigin ?: return null
+    fun rewriteToActivePortalOrigin(url: String): String? {
+        val origin = activePortalImageOrigin ?: return null
         val trimmed = url.trim()
         val idx = trimmed.indexOf("/public/images/", ignoreCase = true)
         if (idx < 0) return null
@@ -262,7 +262,7 @@ object PosterRescueResolver {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
         if (!isKnownDeadUrl(trimmed)) return trimmed
-        val rewritten = rewriteToActiveMagisOrigin(trimmed)
+        val rewritten = rewriteToActivePortalOrigin(trimmed)
         return rewritten?.takeIf { !isKnownDeadUrl(it) }
     }
 
@@ -302,7 +302,7 @@ object PosterRescueResolver {
             lookupSemaphore.withPermit {
                 resolvedCache[key]?.let { return@withPermit it }
 
-                // 1. Try rewriting expired `/public/images/<uuid>` path to live Magis CDN host
+                // 1. Try rewriting expired `/public/images/<uuid>` path to live portal CDN host
                 val sourceCandidates = listOfNotNull(
                     failedUrl?.takeIf { it.isNotBlank() },
                     item.posterUrl.takeIf { it.isNotBlank() },
@@ -310,7 +310,7 @@ object PosterRescueResolver {
                 ).distinct()
 
                 for (src in sourceCandidates) {
-                    val rewritten = rewriteToActiveMagisOrigin(src)
+                    val rewritten = rewriteToActivePortalOrigin(src)
                     if (rewritten != null && rewritten !in sourceCandidates && verifyImageUrl(client, rewritten)) {
                         return@withPermit rewritten
                     }
@@ -326,9 +326,9 @@ object PosterRescueResolver {
                     }
                 }
 
-                // 3. Fallback: MovieZone Spanish search for Latin/regional titles
+                // 3. Fallback: respaldo VOD Spanish search for Latin/regional titles
                 for (q in queries) {
-                    val mzHit = queryMovieZonePoster(client, q, item)
+                    val mzHit = queryMirrorPoster(client, q, item)
                     if (mzHit != null) {
                         return@withPermit mzHit
                     }
@@ -353,10 +353,10 @@ object PosterRescueResolver {
     /**
      * Resolves a horizontal, poster-style preview image (preferring assets with a title/clearlogo)
      * distinct from the fullscreen detail backdrop:
-     * 1. Catalog's dedicated `landscapeUrl` (rewritten to live Magis CDN if needed) when alive & distinct from `backdropUrl`.
+     * 1. Catalog's dedicated `landscapeUrl` (rewritten to live portal CDN if needed) when alive & distinct from `backdropUrl`.
      * 2. Cinemeta / MetaHub (`background` + transparent `logo` clearlogo) via IMDb ID.
      * 3. TVMaze (`background` + optional `typography` clearlogo) for series/novelas/kids/anime.
-     * 4. MovieZone (`lamovie.org` horizontal `backdrop`).
+     * 4. respaldo VOD (`lamovie.org` horizontal `backdrop`).
      * 5. AniList (`bannerImage`) for anime.
      * 6. IMDb landscape suggestion thumbnail if available.
      */
@@ -420,13 +420,13 @@ object PosterRescueResolver {
                     }
                 }
 
-                // 3. MovieZone (`lamovie.org` horizontal backdrop)
+                // 3. respaldo VOD (`lamovie.org` horizontal backdrop)
                 for (q in queries) {
-                    val mzBackdrop = queryMovieZoneBackdrop(client, q, item, excludedNorm)
+                    val mzBackdrop = queryMirrorBackdrop(client, q, item, excludedNorm)
                     if (mzBackdrop != null) {
                         return@withPermit HorizontalPreviewArtwork(
                             imageUrl = mzBackdrop,
-                            source = "moviezone_backdrop"
+                            source = "mirror_backdrop"
                         )
                     }
                 }
@@ -500,7 +500,7 @@ object PosterRescueResolver {
 
         val resolved = withTimeoutOrNull(8_500L) {
             lookupSemaphore.withPermit {
-                // 1. Rewritten catalog backdrop on active Magis origin
+                // 1. Rewritten catalog backdrop on active portal origin
                 val catalogBackdrop = resolveUsableCatalogUrl(item.backdropUrl)
                 if (catalogBackdrop != null &&
                     !isExcludedUrl(catalogBackdrop, excludedNorm) &&
@@ -511,9 +511,9 @@ object PosterRescueResolver {
 
                 val queries = buildSearchQueries(item)
 
-                // 2. MovieZone horizontal backdrop
+                // 2. respaldo VOD horizontal backdrop
                 for (q in queries) {
-                    val mzBackdrop = queryMovieZoneBackdrop(client, q, item, excludedNorm)
+                    val mzBackdrop = queryMirrorBackdrop(client, q, item, excludedNorm)
                     if (mzBackdrop != null) {
                         return@withPermit mzBackdrop
                     }
@@ -554,7 +554,7 @@ object PosterRescueResolver {
                     }
                 }
 
-                // 6. Standard rescue poster fallback (IMDb UX640 / MovieZone) if not excluded
+                // 6. Standard rescue poster fallback (IMDb UX640 / respaldo VOD) if not excluded
                 val rescue = resolvePosterUrl(item, preferWide = true, client = client)
                 if (rescue != null && !isExcludedUrl(rescue, excludedNorm)) {
                     return@withPermit rescue
@@ -833,7 +833,7 @@ object PosterRescueResolver {
         return bestUrl?.let { HorizontalPreviewArtwork(imageUrl = it, source = "anilist_banner") }
     }
 
-    internal fun selectBestMovieZoneImage(
+    internal fun selectBestMirrorImage(
         jsonBody: String,
         item: MediaItem,
         preferBackdrop: Boolean
@@ -1021,7 +1021,7 @@ object PosterRescueResolver {
         }
     }
 
-    private suspend fun queryMovieZonePoster(
+    private suspend fun queryMirrorPoster(
         client: OkHttpClient,
         query: String,
         item: MediaItem
@@ -1039,7 +1039,7 @@ object PosterRescueResolver {
                 .build()
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
-                selectBestMovieZoneImage(resp.body?.string().orEmpty(), item, preferBackdrop = false)
+                selectBestMirrorImage(resp.body?.string().orEmpty(), item, preferBackdrop = false)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -1048,7 +1048,7 @@ object PosterRescueResolver {
         }
     }
 
-    private suspend fun queryMovieZoneBackdrop(
+    private suspend fun queryMirrorBackdrop(
         client: OkHttpClient,
         query: String,
         item: MediaItem,
@@ -1067,7 +1067,7 @@ object PosterRescueResolver {
                 .build()
             DnsXResolver.executeCancellable(client, req).use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val hit = selectBestMovieZoneImage(resp.body?.string().orEmpty(), item, preferBackdrop = true)
+                val hit = selectBestMirrorImage(resp.body?.string().orEmpty(), item, preferBackdrop = true)
                 hit?.takeUnless { isExcludedUrl(it, excluded) }
             }
         } catch (ce: CancellationException) {

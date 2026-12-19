@@ -12,11 +12,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Dynamic sports stream resolver ported 1:1 from tvplus.js (TvPlus / DSports / ESPN / TyC / TUDN).
+ * Dynamic sports stream resolver ported 1:1 from fuente deportiva.js (fuente deportiva / DSports / ESPN / TyC / TUDN).
  * Sequential live/live2/live3/live4 core.php (3.5s) -> stream.php (6s) -> tokenized index.m3u8 (6s),
  * verifies #EXTM3U 200 OK, and caches tokens (~10m keep window) for fast zapping.
  */
-class TvPlusResolver(
+class SportsBridgeResolver(
     private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
     private data class CachedChannel(
@@ -125,7 +125,7 @@ class TvPlusResolver(
         withContext(Dispatchers.IO) {
             runCatching {
                 currentCoroutineContext().ensureActive()
-                val normCode = canalCode.removePrefix("tvplus:").trim().lowercase()
+                val normCode = canalCode.removePrefix("sports:").trim().lowercase()
                 require(normCode.isNotEmpty()) { "Código de canal vacío" }
 
                 val now = System.currentTimeMillis()
@@ -140,11 +140,11 @@ class TvPlusResolver(
                 }
 
                 if (!force && now < hostDeadUntilMs) {
-                    error("Fuente TvPlus temporalmente fuera de línea")
+                    error("Fuente deportiva temporalmente fuera de línea")
                 }
                 val chDead = deadUntil[normCode] ?: 0L
                 if (!force && now < chDead) {
-                    error("Señal TvPlus no disponible en la fuente ($normCode); se reintenta en 1 minuto")
+                    error("Señal deportiva no disponible en la fuente ($normCode); se reintenta en 1 minuto")
                 }
 
                 val pageUrl = PAGE_URLS[normCode]
@@ -167,7 +167,7 @@ class TvPlusResolver(
                         ) {
                             hostDeadUntilMs = System.currentTimeMillis() + DEAD_COOLDOWN_MS
                             deadUntil[normCode] = System.currentTimeMillis() + DEAD_COOLDOWN_MS
-                            error("Servidor TvPlus no responde ($lastText)")
+                            error("Servidor deportivo no responde ($lastText)")
                         }
                         continue
                     }
@@ -225,7 +225,7 @@ class TvPlusResolver(
 
                 deadUntil[normCode] = System.currentTimeMillis() + DEAD_COOLDOWN_MS
                 val suffix = if (lastText.isNotBlank()) " [$lastText]" else ""
-                error("Señal TvPlus no disponible en la fuente ($normCode)$suffix")
+                error("Señal deportiva no disponible en la fuente ($normCode)$suffix")
             }.also { result ->
                 if (result.exceptionOrNull() is CancellationException) {
                     throw result.exceptionOrNull()!!

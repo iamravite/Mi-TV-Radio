@@ -95,13 +95,13 @@ import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.portal.DnsXResolver
-import cu.mitvplus.raat.data.portal.MagisPortalClient
+import cu.mitvplus.raat.data.portal.PortalApiClient
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.ui.AppScreen
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.SettingsPanel
-import cu.mitvplus.raat.ui.XuperViewModel
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.AppViewModel
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import kotlinx.coroutines.delay
@@ -115,9 +115,9 @@ import cu.mitvplus.raat.ui.screens.SettingsScreen
 import cu.mitvplus.raat.ui.screens.VodCategoryHomeContent
 import cu.mitvplus.raat.ui.screens.VodDetailScreen
 import cu.mitvplus.raat.ui.screens.WelcomeScreen
-import cu.mitvplus.raat.ui.screens.XuperMobileBottomNavBar
-import cu.mitvplus.raat.ui.screens.XuperMobileTopBar
-import cu.mitvplus.raat.ui.screens.XuperSideNavigationRail
+import cu.mitvplus.raat.ui.screens.AppMobileBottomNavBar
+import cu.mitvplus.raat.ui.screens.AppMobileTopBar
+import cu.mitvplus.raat.ui.screens.AppSideNavigationRail
 import cu.mitvplus.raat.ui.screens.YouTubeDownloadFormatDialog
 import cu.mitvplus.raat.ui.screens.YouTubeHomeContent
 import androidx.compose.ui.graphics.Color
@@ -131,15 +131,15 @@ import cu.mitvplus.raat.ui.theme.PureBlack
 import cu.mitvplus.raat.ui.theme.SeasonalThemeResolver
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperGold
-import cu.mitvplus.raat.ui.theme.XuperTVTheme
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppGold
+import cu.mitvplus.raat.ui.theme.MiTvPlusTheme
 
 class MainActivity : ComponentActivity() {
 
     private var openDownloadsSignal by mutableIntStateOf(0)
     private var windowFocusSignal by mutableIntStateOf(0)
-    private var attachedViewModel: XuperViewModel? = null
+    private var attachedViewModel: AppViewModel? = null
     private var screenOffReceiver: BroadcastReceiver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
@@ -256,10 +256,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            XuperTVTheme {
-                val vm: XuperViewModel = viewModel()
+            MiTvPlusTheme {
+                val vm: AppViewModel = viewModel()
                 attachedViewModel = vm
-                XuperTVApp(
+                MiTvPlusApp(
                     openDownloadsSignal = openDownloadsSignal,
                     windowFocusSignal = windowFocusSignal,
                     viewModel = vm,
@@ -323,10 +323,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun XuperTVApp(
+fun MiTvPlusApp(
     openDownloadsSignal: Int = 0,
     windowFocusSignal: Int = 0,
-    viewModel: XuperViewModel = viewModel(),
+    viewModel: AppViewModel = viewModel(),
     onExitTvAppCompletely: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -741,7 +741,7 @@ fun XuperTVApp(
                             containerColor = if (seasonalPalette.isSeasonal) Color.Transparent else CinemaBackground,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             topBar = {
-                                XuperMobileTopBar(
+                                AppMobileTopBar(
                                     activeTab = uiState.activeTab,
                                     activeDownloadCount = activeDownloadCount,
                                     onSelectTab = { viewModel.selectTab(it) },
@@ -752,7 +752,7 @@ fun XuperTVApp(
                                 )
                             },
                             bottomBar = {
-                                XuperMobileBottomNavBar(
+                                AppMobileBottomNavBar(
                                     activeTab = uiState.activeTab,
                                     onSelectTab = { viewModel.selectTab(it) },
                                     onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
@@ -779,7 +779,7 @@ fun XuperTVApp(
                                     handleHomeBackPress()
                                 }
                         ) {
-                            XuperSideNavigationRail(
+                            AppSideNavigationRail(
                                 activeTab = uiState.activeTab,
                                 onSelectTab = { viewModel.selectTab(it) },
                                 onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
@@ -1187,7 +1187,7 @@ fun XuperTVApp(
                     .background(CinemaSurface)
                     .border(
                         width = 1.dp,
-                        color = if (uiState.vodDownloadState.isErrorFeedback) XuperCrimson else XuperGold,
+                        color = if (uiState.vodDownloadState.isErrorFeedback) AppCrimson else AppGold,
                         shape = RoundedCornerShape(24.dp)
                     )
                     .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -1196,7 +1196,7 @@ fun XuperTVApp(
                 Text(
                     text = downloadFeedback,
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (uiState.vodDownloadState.isErrorFeedback) XuperCrimson else TextPrimary
+                    color = if (uiState.vodDownloadState.isErrorFeedback) AppCrimson else TextPrimary
                 )
             }
         }
@@ -1211,7 +1211,7 @@ fun XuperTVApp(
                     .background(CinemaSurface)
                     .border(
                         width = 1.dp,
-                        color = XuperGold,
+                        color = AppGold,
                         shape = RoundedCornerShape(24.dp)
                     )
                     .padding(horizontal = 18.dp, vertical = 10.dp)
@@ -1273,7 +1273,7 @@ private fun AppUpdateDialog(
                     .fillMaxWidth(if (isMobile) 0.90f else 0.72f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(CinemaSurface)
-                    .border(1.5.dp, XuperGold, RoundedCornerShape(18.dp))
+                    .border(1.5.dp, AppGold, RoundedCornerShape(18.dp))
                     .padding(if (isMobile) 20.dp else 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -1294,14 +1294,14 @@ private fun AppUpdateDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("update_download_progress"),
-                        color = XuperGold
+                        color = AppGold
                     )
                 } else {
                     Row(
                         modifier = Modifier.focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Instalar",
                             isSelected = true,
                             onClick = onDownloadAndInstall,
@@ -1315,7 +1315,7 @@ private fun AppUpdateDialog(
                                     right = updateDismissFocus
                                 }
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Omitir",
                             onClick = onDismiss,
                             testTag = "update_dismiss_btn",

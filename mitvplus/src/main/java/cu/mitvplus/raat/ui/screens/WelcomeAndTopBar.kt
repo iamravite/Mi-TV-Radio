@@ -77,8 +77,8 @@ import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
-import cu.mitvplus.raat.ui.components.XuperIconButton
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppIconButton
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
@@ -88,10 +88,10 @@ import cu.mitvplus.raat.ui.theme.CinemaVoid
 import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 import cu.mitvplus.raat.util.CubaTimeUtils
 import kotlinx.coroutines.delay
 
@@ -114,7 +114,7 @@ fun WelcomeScreen(
         seasonalPalette.isSeasonal -> Modifier.background(Color.Transparent)
         isMobile -> Modifier.background(
             Brush.radialGradient(
-                colors = listOf(XuperCrimsonDark.copy(alpha = 0.45f), CinemaBackground, CinemaVoid)
+                colors = listOf(AppCrimsonDark.copy(alpha = 0.45f), CinemaBackground, CinemaVoid)
             )
         )
         else -> Modifier.background(CinemaBackground)
@@ -248,7 +248,7 @@ class HomeTvFocusBridge {
  *   and reachable via D-pad without clipping or scroll focus loss.
  */
 @Composable
-fun XuperSideNavigationRail(
+fun AppSideNavigationRail(
     activeTab: HomeTab,
     onSelectTab: (HomeTab) -> Unit,
     onOpenSearch: () -> Unit,
@@ -358,7 +358,7 @@ fun XuperSideNavigationRail(
                     Text(
                         text = " +",
                         style = MaterialTheme.typography.titleSmall,
-                        color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else XuperGold,
+                        color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -384,7 +384,7 @@ fun XuperSideNavigationRail(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            XuperIconButton(
+            AppIconButton(
                 icon = Icons.Filled.Search,
                 contentDescription = stringResource(R.string.action_search),
                 onClick = {
@@ -402,7 +402,7 @@ fun XuperSideNavigationRail(
                         down = firstTabRequester
                     }
             )
-            XuperIconButton(
+            AppIconButton(
                 icon = Icons.Filled.Bookmark,
                 contentDescription = stringResource(R.string.action_mylist),
                 onClick = {
@@ -420,7 +420,7 @@ fun XuperSideNavigationRail(
                         down = firstTabRequester
                     }
             )
-            XuperIconButton(
+            AppIconButton(
                 icon = Icons.Filled.Settings,
                 contentDescription = stringResource(R.string.action_settings),
                 onClick = {
@@ -475,7 +475,7 @@ fun XuperSideNavigationRail(
                     if (idx == entries.lastIndex) tabRequester else focusBridge.requesterForTab(entries[idx + 1])
                 }
                 val tabKey = "rail_tab_${tab.name}"
-                XuperTvPillButton(
+                AppPillButton(
                     text = label,
                     icon = icon,
                     onClick = {
@@ -520,7 +520,7 @@ fun XuperSideNavigationRail(
 }
 
 @Composable
-fun XuperMobileTopBar(
+fun AppMobileTopBar(
     activeTab: HomeTab,
     activeDownloadCount: Int = 0,
     onSelectTab: (HomeTab) -> Unit,
@@ -571,7 +571,7 @@ fun XuperMobileTopBar(
                         Text(
                             text = " +",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else XuperGold,
+                            color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
@@ -583,14 +583,14 @@ fun XuperMobileTopBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = stringResource(R.string.action_search),
                     onClick = onOpenSearch,
                     testTag = "top_search_button"
                 )
                 Box {
-                    XuperIconButton(
+                    AppIconButton(
                         icon = Icons.Filled.Download,
                         contentDescription = stringResource(R.string.action_downloads),
                         onClick = onOpenDownloads,
@@ -604,7 +604,7 @@ fun XuperMobileTopBar(
                                 .align(Alignment.TopEnd)
                                 .size(16.dp)
                                 .clip(CircleShape)
-                                .background(XuperCrimsonBright),
+                                .background(AppCrimsonBright),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -617,13 +617,13 @@ fun XuperMobileTopBar(
                         }
                     }
                 }
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.Filled.Bookmark,
                     contentDescription = stringResource(R.string.action_mylist),
                     onClick = onOpenMyList,
                     testTag = "top_mylist_button"
                 )
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.Filled.Settings,
                     contentDescription = stringResource(R.string.action_settings),
                     onClick = onOpenSettings,
@@ -657,7 +657,7 @@ fun XuperMobileTopBar(
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
                     HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.SmartDisplay
                 }
-                XuperTvPillButton(
+                AppPillButton(
                     text = label,
                     icon = icon,
                     onClick = { onSelectTab(tab) },
@@ -677,7 +677,7 @@ fun XuperMobileTopBar(
 }
 
 @Composable
-fun XuperMobileBottomNavBar(
+fun AppMobileBottomNavBar(
     activeTab: HomeTab,
     onSelectTab: (HomeTab) -> Unit,
     onOpenSearch: () -> Unit,
@@ -700,9 +700,9 @@ fun XuperMobileBottomNavBar(
             label = { Text("Inicio", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             modifier = Modifier.testTag("bottom_nav_home"),
             colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = XuperCrimsonBright,
+                selectedIconColor = AppCrimsonBright,
                 selectedTextColor = TextPrimary,
-                indicatorColor = XuperCrimson.copy(alpha = 0.25f),
+                indicatorColor = AppCrimson.copy(alpha = 0.25f),
                 unselectedIconColor = TextSecondary,
                 unselectedTextColor = TextSecondary
             )
@@ -714,9 +714,9 @@ fun XuperMobileBottomNavBar(
             label = { Text("TV Vivo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             modifier = Modifier.testTag("bottom_nav_live"),
             colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = XuperCrimsonBright,
+                selectedIconColor = AppCrimsonBright,
                 selectedTextColor = TextPrimary,
-                indicatorColor = XuperCrimson.copy(alpha = 0.25f),
+                indicatorColor = AppCrimson.copy(alpha = 0.25f),
                 unselectedIconColor = TextSecondary,
                 unselectedTextColor = TextSecondary
             )

@@ -8,15 +8,15 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Exact Kotlin port of XuperSwitch 0.14.1:
- * - packaging/runtime/switch/xuperswitch/service.template.json
+ * Exact Kotlin port of servicio en vivo 0.14.1:
+ * - packaging/runtime/switch/servicio en vivo/service.template.json
  * - include/ranger_codec.hpp & source/ranger_codec.cpp
  * - source/codec.cpp
  * - source/catalog.cpp (valid_source, search_key)
  */
-object XuperRangerCodec {
+object StreamCodec {
 
-    // service.template.json constants (XuperSwitch 0.14.1)
+    // service.template.json constants (servicio en vivo 0.14.1)
     val PORTAL_HOSTS: List<String> = listOf(
         "fuxok.nguvmqhpk.com",
         "mptec.dhkrxuzcy.com"

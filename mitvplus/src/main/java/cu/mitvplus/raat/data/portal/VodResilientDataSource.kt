@@ -26,7 +26,7 @@ data class VodMirrorEndpoint(
 )
 
 /**
- * Resilient HTTP Range chunked [DataSource.Factory] modeled after `XUPER-HYDRA-PORT-WEBOS`'s
+ * Resilient HTTP Range chunked [DataSource.Factory] modeled after `cliente base`'s
  * Range-forwarding proxy and hardened for Starlink Mini handovers + FireTV playback:
  *
  * - Reads progressive VOD files (`.mp4`, `.mkv`, `.ts`) in bounded 3 MB Range bursts on
@@ -34,7 +34,7 @@ data class VodMirrorEndpoint(
  * - Retries transient Starlink packet loss / timeouts / socket resets at the exact byte offset
  *   without throwing errors up to ExoPlayer's `ProgressiveMediaPeriod` (which would otherwise
  *   trigger extractor re-seeks or timeline jumps).
- * - Seamlessly fails over across healthy Magis/CDN mirror endpoints mid-playback using each
+ * - Seamlessly fails over across healthy portal/CDN mirror endpoints mid-playback using each
  *   mirror's own signed `Content-Auth` headers while keeping the logical stream URI stable
  *   for `SimpleCache`.
  */

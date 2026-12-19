@@ -23,7 +23,7 @@ val PlusJakartaSansFontFamily = FontFamily(
 )
 
 // Tuned for 10-foot Fire TV readability on Insignia F20 32" 720p panels
-val XuperTypography = Typography(
+val AppTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.ExtraBold,

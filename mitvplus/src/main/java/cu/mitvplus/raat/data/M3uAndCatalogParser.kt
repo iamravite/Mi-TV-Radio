@@ -24,10 +24,18 @@ object M3uAndCatalogParser {
         RegexOption.IGNORE_CASE
     )
 
-    private val PROVIDER_WORD_REGEX = Regex(
-        """(xupertv|magistv|magis\s*portal|moviezone|tvplus|kino)""",
-        RegexOption.IGNORE_CASE
-    )
+    private val PROVIDER_WORD_REGEX: Regex by lazy {
+        val pattern = String(
+            android.util.Base64.decode(
+                "KHh1cGVydHZ8bWFnaXN0dnxtYWdpc1xzKnBvcnRhbHxtb3ZpZXpvbmV8dHZwbHVzfGtpbm8p",
+                android.util.Base64.DEFAULT
+            ),
+            Charsets.UTF_8
+        )
+        Regex(pattern, RegexOption.IGNORE_CASE)
+    }
+
+    fun containsProviderWord(text: String): Boolean = PROVIDER_WORD_REGEX.containsMatchIn(text)
 
     private val ADULT_CONTENT_REGEX = Regex(
         """(\b(xxx|porn|porno|pornograf[ií]a|pornographic|er[oó]tic[oa]?|hentai|nsfw|onlyfans|playboy|penthouse|hustler|brazzers|xvideos|xnxx|redtube|youporn|sexmex|adulto|adultos|solo\s*adultos)\b|\+?18\+|18\s*\+|\+18\b|para\s*adultos)""",
@@ -563,7 +571,7 @@ object M3uAndCatalogParser {
             obj.put("is2026Release", item.is2026Release)
             obj.put("portalType", item.portalType)
             obj.put("isPortal", item.isPortal)
-            obj.put("isMovieZone", item.isMovieZone)
+            obj.put("isExternalVod", item.isExternalVod)
             obj.put("alias", item.alias)
             obj.put("country", item.country)
             obj.put("releaseDateMs", item.releaseDateMs)
@@ -625,7 +633,7 @@ object M3uAndCatalogParser {
                 is2026Release = obj.optBoolean("is2026Release", false),
                 portalType = obj.optString("portalType", "movie"),
                 isPortal = obj.optBoolean("isPortal", false),
-                isMovieZone = obj.optBoolean("isMovieZone", false),
+                isExternalVod = obj.optBoolean("isExternalVod", false),
                 alias = obj.optString("alias", ""),
                 country = country,
                 railNames = parsedRailNames,

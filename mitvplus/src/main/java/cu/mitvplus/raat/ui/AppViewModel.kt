@@ -142,7 +142,7 @@ data class PrecomputedSearchResults(
             partialMovies.size + partialSeries.size + youtubeResults.size
 }
 
-data class XuperUiState(
+data class AppUiState(
     val backStack: List<AppScreen> = listOf(AppScreen.Welcome),
     val activeTab: HomeTab = HomeTab.FEATURED,
     val activePlayback: PlayerTarget? = null,
@@ -196,7 +196,7 @@ data class XuperUiState(
         get() = backStack.lastOrNull() ?: AppScreen.Home
 }
 
-class XuperViewModel(application: Application) : AndroidViewModel(application) {
+class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val prefsRepo = PreferencesRepository(appContext)
@@ -212,8 +212,8 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
 
     val downloadTasks: StateFlow<List<DownloadTaskRecord>> = downloadQueue.tasksFlow
 
-    private val _uiState = MutableStateFlow(XuperUiState())
-    val uiState: StateFlow<XuperUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(AppUiState())
+    val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     private data class TabVodProjection(
         val filtered: List<MediaItem>,
@@ -878,7 +878,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                 ?: findMediaById(entry.mediaId)
                 ?: WatchHistoryHelper.toMediaItem(entry)
                 ?: return@mapNotNull null
-            if (!media.isPortal && !media.isMovieZone && !media.isYouTube && !media.streamUrl.startsWith("http")) {
+            if (!media.isPortal && !media.isExternalVod && !media.isYouTube && !media.streamUrl.startsWith("http")) {
                 return@mapNotNull null
             }
             entry to media
@@ -886,7 +886,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (resolvedMediaList.isEmpty()) return null
 
         val detailNeedsFetch = resolvedMediaList.filter { (_, media) ->
-            (media.isPortal || media.isMovieZone) && (
+            (media.isPortal || media.isExternalVod) && (
                 (media.isSeriesLike && media.seasons.isEmpty()) ||
                     media.posterUrl.isBlank() ||
                     media.synopsis.isBlank() ||
@@ -1398,7 +1398,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         if (candidate != existing) {
             replaceItemInState(candidate)
         }
-        if (!candidate.isPortal && !candidate.isMovieZone) return
+        if (!candidate.isPortal && !candidate.isExternalVod) return
 
         val needsCoreMeta = (candidate.isSeriesLike && candidate.seasons.isEmpty()) ||
             candidate.posterUrl.isBlank() ||
@@ -1708,7 +1708,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         )
         if ((episodeToPlay != null || effectiveItem.isSeriesLike) &&
             effectiveItem.seasons.isEmpty() &&
-            (effectiveItem.isPortal || effectiveItem.isMovieZone)
+            (effectiveItem.isPortal || effectiveItem.isExternalVod)
         ) {
             loadDetailIfNeeded(effectiveItem.id)
         }
@@ -1891,7 +1891,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun computeVisibleLiveChannelsSnapshot(
-        state: XuperUiState,
+        state: AppUiState,
         prefs: UserPreferencesState,
         knownSnap: List<LiveChannel>,
         m3uSnap: List<LiveChannel>,

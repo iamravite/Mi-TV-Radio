@@ -38,10 +38,10 @@ data class SeasonalPalette(
         val colors = when {
             prideColors.isNotEmpty() -> prideColors
             season == ActiveSeason.CHRISTMAS -> listOf(
-                XuperCrimsonBright,
+                AppCrimsonBright,
                 accentSecondary,
                 accentPrimary,
-                XuperCrimsonBright
+                AppCrimsonBright
             )
             else -> listOf(
                 accentPrimary.copy(alpha = 0.25f),
@@ -71,9 +71,9 @@ object SeasonalThemeResolver {
         shortBadgeLabel = "",
         splashGreeting = "",
         backgroundResId = null,
-        accentPrimary = XuperCrimsonBright,
-        accentSecondary = XuperGold,
-        ambientGlowTop = XuperCrimsonDark.copy(alpha = 0.24f),
+        accentPrimary = AppCrimsonBright,
+        accentSecondary = AppGold,
+        ambientGlowTop = AppCrimsonDark.copy(alpha = 0.24f),
         ambientGlowBottom = CinemaVoid,
         borderHighlight = CinemaBorder,
         badgeBackground = CinemaSurfaceHigh

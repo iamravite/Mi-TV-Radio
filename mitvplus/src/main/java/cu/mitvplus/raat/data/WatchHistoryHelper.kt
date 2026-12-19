@@ -40,7 +40,7 @@ object WatchHistoryHelper {
             durationMinutes = episode?.durationMinutes?.takeIf { it > 0 } ?: item.durationMinutes,
             portalType = portalType,
             isPortal = if (isYouTube) false else item.isPortal,
-            isMovieZone = if (isYouTube) false else item.isMovieZone,
+            isExternalVod = if (isYouTube) false else item.isExternalVod,
             streamUrl = item.streamUrl,
             episodeTitle = cleanEpTitle,
             seasonNumber = episode?.seasonNumber ?: 1,
@@ -84,7 +84,7 @@ object WatchHistoryHelper {
                 streamUrl = ytStreamUrl,
                 portalType = "youtube",
                 isPortal = false,
-                isMovieZone = false,
+                isExternalVod = false,
                 landscapeUrl = thumb,
                 youtubeChannelId = entry.youtubeChannelId,
                 youtubeChannelName = entry.youtubeChannelName,
@@ -107,7 +107,7 @@ object WatchHistoryHelper {
         val cleanStreamUrl = entry.streamUrl.trim()
             .takeUnless { it.contains("placeholder.internal", ignoreCase = true) }
             .orEmpty()
-        val isMz = entry.isMovieZone || cu.mitvplus.raat.data.portal.MovieZoneClient.isMovieZoneId(entry.mediaId)
+        val isMz = entry.isExternalVod || cu.mitvplus.raat.data.portal.VodMirrorClient.isVodMirrorId(entry.mediaId)
         val isPortalEntry = (entry.isPortal || cleanStreamUrl.isBlank()) && !isMz
         return MediaItem(
             id = entry.mediaId,
@@ -127,7 +127,7 @@ object WatchHistoryHelper {
             streamUrl = cleanStreamUrl,
             portalType = if (isSeries) "teleplay" else entry.portalType.ifBlank { "movie" },
             isPortal = isPortalEntry,
-            isMovieZone = isMz
+            isExternalVod = isMz
         )
     }
 

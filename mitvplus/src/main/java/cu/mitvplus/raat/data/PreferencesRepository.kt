@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.xuperDataStore by preferencesDataStore(name = "xupertv_firetv_prefs")
+private val Context.appDataStore by preferencesDataStore(name = "mitvplus_prefs")
 
 class PreferencesRepository(private val context: Context) {
 
@@ -73,7 +73,7 @@ class PreferencesRepository(private val context: Context) {
         val UNSTABLE_NETWORK_MODE = booleanPreferencesKey("unstable_network_mode")
     }
 
-    val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferencesState> = context.appDataStore.data.map { prefs ->
         val storedM3u = parseM3uSources(prefs[Keys.M3U_SOURCES_JSON])
         val m3uSources = mergePresetM3uSources(storedM3u)
         val ytSeeded = prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] == true
@@ -110,7 +110,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun toggleChannelFavorite(channelId: String) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val current = prefs[Keys.FAVORITE_CHANNELS]?.toMutableSet() ?: mutableSetOf()
             if (!current.add(channelId)) current.remove(channelId)
             prefs[Keys.FAVORITE_CHANNELS] = current
@@ -119,7 +119,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun seedDefaultChannelFavorites(newChannelIds: Set<String>, newlySeededKeys: Set<String>) {
         if (newChannelIds.isEmpty() && newlySeededKeys.isEmpty()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val existingSeeded = prefs[Keys.SEEDED_DEFAULT_FAVORITE_KEYS]?.toMutableSet() ?: mutableSetOf()
             val addedKeys = newlySeededKeys.filterNot { it in existingSeeded }
             if (addedKeys.isEmpty()) return@edit
@@ -133,13 +133,13 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setFavoriteSortOrder(order: FavoriteSortOrder) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs[Keys.FAVORITE_SORT_ORDER] = order.name
         }
     }
 
     suspend fun toggleMyList(mediaId: String) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val current = prefs[Keys.MY_LIST_IDS]?.toMutableSet() ?: mutableSetOf()
             if (!current.add(mediaId)) current.remove(mediaId)
             prefs[Keys.MY_LIST_IDS] = current
@@ -147,7 +147,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveWatchProgress(entry: WatchHistoryEntry) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val map = parseWatchHistory(prefs[Keys.WATCH_HISTORY_JSON]).toMutableMap()
             val prev = map[entry.mediaId]
             val sameEpisode = entry.episodeId != null && entry.episodeId == prev?.episodeId
@@ -167,7 +167,7 @@ class PreferencesRepository(private val context: Context) {
                     entry.episodeSeriesId
                 },
                 isPortal = entry.isPortal || (prev?.isPortal == true),
-                isMovieZone = entry.isMovieZone || (prev?.isMovieZone == true),
+                isExternalVod = entry.isExternalVod || (prev?.isExternalVod == true),
                 portalType = when {
                     entry.portalType.equals("youtube", ignoreCase = true) ||
                         prev?.portalType.equals("youtube", ignoreCase = true) -> "youtube"
@@ -194,7 +194,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun recordLiveChannelWatched(channel: LiveChannel) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs[Keys.LAST_WATCHED_CHANNEL_ID] = channel.id
             val existing = parseRecentLiveChannels(prefs[Keys.RECENT_LIVE_CHANNELS_JSON])
             val updated = (listOf(channel) + existing.filterNot { it.id == channel.id }).take(12)
@@ -213,7 +213,7 @@ class PreferencesRepository(private val context: Context) {
                         put("isAdult", ch.isAdult)
                         put("channelCode", ch.channelCode)
                         put("isPortal", ch.isPortal)
-                        put("isTvPlus", ch.isTvPlus)
+                        put("isSportsBridge", ch.isSportsBridge)
                     }
                 )
             }
@@ -231,7 +231,7 @@ class PreferencesRepository(private val context: Context) {
         subtitleBackground: SubtitleBackground? = null
     ) {
         if (mediaId.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             if (audioLanguage != null || subtitleEnabled != null || subtitleLanguage != null) {
                 val map = parsePerTitleAudioSubs(prefs[Keys.PER_TITLE_AUDIO_SUB_JSON]).toMutableMap()
                 val existing = map.remove(mediaId) ?: VodTitleAudioSubOverride()
@@ -272,7 +272,7 @@ class PreferencesRepository(private val context: Context) {
         subtitleBackground: SubtitleBackground? = null
     ) {
         if (channelId.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             if (subtitleEnabled != null || subtitleTrackId != null || subtitleLanguage != null) {
                 val map = parsePerChannelSubtitles(prefs[Keys.PER_CHANNEL_SUBTITLES_JSON]).toMutableMap()
                 val existing = map.remove(channelId) ?: LiveChannelSubtitleOverride()
@@ -304,7 +304,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPerChannelResolution(channelId: String, heightPx: Int) {
         if (channelId.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val map = parsePerChannelResolutions(prefs[Keys.PER_CHANNEL_RESOLUTION_JSON]).toMutableMap()
             map.remove(channelId)
             map[channelId] = heightPx.coerceAtLeast(0)
@@ -320,20 +320,20 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun clearPerChannelResolutions() {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs.remove(Keys.PER_CHANNEL_RESOLUTION_JSON)
         }
     }
 
     suspend fun clearWatchHistory() {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs.remove(Keys.WATCH_HISTORY_JSON)
         }
     }
 
     suspend fun removeWatchHistoryEntry(mediaId: String) {
         if (mediaId.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val historyMap = parseWatchHistory(prefs[Keys.WATCH_HISTORY_JSON]).toMutableMap()
             if (historyMap.remove(mediaId) != null) {
                 if (historyMap.isEmpty()) {
@@ -347,7 +347,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun removeSavedTitle(mediaId: String) {
         if (mediaId.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val myList = prefs[Keys.MY_LIST_IDS]?.toMutableSet()
             if (myList != null && myList.remove(mediaId)) {
                 prefs[Keys.MY_LIST_IDS] = myList
@@ -381,7 +381,7 @@ class PreferencesRepository(private val context: Context) {
                     put("durationMinutes", item.durationMinutes)
                     put("portalType", item.portalType)
                     put("isPortal", item.isPortal)
-                    put("isMovieZone", item.isMovieZone)
+                    put("isExternalVod", item.isExternalVod)
                     put("streamUrl", item.streamUrl)
                     put("episodeTitle", item.episodeTitle)
                     put("seasonNumber", item.seasonNumber)
@@ -409,7 +409,7 @@ class PreferencesRepository(private val context: Context) {
         subtitleBackground: SubtitleBackground? = null,
         seasonalThemeMode: SeasonalThemeMode? = null
     ) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             preferredResolutionHeight?.let { prefs[Keys.PREFERRED_RESOLUTION_HEIGHT] = it }
             aspectRatio?.let { prefs[Keys.ASPECT_RATIO] = it.name }
             subtitleEnabled?.let { prefs[Keys.SUBTITLE_ENABLED] = it }
@@ -428,19 +428,19 @@ class PreferencesRepository(private val context: Context) {
             "doh", "secure", "seguro" -> "doh"
             else -> "auto"
         }
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs[Keys.DNS_MODE] = normalized
         }
     }
 
     suspend fun setUnstableNetworkMode(enabled: Boolean) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             prefs[Keys.UNSTABLE_NETWORK_MODE] = enabled
         }
     }
 
     suspend fun saveM3uSources(sources: List<M3uAddonSource>) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val arr = JSONArray()
             sources.forEach { s ->
                 arr.put(
@@ -463,7 +463,7 @@ class PreferencesRepository(private val context: Context) {
         var sig = ""
         var ackFp = ""
         var pendingFp = ""
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             sig = prefs[Keys.INSTALLED_APK_SIGNATURE].orEmpty()
             ackFp = prefs[Keys.ACKNOWLEDGED_RELEASE_FINGERPRINT].orEmpty()
             pendingFp = prefs[Keys.PENDING_INSTALLED_RELEASE_FINGERPRINT].orEmpty()
@@ -476,7 +476,7 @@ class PreferencesRepository(private val context: Context) {
         acknowledgedFingerprint: String? = null,
         pendingInstalledFingerprint: String? = null
     ) {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             installedSignature?.let { prefs[Keys.INSTALLED_APK_SIGNATURE] = it }
             acknowledgedFingerprint?.let { prefs[Keys.ACKNOWLEDGED_RELEASE_FINGERPRINT] = it }
             pendingInstalledFingerprint?.let { prefs[Keys.PENDING_INSTALLED_RELEASE_FINGERPRINT] = it }
@@ -516,7 +516,7 @@ class PreferencesRepository(private val context: Context) {
                     durationMinutes = obj.optInt("durationMinutes", 95),
                     portalType = obj.optString("portalType", "movie"),
                     isPortal = obj.optBoolean("isPortal", false),
-                    isMovieZone = obj.optBoolean("isMovieZone", false),
+                    isExternalVod = obj.optBoolean("isExternalVod", false),
                     streamUrl = cleanStreamUrl,
                     episodeTitle = episodeTitle,
                     seasonNumber = obj.optInt("seasonNumber", 1),
@@ -560,7 +560,7 @@ class PreferencesRepository(private val context: Context) {
                     isAdult = false,
                     channelCode = obj.optString("channelCode", ""),
                     isPortal = obj.optBoolean("isPortal", false),
-                    isTvPlus = obj.optBoolean("isTvPlus", false)
+                    isSportsBridge = obj.optBoolean("isSportsBridge", false)
                 )
             }
             list
@@ -673,7 +673,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun ensureDefaultYouTubeSubscriptionsSeeded() {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] == true) return@edit
             val current = parseYouTubeSubscriptions(prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON])
             if (current.isEmpty()) {
@@ -688,7 +688,7 @@ class PreferencesRepository(private val context: Context) {
         val cleanId = subscription.channelId.trim()
         val cleanHandle = subscription.normalizedHandle
         if (cleanName.isBlank() && cleanId.isBlank() && cleanHandle.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
                 prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
             ) {
@@ -717,7 +717,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun unsubscribeYouTubeChannel(channelId: String, handle: String = "", name: String = "") {
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
                 prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
             ) {
@@ -738,7 +738,7 @@ class PreferencesRepository(private val context: Context) {
         resolvedAvatarUrl: String
     ) {
         if (resolvedChannelId.isBlank() && resolvedAvatarUrl.isBlank()) return
-        context.xuperDataStore.edit { prefs ->
+        context.appDataStore.edit { prefs ->
             val current = if (prefs[Keys.YOUTUBE_DEFAULT_SUBS_SEEDED] != true &&
                 prefs[Keys.YOUTUBE_SUBSCRIPTIONS_JSON].isNullOrBlank()
             ) {

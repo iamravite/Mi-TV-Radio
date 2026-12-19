@@ -69,7 +69,7 @@ import cu.mitvplus.raat.data.DownloadFormatting
 import cu.mitvplus.raat.data.DownloadStatus
 import cu.mitvplus.raat.data.DownloadTaskRecord
 import cu.mitvplus.raat.data.VodDownloadQueueManager
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
@@ -82,10 +82,10 @@ import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 
 private enum class DownloadFilterTab(val label: String) {
     ALL("Todas"),
@@ -169,7 +169,7 @@ fun DownloadManagerScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                XuperTvPillButton(
+                AppPillButton(
                     text = stringResource(R.string.action_back),
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     onClick = onBack,
@@ -189,7 +189,7 @@ fun DownloadManagerScreen(
                     Text(
                         text = "$activeCount en curso · $completedCount completadas",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (activeCount > 0) XuperGold else TextSecondary,
+                        color = if (activeCount > 0) AppGold else TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -200,7 +200,7 @@ fun DownloadManagerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (failedCount > 0) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Reintentar ($failedCount)",
                         icon = Icons.Filled.Refresh,
                         isSelected = true,
@@ -211,7 +211,7 @@ fun DownloadManagerScreen(
                     )
                 }
                 if (hasFinished) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Limpiar",
                         icon = Icons.Filled.DeleteSweep,
                         onClick = onClearFinished,
@@ -229,7 +229,7 @@ fun DownloadManagerScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             items(DownloadFilterTab.entries) { tab ->
-                XuperTvPillButton(
+                AppPillButton(
                     text = tab.label,
                     isSelected = activeFilter == tab,
                     onClick = { activeFilter = tab },
@@ -260,13 +260,13 @@ fun DownloadManagerScreen(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(XuperCrimson.copy(alpha = 0.22f)),
+                            .background(AppCrimson.copy(alpha = 0.22f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Download,
                             contentDescription = null,
-                            tint = XuperGold,
+                            tint = AppGold,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -335,10 +335,10 @@ private fun DownloadTaskCard(
 ) {
     val context = LocalContext.current
     val statusColor = when (task.status) {
-        DownloadStatus.DOWNLOADING -> XuperGold
+        DownloadStatus.DOWNLOADING -> AppGold
         DownloadStatus.QUEUED, DownloadStatus.PAUSED -> StatusAmber
         DownloadStatus.COMPLETED -> LiveEmerald
-        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> XuperCrimsonBright
+        DownloadStatus.FAILED, DownloadStatus.CANCELLED -> AppCrimsonBright
     }
     val statusLabel = when (task.status) {
         DownloadStatus.QUEUED -> "En cola"
@@ -356,7 +356,7 @@ private fun DownloadTaskCard(
             .background(CinemaSurfaceElevated.copy(alpha = 0.85f))
             .border(
                 width = 1.dp,
-                color = if (task.status == DownloadStatus.DOWNLOADING) XuperGold.copy(alpha = 0.55f) else CinemaBorder,
+                color = if (task.status == DownloadStatus.DOWNLOADING) AppGold.copy(alpha = 0.55f) else CinemaBorder,
                 shape = RoundedCornerShape(16.dp)
             )
             .padding(14.dp)
@@ -392,7 +392,7 @@ private fun DownloadTaskCard(
                     Icon(
                         imageVector = Icons.Filled.Download,
                         contentDescription = null,
-                        tint = XuperGold,
+                        tint = AppGold,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -461,7 +461,7 @@ private fun DownloadTaskCard(
                         Text(
                             text = task.resolutionLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = XuperGold,
+                            color = AppGold,
                             maxLines = 1
                         )
                     }
@@ -524,7 +524,7 @@ private fun DownloadTaskCard(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = if (task.status == DownloadStatus.PAUSED) StatusAmber else XuperGold,
+                    color = if (task.status == DownloadStatus.PAUSED) StatusAmber else AppGold,
                     trackColor = CinemaVoid
                 )
                 Row(
@@ -540,7 +540,7 @@ private fun DownloadTaskCard(
                     Text(
                         text = "$speed$eta",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (task.status == DownloadStatus.PAUSED || !task.errorMessage.isNullOrBlank()) StatusAmber else XuperGold,
+                        color = if (task.status == DownloadStatus.PAUSED || !task.errorMessage.isNullOrBlank()) StatusAmber else AppGold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
@@ -607,7 +607,7 @@ private fun DownloadTaskCard(
                 Text(
                     text = "${task.errorMessage}$suffix",
                     style = MaterialTheme.typography.bodySmall,
-                    color = XuperCrimsonBright
+                    color = AppCrimsonBright
                 )
             }
             if (task.status == DownloadStatus.FAILED && task.nextAutoRetryAtMs > 0L) {
@@ -629,7 +629,7 @@ private fun DownloadTaskCard(
         ) {
             when (task.status) {
                 DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Pausar",
                         icon = Icons.Filled.Pause,
                         onClick = onPause,
@@ -637,7 +637,7 @@ private fun DownloadTaskCard(
                         fontSize = 12.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Cancelar",
                         icon = Icons.Filled.Close,
                         onClick = onCancel,
@@ -647,7 +647,7 @@ private fun DownloadTaskCard(
                     )
                 }
                 DownloadStatus.PAUSED -> {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Reanudar",
                         icon = Icons.Filled.PlayArrow,
                         isSelected = true,
@@ -656,7 +656,7 @@ private fun DownloadTaskCard(
                         fontSize = 12.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Cancelar",
                         icon = Icons.Filled.Close,
                         onClick = onCancel,
@@ -667,7 +667,7 @@ private fun DownloadTaskCard(
                 }
                 DownloadStatus.COMPLETED -> {
                     if (!task.localUri.isNullOrBlank()) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Reproducir",
                             icon = Icons.Filled.PlayArrow,
                             isSelected = true,
@@ -677,7 +677,7 @@ private fun DownloadTaskCard(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Quitar",
                         icon = Icons.Filled.Close,
                         onClick = onRemove,
@@ -687,7 +687,7 @@ private fun DownloadTaskCard(
                     )
                 }
                 DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Reintentar",
                         icon = Icons.Filled.Refresh,
                         isSelected = true,
@@ -696,7 +696,7 @@ private fun DownloadTaskCard(
                         fontSize = 12.sp,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Quitar",
                         icon = Icons.Filled.Close,
                         onClick = onRemove,

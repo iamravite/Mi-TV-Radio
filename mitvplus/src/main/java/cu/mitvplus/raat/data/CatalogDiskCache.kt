@@ -140,7 +140,7 @@ object CatalogDiskCache {
                 return@runCatching
             }
             val current = readVodTabCatalogs(filesDir).toMutableMap()
-            current[tab] = items.filter { it.isPortal || it.isMovieZone }.ifEmpty { items }
+            current[tab] = items.filter { it.isPortal || it.isExternalVod }.ifEmpty { items }
             val root = JSONObject()
             for ((k, list) in current) {
                 root.put(k.name, JSONArray(M3uAndCatalogParser.serializeCatalogCacheJson(list)))
@@ -382,7 +382,7 @@ object CatalogDiskCache {
             obj.put("sourceId", ch.sourceId)
             obj.put("channelCode", ch.channelCode)
             obj.put("isPortal", ch.isPortal)
-            obj.put("isTvPlus", ch.isTvPlus)
+            obj.put("isSportsBridge", ch.isSportsBridge)
             if (ch.httpHeaders.isNotEmpty()) {
                 val headersObj = JSONObject()
                 for ((k, v) in ch.httpHeaders) {
@@ -462,7 +462,7 @@ object CatalogDiskCache {
                 qualityVariants = variants,
                 channelCode = obj.optString("channelCode", ""),
                 isPortal = obj.optBoolean("isPortal", false),
-                isTvPlus = obj.optBoolean("isTvPlus", false),
+                isSportsBridge = obj.optBoolean("isSportsBridge", false),
                 httpHeaders = headersMap
             )
         }

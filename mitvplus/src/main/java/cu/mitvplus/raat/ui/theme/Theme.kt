@@ -7,15 +7,15 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val XuperDarkColorScheme = darkColorScheme(
-    primary = XuperCrimson,
+private val AppDarkColorScheme = darkColorScheme(
+    primary = AppCrimson,
     onPrimary = TextPrimary,
-    primaryContainer = XuperCrimsonDark,
+    primaryContainer = AppCrimsonDark,
     onPrimaryContainer = TextPrimary,
-    secondary = XuperGold,
+    secondary = AppGold,
     onSecondary = CinemaVoid,
     secondaryContainer = CinemaSurfaceHigh,
-    onSecondaryContainer = XuperGold,
+    onSecondaryContainer = AppGold,
     tertiary = LiveEmerald,
     onTertiary = CinemaVoid,
     background = CinemaBackground,
@@ -28,7 +28,7 @@ private val XuperDarkColorScheme = darkColorScheme(
     outlineVariant = CinemaSurfaceHigh
 )
 
-val XuperShapes = Shapes(
+val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(14.dp),
@@ -36,13 +36,13 @@ val XuperShapes = Shapes(
 )
 
 @Composable
-fun XuperTVTheme(
+fun MiTvPlusTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = XuperDarkColorScheme,
-        typography = XuperTypography,
-        shapes = XuperShapes,
+        colorScheme = AppDarkColorScheme,
+        typography = AppTypography,
+        shapes = AppShapes,
         content = content
     )
 }

@@ -121,8 +121,8 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.ui.PortalSessionInfoUiState
 import cu.mitvplus.raat.ui.SettingsPanel
-import cu.mitvplus.raat.ui.components.XuperPosterCard
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppPosterCard
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvLeftEdgeBackTo
@@ -143,11 +143,11 @@ import cu.mitvplus.raat.ui.theme.SubtitleYellow
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
-import cu.mitvplus.raat.ui.theme.XuperGoldDeep
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
+import cu.mitvplus.raat.ui.theme.AppGoldDeep
 
 @Composable
 fun SettingsScreen(
@@ -282,7 +282,7 @@ fun SettingsScreen(
         isMobile -> Modifier.background(
             Brush.radialGradient(
                 colors = listOf(
-                    XuperCrimsonDark.copy(alpha = 0.22f),
+                    AppCrimsonDark.copy(alpha = 0.22f),
                     CinemaBackground,
                     CinemaVoid
                 )
@@ -309,7 +309,7 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = stringResource(R.string.action_back),
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         onClick = onBack,
@@ -338,7 +338,7 @@ fun SettingsScreen(
                             SettingsPanel.DIAGNOSTICS -> "Diagnóstico"
                             SettingsPanel.ABOUT -> "Acerca de"
                         }
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = shortLabel,
                             isSelected = activePanel == panel,
                             onClick = { activePanel = panel },
@@ -416,7 +416,7 @@ fun SettingsScreen(
                             onRunDiagnostics = onRunDiagnostics
                         )
 
-                        SettingsPanel.ABOUT -> AboutXuperPanel(
+                        SettingsPanel.ABOUT -> AboutAppPanel(
                             updateState = updateState,
                             onCheckForUpdates = onCheckForUpdates,
                             onDownloadAndInstallUpdate = onDownloadAndInstallUpdate
@@ -448,7 +448,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = stringResource(R.string.action_back),
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             onClick = onBack,
@@ -617,7 +617,7 @@ fun SettingsScreen(
                             onRunDiagnostics = onRunDiagnostics
                         )
 
-                        SettingsPanel.ABOUT -> AboutXuperPanel(
+                        SettingsPanel.ABOUT -> AboutAppPanel(
                             updateState = updateState,
                             scrollState = aboutScrollState,
                             entryRequester = activeEntryRequester,
@@ -700,14 +700,14 @@ private fun SettingsSidebarItem(
     val borderColor = if (isTv) {
         when {
             isFocused -> FocusRingWhite
-            isSelected -> XuperCrimsonBright
+            isSelected -> AppCrimsonBright
             else -> CinemaBorder.copy(alpha = 0.55f)
         }
     } else {
         val animated by animateColorAsState(
             targetValue = when {
                 isFocused -> FocusRingWhite
-                isSelected -> XuperCrimsonBright.copy(alpha = 0.85f)
+                isSelected -> AppCrimsonBright.copy(alpha = 0.85f)
                 else -> CinemaBorder.copy(alpha = 0.55f)
             },
             animationSpec = tween(100),
@@ -717,18 +717,18 @@ private fun SettingsSidebarItem(
     }
     val bgModifier = if (isTv) {
         val solidColor = when {
-            isFocused -> XuperCrimsonBright
-            isSelected -> XuperCrimsonDark.copy(alpha = 0.72f)
+            isFocused -> AppCrimsonBright
+            isSelected -> AppCrimsonDark.copy(alpha = 0.72f)
             else -> CinemaSurfaceElevated
         }
         Modifier.background(solidColor)
     } else {
         val bgBrush = when {
             isFocused -> Brush.horizontalGradient(
-                listOf(XuperCrimsonBright.copy(alpha = 0.92f), XuperCrimsonDark.copy(alpha = 0.95f))
+                listOf(AppCrimsonBright.copy(alpha = 0.92f), AppCrimsonDark.copy(alpha = 0.95f))
             )
             isSelected -> Brush.horizontalGradient(
-                listOf(XuperCrimson.copy(alpha = 0.28f), CinemaSurfaceHigh.copy(alpha = 0.90f))
+                listOf(AppCrimson.copy(alpha = 0.28f), CinemaSurfaceHigh.copy(alpha = 0.90f))
             )
             else -> Brush.horizontalGradient(
                 listOf(CinemaSurfaceElevated.copy(alpha = 0.58f), CinemaSurface.copy(alpha = 0.72f))
@@ -779,7 +779,7 @@ private fun SettingsSidebarItem(
                 .background(
                     when {
                         isFocused -> FocusRingWhite
-                        isSelected -> XuperGold
+                        isSelected -> AppGold
                         else -> Color.Transparent
                     }
                 )
@@ -792,7 +792,7 @@ private fun SettingsSidebarItem(
                 .background(
                     when {
                         isFocused -> PureBlack.copy(alpha = 0.28f)
-                        isSelected -> XuperCrimson.copy(alpha = 0.35f)
+                        isSelected -> AppCrimson.copy(alpha = 0.35f)
                         else -> CinemaVoid.copy(alpha = 0.65f)
                     }
                 ),
@@ -803,7 +803,7 @@ private fun SettingsSidebarItem(
                 contentDescription = null,
                 tint = when {
                     isFocused -> TextPrimary
-                    isSelected -> XuperGold
+                    isSelected -> AppGold
                     else -> TextSecondary
                 },
                 modifier = Modifier.size(19.dp)
@@ -824,7 +824,7 @@ private fun SettingsSidebarItem(
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
                     isFocused -> TextPrimary.copy(alpha = 0.88f)
-                    isSelected -> XuperGold
+                    isSelected -> AppGold
                     else -> TextMuted
                 },
                 maxLines = 1,
@@ -859,16 +859,16 @@ private fun SettingsPanelHeader(
                         .clip(RoundedCornerShape(12.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(XuperCrimson.copy(alpha = 0.32f), XuperCrimsonDark.copy(alpha = 0.55f))
+                                listOf(AppCrimson.copy(alpha = 0.32f), AppCrimsonDark.copy(alpha = 0.55f))
                             )
                         )
-                        .border(1.dp, XuperCrimsonBright.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+                        .border(1.dp, AppCrimsonBright.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = XuperGold,
+                        tint = AppGold,
                         modifier = Modifier.size(if (isMobile) 20.dp else 22.dp)
                     )
                 }
@@ -935,7 +935,7 @@ private fun SettingsGroupCard(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (accentGold) XuperGold else TextSecondary,
+                        tint = if (accentGold) AppGold else TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -943,7 +943,7 @@ private fun SettingsGroupCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (accentGold) XuperGold else TextPrimary,
+                    color = if (accentGold) AppGold else TextPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -960,7 +960,7 @@ private fun SettingsGroupCard(
                         text = activeBadge,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = XuperGold,
+                        color = AppGold,
                         maxLines = 1
                     )
                 }
@@ -1020,7 +1020,7 @@ private fun PlaybackSettingsPanel(
                 ) {
                     resolutionOptions.forEachIndexed { idx, (height, label) ->
                         val displayText = if (height == 720) "$label (Recomendada)" else label
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = displayText,
                             isSelected = preferences.preferredResolutionHeight == height,
                             onClick = { onUpdatePlayback(height, null, null, null, null, null, null, null) },
@@ -1035,7 +1035,7 @@ private fun PlaybackSettingsPanel(
                         )
                     }
                     if (preferences.perChannelResolutionHeight.isNotEmpty()) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Restablecer canales (${preferences.perChannelResolutionHeight.size})",
                             onClick = onResetChannelResolutions,
                             testTag = "settings_reset_channel_res",
@@ -1065,7 +1065,7 @@ private fun PlaybackSettingsPanel(
                         } else {
                             ratio.label
                         }
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = ratioText,
                             isSelected = preferences.aspectRatioMode == ratio,
                             onClick = { onUpdatePlayback(null, ratio, null, null, null, null, null, null) },
@@ -1123,7 +1123,7 @@ private fun SubtitlesAndAudioPanel(
                 subtitle = "Valores por defecto para todos los VOD (cambiarlos en un título no altera esta configuración)",
                 icon = Icons.Filled.Subtitles,
                 trailing = {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = if (preferences.subtitleEnabled) "Activados" else "Desactivados",
                         icon = Icons.Filled.ClosedCaption,
                         isSelected = preferences.subtitleEnabled,
@@ -1218,7 +1218,7 @@ private fun SubtitlesAndAudioPanel(
                             .replace("ú", "u")
                             .replace("ñ", "n")
                             .replace(" ", "_")
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = lang,
                             isSelected = preferences.audioLanguage.equals(lang, ignoreCase = true),
                             onClick = { onUpdatePlayback(null, null, null, null, lang, null, null, null) },
@@ -1247,7 +1247,7 @@ private fun SubtitlesAndAudioPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SubtitleSize.entries.forEachIndexed { idx, size ->
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = size.label,
                             isSelected = preferences.subtitleSize == size,
                             onClick = { onUpdatePlayback(null, null, null, null, null, size, null, null) },
@@ -1276,7 +1276,7 @@ private fun SubtitlesAndAudioPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SubtitleColor.entries.forEachIndexed { idx, col ->
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = col.label,
                             isSelected = preferences.subtitleColor == col,
                             onClick = { onUpdatePlayback(null, null, null, null, null, null, col, null) },
@@ -1302,7 +1302,7 @@ private fun SubtitlesAndAudioPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SubtitleBackground.entries.forEachIndexed { idx, bg ->
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = bg.label,
                             isSelected = preferences.subtitleBackground == bg,
                             onClick = { onUpdatePlayback(null, null, null, null, null, null, null, bg) },
@@ -1383,7 +1383,7 @@ private fun MyListAndHistoryPanel(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (preferences.watchHistory.isNotEmpty()) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Borrar historial",
                             icon = Icons.Filled.DeleteSweep,
                             onClick = {
@@ -1424,7 +1424,7 @@ private fun MyListAndHistoryPanel(
                         Text(
                             text = "${savedItems.size} títulos",
                             style = MaterialTheme.typography.labelLarge,
-                            color = XuperGold
+                            color = AppGold
                         )
                     }
                 }
@@ -1453,7 +1453,7 @@ private fun MyListAndHistoryPanel(
                     .focusable()
                     .clip(RoundedCornerShape(16.dp))
                     .background(
-                        if (emptyFocused) XuperCrimsonDark.copy(alpha = 0.42f)
+                        if (emptyFocused) AppCrimsonDark.copy(alpha = 0.42f)
                         else CinemaSurfaceElevated.copy(alpha = 0.55f)
                     )
                     .border(
@@ -1472,13 +1472,13 @@ private fun MyListAndHistoryPanel(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape)
-                            .background(XuperCrimson.copy(alpha = 0.2f)),
+                            .background(AppCrimson.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Bookmarks,
                             contentDescription = null,
-                            tint = XuperGold,
+                            tint = AppGold,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -1551,7 +1551,7 @@ private fun MyListAndHistoryPanel(
                                 onLeftEdge = onFocusSidebar
                             )
                     ) {
-                        XuperPosterCard(
+                        AppPosterCard(
                             item = item,
                             onClick = { onOpenDetail(item) },
                             width = androidx.compose.ui.unit.Dp.Unspecified,
@@ -1570,7 +1570,7 @@ private fun MyListAndHistoryPanel(
                                     .fillMaxWidth()
                                     .height(3.dp)
                                     .clip(RoundedCornerShape(2.dp)),
-                                color = XuperCrimsonBright,
+                                color = AppCrimsonBright,
                                 trackColor = CinemaVoid
                             )
                         }
@@ -1578,12 +1578,12 @@ private fun MyListAndHistoryPanel(
                             Text(
                                 text = resumeHint,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = XuperGold,
+                                color = AppGold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Quitar",
                             icon = Icons.Filled.Close,
                             onClick = {
@@ -1657,7 +1657,7 @@ private fun M3uSettingsPanel(
                     Text(
                         text = "Agregar nueva lista remota",
                         style = MaterialTheme.typography.titleSmall,
-                        color = XuperGold
+                        color = AppGold
                     )
                     if (isM3uBusy) {
                         Text(
@@ -1682,7 +1682,7 @@ private fun M3uSettingsPanel(
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = TextPrimary,
                                 unfocusedTextColor = TextPrimary,
-                                focusedBorderColor = XuperGold,
+                                focusedBorderColor = AppGold,
                                 unfocusedBorderColor = CinemaBorder,
                                 focusedContainerColor = CinemaVoid,
                                 unfocusedContainerColor = CinemaVoid
@@ -1691,7 +1691,7 @@ private fun M3uSettingsPanel(
                                 .fillMaxWidth()
                                 .testTag("settings_m3u_url_input")
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "+ Agregar",
                             isSelected = true,
                             onClick = onAddCustom,
@@ -1721,7 +1721,7 @@ private fun M3uSettingsPanel(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Teclado",
                             onClick = onOpenKeyboard,
                             testTag = "settings_m3u_kb_btn",
@@ -1738,7 +1738,7 @@ private fun M3uSettingsPanel(
                                     false
                                 }
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "+ Agregar",
                             isSelected = true,
                             onClick = onAddCustom,
@@ -1802,7 +1802,7 @@ private fun M3uSettingsPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = if (src.isEnabled) "Activada" else "Activar",
                             isSelected = src.isEnabled,
                             onClick = { onToggleSource(src.id) },
@@ -1811,7 +1811,7 @@ private fun M3uSettingsPanel(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         )
                         if (!src.isPreset) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Quitar",
                                 onClick = { onRemoveSource(src.id) },
                                 testTag = "settings_m3u_remove_${src.id}",
@@ -1863,7 +1863,7 @@ private fun M3uSettingsPanel(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = if (src.isEnabled) "Activada" else "Activar",
                             isSelected = src.isEnabled,
                             onClick = { onToggleSource(src.id) },
@@ -1879,7 +1879,7 @@ private fun M3uSettingsPanel(
                             }
                         )
                         if (!src.isPreset) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Quitar",
                                 onClick = { onRemoveSource(src.id) },
                                 testTag = "settings_m3u_remove_${src.id}"
@@ -1929,7 +1929,7 @@ private fun DiagnosticsPanel(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            XuperTvPillButton(
+            AppPillButton(
                 text = if (isRunning) "Analizando…" else "Probar red",
                 icon = if (isRunning) Icons.Filled.Refresh else Icons.Filled.NetworkCheck,
                 isSelected = true,
@@ -1948,35 +1948,35 @@ private fun DiagnosticsPanel(
                         false
                     }
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = if (sessionInfo.isResettingSession) "Reiniciando sesión…" else "Reiniciar sesión",
                 icon = Icons.Filled.Security,
                 isSelected = false,
                 onClick = { if (!sessionInfo.isResettingSession) onResetSession() },
                 testTag = "diagnostics_reset_session_button"
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "DoH (Seguro)",
                 icon = Icons.Filled.Security,
                 isSelected = dnsMode != "system",
                 onClick = { onSetDnsMode("doh") },
                 testTag = "diagnostics_dns_doh_button"
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "DNS directo",
                 icon = Icons.Filled.Dns,
                 isSelected = dnsMode == "system",
                 onClick = { onSetDnsMode("system") },
                 testTag = "diagnostics_dns_direct_button"
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "Modo Normal",
                 icon = Icons.Filled.NetworkCheck,
                 isSelected = !unstableNetworkMode,
                 onClick = { onSetUnstableNetworkMode(false) },
                 testTag = "diagnostics_network_normal_button"
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "Modo Inestable",
                 icon = Icons.Filled.Tune,
                 isSelected = unstableNetworkMode,
@@ -1993,7 +1993,7 @@ private fun DiagnosticsPanel(
                     .background(
                         when (sessionInfo.sessionActionSuccess) {
                             true -> LiveEmerald.copy(alpha = 0.14f)
-                            false -> XuperCrimson.copy(alpha = 0.18f)
+                            false -> AppCrimson.copy(alpha = 0.18f)
                             null -> CinemaSurfaceElevated.copy(alpha = 0.72f)
                         }
                     )
@@ -2001,8 +2001,8 @@ private fun DiagnosticsPanel(
                         1.dp,
                         when (sessionInfo.sessionActionSuccess) {
                             true -> LiveEmerald.copy(alpha = 0.45f)
-                            false -> XuperCrimson.copy(alpha = 0.50f)
-                            null -> XuperGold.copy(alpha = 0.40f)
+                            false -> AppCrimson.copy(alpha = 0.50f)
+                            null -> AppGold.copy(alpha = 0.40f)
                         },
                         RoundedCornerShape(12.dp)
                     )
@@ -2013,8 +2013,8 @@ private fun DiagnosticsPanel(
                     style = MaterialTheme.typography.bodyMedium,
                     color = when (sessionInfo.sessionActionSuccess) {
                         true -> LiveEmerald
-                        false -> XuperCrimsonBright
-                        null -> XuperGold
+                        false -> AppCrimsonBright
+                        null -> AppGold
                     }
                 )
             }
@@ -2036,7 +2036,7 @@ private fun DiagnosticsPanel(
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
-                        color = XuperGold,
+                        color = AppGold,
                         strokeWidth = 2.5.dp
                     )
                     Text(
@@ -2063,7 +2063,7 @@ private fun DiagnosticsPanel(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(
-                            if (identityCardFocused) XuperCrimsonDark.copy(alpha = 0.40f)
+                            if (identityCardFocused) AppCrimsonDark.copy(alpha = 0.40f)
                             else CinemaSurfaceElevated.copy(alpha = 0.72f)
                         )
                         .border(
@@ -2101,13 +2101,13 @@ private fun DiagnosticsPanel(
                             text = "Identidad, Semillas y Servidores",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = XuperGold
+                            color = AppGold
                         )
                         Text(
                             text = if (sessionInfo.ready) "Activa" else "Inactiva",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = if (sessionInfo.ready) LiveEmerald else XuperCrimsonBright
+                            color = if (sessionInfo.ready) LiveEmerald else AppCrimsonBright
                         )
                     }
                     HorizontalDivider(color = CinemaBorder.copy(alpha = 0.6f))
@@ -2142,7 +2142,7 @@ private fun DiagnosticsPanel(
                         Text(
                             text = "Semilla en uso: ${sessionInfo.activeSeedId}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = XuperGold
+                            color = AppGold
                         )
                     }
                     val liveProvenText = if (sessionInfo.provenLiveServers.isEmpty()) {
@@ -2163,7 +2163,7 @@ private fun DiagnosticsPanel(
                     Text(
                         text = "TV penalizados: $livePenalizedText",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (sessionInfo.penalizedLiveServers.isNotEmpty()) XuperCrimsonBright else TextSecondary
+                        color = if (sessionInfo.penalizedLiveServers.isNotEmpty()) AppCrimsonBright else TextSecondary
                     )
                     val vodProvenText = if (sessionInfo.provenVodServers.isEmpty()) {
                         "Ninguno aún"
@@ -2183,7 +2183,7 @@ private fun DiagnosticsPanel(
                     Text(
                         text = "VOD penalizados: $vodPenalizedText",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (sessionInfo.penalizedVodServers.isNotEmpty()) XuperCrimsonBright else TextSecondary
+                        color = if (sessionInfo.penalizedVodServers.isNotEmpty()) AppCrimsonBright else TextSecondary
                     )
                     if (sessionInfo.lastError.isNotBlank()) {
                         Text(
@@ -2215,11 +2215,11 @@ private fun DiagnosticsPanel(
             } else {
                 items(results) { check ->
                     var rowFocused by remember { mutableStateOf(false) }
-                    val cardBg = if (rowFocused) XuperCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)
+                    val cardBg = if (rowFocused) AppCrimsonDark.copy(alpha = 0.55f) else CinemaSurfaceElevated.copy(alpha = 0.72f)
                     val cardBorderColor = when {
                         rowFocused -> FocusRingWhite
                         check.isHealthy -> LiveEmerald.copy(alpha = 0.35f)
-                        else -> XuperCrimson.copy(alpha = 0.45f)
+                        else -> AppCrimson.copy(alpha = 0.45f)
                     }
                     if (isMobile) {
                         Column(
@@ -2239,7 +2239,7 @@ private fun DiagnosticsPanel(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(if (check.isHealthy) LiveEmerald else XuperCrimsonBright)
+                                        .background(if (check.isHealthy) LiveEmerald else AppCrimsonBright)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2262,7 +2262,7 @@ private fun DiagnosticsPanel(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
-                                        else XuperCrimson.copy(alpha = 0.18f)
+                                        else AppCrimson.copy(alpha = 0.18f)
                                     )
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
@@ -2270,7 +2270,7 @@ private fun DiagnosticsPanel(
                                     text = "${check.status} · ${check.latencyMs}ms",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
+                                    color = if (check.isHealthy) LiveEmerald else AppCrimsonBright
                                 )
                             }
                         }
@@ -2304,7 +2304,7 @@ private fun DiagnosticsPanel(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(if (check.isHealthy) LiveEmerald else XuperCrimsonBright)
+                                    .background(if (check.isHealthy) LiveEmerald else AppCrimsonBright)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -2326,7 +2326,7 @@ private fun DiagnosticsPanel(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         if (check.isHealthy) LiveEmerald.copy(alpha = 0.14f)
-                                        else XuperCrimson.copy(alpha = 0.18f)
+                                        else AppCrimson.copy(alpha = 0.18f)
                                     )
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
@@ -2334,7 +2334,7 @@ private fun DiagnosticsPanel(
                                     text = "${check.status} · ${check.latencyMs}ms",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (check.isHealthy) LiveEmerald else XuperCrimsonBright
+                                    color = if (check.isHealthy) LiveEmerald else AppCrimsonBright
                                 )
                             }
                         }
@@ -2346,7 +2346,7 @@ private fun DiagnosticsPanel(
 }
 
 @Composable
-private fun AboutXuperPanel(
+private fun AboutAppPanel(
     updateState: AppUpdateUiState,
     scrollState: ScrollState = rememberScrollState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
@@ -2371,17 +2371,17 @@ private fun AboutXuperPanel(
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             Brush.horizontalGradient(
-                                listOf(XuperGoldDeep.copy(alpha = 0.25f), XuperCrimsonDark.copy(alpha = 0.45f))
+                                listOf(AppGoldDeep.copy(alpha = 0.25f), AppCrimsonDark.copy(alpha = 0.45f))
                             )
                         )
-                        .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .border(1.dp, AppGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = XuperGold
+                        color = AppGold
                     )
                 }
             }
@@ -2397,11 +2397,11 @@ private fun AboutXuperPanel(
                         colors = listOf(
                             CinemaSurfaceElevated,
                             CinemaSurfaceHigh.copy(alpha = 0.85f),
-                            XuperCrimsonDark.copy(alpha = 0.26f)
+                            AppCrimsonDark.copy(alpha = 0.26f)
                         )
                     )
                 )
-                .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                .border(1.dp, AppGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                 .padding(if (isMobile) 14.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isMobile) 12.dp else 16.dp)
@@ -2413,7 +2413,7 @@ private fun AboutXuperPanel(
                 modifier = Modifier
                     .size(if (isMobile) 64.dp else 84.dp)
                     .clip(CircleShape)
-                    .border(2.5.dp, XuperGold, CircleShape)
+                    .border(2.5.dp, AppGold, CircleShape)
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -2424,7 +2424,7 @@ private fun AboutXuperPanel(
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.2.sp,
-                    color = XuperGold
+                    color = AppGold
                 )
                 Text(
                     text = "Rafael Angel Avila Tejeda",
@@ -2476,7 +2476,7 @@ private fun AboutXuperPanel(
                 text = statusMsg,
                 style = MaterialTheme.typography.bodyMedium,
                 color = when {
-                    updateState.errorMessage != null -> XuperCrimsonBright
+                    updateState.errorMessage != null -> AppCrimsonBright
                     updateState.availableRelease != null -> LiveEmerald
                     else -> TextSecondary
                 }
@@ -2486,11 +2486,11 @@ private fun AboutXuperPanel(
                 LinearProgressIndicator(
                     progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
-                    color = XuperGold
+                    color = AppGold
                 )
             }
 
-            XuperTvPillButton(
+            AppPillButton(
                 text = when {
                     updateState.isChecking -> "Buscando…"
                     updateState.isDownloading -> "Descargando…"

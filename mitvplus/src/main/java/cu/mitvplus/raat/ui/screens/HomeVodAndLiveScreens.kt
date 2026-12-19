@@ -107,9 +107,9 @@ import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
-import cu.mitvplus.raat.ui.components.XuperIconButton
-import cu.mitvplus.raat.ui.components.XuperPosterCard
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppIconButton
+import cu.mitvplus.raat.ui.components.AppPosterCard
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
@@ -127,10 +127,10 @@ import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.StatusAmber
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -492,7 +492,7 @@ fun VodCategoryHomeContent(
         }
     }
 
-    // Initial TV focus belongs on "Inicio" in XuperSideNavigationRail; do not consume it early here.
+    // Initial TV focus belongs on "Inicio" in AppSideNavigationRail; do not consume it early here.
 
     val visibleRowKeys by remember(listState) {
         derivedStateOf {
@@ -563,7 +563,7 @@ fun VodCategoryHomeContent(
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(28.dp),
-                        color = XuperCrimsonBright,
+                        color = AppCrimsonBright,
                         strokeWidth = 3.dp
                     )
                 }
@@ -627,7 +627,7 @@ fun VodCategoryHomeContent(
                             val delKey = "home_history_del_${tab.name}_${item.id}"
                             val showDeleteButton = isMobile || activeHistoryDeleteId == item.id
                             Box(modifier = Modifier.width(cardWidth)) {
-                                XuperPosterCard(
+                                AppPosterCard(
                                     item = item,
                                     onClick = {
                                         onRememberFocus(focusKey)
@@ -773,7 +773,7 @@ fun VodCategoryHomeContent(
                                                 .clip(CircleShape)
                                                 .background(
                                                     if (isDeleteFocused) {
-                                                        XuperCrimsonBright
+                                                        AppCrimsonBright
                                                     } else {
                                                         CinemaScrimDeep.copy(alpha = 0.9f)
                                                     }
@@ -783,7 +783,7 @@ fun VodCategoryHomeContent(
                                                     color = if (isDeleteFocused) {
                                                         FocusRingWhite
                                                     } else {
-                                                        XuperGold.copy(alpha = 0.75f)
+                                                        AppGold.copy(alpha = 0.75f)
                                                     },
                                                     shape = CircleShape
                                                 ),
@@ -850,7 +850,7 @@ fun VodCategoryHomeContent(
                             contentType = { _, _ -> "poster_card" }
                         ) { idx, item ->
                             val focusKey = "home_novedades_${tab.name}_${item.id}"
-                            XuperPosterCard(
+                            AppPosterCard(
                                 item = item,
                                 onClick = {
                                     onRememberFocus(focusKey)
@@ -954,7 +954,7 @@ fun VodCategoryHomeContent(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     val seeMoreKey = "home_seemore_${tab.name}_${rail.title}"
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = stringResource(R.string.action_see_more),
                         onClick = {
                             onRememberFocus(seeMoreKey)
@@ -1013,7 +1013,7 @@ fun VodCategoryHomeContent(
                         contentType = { _, _ -> "poster_card" }
                     ) { idx, item ->
                         val focusKey = "home_rail_${tab.name}_${rail.title}_${item.id}"
-                        XuperPosterCard(
+                        AppPosterCard(
                             item = item,
                             onClick = {
                                 onRememberFocus(focusKey)
@@ -1098,8 +1098,8 @@ private fun CatalogErrorBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(XuperCrimsonDark.copy(alpha = 0.4f))
-            .border(1.dp, XuperCrimsonBright, RoundedCornerShape(12.dp))
+            .background(AppCrimsonDark.copy(alpha = 0.4f))
+            .border(1.dp, AppCrimsonBright, RoundedCornerShape(12.dp))
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -1111,7 +1111,7 @@ private fun CatalogErrorBanner(
             Icon(
                 imageVector = Icons.Filled.ErrorOutline,
                 contentDescription = null,
-                tint = XuperGold,
+                tint = AppGold,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -1124,7 +1124,7 @@ private fun CatalogErrorBanner(
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
-        XuperTvPillButton(
+        AppPillButton(
             text = stringResource(R.string.action_retry),
             icon = Icons.Filled.Refresh,
             onClick = onRetry,
@@ -1402,7 +1402,7 @@ fun LiveTvHomeContent(
                     Text(
                         text = if (favoritesOnly) "★ Favoritos · ${favoriteSortOrder.label}" else "Televisión · $activeCategory",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = if (favoritesOnly) XuperGold else TextPrimary,
+                        color = if (favoritesOnly) AppGold else TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -1410,12 +1410,12 @@ fun LiveTvHomeContent(
                     Text(
                         text = "${channels.size}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = XuperGold
+                        color = AppGold
                     )
                     if (isSyncingMoreChannels) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
-                            color = XuperGold,
+                            color = AppGold,
                             strokeWidth = 2.dp
                         )
                     }
@@ -1454,7 +1454,7 @@ fun LiveTvHomeContent(
             @Composable
             fun HeaderButtonsContent() {
                 val afterFavRequester = if (favoritesOnly) liveSortFocusRequester else liveCategoriesFocusRequester
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = stringResource(R.string.action_search_tv),
                     onClick = onOpenLiveSearch,
@@ -1466,7 +1466,7 @@ fun LiveTvHomeContent(
                         goRailOnLeft = true
                     )
                 )
-                XuperIconButton(
+                AppIconButton(
                     icon = if (favoritesOnly) Icons.Filled.Star else Icons.Outlined.StarOutline,
                     contentDescription = "${stringResource(R.string.live_favorites)} (${favoriteIds.size})",
                     isSelected = favoritesOnly,
@@ -1481,7 +1481,7 @@ fun LiveTvHomeContent(
                     )
                 )
                 if (favoritesOnly) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = favoriteSortOrder.label,
                         isGoldAccent = true,
                         onClick = onCycleFavoriteSortOrder,
@@ -1496,7 +1496,7 @@ fun LiveTvHomeContent(
                         )
                     )
                 }
-                XuperTvPillButton(
+                AppPillButton(
                     text = stringResource(R.string.live_categories),
                     icon = Icons.Filled.Category,
                     onClick = { showCategoryModal = true },
@@ -1510,7 +1510,7 @@ fun LiveTvHomeContent(
                         rightRequester = liveAddonsFocusRequester
                     )
                 )
-                XuperTvPillButton(
+                AppPillButton(
                     text = stringResource(R.string.live_addons),
                     icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                     onClick = { showAddonModal = true },
@@ -1565,8 +1565,8 @@ fun LiveTvHomeContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(XuperCrimsonDark.copy(alpha = 0.28f))
-                        .border(1.dp, XuperCrimson.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .background(AppCrimsonDark.copy(alpha = 0.28f))
+                        .border(1.dp, AppCrimson.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                         .focusGroup()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("live_portal_notice_banner"),
@@ -1581,7 +1581,7 @@ fun LiveTvHomeContent(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Reintentar",
                             icon = Icons.Filled.Refresh,
                             onClick = onRetryLivePortal,
@@ -1611,7 +1611,7 @@ fun LiveTvHomeContent(
                                     false
                                 }
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "+800 IPTV",
                             icon = Icons.Filled.LiveTv,
                             isGoldAccent = true,
@@ -1677,7 +1677,7 @@ fun LiveTvHomeContent(
                             color = TextSecondary
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = "Ver todos",
                             onClick = { onSelectCategory("Todos") },
                             testTag = "live_reset_filter_button",
@@ -1888,23 +1888,23 @@ private fun LiveChannelCard(
 
     val bgModifier = if (isTv) {
         val solidColor = when {
-            isFocused -> XuperCrimsonBright
-            isSelected -> XuperCrimsonDark
+            isFocused -> AppCrimsonBright
+            isSelected -> AppCrimsonDark
             else -> CinemaSurfaceElevated
         }
         Modifier.background(solidColor)
     } else {
         val startBg by animateColorAsState(
             targetValue = when {
-                isFocused -> XuperCrimsonBright
-                isSelected -> XuperCrimson.copy(alpha = 0.34f)
+                isFocused -> AppCrimsonBright
+                isSelected -> AppCrimson.copy(alpha = 0.34f)
                 else -> CinemaSurfaceElevated
             },
             label = "live_card_start_bg"
         )
         val endBg by animateColorAsState(
             targetValue = when {
-                isFocused -> XuperCrimsonDark
+                isFocused -> AppCrimsonDark
                 isSelected -> CinemaSurfaceElevated
                 else -> CinemaSurface
             },
@@ -1916,14 +1916,14 @@ private fun LiveChannelCard(
     val borderColor = if (isTv) {
         when {
             isFocused -> FocusRingWhite
-            isSelected -> XuperGold
+            isSelected -> AppGold
             else -> CinemaBorder.copy(alpha = 0.55f)
         }
     } else {
         val animated by animateColorAsState(
             targetValue = when {
                 isFocused -> FocusRingWhite
-                isSelected -> XuperGold.copy(alpha = 0.78f)
+                isSelected -> AppGold.copy(alpha = 0.78f)
                 else -> CinemaBorder.copy(alpha = 0.55f)
             },
             label = "live_card_border"
@@ -2001,7 +2001,7 @@ private fun LiveChannelCard(
                 Icon(
                     imageVector = Icons.Filled.LiveTv,
                     contentDescription = null,
-                    tint = XuperGold,
+                    tint = AppGold,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -2088,7 +2088,7 @@ private fun LiveCategoriesModal(
                     color = TextPrimary
                 )
                 if (isMobile) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Cerrar",
                         icon = Icons.Filled.Close,
                         onClick = onClose,
@@ -2134,7 +2134,7 @@ private fun LiveCategoriesModal(
                     key = { _, cat -> cat }
                 ) { index, cat ->
                     val catRequester = categoryRequesters[cat] ?: remember(cat) { FocusRequester() }
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = cat,
                         isSelected = cat == activeCategory,
                         onClick = { onSelect(cat) },
@@ -2232,14 +2232,14 @@ private fun M3uAddonsModal(
                         Text(
                             text = statusMessage,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (isBusy) StatusAmber else XuperGold,
+                            color = if (isBusy) StatusAmber else AppGold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 if (isMobile) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Cerrar",
                         icon = Icons.Filled.Close,
                         onClick = onClose,
@@ -2269,7 +2269,7 @@ private fun M3uAddonsModal(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary,
-                            focusedBorderColor = XuperGold,
+                            focusedBorderColor = AppGold,
                             unfocusedBorderColor = CinemaBorder,
                             focusedContainerColor = CinemaSurface,
                             unfocusedContainerColor = CinemaSurface
@@ -2278,7 +2278,7 @@ private fun M3uAddonsModal(
                             .fillMaxWidth()
                             .testTag("m3u_custom_url_input")
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "+ Agregar lista",
                         isSelected = true,
                         onClick = { onAddCustom(customUrlDraft) },
@@ -2311,7 +2311,7 @@ private fun M3uAddonsModal(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Teclado",
                         onClick = onOpenUrlKeyboard,
                         testTag = "m3u_open_keyboard_button",
@@ -2324,7 +2324,7 @@ private fun M3uAddonsModal(
                                 up = keyboardFocusRequester
                             }
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "+ Agregar",
                         isSelected = true,
                         onClick = { onAddCustom(customUrlDraft) },
@@ -2378,7 +2378,7 @@ private fun M3uAddonsModal(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = if (src.isEnabled) "Activada" else "Activar",
                                 isSelected = src.isEnabled,
                                 onClick = { onToggleSource(src.id) },
@@ -2386,7 +2386,7 @@ private fun M3uAddonsModal(
                                 fontSize = 12.5.sp
                             )
                             if (!src.isPreset) {
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = "Quitar",
                                     onClick = { onRemoveSource(src.id) },
                                     testTag = "m3u_remove_${src.id}",

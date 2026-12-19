@@ -54,13 +54,13 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
 /**
- * Complete encrypted client for MagisTV / XuperTV portalCore endpoints, ported from magis.js.
+ * Complete encrypted client for portal / MiTVPlus portalCore endpoints, ported from portal.js.
  * Supports 3DES-ECB request/response encryption, custom sign_o3 live CDN signing (modified MD5 Round 1),
- * device fingerprint activation (v3/snToken -> v8/active), shared Kino login, seed rescue pool
- * (Kino backend -> GitHub -> bundled assets/seeds_fallback.json), VOD multi-track resolution,
+ * device fingerprint activation (v3/snToken -> v8/active), shared fallback login, seed rescue pool
+ * (remote seed backend -> GitHub -> bundled assets/seeds_fallback.json), VOD multi-track resolution,
  * and Live TV category/channel listing & stream resolution.
  */
-class MagisPortalClient(
+class PortalApiClient(
     private val context: Context? = null,
     private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
@@ -347,8 +347,8 @@ class MagisPortalClient(
             )
         }
 
-        private const val KINO_SEED_URL = "https://x.xkplugins.site/seed"
-        private const val KINO_BEARER_DEFAULT = "UPdTgzYTsjit9K1MvT_KbCMnXOLOXeeWn3fYzluESfY"
+        private const val REMOTE_SEED_URL = "https://x.xkplugins.site/seed"
+        private const val REMOTE_SEED_BEARER_DEFAULT = "UPdTgzYTsjit9K1MvT_KbCMnXOLOXeeWn3fYzluESfY"
         private const val SEED_URL =
             "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/seeds/seeds.json"
         private const val SHARED_EMAIL = "kinoplayer@outlook.es"
@@ -394,7 +394,7 @@ class MagisPortalClient(
             "oogoy.f30c96w8.com"
         )
 
-        // Custom signO3 tables from magis.js (MD5 with custom Round 1 permutation LIVE_ROUND1)
+        // Custom signO3 tables from portal.js (MD5 with custom Round 1 permutation LIVE_ROUND1)
         private val LIVE_K = longArrayOf(
             3614090360L, 3905402710L, 606105819L, 3250441966L, 4118548399L, 1200080426L,
             2821735955L, 4249261313L, 1770035416L, 2336552879L, 4294925233L, 2304563134L,
@@ -558,7 +558,7 @@ class MagisPortalClient(
     private var usesSeed: Boolean = false
     @Volatile
     private var isShared: Boolean = false
-    private val liveClient: XuperSwitchLiveClient = XuperSwitchLiveClient(
+    private val liveClient: LiveStreamClient = LiveStreamClient(
         context = context,
         baseHttpClient = client
     )
@@ -573,7 +573,7 @@ class MagisPortalClient(
     @Volatile
     private var seedsAtMs: Long = 0L
     private val deadSeeds = ConcurrentHashMap<String, Long>()
-    private var kinoBearer = KINO_BEARER_DEFAULT
+    private var remoteSeedBearer = REMOTE_SEED_BEARER_DEFAULT
 
     private var slbCache: CachedValue<JSONObject>? = null
     private val treeCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
@@ -628,7 +628,7 @@ class MagisPortalClient(
         val ctx = context ?: return
         // Load stored session
         runCatching {
-            val f = File(ctx.filesDir, "xuper_session.json")
+            val f = File(ctx.filesDir, "portal_session.json")
             if (f.exists()) {
                 val obj = JSONObject(f.readText())
                 val uid = obj.optString("userId", "").trim()
@@ -655,7 +655,7 @@ class MagisPortalClient(
         }
         // Load dead seeds
         runCatching {
-            val f = File(ctx.filesDir, "xuper_dead_seeds.json")
+            val f = File(ctx.filesDir, "portal_dead_seeds.json")
             if (f.exists()) {
                 val obj = JSONObject(f.readText())
                 val keys = obj.keys()
@@ -668,7 +668,7 @@ class MagisPortalClient(
         // Load cached seeds or bundled seeds_fallback.json
         var loadedFromCache = false
         runCatching {
-            val f = File(ctx.filesDir, "xuper_seeds.json")
+            val f = File(ctx.filesDir, "portal_seeds.json")
             if (f.exists()) {
                 val obj = JSONObject(f.readText())
                 val arr = obj.optJSONArray("seeds")
@@ -798,13 +798,13 @@ class MagisPortalClient(
                 put("at", sessionAtMs)
                 put("deviceProfile", deviceProfileToJson(activeDeviceProfile))
             }
-            File(ctx.filesDir, "xuper_session.json").writeText(obj.toString())
+            File(ctx.filesDir, "portal_session.json").writeText(obj.toString())
         }
     }
 
     private fun clearStoredSession() {
         val ctx = context ?: return
-        runCatching { File(ctx.filesDir, "xuper_session.json").delete() }
+        runCatching { File(ctx.filesDir, "portal_session.json").delete() }
     }
 
     private fun markSeedDead(seed: SeedEntry?) {
@@ -818,7 +818,7 @@ class MagisPortalClient(
             deadSeeds.entries.sortedByDescending { it.value }.take(SEED_MAX).forEach { (k, v) ->
                 obj.put(k, v)
             }
-            File(ctx.filesDir, "xuper_dead_seeds.json").writeText(obj.toString())
+            File(ctx.filesDir, "portal_dead_seeds.json").writeText(obj.toString())
         }
     }
 
@@ -849,7 +849,7 @@ class MagisPortalClient(
         if (candidates.isEmpty()) candidates = usableSeeds(includeExpired = true)
         if (candidates.isEmpty() && synchronized(seedPool) { seedPool.isNotEmpty() }) {
             deadSeeds.clear()
-            context?.let { runCatching { File(it.filesDir, "xuper_dead_seeds.json").delete() } }
+            context?.let { runCatching { File(it.filesDir, "portal_dead_seeds.json").delete() } }
             candidates = usableSeeds(includeExpired = true)
         }
         return candidates.shuffled(random).firstOrNull { it.identity() !in excludeIds }
@@ -875,12 +875,12 @@ class MagisPortalClient(
         ) {
             return@withLock false
         }
-        // 1) Try Kino live seed backend
-        val kinoSeed = runCatching { fetchKinoSeed() }
+        // 1) Try remote live seed backend
+        val remoteSeed = runCatching { fetchRemoteSeed() }
             .also { if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!! }
             .getOrNull()
-        if (!kinoSeed.isNullOrEmpty()) {
-            storeSeeds(kinoSeed)
+        if (!remoteSeed.isNullOrEmpty()) {
+            storeSeeds(remoteSeed)
             return@withLock true
         }
         // 2) Fallback to GitHub published seeds pool
@@ -894,17 +894,17 @@ class MagisPortalClient(
         false
     }
 
-    private suspend fun fetchKinoSeed(): List<SeedEntry> {
+    private suspend fun fetchRemoteSeed(): List<SeedEntry> {
         currentCoroutineContext().ensureActive()
         val req = Request.Builder()
-            .url(KINO_SEED_URL)
-            .header("Authorization", "Bearer $kinoBearer")
+            .url(REMOTE_SEED_URL)
+            .header("Authorization", "Bearer $remoteSeedBearer")
             .header("Content-Type", "application/json")
             .header("X-Plugin-Version", "3.1.1")
             .header("User-Agent", "okhttp/4.12.0")
             .build()
         DnsXResolver.executeCancellable(client, req).use { resp ->
-            if (resp.code != 200) error("kino HTTP ${resp.code}")
+            if (resp.code != 200) error("seed HTTP ${resp.code}")
             val json = JSONObject(resp.body?.string().orEmpty())
             val s = json.optJSONObject("seed") ?: error("seed inválido")
             val uid = s.optString("userId", "").trim()
@@ -969,7 +969,7 @@ class MagisPortalClient(
                             if (s.customer.isNotEmpty()) put("customer", s.customer)
                         })
                     }
-                    File(ctx.filesDir, "xuper_seeds.json").writeText(
+                    File(ctx.filesDir, "portal_seeds.json").writeText(
                         JSONObject().apply {
                             put("at", seedsAtMs)
                             put("seeds", arr)
@@ -1249,7 +1249,7 @@ class MagisPortalClient(
             clearStoredSession()
             deadSeeds.clear()
             context?.let { ctx ->
-                runCatching { File(ctx.filesDir, "xuper_dead_seeds.json").delete() }
+                runCatching { File(ctx.filesDir, "portal_dead_seeds.json").delete() }
             }
             sessionReady = false
             userId = ""
@@ -1368,12 +1368,12 @@ class MagisPortalClient(
             }
         }
 
-        // 2) Fallback: shared Kino account
+        // 2) Fallback: shared fallback account
         if (loginSharedAccount()) {
             return true
         }
 
-        // 3) Fallback: seed rescue pool (Kino backend -> GitHub -> assets/seeds_fallback.json)
+        // 3) Fallback: seed rescue pool (remote backend -> GitHub -> assets/seeds_fallback.json)
         val tried = mutableSetOf<String>()
         if (rescueSeed(tried) != null) {
             return true
@@ -1821,7 +1821,7 @@ class MagisPortalClient(
         trackIndex: Int? = null,
         force: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
-        // Primary path: XuperSwitch 0.14.1 Ranger VOD (/slb/v11/vod, apk_version = 43404, cdn_type == "1" priority).
+        // Primary path: servicio en vivo 0.14.1 Ranger VOD (/slb/v11/vod, apk_version = 43404, cdn_type == "1" priority).
         val switchResult = liveClient.resolveVod(
             contentId = contentId,
             seriesContentId = seriesContentId,
@@ -1991,7 +1991,7 @@ class MagisPortalClient(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // Live TV Categories, Channels & Stream Resolution (XuperSwitch 0.14.1 port)
+    // Live TV Categories, Channels & Stream Resolution (servicio en vivo 0.14.1 port)
     // ─────────────────────────────────────────────────────────────────────────────
 
     suspend fun getLiveCategories(forceRefresh: Boolean = false): Result<List<LiveCategoryInfo>> =
@@ -2568,7 +2568,7 @@ class MagisPortalClient(
                 is2026Release = year >= 2026 || rowName.contains("2026"),
                 portalType = if (isSeries) "teleplay" else "movie",
                 isPortal = true,
-                isMovieZone = false,
+                isExternalVod = false,
                 alias = alias,
                 country = country,
                 railNames = listOf(cleanRailName),
@@ -2623,8 +2623,8 @@ class MagisPortalClient(
         fun normalizePortalImage(raw: String): String {
             val clean = raw.trim()
             if (clean.isEmpty()) return ""
-            PosterRescueResolver.recordActiveMagisImageOriginFromUrl(clean)
-            return PosterRescueResolver.rewriteToActiveMagisOrigin(clean) ?: clean
+            PosterRescueResolver.recordActivePortalImageOriginFromUrl(clean)
+            return PosterRescueResolver.rewriteToActivePortalOrigin(clean) ?: clean
         }
 
         val posters = asset.optJSONArray("posterList")

@@ -4,7 +4,6 @@
 # Preserve app models, release/update models, and BuildConfig
 -keep class cu.mitvplus.raat.BuildConfig { *; }
 -keep class cu.mitvplus.raat.data.model.** { *; }
--keep class cu.mitvplus.raat.data.portal.** { *; }
 -keep class cu.mitvplus.raat.data.GitHubReleaseInfo { *; }
 -keep class cu.mitvplus.raat.data.AppUpdateUiState { *; }
 

@@ -91,11 +91,11 @@ import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
-import cu.mitvplus.raat.ui.theme.XuperGoldDeep
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
+import cu.mitvplus.raat.ui.theme.AppGoldDeep
 import kotlinx.coroutines.delay
 
 /**
@@ -272,12 +272,12 @@ fun YouTubeLogoIcon(
 }
 
 /**
- * Unified XuperTV TV Pill / Button:
+ * Unified MiTVPlus TV Pill / Button:
  * single consistent focus treatment (crimson gradient + luminous white focus ring + smooth scale),
  * optimized for TV remote D-pad navigation and compact screen boundaries without clipping letters.
  */
 @Composable
-fun XuperTvPillButton(
+fun AppPillButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -297,7 +297,7 @@ fun XuperTvPillButton(
     val isTv = !BuildConfig.IS_MOBILE
     val targetBorderColor = when {
         isFocused -> FocusRingWhite
-        isSelected -> XuperCrimsonBright
+        isSelected -> AppCrimsonBright
         else -> CinemaBorder
     }
     val borderColor = if (isTv) {
@@ -311,18 +311,18 @@ fun XuperTvPillButton(
         animated
     }
     val solidBgColor = when {
-        isFocused && isGoldAccent -> XuperGoldDeep
-        isFocused -> XuperCrimsonBright
-        isSelected -> XuperCrimsonDark
+        isFocused && isGoldAccent -> AppGoldDeep
+        isFocused -> AppCrimsonBright
+        isSelected -> AppCrimsonDark
         else -> CinemaSurfaceElevated
     }
     val bgModifier = if (isTv) {
         Modifier.background(solidBgColor)
     } else {
         val bgBrush = when {
-            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep, XuperCrimsonDark))
-            isFocused -> Brush.horizontalGradient(listOf(XuperCrimsonBright, XuperCrimsonDark))
-            isSelected -> Brush.horizontalGradient(listOf(XuperCrimson.copy(alpha = 0.85f), XuperCrimsonDark.copy(alpha = 0.9f)))
+            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(AppGoldDeep, AppCrimsonDark))
+            isFocused -> Brush.horizontalGradient(listOf(AppCrimsonBright, AppCrimsonDark))
+            isSelected -> Brush.horizontalGradient(listOf(AppCrimson.copy(alpha = 0.85f), AppCrimsonDark.copy(alpha = 0.9f)))
             else -> Brush.horizontalGradient(listOf(CinemaSurfaceElevated, CinemaSurface))
         }
         Modifier.background(bgBrush)
@@ -380,7 +380,7 @@ fun XuperTvPillButton(
                     contentDescription = null,
                     tint = when {
                         isFocused || isSelected -> TextPrimary
-                        isGoldAccent -> XuperGold
+                        isGoldAccent -> AppGold
                         else -> TextSecondary
                     },
                     modifier = Modifier.size(16.dp)
@@ -400,7 +400,7 @@ fun XuperTvPillButton(
 }
 
 @Composable
-fun XuperIconButton(
+fun AppIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -413,8 +413,8 @@ fun XuperIconButton(
     val isTv = !BuildConfig.IS_MOBILE
     val targetBorderColor = when {
         isFocused -> FocusRingWhite
-        isSelected && isGoldAccent -> XuperGold
-        isSelected -> XuperCrimsonBright
+        isSelected && isGoldAccent -> AppGold
+        isSelected -> AppCrimsonBright
         else -> CinemaBorder
     }
     val borderColor = if (isTv) {
@@ -429,19 +429,19 @@ fun XuperIconButton(
     }
     val bgModifier = if (isTv) {
         val solidColor = when {
-            isFocused && isGoldAccent -> XuperGoldDeep
-            isFocused -> XuperCrimsonBright
-            isSelected && isGoldAccent -> XuperGoldDeep
-            isSelected -> XuperCrimsonDark
+            isFocused && isGoldAccent -> AppGoldDeep
+            isFocused -> AppCrimsonBright
+            isSelected && isGoldAccent -> AppGoldDeep
+            isSelected -> AppCrimsonDark
             else -> CinemaSurfaceElevated
         }
         Modifier.background(solidColor)
     } else {
         val bgBrush = when {
-            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep, XuperCrimsonDark))
-            isFocused -> Brush.horizontalGradient(listOf(XuperCrimsonBright, XuperCrimsonDark))
-            isSelected && isGoldAccent -> Brush.horizontalGradient(listOf(XuperGoldDeep.copy(alpha = 0.85f), CinemaSurfaceElevated))
-            isSelected -> Brush.horizontalGradient(listOf(XuperCrimson.copy(alpha = 0.85f), XuperCrimsonDark.copy(alpha = 0.9f)))
+            isFocused && isGoldAccent -> Brush.horizontalGradient(listOf(AppGoldDeep, AppCrimsonDark))
+            isFocused -> Brush.horizontalGradient(listOf(AppCrimsonBright, AppCrimsonDark))
+            isSelected && isGoldAccent -> Brush.horizontalGradient(listOf(AppGoldDeep.copy(alpha = 0.85f), CinemaSurfaceElevated))
+            isSelected -> Brush.horizontalGradient(listOf(AppCrimson.copy(alpha = 0.85f), AppCrimsonDark.copy(alpha = 0.9f)))
             else -> Brush.horizontalGradient(listOf(CinemaSurfaceElevated, CinemaSurface))
         }
         Modifier.background(bgBrush)
@@ -482,9 +482,9 @@ fun XuperIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = when {
-                isSelected && isGoldAccent -> XuperGold
+                isSelected && isGoldAccent -> AppGold
                 isFocused || isSelected -> TextPrimary
-                isGoldAccent -> XuperGold
+                isGoldAccent -> AppGold
                 else -> TextSecondary
             },
             modifier = Modifier.size(20.dp)
@@ -493,9 +493,9 @@ fun XuperIconButton(
 }
 
 /**
- * Loads media artwork with automatic recovery when Magis/Xuper snapshot CDN hosts expire:
- * immediately bypasses dead hosts, tries live Magis CDN host rewrites or alternate URLs,
- * and falls back to PosterRescueResolver (IMDb / MovieZone artwork) seamlessly.
+ * Loads media artwork with automatic recovery when portal/portal snapshot CDN hosts expire:
+ * immediately bypasses dead hosts, tries live portal CDN host rewrites or alternate URLs,
+ * and falls back to PosterRescueResolver (IMDb / respaldo VOD artwork) seamlessly.
  */
 @Composable
 fun ResilientMediaImage(
@@ -534,8 +534,8 @@ fun ResilientMediaImage(
     }
 
     val initialCandidate = remember(item.id, primaryUrl, alternateUrl, normalizedExcluded, useSecondaryBackdropResolver) {
-        val rewrittenPrimary = PosterRescueResolver.rewriteToActiveMagisOrigin(primaryUrl)
-        val rewrittenAlternate = PosterRescueResolver.rewriteToActiveMagisOrigin(alternateUrl)
+        val rewrittenPrimary = PosterRescueResolver.rewriteToActivePortalOrigin(primaryUrl)
+        val rewrittenAlternate = PosterRescueResolver.rewriteToActivePortalOrigin(alternateUrl)
         when {
             primaryUrl.isNotBlank() &&
                 !PosterRescueResolver.isKnownDeadUrl(primaryUrl) &&
@@ -690,7 +690,7 @@ fun ResilientMediaImage(
  * crisp focus zoom, unified focus border, rating + 2026 badge, and clean offline poster card.
  */
 @Composable
-fun XuperPosterCard(
+fun AppPosterCard(
     item: MediaItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -709,7 +709,7 @@ fun XuperPosterCard(
     var hasLoadedPoster by remember(item.id) { mutableStateOf(false) }
     val isTv = !BuildConfig.IS_MOBILE
     val shouldLoadArtwork = isVisibleInViewport || hasLoadedPoster
-    val focusStrokeColor = if (useGoldBorderOnFocus) XuperGold else FocusRingWhite
+    val focusStrokeColor = if (useGoldBorderOnFocus) AppGold else FocusRingWhite
 
     Surface(
         modifier = modifier
@@ -772,7 +772,7 @@ fun XuperPosterCard(
                     modifier = Modifier
                         .padding(if (isTv) 8.dp else 6.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (topLeftBadgeOverride != null) CinemaScrimDeep else XuperCrimson)
+                        .background(if (topLeftBadgeOverride != null) CinemaScrimDeep else AppCrimson)
                         .padding(
                             horizontal = if (isTv) 7.dp else 5.dp,
                             vertical = if (isTv) 3.dp else 2.dp
@@ -781,7 +781,7 @@ fun XuperPosterCard(
                     Text(
                         text = topLeftLabel,
                         style = badgeTextStyle,
-                        color = if (topLeftBadgeOverride != null) XuperGold else TextPrimary,
+                        color = if (topLeftBadgeOverride != null) AppGold else TextPrimary,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,
@@ -824,7 +824,7 @@ fun XuperPosterCard(
                                     Icon(
                                         imageVector = Icons.Filled.PlayArrow,
                                         contentDescription = null,
-                                        tint = XuperCrimsonBright,
+                                        tint = AppCrimsonBright,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -884,7 +884,7 @@ fun XuperPosterCard(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
-                            .background(XuperCrimsonBright)
+                            .background(AppCrimsonBright)
                     )
                 }
             }
@@ -919,7 +919,7 @@ private fun NoPosterFallback(item: MediaItem) {
     } else {
         Modifier.background(
             Brush.linearGradient(
-                listOf(CinemaSurfaceHigh, XuperCrimsonDark.copy(alpha = 0.48f), CinemaSurface)
+                listOf(CinemaSurfaceHigh, AppCrimsonDark.copy(alpha = 0.48f), CinemaSurface)
             )
         )
     }
@@ -944,7 +944,7 @@ private fun NoPosterFallback(item: MediaItem) {
                 Icon(
                     imageVector = if (item.isSeriesLike) Icons.Filled.Tv else Icons.Filled.Movie,
                     contentDescription = null,
-                    tint = XuperGold,
+                    tint = AppGold,
                     modifier = Modifier.size(22.dp)
                 )
             }

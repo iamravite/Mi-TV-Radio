@@ -129,8 +129,8 @@ import cu.mitvplus.raat.ui.components.CountryFlagsRow
 import cu.mitvplus.raat.ui.components.ResilientMediaImage
 import cu.mitvplus.raat.ui.components.SeasonalParticlesOverlay
 import cu.mitvplus.raat.ui.components.VodPreviewPlayerBox
-import cu.mitvplus.raat.ui.components.XuperPosterCard
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppPosterCard
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
@@ -149,10 +149,10 @@ import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.Dispatchers
@@ -559,7 +559,7 @@ fun VodDetailScreen(
                             ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = stringResource(R.string.action_back),
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             onClick = onBack,
@@ -697,7 +697,7 @@ fun VodDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = stringResource(R.string.action_back),
                                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                                     onClick = onBack,
@@ -876,7 +876,7 @@ fun VodDetailScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(CinemaSurfaceElevated.copy(alpha = 0.85f))
-                            .border(1.dp, XuperGold.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .border(1.dp, AppGold.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag("detail_resume_banner"),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -888,14 +888,14 @@ fun VodDetailScreen(
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                tint = XuperGold,
+                                tint = AppGold,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = resumeBannerText,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = XuperGold
+                                color = AppGold
                             )
                         }
                         if (resumeProgressFraction > 0f) {
@@ -905,7 +905,7 @@ fun VodDetailScreen(
                                     .fillMaxWidth()
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(3.dp)),
-                                color = XuperCrimsonBright,
+                                color = AppCrimsonBright,
                                 trackColor = CinemaVoid
                             )
                         }
@@ -926,7 +926,7 @@ fun VodDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = playButtonText,
                         icon = Icons.Filled.PlayArrow,
                         isSelected = true,
@@ -967,7 +967,7 @@ fun VodDetailScreen(
                     )
 
                     if (showExploreButton) {
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = stringResource(R.string.action_explore),
                             icon = Icons.Filled.Tv,
                             isSelected = false,
@@ -1004,7 +1004,7 @@ fun VodDetailScreen(
                         val isMovieDownloading = movieDlKey in activeDownloadKeys
                         val isMovieDownloaded = movieDlKey in completedDownloadKeys
                         val movieDlProgress = activeDownloadProgress[movieDlKey]
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = when {
                                 isMovieDownloading -> stringResource(R.string.download_in_progress)
                                 isMovieDownloaded -> "Descargado"
@@ -1025,20 +1025,20 @@ fun VodDetailScreen(
                                             CircularProgressIndicator(
                                                 progress = { movieDlProgress.coerceIn(0f, 1f) },
                                                 modifier = Modifier.size(22.dp),
-                                                color = XuperGold,
+                                                color = AppGold,
                                                 strokeWidth = 2.2.dp
                                             )
                                         } else {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(22.dp),
-                                                color = XuperGold,
+                                                color = AppGold,
                                                 strokeWidth = 2.2.dp
                                             )
                                         }
                                         Icon(
                                             imageVector = Icons.Filled.Close,
                                             contentDescription = "Cancelar descarga",
-                                            tint = XuperGold,
+                                            tint = AppGold,
                                             modifier = Modifier.size(11.dp)
                                         )
                                     }
@@ -1061,7 +1061,7 @@ fun VodDetailScreen(
                         )
                     }
 
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = stringResource(R.string.action_audio_subs),
                         icon = Icons.Filled.Subtitles,
                         onClick = { showAudioSubsModal = true },
@@ -1126,7 +1126,7 @@ fun VodDetailScreen(
                         ) {
                             itemsIndexed(relatedItems, key = { _, it -> it.id }) { relIdx, related ->
                                 val relKey = "detail_related_${related.id}"
-                                XuperPosterCard(
+                                AppPosterCard(
                                     item = related,
                                     onClick = { onSelectRelated(related) },
                                     width = 148.dp,
@@ -1370,8 +1370,8 @@ private fun SeasonEpisodePickerDialog(
                         width = 1.5.dp,
                         brush = Brush.horizontalGradient(
                             listOf(
-                                XuperGold.copy(alpha = 0.6f),
-                                XuperCrimsonBright.copy(alpha = 0.45f),
+                                AppGold.copy(alpha = 0.6f),
+                                AppCrimsonBright.copy(alpha = 0.45f),
                                 CinemaBorder
                             )
                         ),
@@ -1394,7 +1394,7 @@ private fun SeasonEpisodePickerDialog(
                             modifier = Modifier
                                 .size(width = if (isMobile) 42.dp else 48.dp, height = if (isMobile) 60.dp else 68.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .border(1.dp, AppGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         ) {
                             ResilientMediaImage(
                                 item = item,
@@ -1420,7 +1420,7 @@ private fun SeasonEpisodePickerDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 1.1.sp
                             ),
-                            color = XuperGold,
+                            color = AppGold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1454,7 +1454,7 @@ private fun SeasonEpisodePickerDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (currentChosenSeason != null) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Temporadas",
                                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                                 onClick = { chosenSeasonIndex = null },
@@ -1492,7 +1492,7 @@ private fun SeasonEpisodePickerDialog(
                             )
                         }
                         if (isMobile) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Cerrar",
                                 icon = Icons.Filled.Close,
                                 onClick = onClose,
@@ -1544,7 +1544,7 @@ private fun SeasonEpisodePickerDialog(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    XuperGold.copy(alpha = 0.45f),
+                                    AppGold.copy(alpha = 0.45f),
                                     CinemaBorder,
                                     Color.Transparent
                                 )
@@ -1581,7 +1581,7 @@ private fun SeasonEpisodePickerDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         CircularProgressIndicator(
-                                            color = XuperGold,
+                                            color = AppGold,
                                             modifier = Modifier.size(24.dp),
                                             strokeWidth = 2.5.dp
                                         )
@@ -1609,7 +1609,7 @@ private fun SeasonEpisodePickerDialog(
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = TextSecondary
                                         )
-                                        XuperTvPillButton(
+                                        AppPillButton(
                                             text = stringResource(R.string.action_retry),
                                             onClick = onRetryLoadSeasons,
                                             testTag = "picker_retry_seasons_button",
@@ -1766,10 +1766,10 @@ private fun PickerSeasonCardRow(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val bgColor = if (isFocused) XuperCrimsonBright else CinemaSurfaceHigh
+    val bgColor = if (isFocused) AppCrimsonBright else CinemaSurfaceHigh
     val borderColor = when {
         isFocused -> FocusRingWhite
-        isLastWatched -> XuperGold.copy(alpha = 0.7f)
+        isLastWatched -> AppGold.copy(alpha = 0.7f)
         else -> CinemaBorder.copy(alpha = 0.8f)
     }
     val epCount = season.episodes.size
@@ -1806,7 +1806,7 @@ private fun PickerSeasonCardRow(
                     .background(if (isFocused) FocusRingWhite else CinemaSurfaceElevated)
                     .border(
                         1.dp,
-                        if (isFocused) FocusRingWhite else XuperGold.copy(alpha = 0.55f),
+                        if (isFocused) FocusRingWhite else AppGold.copy(alpha = 0.55f),
                         RoundedCornerShape(10.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -1814,7 +1814,7 @@ private fun PickerSeasonCardRow(
                 Icon(
                     imageVector = Icons.Filled.Tv,
                     contentDescription = null,
-                    tint = if (isFocused) XuperCrimsonDark else XuperGold,
+                    tint = if (isFocused) AppCrimsonDark else AppGold,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -1851,7 +1851,7 @@ private fun PickerSeasonCardRow(
                         .background(if (isFocused) FocusRingWhite.copy(alpha = 0.18f) else CinemaSurfaceElevated)
                         .border(
                             1.dp,
-                            if (isFocused) FocusRingWhite else XuperGold.copy(alpha = 0.65f),
+                            if (isFocused) FocusRingWhite else AppGold.copy(alpha = 0.65f),
                             RoundedCornerShape(20.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1860,7 +1860,7 @@ private fun PickerSeasonCardRow(
                         text = "Última vista",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isFocused) FocusRingWhite else XuperGold
+                        color = if (isFocused) FocusRingWhite else AppGold
                     )
                 }
             }
@@ -1900,13 +1900,13 @@ private fun DropdownEpisodeItemRow(
         M3uAndCatalogParser.formatDurationCompactHm(episode.durationMinutes)
     }
     val bgColor = when {
-        isFocused -> XuperCrimsonBright
-        isSelected -> XuperCrimsonDark.copy(alpha = 0.72f)
+        isFocused -> AppCrimsonBright
+        isSelected -> AppCrimsonDark.copy(alpha = 0.72f)
         else -> CinemaSurfaceHigh
     }
     val borderColor = when {
         isFocused -> FocusRingWhite
-        isSelected || isLastWatched -> XuperGold.copy(alpha = 0.75f)
+        isSelected || isLastWatched -> AppGold.copy(alpha = 0.75f)
         else -> CinemaBorder.copy(alpha = 0.7f)
     }
     Surface(
@@ -1940,7 +1940,7 @@ private fun DropdownEpisodeItemRow(
                     .background(if (isFocused) FocusRingWhite else CinemaSurfaceElevated)
                     .border(
                         1.dp,
-                        if (isFocused) FocusRingWhite else XuperGold.copy(alpha = 0.65f),
+                        if (isFocused) FocusRingWhite else AppGold.copy(alpha = 0.65f),
                         RoundedCornerShape(8.dp)
                     )
                     .padding(horizontal = 9.dp, vertical = 4.dp)
@@ -1949,7 +1949,7 @@ private fun DropdownEpisodeItemRow(
                     text = "E${episode.episodeNumber}",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (isFocused) XuperCrimsonDark else XuperGold
+                    color = if (isFocused) AppCrimsonDark else AppGold
                 )
             }
             Column(
@@ -1974,7 +1974,7 @@ private fun DropdownEpisodeItemRow(
                                 text = "Último visto",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isFocused) FocusRingWhite else XuperGold
+                                color = if (isFocused) FocusRingWhite else AppGold
                             )
                         }
                         if (formattedDuration.isNotEmpty()) {
@@ -1998,7 +1998,7 @@ private fun DropdownEpisodeItemRow(
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
                         contentDescription = null,
-                        tint = if (isFocused) XuperCrimsonDark else XuperGold,
+                        tint = if (isFocused) AppCrimsonDark else AppGold,
                         modifier = Modifier.size(17.dp)
                     )
                 }
@@ -2017,13 +2017,13 @@ private fun DropdownEpisodeItemRow(
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(26.dp),
-                                color = XuperGold,
+                                color = AppGold,
                                 strokeWidth = 2.4.dp
                             )
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Cancelar descarga $displayTitle",
-                                tint = XuperGold,
+                                tint = AppGold,
                                 modifier = Modifier.size(13.dp)
                             )
                         }
@@ -2036,7 +2036,7 @@ private fun DropdownEpisodeItemRow(
                         else -> Icon(
                             imageVector = Icons.Filled.Download,
                             contentDescription = "Descargar $displayTitle",
-                            tint = XuperGold,
+                            tint = AppGold,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2072,12 +2072,12 @@ private fun VodDetailMetaSummaryRow(
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
-                                    XuperCrimsonDark.copy(alpha = 0.85f),
+                                    AppCrimsonDark.copy(alpha = 0.85f),
                                     CinemaSurfaceElevated
                                 )
                             )
                         )
-                        .border(1.2.dp, XuperGold.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
+                        .border(1.2.dp, AppGold.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 3.dp)
                         .testTag("detail_year_badge")
                 ) {
@@ -2087,7 +2087,7 @@ private fun VodDetailMetaSummaryRow(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.8.sp
                         ),
-                        color = XuperGold
+                        color = AppGold
                     )
                 }
             }
@@ -2099,14 +2099,14 @@ private fun VodDetailMetaSummaryRow(
                     Icon(
                         imageVector = Icons.Filled.Star,
                         contentDescription = null,
-                        tint = XuperGold,
+                        tint = AppGold,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = ratingText ?: String.format(Locale.US, "%.1f", rating),
                         style = MaterialTheme.typography.titleMedium,
-                        color = XuperGold,
+                        color = AppGold,
                         modifier = Modifier.testTag("detail_imdb_rating")
                     )
                 }
@@ -2246,7 +2246,7 @@ fun AudioAndSubtitlesOverlay(
                         .padding(end = 8.dp)
                 )
                 if (isMobile) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Listo",
                         icon = Icons.Filled.Close,
                         onClick = onClose,
@@ -2346,7 +2346,7 @@ fun AudioAndSubtitlesOverlay(
                             color = TextSecondary,
                             modifier = Modifier.width(if (isMobile) 100.dp else 116.dp)
                         )
-                        XuperTvPillButton(
+                        AppPillButton(
                             text = if (preferences.subtitleEnabled) "Activado" else "Desactivado",
                             isSelected = preferences.subtitleEnabled,
                             onClick = {
@@ -2454,7 +2454,7 @@ private fun OptionRow(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 options.forEachIndexed { idx, opt ->
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = opt,
                         isSelected = opt == selected,
                         onClick = { onSelect(opt) },
@@ -2489,7 +2489,7 @@ private fun OptionRow(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 options.forEachIndexed { idx, opt ->
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = opt,
                         isSelected = opt == selected,
                         onClick = { onSelect(opt) },
@@ -2613,7 +2613,7 @@ fun SectionExplorerScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            XuperTvPillButton(
+            AppPillButton(
                 text = stringResource(R.string.action_back),
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = onBack,
@@ -2639,7 +2639,7 @@ fun SectionExplorerScreen(
             Text(
                 text = "${filtered.size} títulos",
                 style = MaterialTheme.typography.titleMedium,
-                color = XuperGold
+                color = AppGold
             )
         }
 
@@ -2648,7 +2648,7 @@ fun SectionExplorerScreen(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(genres) { genre ->
                 val isFirst = genre == genres.firstOrNull()
-                XuperTvPillButton(
+                AppPillButton(
                     text = genre,
                     isSelected = genre == selectedGenre,
                     onClick = { selectedGenre = genre },
@@ -2731,7 +2731,7 @@ fun SectionExplorerScreen(
                     val itemKey = "explorer_${item.id}"
                     val colIdx = idx % colCount
                     val rowIdx = idx / colCount
-                    XuperPosterCard(
+                    AppPosterCard(
                         item = item,
                         onClick = { onOpenDetail(item) },
                         width = androidx.compose.ui.unit.Dp.Unspecified,

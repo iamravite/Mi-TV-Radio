@@ -57,7 +57,7 @@ data class DownloadTaskRecord(
     val backdropUrl: String = "",
     val portalType: String = "movie",
     val isPortal: Boolean = false,
-    val isMovieZone: Boolean = false,
+    val isExternalVod: Boolean = false,
     val episodeId: String? = null,
     val episodeTitle: String = "",
     val seasonNumber: Int = 1,
@@ -138,7 +138,7 @@ data class DownloadTaskRecord(
         streamUrl = localUri ?: streamUrl,
         portalType = portalType,
         isPortal = isPortal,
-        isMovieZone = isMovieZone
+        isExternalVod = isExternalVod
     )
 
     fun toEpisodeItem(): EpisodeItem? = if (!episodeId.isNullOrBlank()) {
@@ -352,7 +352,7 @@ class VodDownloadQueueManager(private val context: Context) {
             backdropUrl = item.backdropUrl,
             portalType = item.portalType,
             isPortal = item.isPortal,
-            isMovieZone = item.isMovieZone,
+            isExternalVod = item.isExternalVod,
             episodeId = episode?.id,
             episodeTitle = cleanEpTitle,
             seasonNumber = episode?.seasonNumber ?: 1,
@@ -1024,7 +1024,7 @@ class VodDownloadQueueManager(private val context: Context) {
                         put("backdropUrl", t.backdropUrl)
                         put("portalType", t.portalType)
                         put("isPortal", t.isPortal)
-                        put("isMovieZone", t.isMovieZone)
+                        put("isExternalVod", t.isExternalVod)
                         put("episodeId", t.episodeId ?: "")
                         put("episodeTitle", t.episodeTitle)
                         put("seasonNumber", t.seasonNumber)
@@ -1090,7 +1090,7 @@ class VodDownloadQueueManager(private val context: Context) {
                     backdropUrl = obj.optString("backdropUrl", ""),
                     portalType = obj.optString("portalType", "movie"),
                     isPortal = obj.optBoolean("isPortal", false),
-                    isMovieZone = obj.optBoolean("isMovieZone", false),
+                    isExternalVod = obj.optBoolean("isExternalVod", false),
                     episodeId = obj.optString("episodeId", "").takeIf { it.isNotBlank() },
                     episodeTitle = obj.optString("episodeTitle", ""),
                     seasonNumber = obj.optInt("seasonNumber", 1),

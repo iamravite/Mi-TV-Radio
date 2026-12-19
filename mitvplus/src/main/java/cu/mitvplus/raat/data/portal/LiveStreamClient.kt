@@ -28,14 +28,14 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Exact Kotlin port of XuperSwitch 0.14.1's Live TV & VOD Ranger subsystem (`source/service.cpp`):
- * - Uses XuperSwitch config (`apk_version = "43404"`, `manifest_version = "43500"`,
+ * Exact Kotlin port of servicio en vivo 0.14.1's Live TV & VOD Ranger subsystem (`source/service.cpp`):
+ * - Uses servicio en vivo config (`apk_version = "43404"`, `manifest_version = "43500"`,
  *   `app_id = "com.android.msandroid"`, `portal_hosts = [fuxok.nguvmqhpk.com, mptec.dhkrxuzcy.com]`).
- * - Maintains an isolated session (`xuper_switch_device_state.json`) with atomic writes.
+ * - Maintains an isolated session (`live_device_state.json`) with atomic writes.
  * - Resolves live channels via `v4/startPlayLive` -> `v15/getSlbInfo` -> `/slb/v9/live`
  *   and VOD via `v10/startPlayVOD` -> `v15/getSlbInfo` -> `/slb/v11/vod`, prioritizing `cdn_type == "1"`.
  */
-class XuperSwitchLiveClient(
+class LiveStreamClient(
     private val context: Context? = null,
     baseHttpClient: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
@@ -83,7 +83,7 @@ class XuperSwitchLiveClient(
     )
 
     companion object {
-        private const val DEVICE_STATE_FILE = "xuper_switch_device_state.json"
+        private const val DEVICE_STATE_FILE = "live_device_state.json"
         private const val MAX_CATEGORIES = 1000
         private const val MAX_CHANNELS_PER_CATEGORY = 3000
         private const val MAX_CACHED_CHANNELS = 12000
@@ -148,7 +148,7 @@ class XuperSwitchLiveClient(
         internal fun extractArtworkUrl(item: JSONObject): String {
             for (k in listOf("showIconUrl", "posterUrl", "showPosterUrl")) {
                 val u = item.optString(k, "").trim()
-                if (XuperRangerCodec.isValidSource(u) &&
+                if (StreamCodec.isValidSource(u) &&
                     (u.startsWith("http://") || u.startsWith("https://"))
                 ) {
                     return u
@@ -159,7 +159,7 @@ class XuperSwitchLiveClient(
                 for (i in 0 until list.length()) {
                     val poster = list.optJSONObject(i) ?: continue
                     val u = poster.optString("fileUrl", "").trim()
-                    if (XuperRangerCodec.isValidSource(u) &&
+                    if (StreamCodec.isValidSource(u) &&
                         (u.startsWith("http://") || u.startsWith("https://"))
                     ) {
                         return u
@@ -201,7 +201,7 @@ class XuperSwitchLiveClient(
     private val sessionMutex = Mutex()
     private val cacheLock = Any()
 
-    // Dedicated OkHttp clients matching XuperSwitch curl settings:
+    // Dedicated OkHttp clients matching servicio en vivo curl settings:
     // - No redirects on portal POST or SLB GET (prevents forwarding encrypted auth tokens)
     // - HTTP/1.1 enforced for Ranger RequestSLB GET
     private val portalHttpClient: OkHttpClient = baseHttpClient.newBuilder()
@@ -328,7 +328,7 @@ class XuperSwitchLiveClient(
         rangerId: String = ""
     ): Result<String> {
         val isResolver = postBody == null && rangerId.isNotEmpty()
-        if (!XuperRangerCodec.isValidSource(url) ||
+        if (!StreamCodec.isValidSource(url) ||
             (!url.startsWith("https://") && !(isResolver && url.startsWith("http://")))
         ) {
             return Result.failure(LivePortalException("invalid_url", "El adaptador requiere HTTPS válido."))
@@ -338,25 +338,25 @@ class XuperSwitchLiveClient(
         if (postBody != null) {
             builder.post(postBody.toRequestBody(JSON_MEDIA_TYPE.toMediaType()))
             builder.header("Content-Type", JSON_MEDIA_TYPE)
-            if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
-                builder.header("apk", XuperRangerCodec.APP_ID)
+            if (StreamCodec.isValidHeaderValue(StreamCodec.APP_ID)) {
+                builder.header("apk", StreamCodec.APP_ID)
             }
-            if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
-                builder.header("apkVer", XuperRangerCodec.APK_VERSION)
+            if (StreamCodec.isValidHeaderValue(StreamCodec.APK_VERSION)) {
+                builder.header("apkVer", StreamCodec.APK_VERSION)
             }
-            builder.header("spkgVer", XuperRangerCodec.SPKG_VER)
+            builder.header("spkgVer", StreamCodec.SPKG_VER)
         } else {
             builder.get()
             if (rangerId.isNotEmpty()) {
                 // Native Ranger RequestSLB sets Content-Type even on GET with no body.
                 builder.header("Content-Type", "application/octet-stream")
-                if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
-                    builder.header("App", XuperRangerCodec.APP_ID)
+                if (StreamCodec.isValidHeaderValue(StreamCodec.APP_ID)) {
+                    builder.header("App", StreamCodec.APP_ID)
                 }
-                if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
-                    builder.header("App-Version", XuperRangerCodec.APK_VERSION)
+                if (StreamCodec.isValidHeaderValue(StreamCodec.APK_VERSION)) {
+                    builder.header("App-Version", StreamCodec.APK_VERSION)
                 }
-                if (XuperRangerCodec.isValidHeaderValue(rangerId)) {
+                if (StreamCodec.isValidHeaderValue(rangerId)) {
                     builder.header("Ranger-Id", rangerId)
                 }
             }
@@ -401,7 +401,7 @@ class XuperSwitchLiveClient(
             val k = keys.next()
             merged.put(k, common.get(k))
         }
-        val encoded = XuperRangerCodec.encodeRequest(merged.toString(), keyBase64)
+        val encoded = StreamCodec.encodeRequest(merged.toString(), keyBase64)
             ?: throw LivePortalException("encode", "No se pudo preparar la solicitud.")
 
         var lastFailure: LivePortalException? = null
@@ -439,7 +439,7 @@ class XuperSwitchLiveClient(
         }
         val dataObj = when (val dataRaw = response.opt("data")) {
             is String -> {
-                val plain = XuperRangerCodec.decodeResponseData(dataRaw, keyBase64)
+                val plain = StreamCodec.decodeResponseData(dataRaw, keyBase64)
                     ?: throw LivePortalException("decode", "No se pudo decodificar data.")
                 runCatching { JSONObject(plain) }.getOrNull()
                     ?: throw LivePortalException("parse", "Datos de respuesta no reconocidos.")
@@ -461,14 +461,14 @@ class XuperSwitchLiveClient(
     // ─────────────────────────────────────────────────────────────────────────────
 
     private fun buildCommon(deviceId: String, sn: String): JSONObject = JSONObject().apply {
-        put("loginType", XuperRangerCodec.LOGIN_TYPE)
-        put("appLanguage", XuperRangerCodec.LANGUAGE)
-        put("apkVersion", XuperRangerCodec.APK_VERSION)
+        put("loginType", StreamCodec.LOGIN_TYPE)
+        put("appLanguage", StreamCodec.LANGUAGE)
+        put("apkVersion", StreamCodec.APK_VERSION)
         put("sysVersion", "Horizon")
-        put("appId", XuperRangerCodec.APP_ID)
+        put("appId", StreamCodec.APP_ID)
         put("hardwareInfo", "Tegra X1")
         put("model", "Nintendo Switch")
-        put("product", XuperRangerCodec.SPKG_VER)
+        put("product", StreamCodec.SPKG_VER)
         put("cpu", "arm64-v8a")
         put("B29", "")
         put("reserve1", deviceId)
@@ -511,8 +511,8 @@ class XuperSwitchLiveClient(
         }
 
         val tokenData = apiPost(
-            portalHosts = XuperRangerCodec.PORTAL_HOSTS,
-            keyBase64 = XuperRangerCodec.KEY_BASE64,
+            portalHosts = StreamCodec.PORTAL_HOSTS,
+            keyBase64 = StreamCodec.KEY_BASE64,
             common = common,
             route = "/api/portalCore/v3/snToken",
             payload = device
@@ -521,7 +521,7 @@ class XuperSwitchLiveClient(
         val existing = jsonText(tokenData, "isNew") == "1"
         var serial = if (existing) jsonText(tokenData, "sn") else ""
         if (serial.isEmpty()) {
-            serial = XuperRangerCodec.deriveDeviceSerial(snToken, XuperRangerCodec.PASSWORD_SALT)
+            serial = StreamCodec.deriveDeviceSerial(snToken, StreamCodec.PASSWORD_SALT)
         }
         if (serial.isEmpty()) {
             throw LivePortalException("sn", "El servicio no entregó identidad del dispositivo.")
@@ -544,8 +544,8 @@ class XuperSwitchLiveClient(
         }
 
         val identity = apiPost(
-            portalHosts = XuperRangerCodec.PORTAL_HOSTS,
-            keyBase64 = XuperRangerCodec.KEY_BASE64,
+            portalHosts = StreamCodec.PORTAL_HOSTS,
+            keyBase64 = StreamCodec.KEY_BASE64,
             common = common,
             route = "/api/portalCore/v8/active",
             payload = activation
@@ -568,13 +568,13 @@ class XuperSwitchLiveClient(
         common.put("portalCode", portalCode)
 
         val created = ServiceSession(
-            portalHosts = XuperRangerCodec.PORTAL_HOSTS,
-            keyBase64 = XuperRangerCodec.KEY_BASE64,
-            appId = XuperRangerCodec.APP_ID,
-            apkVersion = XuperRangerCodec.APK_VERSION,
-            language = XuperRangerCodec.LANGUAGE,
-            loginType = XuperRangerCodec.LOGIN_TYPE,
-            passwordSalt = XuperRangerCodec.PASSWORD_SALT,
+            portalHosts = StreamCodec.PORTAL_HOSTS,
+            keyBase64 = StreamCodec.KEY_BASE64,
+            appId = StreamCodec.APP_ID,
+            apkVersion = StreamCodec.APK_VERSION,
+            language = StreamCodec.LANGUAGE,
+            loginType = StreamCodec.LOGIN_TYPE,
+            passwordSalt = StreamCodec.PASSWORD_SALT,
             deviceId = state.deviceId,
             installationSerial = state.installationSerial,
             common = common,
@@ -830,7 +830,7 @@ class XuperSwitchLiveClient(
         val cdns = metadata?.optJSONArray("cdn_list") ?: return false
         for (i in 0 until cdns.length()) {
             val cdn = cdns.optJSONObject(i) ?: continue
-            if (jsonText(cdn, "tag") != XuperRangerCodec.RangerMode.LIVE.businessTag) continue
+            if (jsonText(cdn, "tag") != StreamCodec.RangerMode.LIVE.businessTag) continue
             val itemCdnType = jsonText(cdn, "cdn_type")
             if (cdnType.isNotEmpty() && itemCdnType != cdnType) continue
             val hasAddr = jsonText(cdn, "main_addr").isNotBlank() || jsonText(cdn, "spared_addr").isNotBlank()
@@ -840,7 +840,7 @@ class XuperSwitchLiveClient(
                 val entry = auths.optJSONObject(j) ?: continue
                 if (jsonText(entry, "tag") != tag) continue
                 val auth = jsonText(entry, "url")
-                if (XuperRangerCodec.isValidHeaderValue(auth)) return true
+                if (StreamCodec.isValidHeaderValue(auth)) return true
             }
         }
         return false
@@ -855,7 +855,7 @@ class XuperSwitchLiveClient(
         format: String,
         forceSlbRefresh: Boolean = false
     ): SourceResult {
-        if (code.isEmpty() || code.length > 8192 || !XuperRangerCodec.isValidHeaderValue(license)) {
+        if (code.isEmpty() || code.length > 8192 || !StreamCodec.isValidHeaderValue(license)) {
             return SourceResult(status = "Ranger: fuente sin identificador o licencia válida.")
         }
 
@@ -880,7 +880,7 @@ class XuperSwitchLiveClient(
         for (i in 0 until cdns.length()) {
             val cdn = cdns.optJSONObject(i) ?: continue
             val itemCdnType = jsonText(cdn, "cdn_type")
-            if (jsonText(cdn, "tag") != XuperRangerCodec.RangerMode.LIVE.businessTag) continue
+            if (jsonText(cdn, "tag") != StreamCodec.RangerMode.LIVE.businessTag) continue
             if (cdnType.isNotEmpty() && itemCdnType != cdnType) continue
             liveCdns += cdn
         }
@@ -903,11 +903,11 @@ class XuperSwitchLiveClient(
                 val entry = auths.optJSONObject(j) ?: continue
                 if (jsonText(entry, "tag") != tag) continue
                 val auth = jsonText(entry, "url")
-                if (!XuperRangerCodec.isValidHeaderValue(auth)) continue
+                if (!StreamCodec.isValidHeaderValue(auth)) continue
 
-                val encoded = XuperRangerCodec.rangerEncode(
+                val encoded = StreamCodec.rangerEncode(
                     seed = s.keyBase64,
-                    mode = XuperRangerCodec.RangerMode.LIVE,
+                    mode = StreamCodec.RangerMode.LIVE,
                     plain = auth,
                     response = false
                 ) ?: run {
@@ -918,7 +918,7 @@ class XuperSwitchLiveClient(
                 val uidLong = jsonText(s.identity, "userId").toULongOrNull() ?: 0uL
                 val nonce = random.nextInt().toUInt()
                 val nowSec = (System.currentTimeMillis() / 1000L).toUInt()
-                val rangerId = XuperRangerCodec.rangerRequestId(
+                val rangerId = StreamCodec.rangerRequestId(
                     user = uidLong.toUInt(),
                     androidId = 0uL,
                     seconds = nowSec,
@@ -931,9 +931,9 @@ class XuperSwitchLiveClient(
 
                 var decoded: JSONObject? = null
                 for (slbBase in slbBases) {
-                    val endpoint = XuperRangerCodec.slbUrl(
+                    val endpoint = StreamCodec.slbUrl(
                         baseInput = slbBase,
-                        mode = XuperRangerCodec.RangerMode.LIVE,
+                        mode = StreamCodec.RangerMode.LIVE,
                         encoded = encoded
                     ) ?: run {
                         lastStatus = "Ranger: servidor de resolución incompatible (HTTP/HTTPS requerido)."
@@ -946,9 +946,9 @@ class XuperSwitchLiveClient(
                         continue
                     }
 
-                    val plain = XuperRangerCodec.rangerDecode(
+                    val plain = StreamCodec.rangerDecode(
                         seed = s.keyBase64,
-                        mode = XuperRangerCodec.RangerMode.LIVE,
+                        mode = StreamCodec.RangerMode.LIVE,
                         wire = body,
                         response = true
                     ) ?: run {
@@ -975,17 +975,17 @@ class XuperSwitchLiveClient(
                 for (k in 0 until servers.length()) {
                     val server = servers.optJSONObject(k) ?: continue
                     val originalSource = jsonText(server, "media_url")
-                    if (!XuperRangerCodec.isValidLiveMediaHost(originalSource)) continue
+                    if (!StreamCodec.isValidLiveMediaHost(originalSource)) continue
 
                     var playbackSource = originalSource
                     if (itemCdnType == "1") {
-                        val path = XuperRangerCodec.rangerSlbLivePath(code, format)
+                        val path = StreamCodec.rangerSlbLivePath(code, format)
                         if (path.isEmpty()) {
                             lastStatus = "Ranger: código de canal no compatible con la ruta SLB."
                             continue
                         }
-                        playbackSource = XuperRangerCodec.replaceUrlPath(originalSource, path)
-                        if (!XuperRangerCodec.isValidSource(playbackSource)) {
+                        playbackSource = StreamCodec.replaceUrlPath(originalSource, path)
+                        if (!StreamCodec.isValidSource(playbackSource)) {
                             lastStatus = "Ranger: dirección de canal no válida."
                             continue
                         }
@@ -993,10 +993,10 @@ class XuperSwitchLiveClient(
 
                     // Sign the ORIGINAL server resource (before cdn_type == "1" path rewrite),
                     // matching service.cpp lines 33274-33278.
-                    val resource = XuperRangerCodec.extractResource(originalSource)
+                    val resource = StreamCodec.extractResource(originalSource)
                     val momentMs = System.currentTimeMillis().toULong()
-                    val contentAuth = XuperRangerCodec.rangerLiveContentAuth(resource, 0, momentMs)
-                    if (!XuperRangerCodec.isValidHeaderValue(contentAuth)) {
+                    val contentAuth = StreamCodec.rangerLiveContentAuth(resource, 0, momentMs)
+                    if (!StreamCodec.isValidHeaderValue(contentAuth)) {
                         lastStatus = "Ranger: no se pudo preparar la autorización del video."
                         continue
                     }
@@ -1052,7 +1052,7 @@ class XuperSwitchLiveClient(
         if (address == null) return false
         val c = jsonText(address, "playCode")
         val lic = jsonText(address, "license")
-        return lic.isEmpty() && XuperRangerCodec.isValidSource(c) &&
+        return lic.isEmpty() && StreamCodec.isValidSource(c) &&
             (c.startsWith("https://") || c.startsWith("http://"))
     }
 
@@ -1423,7 +1423,7 @@ class XuperSwitchLiveClient(
         tag: String,
         forceSlbRefresh: Boolean = false
     ): SourceResult {
-        if (code.isEmpty() || code.length > 8192 || !XuperRangerCodec.isValidHeaderValue(license)) {
+        if (code.isEmpty() || code.length > 8192 || !StreamCodec.isValidHeaderValue(license)) {
             return SourceResult(status = "Ranger: fuente VOD sin identificador o licencia válida.")
         }
 
@@ -1441,12 +1441,12 @@ class XuperSwitchLiveClient(
         val cdns = metadata.optJSONArray("cdn_list")
             ?: return SourceResult(status = "Ranger: no se recibieron servidores CDN.")
 
-        // Prioritize cdn_type == "1" first (matching XuperSwitch 0.14.1 vod_source),
+        // Prioritize cdn_type == "1" first (matching servicio en vivo 0.14.1 vod_source),
         // then non-degraded/proven hosts inside each group, falling back to other cdn_type entries only if needed.
         val vodCdns = mutableListOf<JSONObject>()
         for (i in 0 until cdns.length()) {
             val cdn = cdns.optJSONObject(i) ?: continue
-            if (jsonText(cdn, "tag") == XuperRangerCodec.RangerMode.VOD.businessTag) {
+            if (jsonText(cdn, "tag") == StreamCodec.RangerMode.VOD.businessTag) {
                 vodCdns += cdn
             }
         }
@@ -1460,8 +1460,8 @@ class XuperSwitchLiveClient(
             }
             .map { it.value }
 
-        val licenseAppId = XuperRangerCodec.queryValue(license, "app_id")
-        val licenseTag = XuperRangerCodec.queryValue(license, "tag")
+        val licenseAppId = StreamCodec.queryValue(license, "app_id")
+        val licenseTag = StreamCodec.queryValue(license, "tag")
         val plain = JSONArray().put(
             JSONObject().apply {
                 put("auth", "")
@@ -1491,17 +1491,17 @@ class XuperSwitchLiveClient(
                 val entry = auths.optJSONObject(j) ?: continue
                 if (jsonText(entry, "tag") != tag) continue
                 val auth = jsonText(entry, "url")
-                if (!XuperRangerCodec.isValidHeaderValue(auth)) continue
-                if (XuperRangerCodec.queryValue(auth, "app_id") != licenseAppId ||
-                    XuperRangerCodec.queryValue(auth, "tag") != licenseTag
+                if (!StreamCodec.isValidHeaderValue(auth)) continue
+                if (StreamCodec.queryValue(auth, "app_id") != licenseAppId ||
+                    StreamCodec.queryValue(auth, "tag") != licenseTag
                 ) {
                     continue
                 }
 
                 plain.getJSONObject(0).put("auth", auth)
-                val encoded = XuperRangerCodec.rangerEncode(
+                val encoded = StreamCodec.rangerEncode(
                     seed = s.keyBase64,
-                    mode = XuperRangerCodec.RangerMode.VOD,
+                    mode = StreamCodec.RangerMode.VOD,
                     plain = plain.toString(),
                     response = false
                 ) ?: run {
@@ -1512,7 +1512,7 @@ class XuperSwitchLiveClient(
                 val uidLong = jsonText(s.identity, "userId").toULongOrNull() ?: 0uL
                 val nonce = random.nextInt().toUInt()
                 val nowSec = (System.currentTimeMillis() / 1000L).toUInt()
-                val rangerId = XuperRangerCodec.rangerRequestId(
+                val rangerId = StreamCodec.rangerRequestId(
                     user = uidLong.toUInt(),
                     androidId = 0uL,
                     seconds = nowSec,
@@ -1525,9 +1525,9 @@ class XuperSwitchLiveClient(
 
                 var decoded: JSONObject? = null
                 for (slbBase in slbBases) {
-                    val endpoint = XuperRangerCodec.slbUrl(
+                    val endpoint = StreamCodec.slbUrl(
                         baseInput = slbBase,
-                        mode = XuperRangerCodec.RangerMode.VOD,
+                        mode = StreamCodec.RangerMode.VOD,
                         encoded = encoded
                     ) ?: run {
                         lastStatus = "Ranger: servidor de resolución incompatible."
@@ -1544,9 +1544,9 @@ class XuperSwitchLiveClient(
                         continue
                     }
 
-                    val responsePlain = XuperRangerCodec.rangerDecode(
+                    val responsePlain = StreamCodec.rangerDecode(
                         seed = s.keyBase64,
-                        mode = XuperRangerCodec.RangerMode.VOD,
+                        mode = StreamCodec.RangerMode.VOD,
                         wire = body,
                         response = true
                     ) ?: run {
@@ -1580,7 +1580,7 @@ class XuperSwitchLiveClient(
                 for (k in 0 until servers.length()) {
                     val server = servers.optJSONObject(k) ?: continue
                     val mediaUrl = jsonText(server, "media_url")
-                    if (!XuperRangerCodec.isValidLiveMediaHost(mediaUrl)) continue
+                    if (!StreamCodec.isValidLiveMediaHost(mediaUrl)) continue
                     if (!seenUrls.add(mediaUrl)) continue
                     collectedMirrors += BackupStreamUrl(
                         url = mediaUrl,

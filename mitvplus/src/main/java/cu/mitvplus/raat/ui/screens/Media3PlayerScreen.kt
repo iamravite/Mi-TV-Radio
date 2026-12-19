@@ -205,7 +205,7 @@ import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveLocalProxyServer
 import cu.mitvplus.raat.data.portal.LiveResolutionProbe
-import cu.mitvplus.raat.data.portal.MagisPortalClient
+import cu.mitvplus.raat.data.portal.PortalApiClient
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
 import cu.mitvplus.raat.data.youtube.YouTubeDownloadFormat
@@ -213,8 +213,8 @@ import cu.mitvplus.raat.data.youtube.YouTubeStrategyHealth
 import cu.mitvplus.raat.ui.PlayerTarget
 import cu.mitvplus.raat.ui.components.SeasonalPlayerBottomBarEffect
 import cu.mitvplus.raat.ui.components.TvKeyBackGuard
-import cu.mitvplus.raat.ui.components.XuperIconButton
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppIconButton
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvTrapFocusGroup
 import cu.mitvplus.raat.ui.theme.CinemaBorder
@@ -232,11 +232,11 @@ import cu.mitvplus.raat.ui.theme.SubtitleLime
 import cu.mitvplus.raat.ui.theme.SubtitleYellow
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
-import cu.mitvplus.raat.ui.theme.XuperGoldDeep
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
+import cu.mitvplus.raat.ui.theme.AppGoldDeep
 import cu.mitvplus.raat.util.CubaTimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1199,7 +1199,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Step 1: Dynamically resolve portal / TvPlus / MovieZone / direct URL & headers
+    // Step 1: Dynamically resolve portal / fuente deportiva / respaldo VOD / direct URL & headers
     LaunchedEffect(activeTarget, selectedVodTrackIndex, retryCounter) {
         if (activeTarget is PlayerTarget.Live && retryCounter > 0) {
             LiveLocalProxyServer.abortMedia()
@@ -1292,7 +1292,7 @@ fun Media3PlayerHost(
             onFailure = { err ->
                 if (err is CancellationException) throw err
                 val rawErr = err.message.orEmpty()
-                val portalCode = (err as? MagisPortalClient.PortalException)?.portalCode.orEmpty()
+                val portalCode = (err as? PortalApiClient.PortalException)?.portalCode.orEmpty()
                 if (activeTarget is PlayerTarget.Live &&
                     !liveRetrying200001 &&
                     Regex("""200001|portal200001|版本已停止使用""").containsMatchIn("$portalCode $rawErr")
@@ -1326,7 +1326,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Transparent seekable-stream rescue (e.g. MovieZone HLS .m3u8) when a Magis track lacks seek index/HTTP Range
+    // Transparent seekable-stream rescue (e.g. respaldo VOD HLS .m3u8) when a portal track lacks seek index/HTTP Range
     LaunchedEffect(seekableRescueNonce, activeTarget) {
         val vodTarget = activeTarget as? PlayerTarget.Vod ?: return@LaunchedEffect
         val pendingTargetMs = seekableRescuePendingTargetMs
@@ -1452,7 +1452,7 @@ fun Media3PlayerHost(
         }
     }
 
-    // Step 2: Prepare MediaSource (Live TV via local LiveLocalProxyServer 1:1 with xupertv proxy.js; VOD via OkHttpDataSource + VodMediaCache)
+    // Step 2: Prepare MediaSource (Live TV via local LiveLocalProxyServer 1:1 with MiTVPlus proxy.js; VOD via OkHttpDataSource + VodMediaCache)
     LaunchedEffect(resolvedStream, activeStreamOverrideUrl, variantSelectionNonce, subtitleReloadNonce, backupIndex, bypassVodCache, exoPlayer) {
         val stream = resolvedStream ?: return@LaunchedEffect
         val chosenBackup = if (backupIndex >= 0) stream.backupUrls.getOrNull(backupIndex) else null
@@ -1514,9 +1514,9 @@ fun Media3PlayerHost(
         }
         val useDirectPublicHls = liveTarget != null &&
             !liveTarget.channel.isPortal &&
-            !liveTarget.channel.isTvPlus &&
+            !liveTarget.channel.isSportsBridge &&
             !liveTarget.channel.streamUrl.startsWith("portal:", ignoreCase = true) &&
-            !liveTarget.channel.streamUrl.startsWith("tvplus:", ignoreCase = true) &&
+            !liveTarget.channel.streamUrl.startsWith("sports:", ignoreCase = true) &&
             liveTarget.channel.channelCode.isBlank() &&
             looksLikeHls &&
             targetUrl.startsWith("https://", ignoreCase = true) &&
@@ -4926,7 +4926,7 @@ fun Media3PlayerHost(
                     .zIndex(9f)
                     .clip(RoundedCornerShape(999.dp))
                     .background(CinemaScrimDeep.copy(alpha = 0.92f))
-                    .border(1.dp, XuperGold, RoundedCornerShape(999.dp))
+                    .border(1.dp, AppGold, RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp)
                     .testTag("player_sponsorblock_banner"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -4935,7 +4935,7 @@ fun Media3PlayerHost(
                 Icon(
                     imageVector = Icons.Filled.Shield,
                     contentDescription = null,
-                    tint = XuperGold,
+                    tint = AppGold,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
@@ -4954,14 +4954,14 @@ fun Media3PlayerHost(
                     .zIndex(10f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(CinemaScrimDeep)
-                    .border(1.dp, XuperCrimsonBright, RoundedCornerShape(14.dp))
+                    .border(1.dp, AppCrimsonBright, RoundedCornerShape(14.dp))
                     .padding(horizontal = 22.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(errorMessage ?: "", color = TextPrimary, style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Reintentar",
                         isSelected = true,
                         onClick = {
@@ -4977,7 +4977,7 @@ fun Media3PlayerHost(
                         testTag = "player_error_retry",
                         modifier = Modifier.focusRequester(errorRetryFocusRequester)
                     )
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = "Ajustes",
                         onClick = {
                             activePopupInteractionTick += 1L
@@ -5015,7 +5015,7 @@ fun Media3PlayerHost(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isMobile) {
-                        XuperIconButton(
+                        AppIconButton(
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Salir del reproductor",
                             onClick = { closePlayerCleanly() },
@@ -5025,7 +5025,7 @@ fun Media3PlayerHost(
                     val liveTargetForStar = activeTarget as? PlayerTarget.Live
                     if (liveTargetForStar != null) {
                         val isFav = liveTargetForStar.channel.id in preferences.favoriteChannelIds
-                        XuperIconButton(
+                        AppIconButton(
                             icon = if (isFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
                             contentDescription = if (isFav) "Quitar de favoritos" else "Agregar a favoritos",
                             isSelected = isFav,
@@ -5043,7 +5043,7 @@ fun Media3PlayerHost(
                     Spacer(modifier = Modifier.weight(1f))
 
                     if (isMobile) {
-                        XuperIconButton(
+                        AppIconButton(
                             icon = if (isMobileLandscape) Icons.Filled.FullscreenExit else Icons.Filled.ScreenRotation,
                             contentDescription = if (isMobileLandscape) "Modo vertical" else "Girar a horizontal",
                             isSelected = isMobileLandscape,
@@ -5160,7 +5160,7 @@ fun Media3PlayerHost(
                                     Icon(
                                         imageVector = Icons.Filled.Movie,
                                         contentDescription = cleanVodTitle,
-                                        tint = XuperGold,
+                                        tint = AppGold,
                                         modifier = Modifier.size(26.dp)
                                     )
                                 }
@@ -5214,7 +5214,7 @@ fun Media3PlayerHost(
                                                 text = "/ $seasonEpisodeLabel",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = XuperGold,
+                                                color = AppGold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -5249,14 +5249,14 @@ fun Media3PlayerHost(
                                                     .fillMaxHeight()
                                                     .fillMaxWidth(displayProgress.coerceIn(0f, 1f))
                                                     .clip(RoundedCornerShape(3.dp))
-                                                    .background(XuperCrimsonBright)
+                                                    .background(AppCrimsonBright)
                                             )
                                         }
                                         Text(
                                             text = if (durationMs > 0L) formatDuration(durationMs) else "--:--",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
-                                            color = XuperGold,
+                                            color = AppGold,
                                             maxLines = 1
                                         )
                                     }
@@ -5271,7 +5271,7 @@ fun Media3PlayerHost(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (isMobile) {
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = "-15s",
                                         icon = Icons.Filled.FastRewind,
                                         onClick = { stepRelativeVodSeek(-15_000L, revealFullOsd = true) },
@@ -5281,7 +5281,7 @@ fun Media3PlayerHost(
                                         minHeight = bottomActionMinHeight
                                     )
                                 }
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = if (isPlaying) "Pausa" else "Play",
                                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                     onClick = {
@@ -5300,7 +5300,7 @@ fun Media3PlayerHost(
                                     minHeight = bottomActionMinHeight
                                 )
                                 if (isMobile) {
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = "+15s",
                                         icon = Icons.Filled.FastForward,
                                         onClick = { stepRelativeVodSeek(15_000L, revealFullOsd = true) },
@@ -5311,7 +5311,7 @@ fun Media3PlayerHost(
                                     )
                                 }
                                 if (vodInfoItem.seasons.isNotEmpty()) {
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = "Siguiente",
                                         icon = Icons.Filled.SkipNext,
                                         onClick = { playNextEpisode() },
@@ -5324,7 +5324,7 @@ fun Media3PlayerHost(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         minHeight = bottomActionMinHeight
                                     )
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = "Episodios",
                                         icon = Icons.AutoMirrored.Filled.List,
                                         onClick = {
@@ -5345,7 +5345,7 @@ fun Media3PlayerHost(
                                     )
                                 }
                                 if (vodInfoItem.isYouTube) {
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = if (isYouTubeSubscribed) "Suscrito" else "Suscribirse",
                                         icon = if (isYouTubeSubscribed) Icons.Filled.Check else Icons.Filled.Add,
                                         isSelected = isYouTubeSubscribed,
@@ -5369,7 +5369,7 @@ fun Media3PlayerHost(
                                         minHeight = bottomActionMinHeight
                                     )
                                     if (isMobile && !vodInfoItem.isYouTubeLive) {
-                                        XuperTvPillButton(
+                                        AppPillButton(
                                             text = "Descargar",
                                             icon = Icons.Filled.Download,
                                             isGoldAccent = true,
@@ -5385,7 +5385,7 @@ fun Media3PlayerHost(
                                         )
                                     }
                                 }
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = "Ajustes",
                                     icon = Icons.Filled.Settings,
                                     onClick = {
@@ -5419,22 +5419,22 @@ fun Media3PlayerHost(
                         ) {
                             val buttonSize = if (isPrimary) 52.dp else 48.dp
                             val bgColor = when {
-                                isPrimary -> XuperCrimsonBright
-                                isSelected && isGoldAccent -> XuperGoldDeep.copy(alpha = 0.85f)
+                                isPrimary -> AppCrimsonBright
+                                isSelected && isGoldAccent -> AppGoldDeep.copy(alpha = 0.85f)
                                 isGoldAccent -> CinemaSurfaceElevated.copy(alpha = 0.85f)
-                                isSelected -> XuperCrimsonDark.copy(alpha = 0.9f)
+                                isSelected -> AppCrimsonDark.copy(alpha = 0.9f)
                                 else -> CinemaSurfaceElevated.copy(alpha = 0.78f)
                             }
                             val borderColor = when {
-                                isPrimary -> XuperCrimsonBright
-                                isSelected && isGoldAccent -> XuperGold
-                                isGoldAccent -> XuperGold.copy(alpha = 0.6f)
-                                isSelected -> XuperCrimsonBright
+                                isPrimary -> AppCrimsonBright
+                                isSelected && isGoldAccent -> AppGold
+                                isGoldAccent -> AppGold.copy(alpha = 0.6f)
+                                isSelected -> AppCrimsonBright
                                 else -> CinemaBorder
                             }
                             val iconTint = when {
                                 isPrimary -> TextPrimary
-                                isGoldAccent -> XuperGold
+                                isGoldAccent -> AppGold
                                 else -> TextPrimary
                             }
                             Surface(
@@ -5720,7 +5720,7 @@ fun Media3PlayerHost(
                                         Icon(
                                             imageVector = Icons.Filled.LiveTv,
                                             contentDescription = liveChannel.name,
-                                            tint = XuperGold,
+                                            tint = AppGold,
                                             modifier = Modifier.size(26.dp)
                                         )
                                     }
@@ -5783,7 +5783,7 @@ fun Media3PlayerHost(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = "Canales (${allLiveChannels.size})",
                                     icon = Icons.AutoMirrored.Filled.List,
                                     onClick = {
@@ -5798,7 +5798,7 @@ fun Media3PlayerHost(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                     minHeight = bottomActionMinHeight
                                 )
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = "Ajustes",
                                     icon = Icons.Filled.Settings,
                                     onClick = {
@@ -5905,7 +5905,7 @@ fun Media3PlayerHost(
                         },
                         style = MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
                         fontWeight = FontWeight.Bold,
-                        color = XuperGold
+                        color = AppGold
                     )
                 }
                 LinearProgressIndicator(
@@ -5914,7 +5914,7 @@ fun Media3PlayerHost(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
-                    color = XuperCrimsonBright,
+                    color = AppCrimsonBright,
                     trackColor = PureBlack.copy(alpha = 0.42f)
                 )
             }
@@ -5981,7 +5981,7 @@ fun Media3PlayerHost(
                             Icon(
                                 imageVector = Icons.Filled.LiveTv,
                                 contentDescription = zapChannel.name,
-                                tint = XuperGold,
+                                tint = AppGold,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -6105,7 +6105,7 @@ fun Media3PlayerHost(
                             modifier = Modifier.weight(1f)
                         )
                         if (isMobile) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Cerrar",
                                 icon = Icons.Filled.Close,
                                 onClick = { showChannelDrawer = false },
@@ -6176,15 +6176,15 @@ fun Media3PlayerHost(
                                             ),
                                         shape = RoundedCornerShape(12.dp),
                                         color = when {
-                                            tileFocused -> XuperCrimsonDark.copy(alpha = 0.72f)
-                                            isCurrent -> XuperCrimson.copy(alpha = 0.35f)
+                                            tileFocused -> AppCrimsonDark.copy(alpha = 0.72f)
+                                            isCurrent -> AppCrimson.copy(alpha = 0.35f)
                                             else -> CinemaSurface
                                         },
                                         border = BorderStroke(
                                             width = if (tileFocused) 2.5.dp else 1.dp,
                                             color = when {
                                                 tileFocused -> FocusRingWhite
-                                                isCurrent -> XuperGold
+                                                isCurrent -> AppGold
                                                 else -> CinemaBorder
                                             }
                                         )
@@ -6223,7 +6223,7 @@ fun Media3PlayerHost(
                                                     Icon(
                                                         imageVector = Icons.Filled.LiveTv,
                                                         contentDescription = ch.name,
-                                                        tint = XuperGold,
+                                                        tint = AppGold,
                                                         modifier = Modifier.size(26.dp)
                                                     )
                                                 }
@@ -6336,7 +6336,7 @@ fun Media3PlayerHost(
                                 .padding(end = 8.dp)
                         )
                         if (isMobile) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Cerrar",
                                 icon = Icons.Filled.Close,
                                 onClick = { showEpisodesDrawer = false },
@@ -6439,15 +6439,15 @@ fun Media3PlayerHost(
                                             ),
                                         shape = RoundedCornerShape(12.dp),
                                         color = when {
-                                            epFocused -> XuperCrimsonDark.copy(alpha = 0.78f)
-                                            isCurrentEp -> XuperCrimson.copy(alpha = 0.36f)
+                                            epFocused -> AppCrimsonDark.copy(alpha = 0.78f)
+                                            isCurrentEp -> AppCrimson.copy(alpha = 0.36f)
                                             else -> CinemaSurface
                                         },
                                         border = BorderStroke(
                                             width = if (epFocused) 2.5.dp else 1.dp,
                                             color = when {
                                                 epFocused -> FocusRingWhite
-                                                isCurrentEp -> XuperGold
+                                                isCurrentEp -> AppGold
                                                 else -> CinemaBorder
                                             }
                                         )
@@ -6485,7 +6485,7 @@ fun Media3PlayerHost(
                                                 Icon(
                                                     imageVector = Icons.Filled.PlayCircle,
                                                     contentDescription = null,
-                                                    tint = if (epFocused || isCurrentEp) XuperGold else TextPrimary.copy(alpha = 0.9f),
+                                                    tint = if (epFocused || isCurrentEp) AppGold else TextPrimary.copy(alpha = 0.9f),
                                                     modifier = Modifier.size(34.dp)
                                                 )
                                                 Box(
@@ -6499,7 +6499,7 @@ fun Media3PlayerHost(
                                                     Text(
                                                         text = "E${ep.episodeNumber}",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = XuperGold,
+                                                        color = AppGold,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                 }
@@ -6700,14 +6700,14 @@ fun Media3PlayerHost(
                                 modifier = Modifier
                                     .size(if (isLandscapeCompact) 34.dp else 38.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(XuperCrimsonDark.copy(alpha = 0.6f))
-                                    .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+                                    .background(AppCrimsonDark.copy(alpha = 0.6f))
+                                    .border(1.dp, AppGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Tune,
                                     contentDescription = null,
-                                    tint = XuperGold,
+                                    tint = AppGold,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -6731,7 +6731,7 @@ fun Media3PlayerHost(
                             }
                         }
                         if (isMobile) {
-                            XuperTvPillButton(
+                            AppPillButton(
                                 text = "Listo",
                                 icon = Icons.Filled.Check,
                                 onClick = { showPlayerSettingsModal = false },
@@ -6766,7 +6766,7 @@ fun Media3PlayerHost(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     CircularProgressIndicator(
-                                        color = XuperCrimsonBright,
+                                        color = AppCrimsonBright,
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp
                                     )
@@ -6783,7 +6783,7 @@ fun Media3PlayerHost(
                                 ) {
                                     unifiedQualityOptions.forEachIndexed { idx, opt ->
                                         Box {
-                                            XuperTvPillButton(
+                                            AppPillButton(
                                                 text = opt.label,
                                                 icon = if (opt.isAuto) Icons.Filled.Hd else null,
                                                 isSelected = opt.isSelected,
@@ -6817,7 +6817,7 @@ fun Media3PlayerHost(
                                                     fontSize = 9.5.sp,
                                                     lineHeight = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (opt.isSelected) TextPrimary.copy(alpha = 0.92f) else XuperGold,
+                                                    color = if (opt.isSelected) TextPrimary.copy(alpha = 0.92f) else AppGold,
                                                     modifier = Modifier
                                                         .align(Alignment.TopEnd)
                                                         .padding(top = 5.dp, end = 7.dp)
@@ -6842,7 +6842,7 @@ fun Media3PlayerHost(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         CircularProgressIndicator(
-                                            color = XuperCrimsonBright,
+                                            color = AppCrimsonBright,
                                             modifier = Modifier.size(18.dp),
                                             strokeWidth = 2.dp
                                         )
@@ -6858,7 +6858,7 @@ fun Media3PlayerHost(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         unifiedAudioOptions.forEachIndexed { idx, audioOpt ->
-                                            XuperTvPillButton(
+                                            AppPillButton(
                                                 text = audioOpt.label,
                                                 icon = Icons.Filled.Audiotrack,
                                                 isSelected = audioOpt.isSelected,
@@ -6962,7 +6962,7 @@ fun Media3PlayerHost(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        XuperTvPillButton(
+                                        AppPillButton(
                                             text = if (effectiveVodPrefs.subtitleEnabled) "Activados" else "Desactivados",
                                             isSelected = effectiveVodPrefs.subtitleEnabled,
                                             isGoldAccent = effectiveVodPrefs.subtitleEnabled,
@@ -7005,7 +7005,7 @@ fun Media3PlayerHost(
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                         )
                                         realSubLangs.forEach { lang ->
-                                            XuperTvPillButton(
+                                            AppPillButton(
                                                 text = lang,
                                                 isSelected = effectiveVodPrefs.subtitleEnabled && lang == selectedSubLang,
                                                 onClick = {
@@ -7043,7 +7043,7 @@ fun Media3PlayerHost(
                                         ) {
                                             PlayerSettingsSubRow(label = "Tamaño") {
                                                 SubtitleSize.entries.forEach { size ->
-                                                    XuperTvPillButton(
+                                                    AppPillButton(
                                                         text = size.label,
                                                         isSelected = activeSubSize == size,
                                                         onClick = {
@@ -7068,7 +7068,7 @@ fun Media3PlayerHost(
                                             }
                                             PlayerSettingsSubRow(label = "Color") {
                                                 SubtitleColor.entries.forEach { color ->
-                                                    XuperTvPillButton(
+                                                    AppPillButton(
                                                         text = color.label,
                                                         isSelected = activeSubColor == color,
                                                         onClick = {
@@ -7093,7 +7093,7 @@ fun Media3PlayerHost(
                                             }
                                             PlayerSettingsSubRow(label = "Fondo") {
                                                 SubtitleBackground.entries.forEach { bg ->
-                                                    XuperTvPillButton(
+                                                    AppPillButton(
                                                         text = PlayerSettingsSupport.subtitleBackgroundFriendlyLabel(bg),
                                                         isSelected = activeSubBg == bg,
                                                         onClick = {
@@ -7133,7 +7133,7 @@ fun Media3PlayerHost(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 AspectRatioMode.entries.forEachIndexed { idx, ratio ->
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = PlayerSettingsSupport.aspectRatioFriendlyLabel(ratio),
                                         icon = Icons.Filled.AspectRatio,
                                         isSelected = preferences.aspectRatioMode == ratio,
@@ -7157,7 +7157,7 @@ fun Media3PlayerHost(
                                 summary = if (sponsorSkipEnabled) "Activo" else "Pausado",
                                 icon = Icons.Filled.Shield
                             ) {
-                                XuperTvPillButton(
+                                AppPillButton(
                                     text = if (sponsorSkipEnabled) {
                                         "SponsorBlock + AdBlock activado"
                                     } else {
@@ -7232,7 +7232,7 @@ private fun PlayerSettingsSectionCard(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = XuperGold,
+                    tint = AppGold,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
@@ -7254,7 +7254,7 @@ private fun PlayerSettingsSectionCard(
                     Text(
                         text = summary,
                         style = MaterialTheme.typography.labelMedium,
-                        color = XuperGold,
+                        color = AppGold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -7377,7 +7377,7 @@ private fun PlayerTopClockBadge() {
     Text(
         text = clockStr,
         style = MaterialTheme.typography.titleMedium,
-        color = XuperGold,
+        color = AppGold,
         modifier = Modifier.testTag("player_top_clock")
     )
 }
@@ -7481,8 +7481,8 @@ internal fun CircularArtworkLoader(
     val haloBrush = remember {
         Brush.radialGradient(
             colors = listOf(
-                XuperCrimsonBright.copy(alpha = 0.55f),
-                XuperCrimsonDark.copy(alpha = 0.25f),
+                AppCrimsonBright.copy(alpha = 0.55f),
+                AppCrimsonDark.copy(alpha = 0.25f),
                 Color.Transparent
             )
         )
@@ -7490,15 +7490,15 @@ internal fun CircularArtworkLoader(
     val orbitArcBrush = remember {
         Brush.sweepGradient(
             colors = listOf(
-                XuperCrimsonDark,
-                XuperCrimsonBright,
-                XuperGold,
-                XuperCrimsonBright
+                AppCrimsonDark,
+                AppCrimsonBright,
+                AppGold,
+                AppCrimsonBright
             )
         )
     }
     val trackBgColor = remember { CinemaBorder.copy(alpha = 0.45f) }
-    val innerArcColor = remember { XuperGold.copy(alpha = 0.72f) }
+    val innerArcColor = remember { AppGold.copy(alpha = 0.72f) }
 
     var imageFailed by remember(imageUrl) { mutableStateOf(false) }
 
@@ -7613,7 +7613,7 @@ internal fun CircularArtworkLoader(
                 Icon(
                     imageVector = fallbackIcon,
                     contentDescription = contentDescription,
-                    tint = XuperGold,
+                    tint = AppGold,
                     modifier = Modifier.size(28.dp)
                 )
             }

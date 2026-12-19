@@ -191,7 +191,7 @@ data class MediaItem(
     val isAdultContent: Boolean = false,
     val portalType: String = "movie",
     val isPortal: Boolean = false,
-    val isMovieZone: Boolean = false,
+    val isExternalVod: Boolean = false,
     val alias: String = "",
     val country: String = "",
     val railNames: List<String> = emptyList(),
@@ -253,7 +253,7 @@ data class LiveChannel(
     val qualityVariants: List<StreamQualityVariant> = emptyList(),
     val channelCode: String = "",
     val isPortal: Boolean = false,
-    val isTvPlus: Boolean = false,
+    val isSportsBridge: Boolean = false,
     val httpHeaders: Map<String, String> = emptyMap()
 )
 
@@ -281,7 +281,7 @@ data class WatchHistoryEntry(
     val durationMinutes: Int = 95,
     val portalType: String = "movie",
     val isPortal: Boolean = false,
-    val isMovieZone: Boolean = false,
+    val isExternalVod: Boolean = false,
     val streamUrl: String = "",
     val episodeTitle: String = "",
     val seasonNumber: Int = 1,

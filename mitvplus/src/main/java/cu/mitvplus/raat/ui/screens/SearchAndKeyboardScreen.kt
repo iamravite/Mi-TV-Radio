@@ -107,9 +107,9 @@ import cu.mitvplus.raat.data.model.MediaKind
 import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
 import cu.mitvplus.raat.ui.PrecomputedSearchResults
-import cu.mitvplus.raat.ui.components.XuperIconButton
-import cu.mitvplus.raat.ui.components.XuperPosterCard
-import cu.mitvplus.raat.ui.components.XuperTvPillButton
+import cu.mitvplus.raat.ui.components.AppIconButton
+import cu.mitvplus.raat.ui.components.AppPosterCard
+import cu.mitvplus.raat.ui.components.AppPillButton
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.components.tvHandleBackPress
 import cu.mitvplus.raat.ui.components.tvSafeDirectionalFocus
@@ -124,10 +124,10 @@ import cu.mitvplus.raat.ui.theme.LocalSeasonalPalette
 import cu.mitvplus.raat.ui.theme.TextMuted
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
-import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
-import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimsonDark
+import cu.mitvplus.raat.ui.theme.AppGold
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -577,7 +577,7 @@ fun SearchScreen(
                 itemsIndexed(suggestions) { idx, chip ->
                     val isFirstChip = idx == 0
                     val isLastChip = idx == suggestions.lastIndex
-                    XuperTvPillButton(
+                    AppPillButton(
                         text = chip,
                         isSelected = submittedQuery.equals(chip, ignoreCase = true),
                         isGoldAccent = chip.equals("ESPN", true) || chip.equals("Deportes", true) || chip.equals("Telemundo", true),
@@ -646,7 +646,7 @@ fun SearchScreen(
                     Text(
                         text = "${popularItems.size}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = XuperGold
+                        color = AppGold
                     )
                 }
 
@@ -679,7 +679,7 @@ fun SearchScreen(
                             val focusKey = "search_pop_${item.id}"
                             val rowIdx = idx / colCount
                             val colIdx = idx % colCount
-                            XuperPosterCard(
+                            AppPosterCard(
                                 item = item,
                                 onClick = {
                                     onRememberFocus(focusKey)
@@ -716,7 +716,7 @@ fun SearchScreen(
                         modifier = Modifier.padding(24.dp)
                     ) {
                         CircularProgressIndicator(
-                            color = XuperCrimsonBright,
+                            color = AppCrimsonBright,
                             strokeWidth = 3.5.dp,
                             modifier = Modifier.size(40.dp)
                         )
@@ -894,7 +894,7 @@ fun SearchScreen(
                                     Text(
                                         text = "Canales de TV (${allMatchedChannels.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
@@ -907,7 +907,7 @@ fun SearchScreen(
                                     val isFav = ch.id in favoriteIds
                                     val focusKey = "search_ch_${ch.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = ch.name,
                                         icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
                                         isSelected = isFav,
@@ -938,7 +938,7 @@ fun SearchScreen(
                                     Text(
                                         text = "Películas (${allMobileMovies.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
@@ -946,7 +946,7 @@ fun SearchScreen(
                                     val item = match.item
                                     val focusKey = "search_vod_${item.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperPosterCard(
+                                    AppPosterCard(
                                         item = item,
                                         onClick = {
                                             onRememberFocus(focusKey)
@@ -974,7 +974,7 @@ fun SearchScreen(
                                     Text(
                                         text = "Series y Novelas (${allMobileSeries.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
@@ -982,7 +982,7 @@ fun SearchScreen(
                                     val item = match.item
                                     val focusKey = "search_vod_${item.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperPosterCard(
+                                    AppPosterCard(
                                         item = item,
                                         onClick = {
                                             onRememberFocus(focusKey)
@@ -1010,7 +1010,7 @@ fun SearchScreen(
                                     Text(
                                         text = "YouTube (${youtubeResults.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
@@ -1062,7 +1062,7 @@ fun SearchScreen(
                                     Text(
                                         text = "★ Coincidencias exactas (${exactChannels.size + exactVod.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold
+                                        color = AppGold
                                     )
                                 }
                                 gridItems(
@@ -1074,7 +1074,7 @@ fun SearchScreen(
                                     val isFav = ch.id in favoriteIds
                                     val focusKey = "search_exact_ch_${ch.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = "${ch.name} · Exacta",
                                         icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
                                         isSelected = true,
@@ -1102,7 +1102,7 @@ fun SearchScreen(
                                     val item = match.item
                                     val focusKey = "search_exact_vod_${item.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperPosterCard(
+                                    AppPosterCard(
                                         item = item,
                                         onClick = {
                                             onRememberFocus(focusKey)
@@ -1135,7 +1135,7 @@ fun SearchScreen(
                                             "Canales de TV (${partialChannels.size})"
                                         },
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
                                 }
@@ -1148,7 +1148,7 @@ fun SearchScreen(
                                     val isFav = ch.id in favoriteIds
                                     val focusKey = "search_ch_${ch.id}"
                                     val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                    XuperTvPillButton(
+                                    AppPillButton(
                                         text = ch.name,
                                         icon = if (isFav) Icons.Filled.Star else Icons.Filled.LiveTv,
                                         isSelected = isFav,
@@ -1180,7 +1180,7 @@ fun SearchScreen(
                                         Text(
                                             text = "Películas (${moviesList.size})",
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = XuperGold,
+                                            color = AppGold,
                                             modifier = Modifier.padding(top = 4.dp)
                                         )
                                     }
@@ -1188,7 +1188,7 @@ fun SearchScreen(
                                         val item = match.item
                                         val focusKey = "search_vod_${item.id}"
                                         val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                        XuperPosterCard(
+                                        AppPosterCard(
                                             item = item,
                                             onClick = {
                                                 onRememberFocus(focusKey)
@@ -1216,7 +1216,7 @@ fun SearchScreen(
                                         Text(
                                             text = "Series y Novelas (${seriesList.size})",
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = XuperGold,
+                                            color = AppGold,
                                             modifier = Modifier.padding(top = 8.dp)
                                         )
                                     }
@@ -1224,7 +1224,7 @@ fun SearchScreen(
                                         val item = match.item
                                         val focusKey = "search_vod_${item.id}"
                                         val (r, c) = coordByFocusKey[focusKey] ?: (0 to 0)
-                                        XuperPosterCard(
+                                        AppPosterCard(
                                             item = item,
                                             onClick = {
                                                 onRememberFocus(focusKey)
@@ -1253,7 +1253,7 @@ fun SearchScreen(
                                     Text(
                                         text = "YouTube (${youtubeResults.size})",
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = XuperGold,
+                                        color = AppGold,
                                         modifier = Modifier.padding(top = 8.dp)
                                     )
                                 }
@@ -1321,7 +1321,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.action_back),
                     onClick = onBack,
@@ -1361,7 +1361,7 @@ fun SearchScreen(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = TextPrimary,
                         unfocusedTextColor = TextPrimary,
-                        focusedBorderColor = XuperGold,
+                        focusedBorderColor = AppGold,
                         unfocusedBorderColor = CinemaBorder,
                         focusedContainerColor = CinemaSurface,
                         unfocusedContainerColor = CinemaSurface
@@ -1376,7 +1376,7 @@ fun SearchScreen(
                         )
                         .testTag("search_query_display")
                 )
-                XuperIconButton(
+                AppIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "Buscar",
                     isSelected = true,
@@ -1471,7 +1471,7 @@ private fun TvKeyboardPanelWithSubmit(
             horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            XuperTvPillButton(
+            AppPillButton(
                 text = stringResource(R.string.action_back),
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 onClick = onBack,
@@ -1493,7 +1493,7 @@ private fun TvKeyboardPanelWithSubmit(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(CinemaVoid)
-                .border(1.dp, XuperGold, RoundedCornerShape(10.dp))
+                .border(1.dp, AppGold, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Text(
@@ -1510,7 +1510,7 @@ private fun TvKeyboardPanelWithSubmit(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            XuperTvPillButton(
+            AppPillButton(
                 text = "Espacio",
                 icon = Icons.Filled.SpaceBar,
                 onClick = { onQueryChange("$query ") },
@@ -1521,7 +1521,7 @@ private fun TvKeyboardPanelWithSubmit(
                 fontSize = 12.sp,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "Borrar",
                 icon = Icons.AutoMirrored.Filled.Backspace,
                 onClick = { if (query.isNotEmpty()) onQueryChange(query.dropLast(1)) },
@@ -1530,7 +1530,7 @@ private fun TvKeyboardPanelWithSubmit(
                 fontSize = 12.sp,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
             )
-            XuperTvPillButton(
+            AppPillButton(
                 text = "Limpiar",
                 icon = Icons.Filled.Clear,
                 onClick = onClearSearch,
@@ -1578,7 +1578,7 @@ private fun TvKeyboardPanelWithSubmit(
             }
         }
 
-        XuperTvPillButton(
+        AppPillButton(
             text = "Buscar",
             icon = Icons.Filled.Search,
             isSelected = true,
@@ -1610,7 +1610,7 @@ private fun TvKeyTile(
             .height(38.dp)
             .defaultMinSize(minWidth = 0.dp, minHeight = 36.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isFocused) XuperCrimson else CinemaSurfaceElevated)
+            .background(if (isFocused) AppCrimson else CinemaSurfaceElevated)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
                 color = if (isFocused) FocusRingWhite else CinemaBorder,
@@ -1693,7 +1693,7 @@ fun TvOnScreenUrlKeyboardDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(CinemaVoid)
-                    .border(1.dp, XuperGold, RoundedCornerShape(10.dp))
+                    .border(1.dp, AppGold, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Text(
@@ -1709,21 +1709,21 @@ fun TvOnScreenUrlKeyboardDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                XuperTvPillButton(
+                AppPillButton(
                     text = "Borrar",
                     onClick = { if (draft.isNotEmpty()) draft = draft.dropLast(1) },
                     testTag = "url_kb_backspace",
                     fontSize = 12.5.sp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 )
-                XuperTvPillButton(
+                AppPillButton(
                     text = "https://",
                     onClick = { draft = "https://" },
                     testTag = "url_kb_reset",
                     fontSize = 12.5.sp,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 )
-                XuperTvPillButton(
+                AppPillButton(
                     text = "Listo",
                     isSelected = true,
                     onClick = { onConfirm(draft) },
@@ -1732,7 +1732,7 @@ fun TvOnScreenUrlKeyboardDialog(
                     fontSize = 12.5.sp,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 )
-                XuperTvPillButton(
+                AppPillButton(
                     text = "Cancelar",
                     onClick = onCancel,
                     testTag = "url_kb_cancel",
@@ -1829,7 +1829,7 @@ private fun SearchYouTubeResultCard(
                         Icon(
                             imageVector = Icons.Filled.OndemandVideo,
                             contentDescription = null,
-                            tint = XuperGold,
+                            tint = AppGold,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -1842,7 +1842,7 @@ private fun SearchYouTubeResultCard(
                                 .padding(4.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(
-                                    if (video.isLiveStream) XuperCrimsonBright else CinemaScrimDeep.copy(alpha = 0.88f)
+                                    if (video.isLiveStream) AppCrimsonBright else CinemaScrimDeep.copy(alpha = 0.88f)
                                 )
                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                         ) {
@@ -1909,7 +1909,7 @@ private fun SearchYouTubeResultCard(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            XuperTvPillButton(
+            AppPillButton(
                 text = if (isSubscribed) "Suscrito" else "Suscribirse",
                 icon = if (isSubscribed) Icons.Filled.Check else Icons.Filled.Add,
                 isSelected = isSubscribed,
@@ -1928,7 +1928,7 @@ private fun SearchYouTubeResultCard(
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(CinemaSurfaceElevated)
-                        .border(1.dp, XuperGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .border(1.dp, AppGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         .clickable(onClick = onDownload)
                         .testTag("search_yt_dl_${video.videoId}"),
                     contentAlignment = Alignment.Center
@@ -1936,7 +1936,7 @@ private fun SearchYouTubeResultCard(
                     Icon(
                         imageVector = Icons.Filled.Download,
                         contentDescription = "Descargar video o MP3",
-                        tint = XuperGold,
+                        tint = AppGold,
                         modifier = Modifier.size(18.dp)
                     )
                 }

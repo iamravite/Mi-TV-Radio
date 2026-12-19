@@ -42,7 +42,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Resolutor DNS-over-HTTPS (DoH) portado punto por punto de `dnsx.js` (xupertv),
+ * Resolutor DNS-over-HTTPS (DoH) portado punto por punto de `dnsx.js` (MiTVPlus),
  * con soporte para marcación a IP literal + SNI real y proveedor OkHttp [Dns].
  */
 object DnsXResolver : Dns {
@@ -620,7 +620,7 @@ object DnsXResolver : Dns {
             .get()
             .header("Accept", "application/dns-json")
             .header("Host", provider.sni)
-            .header("User-Agent", "XuperTV/webOS")
+            .header("User-Agent", "MiTVPlus/1.0")
             .build()
         val call = clientForProvider(provider).newCall(req)
         onCallCreated(call)

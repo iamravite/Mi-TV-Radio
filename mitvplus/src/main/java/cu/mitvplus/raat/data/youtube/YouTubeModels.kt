@@ -185,7 +185,7 @@ data class YouTubeVideoItem(
             streamUrl = "https://www.youtube.com/watch?v=$cleanId",
             portalType = "youtube",
             isPortal = false,
-            isMovieZone = false,
+            isExternalVod = false,
             landscapeUrl = thumb,
             youtubeChannelId = channelId,
             youtubeChannelName = channelName,

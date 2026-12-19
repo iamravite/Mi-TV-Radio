@@ -57,8 +57,8 @@ import cu.mitvplus.raat.ui.theme.CinemaSurface
 import cu.mitvplus.raat.ui.theme.FocusRingWhite
 import cu.mitvplus.raat.ui.theme.TextPrimary
 import cu.mitvplus.raat.ui.theme.TextSecondary
-import cu.mitvplus.raat.ui.theme.XuperCrimson
-import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
+import cu.mitvplus.raat.ui.theme.AppCrimson
+import cu.mitvplus.raat.ui.theme.AppCrimsonBright
 
 /**
  * VOD detail preview card displaying a representative horizontal poster-style image
@@ -267,7 +267,7 @@ fun VodPreviewPlayerBox(
                     .align(Alignment.Center)
                     .size(52.dp)
                     .clip(CircleShape)
-                    .background(if (isFocused) XuperCrimson else CinemaScrimDeep.copy(alpha = 0.86f)),
+                    .background(if (isFocused) AppCrimson else CinemaScrimDeep.copy(alpha = 0.86f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -284,7 +284,7 @@ fun VodPreviewPlayerBox(
                         .padding(12.dp)
                 ) {
                     CircularProgressIndicator(
-                        color = XuperCrimsonBright,
+                        color = AppCrimsonBright,
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.5.dp
                     )

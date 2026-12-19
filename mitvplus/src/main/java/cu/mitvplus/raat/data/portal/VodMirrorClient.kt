@@ -30,11 +30,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Backup VOD provider & stream resolver ported from moviezone.js (lamovie.org -> videoapp.zip / vimeos.net).
+ * Backup VOD provider & stream resolver ported from respaldo VOD.js (lamovie.org -> videoapp.zip / vimeos.net).
  * Handles two-step pg_challenge form POST + XVSPlaybackGuard extraction, as well as pure-Kotlin
  * Dean Edwards (p,a,c,k,e,d) unpacker fallback for packed HLS players.
  */
-class MovieZoneClient(
+class VodMirrorClient(
     private val client: OkHttpClient = DnsXResolver.portalOkHttpClient()
 ) {
     private data class CacheEntry<T>(val atMs: Long, val value: T)
@@ -46,7 +46,7 @@ class MovieZoneClient(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
         private const val CACHE_TTL_MS = 300_000L
 
-        fun isMovieZoneId(id: String?): Boolean = id?.startsWith("mz_") == true
+        fun isVodMirrorId(id: String?): Boolean = id?.startsWith("mz_") == true
 
         fun decodeEntities(str: String): String {
             return str
@@ -667,7 +667,7 @@ class MovieZoneClient(
                 is2026Release = year >= 2026,
                 portalType = if (isSeries) "teleplay" else "movie",
                 isPortal = false,
-                isMovieZone = true,
+                isExternalVod = true,
                 country = country,
                 railNames = listOf(fallbackRow),
                 releaseDateMs = releaseDateMs,

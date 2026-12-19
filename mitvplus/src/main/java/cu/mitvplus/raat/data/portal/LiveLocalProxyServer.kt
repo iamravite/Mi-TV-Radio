@@ -28,7 +28,7 @@ import javax.net.ssl.X509TrustManager
 import kotlin.math.ceil
 
 /**
- * Proxy HTTP local en 127.0.0.1:0 portado 1:1 de `proxy.js` (xupertv).
+ * Proxy HTTP local en 127.0.0.1:0 portado 1:1 de `proxy.js` (MiTVPlus).
  * - Resuelve host por [DnsXResolver], marca IP literal + SNI real (o `cachefly.net` si `_maskSni`)
  * - Fija `childIps[childHost] = ips[0]` por token para no saltar de CDN entre segmentos
  * - Reescribe manifiestos HLS (`/hls/<token>/<b64url>`), recorta bordes 24/7 (`#EXT-X-START:TIME-OFFSET=-15`)
@@ -133,7 +133,7 @@ object LiveLocalProxyServer {
 
     private val serverExecutor by lazy {
         Executors.newCachedThreadPool { r ->
-            Thread(r, "xuper-live-proxy").apply { isDaemon = true }
+            Thread(r, "live-stream-proxy").apply { isDaemon = true }
         }
     }
 

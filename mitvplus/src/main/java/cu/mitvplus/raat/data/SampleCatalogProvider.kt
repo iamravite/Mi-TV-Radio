@@ -13,7 +13,7 @@ import org.json.JSONArray
  * Provides:
  * - Instant 610-item offline/cold-start portal catalog snapshot from assets/portal_snapshot.json
  * - All Live TV categories (Todos, Deportes, DirecTV/ESPN, countries, etc.)
- * - Curated DirecTV Sports / ESPN / TyC / TUDN / Sky Sports dynamic signals (TvPlusResolver + Portal backup)
+ * - Curated DirecTV Sports / ESPN / TyC / TUDN / Sky Sports dynamic signals (SportsBridgeResolver + Portal backup)
  * - 14 preset M3U IPTV addons (all opt-in)
  */
 object SampleCatalogProvider {
@@ -67,11 +67,11 @@ object SampleCatalogProvider {
             name = "DSports / DirecTV Sports",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/DirecTV_Sports_Latin_America_%282018%29.png/960px-DirecTV_Sports_Latin_America_%282018%29.png",
-            streamUrl = "tvplus:directvsports",
+            streamUrl = "sports:directvsports",
             sourceId = "directv_espn",
             channelCode = "cyx_DDF490BFAF3D882ACE33C",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_dsports2",
@@ -79,11 +79,11 @@ object SampleCatalogProvider {
             name = "DSports 2",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/1/10/DIRECTV_Sports_2_Latin_America_%282018%29.svg/960px-DIRECTV_Sports_2_Latin_America_%282018%29.svg.png",
-            streamUrl = "tvplus:directvsports2",
+            streamUrl = "sports:directvsports2",
             sourceId = "directv_espn",
             channelCode = "cyx_61366620180839483689757919",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_dsports_plus",
@@ -91,11 +91,11 @@ object SampleCatalogProvider {
             name = "DSports +",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/0/07/DIRECTV_Sports%2B_Latin_America_%282018%29.png/960px-DIRECTV_Sports%2B_Latin_America_%282018%29.png",
-            streamUrl = "tvplus:directvsportsplus",
+            streamUrl = "sports:directvsportsplus",
             sourceId = "directv_espn",
             channelCode = "cyx_DDF490BFAF3D882ACE33C",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_ondirectv",
@@ -114,11 +114,11 @@ object SampleCatalogProvider {
             name = "ESPN",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espn",
+            streamUrl = "sports:espn",
             sourceId = "directv_espn",
             channelCode = "ST☆R+HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn2",
@@ -126,11 +126,11 @@ object SampleCatalogProvider {
             name = "ESPN 2",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/ESPN2_logo.svg/960px-ESPN2_logo.svg.png",
-            streamUrl = "tvplus:espn2",
+            streamUrl = "sports:espn2",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 2 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn3",
@@ -138,11 +138,11 @@ object SampleCatalogProvider {
             name = "ESPN 3",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/be/ESPN3_logo.svg/960px-ESPN3_logo.svg.png",
-            streamUrl = "tvplus:espn3",
+            streamUrl = "sports:espn3",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 3 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn4",
@@ -150,11 +150,11 @@ object SampleCatalogProvider {
             name = "ESPN 4",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/7/78/ESPN_4_logo.svg/960px-ESPN_4_logo.svg.png",
-            streamUrl = "tvplus:espn4",
+            streamUrl = "sports:espn4",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 4 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn5",
@@ -162,11 +162,11 @@ object SampleCatalogProvider {
             name = "ESPN 5",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espn5",
+            streamUrl = "sports:espn5",
             sourceId = "directv_espn",
             channelCode = "ST☆R+HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn6",
@@ -174,11 +174,11 @@ object SampleCatalogProvider {
             name = "ESPN 6",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espn6",
+            streamUrl = "sports:espn6",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 2 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn7",
@@ -186,11 +186,11 @@ object SampleCatalogProvider {
             name = "ESPN 7",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espn7",
+            streamUrl = "sports:espn7",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 3 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn_premium",
@@ -198,11 +198,11 @@ object SampleCatalogProvider {
             name = "ESPN Premium",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/ESPN_Premium_logo.svg/960px-ESPN_Premium_logo.svg.png",
-            streamUrl = "tvplus:espnpremiumlat",
+            streamUrl = "sports:espnpremiumlat",
             sourceId = "directv_espn",
             channelCode = "ST☆R+HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn_mx",
@@ -210,11 +210,11 @@ object SampleCatalogProvider {
             name = "ESPN México",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espnmexico",
+            streamUrl = "sports:espnmexico",
             sourceId = "directv_espn",
             channelCode = "ST☆R+HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn2_mx",
@@ -222,11 +222,11 @@ object SampleCatalogProvider {
             name = "ESPN 2 México",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/ESPN2_logo.svg/960px-ESPN2_logo.svg.png",
-            streamUrl = "tvplus:espn2mexico",
+            streamUrl = "sports:espn2mexico",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 2 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn3_mx",
@@ -234,11 +234,11 @@ object SampleCatalogProvider {
             name = "ESPN 3 México",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/be/ESPN3_logo.svg/960px-ESPN3_logo.svg.png",
-            streamUrl = "tvplus:espn3mexico",
+            streamUrl = "sports:espn3mexico",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 3 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn4_mx",
@@ -246,11 +246,11 @@ object SampleCatalogProvider {
             name = "ESPN 4 México",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/7/78/ESPN_4_logo.svg/960px-ESPN_4_logo.svg.png",
-            streamUrl = "tvplus:espn4mexico",
+            streamUrl = "sports:espn4mexico",
             sourceId = "directv_espn",
             channelCode = "ST☆R+ 4 HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_espn5_mx",
@@ -258,11 +258,11 @@ object SampleCatalogProvider {
             name = "ESPN 5 México",
             category = "DirecTV / ESPN",
             logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2f/ESPN_wordmark.svg/960px-ESPN_wordmark.svg.png",
-            streamUrl = "tvplus:espn5mexico",
+            streamUrl = "sports:espn5mexico",
             sourceId = "directv_espn",
             channelCode = "ST☆R+HD_cyx",
             isPortal = true,
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_tycsports",
@@ -270,9 +270,9 @@ object SampleCatalogProvider {
             name = "TyC Sports",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:tycsports",
+            streamUrl = "sports:tycsports",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_tudn",
@@ -280,9 +280,9 @@ object SampleCatalogProvider {
             name = "TUDN",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:tudn",
+            streamUrl = "sports:tudn",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_skysports",
@@ -290,9 +290,9 @@ object SampleCatalogProvider {
             name = "Sky Sports La Liga",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:skysportslaliga",
+            streamUrl = "sports:skysportslaliga",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_movistar_cl",
@@ -300,9 +300,9 @@ object SampleCatalogProvider {
             name = "Movistar Liga de Campeones",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:movistarligadecampeones",
+            streamUrl = "sports:movistarligadecampeones",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_foxsports",
@@ -310,9 +310,9 @@ object SampleCatalogProvider {
             name = "Fox Sports",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:foxsports",
+            streamUrl = "sports:foxsports",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_liga1",
@@ -320,9 +320,9 @@ object SampleCatalogProvider {
             name = "Liga 1",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:liga1",
+            streamUrl = "sports:liga1",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_liga1max",
@@ -330,9 +330,9 @@ object SampleCatalogProvider {
             name = "Liga 1 Max",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:liga1max",
+            streamUrl = "sports:liga1max",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_aztecadeportes",
@@ -340,9 +340,9 @@ object SampleCatalogProvider {
             name = "Azteca Deportes",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:aztecadeportes",
+            streamUrl = "sports:aztecadeportes",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         ),
         LiveChannel(
             id = "deportes_beinxtra",
@@ -350,9 +350,9 @@ object SampleCatalogProvider {
             name = "beIN Sports Xtra",
             category = "DirecTV / ESPN",
             logoUrl = "",
-            streamUrl = "tvplus:beinsportsxtra",
+            streamUrl = "sports:beinsportsxtra",
             sourceId = "directv_espn",
-            isTvPlus = true
+            isSportsBridge = true
         )
     )
 
@@ -644,9 +644,7 @@ object SampleCatalogProvider {
         return if (isSeries) 45 else 102
     }
 
-    private val PROVIDER_WORD_REGEX = Regex("""(xupertv|magistv|magis\s*portal|moviezone|tvplus|kino)""", RegexOption.IGNORE_CASE)
-
-    private fun containsProviderWord(text: String): Boolean = PROVIDER_WORD_REGEX.containsMatchIn(text)
+    private fun containsProviderWord(text: String): Boolean = M3uAndCatalogParser.containsProviderWord(text)
 
     private fun sanitizeProviderText(raw: String, fallback: String): String {
         if (raw.isBlank() || containsProviderWord(raw)) return fallback
