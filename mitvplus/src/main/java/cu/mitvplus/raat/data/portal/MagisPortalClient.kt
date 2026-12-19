@@ -560,7 +560,9 @@ class MagisPortalClient(
     private var isShared: Boolean = false
     private val liveClient: XuperSwitchLiveClient = XuperSwitchLiveClient(
         context = context,
-        baseHttpClient = client
+        baseHttpClient = client,
+        legacySlbProvider = { force -> getLegacySlbSnapshot(forceRefresh = force) },
+        legacyLiveAddressesProvider = { code -> getLegacyLiveAddresses(code) }
     )
     @Volatile
     private var activeSeed: SeedEntry? = null
@@ -2039,6 +2041,35 @@ class MagisPortalClient(
         }
     }
 
+    private suspend fun getLegacySlbSnapshot(forceRefresh: Boolean = false): XuperSwitchLiveClient.LegacySlbSnapshot? {
+        return runCatching {
+            ensureSession()
+            val slb = getSlbInfo(forceRefresh = forceRefresh)
+            XuperSwitchLiveClient.LegacySlbSnapshot(
+                metadata = slb,
+                userId = userId,
+                apkVersion = APK_VERSION
+            )
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }.getOrNull()
+    }
+
+    private suspend fun getLegacyLiveAddresses(channelCode: String): JSONArray? {
+        return runCatching {
+            ensureSession()
+            val params = JSONObject().apply {
+                put("type", "1")
+                put("columnId", JSONObject.NULL)
+                put("channelCode", channelCode)
+            }
+            val data = callWithSession("v4/startPlayLive", params)
+            data.optJSONArray("liveAddressList")
+        }.onFailure {
+            if (it is CancellationException) throw it
+        }.getOrNull()
+    }
+
     suspend fun resolveLive(
         channelCode: String,
         force: Boolean = false,
@@ -2048,7 +2079,8 @@ class MagisPortalClient(
     ): Result<ResolvedStream> {
         return liveClient.resolveLive(
             channelCode = channelCode,
-            trackIndex = trackIndex
+            trackIndex = trackIndex,
+            force = force
         )
     }
 
