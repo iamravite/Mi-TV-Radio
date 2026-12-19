@@ -660,7 +660,7 @@ class MagisCryptoAndPortalTest {
                     put("userId", "cw_uid")
                     put("userToken", "cw_utok")
                 }
-                url.endsWith("v15/getSlbInfo") -> JSONObject().apply {
+                url.endsWith("getSlbInfo") -> JSONObject().apply {
                     put("cdn_list", JSONArray().put(JSONObject().apply {
                         put("tag", "vod")
                         put("main_addr", "https://cdn.mock.local")
@@ -874,5 +874,280 @@ class MagisCryptoAndPortalTest {
         assertEquals(300, balanced.size)
         assertEquals(40, balanced.count { HomeTab.KIDS in it.sections })
         assertEquals(40, balanced.count { HomeTab.ANIME in it.sections })
+    }
+
+    @Test
+    fun rangerCodec_matchesExactArm64Vectors() {
+        // 1) Key derivation, IV derivation (Murmur3 x64 128), AES-128-CBC + custom alphabet Base64
+        data class CryptoVec(
+            val mode: cu.mitvplus.raat.data.portal.RangerMode,
+            val seed: String,
+            val keyHex: String,
+            val ivHex: String,
+            val response: Boolean,
+            val plain: String,
+            val encoded: String
+        )
+        val vectors = listOf(
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "", "3fa377639b0c9e6c563143e9e3149b16", "8f17c4dfd8c3b78f76758eead24b65f1", false, "", "MiMsCb9nL5gX5IRfJVkREc"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "", "3fa377639b0c9e6c563143e9e3149b16", "a16d14f0818d600444ed433e886fbb1a", true, "", "n6iYj-iLwaK0-l738YkgZj"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "a", "4e7465a3f78ea4c57d0756cb8f450274", "7d7301596a00a06c42014b14d66fb603", false, "a", "TYwnoHm0EinfP5FToBFtiR"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "a", "4e7465a3f78ea4c57d0756cb8f450274", "93c607ce4558a56c3353d6b7cde1de8a", true, "a", "Z5-h6Qp7CneNnc6gsoZZAc"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "test-key", "b51d650998fbfd81f3a9d418729f8f3f", "0340dd15e31166969843d3d3c8539242", false, "channel-test", "L2F1YTuJQByeIe7LT4Jz8R"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "test-key", "b51d650998fbfd81f3a9d418729f8f3f", "dbd03d3379fe3144a7b2705cb09f4dec", true, "channel-test", "NTxTWJ-6UwDvm1g5pVJItj"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "test-request-12345", "7a4e8d2aa48f1c4a3b0164039cba856d", "869cafc5da9448f92055b9365e1fe361", false, "request-16-bytes", "WHTxwSbfUsdWXSx9wRq8oQrqlwoBDZh6KwyzifBMa2M"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.LIVE, "test-request-12345", "7a4e8d2aa48f1c4a3b0164039cba856d", "e3012aedc0252e9689250b80e05f0665", true, "request-16-bytes", "UMDG8bYOh-zKag__FlDf4WjaJXTlIOeRL8ALl7AYdYj"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "", "6d2ee82450f89279645d2b8c67f1ee7b", "10c5437b4ac6c683557e92e6b6fede51", false, "", "JNvO1hvV_nq1imNJpaYVgR"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "", "6d2ee82450f89279645d2b8c67f1ee7b", "4243a1a8be9fc0c44286a969dc14d4ab", true, "", "HVs-h-ocGmdTGo4qCBqlDR"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "a", "843f1086984751e6644fb16986105ede", "8202269dda09f57a88c12229dd86f386", false, "a", "KnnyAvguciLwDkpOrcX1kj"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "a", "843f1086984751e6644fb16986105ede", "e15f17125918c682b911ae33e08668e5", true, "a", "PO_29NFFvpbPlDe6H9dut6"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "test-key", "13c1f89735883bb83a6084e87e5d249d", "4c4def826b7a62864df7f1ad9a030f76", false, "channel-test", "_QfD2QIs-5MAndbkP7bBO6"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "test-key", "13c1f89735883bb83a6084e87e5d249d", "ed4fb657c83bac9bf37e140fef8d0e79", true, "channel-test", "1VMjzuq75WfStsQuWhgSIj"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "test-request-12345", "787a5e1c0508de960eaa69b744c25488", "9fa8e20a0b10cbf475482a6e2d2d3dc4", false, "request-16-bytes", "76T8FZoknZNjSDMhNr1jv6oGcUTk9J5TERRTKpPAXKn"),
+            CryptoVec(cu.mitvplus.raat.data.portal.RangerMode.VOD, "test-request-12345", "787a5e1c0508de960eaa69b744c25488", "c8475dbaf4996f783e1efd894438ccbd", true, "request-16-bytes", "qC7zTAhuqW__ilssHw5-AWpqYCkX8JxHrPPgOuNzIiV")
+        )
+        for (v in vectors) {
+            val keyHex = cu.mitvplus.raat.data.portal.RangerCodec.rangerKeyHex(v.seed, v.mode)
+            assertEquals(v.keyHex, keyHex)
+            val resource = (if (v.response) "resp:" else "req:") + v.mode.route
+            assertEquals(v.ivHex, cu.mitvplus.raat.data.portal.RangerCodec.rangerIvHex(keyHex, resource))
+            assertEquals(v.encoded, cu.mitvplus.raat.data.portal.RangerCodec.encode(v.seed, v.mode, v.plain, v.response))
+            assertEquals(v.plain, cu.mitvplus.raat.data.portal.RangerCodec.decode(v.seed, v.mode, v.encoded, v.response))
+        }
+        // '='-padded responses must decode too
+        assertEquals(
+            "a",
+            cu.mitvplus.raat.data.portal.RangerCodec.decode(
+                "a",
+                cu.mitvplus.raat.data.portal.RangerMode.LIVE,
+                "Z5-h6Qp7CneNnc6gsoZZAc==\r\n",
+                response = true
+            )
+        )
+
+        // 2) Ranger-Id ARM64 vectors
+        assertEquals(
+            "40KTePH_BB8jnBBBBBBBBBBY43E_BBBBBB",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerRequestId(1234L, 0L, 1793548800L, 0L)
+        )
+        assertEquals(
+            "78fuL-YwKtaEbnBIzKiZzwEZAVbEaRNUcr",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerRequestId(987654L, 1161981756646125696L, 1793548801L, 305419896L)
+        )
+        assertEquals(
+            "7fuycoDZZZZZZZZZZZZZZZZHFC5VRZZZZZ",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerRequestId(0xFFFFFFFFL, -1L, 1793548802L, 0xFFFFFFFFL)
+        )
+
+        // 3) Live Content-Auth & cdn_type=1 path builder ARM64 vectors
+        assertEquals(
+            "/live/test?token=synthetic&media_code=abc&sign2_method=sign_o3&instance=0&start_moment=1793548800123&sign2=1c4541c23a023d11d20979e6351aa3ae",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerLiveContentAuth("/live/test?token=synthetic&media_code=abc", 0, 1793548800123L)
+        )
+        assertEquals(
+            "/live/%2Fcam?tag=alpha&token=a%2Fb%3D%3D&expires=1793550000&sign2_method=sign_o3&instance=7&start_moment=1793548800456&sign2=39084718f9df2931391989f8f05c9de4",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerLiveContentAuth("/live/%2Fcam?tag=alpha&token=a%2Fb%3D%3D&expires=1793550000", 7, 1793548800456L)
+        )
+        assertEquals(
+            "/live/test?token=abc&sign2_method=sign_o3&instance=-1&start_moment=1793548800789&sign2=b5db6ede744e9c4d0f0bad97c3bb9f86",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerLiveContentAuth("/live/test?token=abc", -1, 1793548800789L)
+        )
+        assertEquals(
+            "/watch.m3u8?sig=a%2Fb&expires=123",
+            cu.mitvplus.raat.data.portal.RangerCodec.rangerLiveContentAuth("/watch.m3u8?sig=a%2Fb&expires=123", 0, 1793548800000L)
+        )
+        assertEquals("/live/channel-001.ts", cu.mitvplus.raat.data.portal.RangerCodec.rangerSlbLivePath("channel-001", ""))
+        assertEquals("/live/channel-mp4.mp4", cu.mitvplus.raat.data.portal.RangerCodec.rangerSlbLivePath("channel-mp4", "mp4"))
+        assertEquals(
+            "https://edge.ranger.invalid/live/ch_1.ts?token=abc&expires=99",
+            cu.mitvplus.raat.data.portal.RangerCodec.rewriteSlbLiveMediaUrl(
+                "https://edge.ranger.invalid/orig/path?token=abc&expires=99",
+                "ch_1",
+                "ts"
+            )
+        )
+    }
+
+    @Test
+    fun magisPortalClient_resolvesRangerLiveAndVodSlbType1_andSendsOfficialHeaders() = runBlocking {
+        val seed = "213f24ac-14b7-4c03-a209-383ead1b014f"
+        var sawLiveSlbHeaders = false
+        var sawVodSlbHeaders = false
+        val slbJson = JSONObject().apply {
+            put("error_code", "0")
+            put(
+                "cdn_list",
+                JSONArray()
+                    .put(JSONObject().apply {
+                        put("tag", "live")
+                        put("cdn_type", "4")
+                        put("main_addr", "direct-live.example.net")
+                        put("url_list", JSONArray().put(JSONObject().apply {
+                            put("tag", "free")
+                            put("sign_type", "cfl")
+                            put("url", "/live?token=0123456789abcdef0123456789abcdef&sign_type=cfl")
+                        }))
+                    })
+                    .put(JSONObject().apply {
+                        put("tag", "live")
+                        put("cdn_type", "1")
+                        put("main_addr", "slb-live.example.net")
+                        put("url_list", JSONArray().put(JSONObject().apply {
+                            put("tag", "free")
+                            put("url", "app_id=com.android.msandroid&tag=free&token=slb_live_tok")
+                        }))
+                    })
+                    .put(JSONObject().apply {
+                        put("tag", "vod")
+                        put("cdn_type", "1")
+                        put("main_addr", "slb-vod.example.net")
+                        put("url_list", JSONArray().put(JSONObject().apply {
+                            put("tag", "free")
+                            put("url", "app_id=com.android.msandroid&tag=free&token=slb_vod_tok")
+                        }))
+                    })
+            )
+        }
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            if (url.contains("/slb/v9/live")) {
+                sawLiveSlbHeaders =
+                    req.header("Content-Type")?.contains("application/octet-stream") == true &&
+                        !req.header("Ranger-Id").isNullOrBlank() &&
+                        !req.header("App").isNullOrBlank() &&
+                        !req.header("App-Version").isNullOrBlank()
+                val plainReq = cu.mitvplus.raat.data.portal.RangerCodec.decode(
+                    seed,
+                    cu.mitvplus.raat.data.portal.RangerMode.LIVE,
+                    req.url.queryParameter("auth").orEmpty(),
+                    response = false
+                )
+                assertTrue(plainReq?.contains("slb_live_tok") == true)
+                val respPlain = JSONObject().put(
+                    "servers",
+                    JSONArray().put(
+                        JSONObject().put("media_url", "https://akamai-live.example.net/raw/seg?token=0123456789abcdef0123456789abcdef")
+                    )
+                ).toString()
+                val encodedResp = cu.mitvplus.raat.data.portal.RangerCodec.encode(
+                    seed,
+                    cu.mitvplus.raat.data.portal.RangerMode.LIVE,
+                    respPlain,
+                    response = true
+                )!!
+                return@Interceptor Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(encodedResp.toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            if (url.contains("/slb/v11/vod")) {
+                sawVodSlbHeaders =
+                    req.header("Content-Type")?.contains("application/octet-stream") == true &&
+                        !req.header("Ranger-Id").isNullOrBlank()
+                val plainReq = cu.mitvplus.raat.data.portal.RangerCodec.decode(
+                    seed,
+                    cu.mitvplus.raat.data.portal.RangerMode.VOD,
+                    req.url.queryParameter("auth").orEmpty(),
+                    response = false
+                )
+                val arr = JSONArray(plainReq!!)
+                assertEquals("movie_720", arr.getJSONObject(0).getString("media_code"))
+                val respPlain = JSONObject().put(
+                    "play_infos",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("media_code", "movie_720")
+                            .put("status_code", "200")
+                            .put("servers", JSONArray().put(
+                                JSONObject().put("media_url", "https://akamai-vod.example.net/vod/movie_720_media.mp4?t=1")
+                            ))
+                    )
+                ).toString()
+                val encodedResp = cu.mitvplus.raat.data.portal.RangerCodec.encode(
+                    seed,
+                    cu.mitvplus.raat.data.portal.RangerMode.VOD,
+                    respPlain,
+                    response = true
+                )!!
+                return@Interceptor Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(encodedResp.toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+
+            val payload = when {
+                url.endsWith("v3/snToken") -> JSONObject().put("snToken", "tok").put("sn", "sn123")
+                url.endsWith("v8/active") -> JSONObject().put("userId", "987654").put("userToken", "utok")
+                url.contains("getSlbInfo") -> slbJson
+                url.endsWith("startPlayLive") -> JSONObject().put(
+                    "liveAddressList",
+                    JSONArray().put(JSONObject().apply {
+                        put("playCode", "ch_ranger_1")
+                        put("license", "app_id=com.android.msandroid&tag=free&lic=abc")
+                        put("tag", "free")
+                        put("cdnType", "1")
+                        put("AVFormat", "ts")
+                    })
+                )
+                url.endsWith("v10/startPlayVOD") -> JSONObject().put(
+                    "episodeList",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "totalMovieList",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "movieList",
+                                    JSONArray().put(JSONObject().apply {
+                                        put("contentId", "movie_720")
+                                        put("videoFormat", "mp4")
+                                        put("height", 720)
+                                        put("licenseList", JSONArray().put(
+                                            JSONObject().put("license", "app_id=com.android.msandroid&tag=free&lic=v1")
+                                        ))
+                                    })
+                                )
+                            )
+                        )
+                    )
+                )
+                else -> JSONObject()
+            }
+            val wrapped = JSONObject()
+                .put("returnCode", "0")
+                .put("data", MagisPortalClient.encryptBody(payload.toString()))
+                .toString()
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(wrapped.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val portal = MagisPortalClient(context = null, client = OkHttpClient.Builder().addInterceptor(interceptor).build())
+        val live = portal.resolveLive("ch_ranger_1", force = true).getOrThrow()
+        assertTrue(sawLiveSlbHeaders)
+        assertEquals("akamai-x-cache-on", live.headers["Pragma"])
+        assertTrue(!live.headers["Ranger-Id"].isNullOrBlank())
+        val rangerBackup = live.backupUrls.firstOrNull { "akamai-live.example.net" in it.url }
+        assertNotNull(rangerBackup)
+        assertEquals("https://akamai-live.example.net/live/ch_ranger_1.ts?token=0123456789abcdef0123456789abcdef", rangerBackup!!.url)
+        assertTrue(rangerBackup.headers["Content-Auth"]?.startsWith("/raw/seg?token=") == true)
+        assertEquals("akamai-x-cache-on", rangerBackup.headers["Pragma"])
+
+        val vod = portal.resolveVod("vod_1", force = true).getOrThrow()
+        assertTrue(sawVodSlbHeaders)
+        assertEquals("https://akamai-vod.example.net/vod/movie_720_media.mp4?t=1", vod.url)
+        assertEquals("akamai-x-cache-on", vod.headers["Pragma"])
+        assertTrue(!vod.headers["Ranger-Id"].isNullOrBlank())
     }
 }

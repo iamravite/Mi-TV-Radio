@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,6 +40,7 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
@@ -582,6 +584,8 @@ class MagisPortalClient(
     private val searchCache = ConcurrentHashMap<String, CachedValue<List<MediaItem>>>()
     private val playCache = ConcurrentHashMap<String, CachedValue<JSONObject>>()
     private val liveResolveCache = ConcurrentHashMap<String, CachedValue<ResolvedStream>>()
+    private val rangerLiveCache = ConcurrentHashMap<String, CachedValue<List<BackupStreamUrl>>>()
+    private val rangerVodCache = ConcurrentHashMap<String, CachedValue<List<BackupStreamUrl>>>()
     private val liveChannelNameCache = ConcurrentHashMap<String, String>()
     private val preferredSchemeByHost = ConcurrentHashMap<String, String>()
     @Volatile
@@ -601,6 +605,15 @@ class MagisPortalClient(
             .connectTimeout(6000L, TimeUnit.MILLISECONDS)
             .readTimeout(6000L, TimeUnit.MILLISECONDS)
             .callTimeout(6000L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val rangerSlbClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(4000L, TimeUnit.MILLISECONDS)
+            .readTimeout(4500L, TimeUnit.MILLISECONDS)
+            .callTimeout(5000L, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -1276,6 +1289,8 @@ class MagisPortalClient(
             searchCache.clear()
             playCache.clear()
             liveResolveCache.clear()
+            rangerLiveCache.clear()
+            rangerVodCache.clear()
             activeDeviceProfile = generateRandomDeviceProfile(random)
             DnsXResolver.clearCache()
             DnsXResolver.clearLiveServerPenalties()
@@ -1465,6 +1480,8 @@ class MagisPortalClient(
         usesSeed = false
         sessionAtMs = 0L
         liveResolveCache.clear()
+        rangerLiveCache.clear()
+        rangerVodCache.clear()
         clearStoredSession()
     }
 
@@ -1850,7 +1867,22 @@ class MagisPortalClient(
             if (license.isEmpty()) error("el portal no devolvió licencia de reproducción")
 
             val rawCdns = extractVodCdns(slb)
-            if (rawCdns.isEmpty()) error("el portal no expuso CDN de vod libre")
+            val chosenContentId = chosenTrack.optString("contentId", "").trim()
+            val hasHealthyDirectVod = rawCdns.any { cdn ->
+                cdn.bases.any { !VodMediaCache.isVodCdnHostDegraded(it) }
+            }
+            val rangerVodMirrors = withTimeoutOrNull(if (!hasHealthyDirectVod) 4500L else 1800L) {
+                resolveRangerVodBackups(
+                    slb = slb,
+                    mediaCode = chosenContentId,
+                    license = license,
+                    forceRefresh = force
+                )
+            }.orEmpty()
+            if (rawCdns.isEmpty() && rangerVodMirrors.isEmpty()) {
+                error("el portal no expuso CDN de vod libre")
+            }
+
             val nonDegradedCdns = rawCdns.filter { cdn ->
                 cdn.bases.any { !VodMediaCache.isVodCdnHostDegraded(it) }
             }
@@ -1868,20 +1900,33 @@ class MagisPortalClient(
                 .sortedBy { (idx, cdn) -> VodMediaCache.vodHostTier(cdn.bases.firstOrNull()) * 1000 + idx }
                 .map { it.value }
 
-            fun makeHeaders(auth: String) = mapOf(
-                "Content-Auth" to auth,
-                "Content-License" to license,
-                "User-Agent" to UA_CDN,
-                "App" to APP_ID,
-                "App-Version" to APK_VERSION
-            )
+            fun makeHeaders(auth: String, reqId: String = nextRangerId()) = buildMap {
+                put("Content-Auth", auth)
+                put("Content-License", license)
+                put("User-Agent", UA_CDN)
+                put("App", APP_ID)
+                put("App-Version", APK_VERSION)
+                if (reqId.isNotEmpty()) put("Ranger-Id", reqId)
+                put("Pragma", "akamai-x-cache-on")
+            }
 
+            val fallbackVodPrimary = rangerVodMirrors.firstOrNull()
             // Build selectable multi-resolution variants for every track returned by the portal
             val variants = ranked.mapIndexed { idx, tr ->
                 val fmt = tr.optString("videoFormat", "").trim().lowercase()
                 val ext = if (fmt == "ts") "ts" else "mp4"
                 val trContentId = tr.optString("contentId", "").trim()
-                val url = "${cdns.first().bases.first()}/vod/${trContentId}_media.$ext"
+                val directBase = cdns.firstOrNull()?.bases?.firstOrNull()
+                val url = if (directBase != null) {
+                    "$directBase/vod/${trContentId}_media.$ext"
+                } else {
+                    fallbackVodPrimary?.url.orEmpty()
+                }
+                val varHeaders = if (cdns.isNotEmpty()) {
+                    makeHeaders(cdns.first().auth)
+                } else {
+                    fallbackVodPrimary?.headers ?: makeHeaders("")
+                }
                 val h = trackHeight(tr)
                 val codec = tr.optString("encodeFormat", "").trim().uppercase().ifEmpty { "H264" }
                 val audio = tr.optString("audioInfo", "").trim().ifEmpty { "Latino" }
@@ -1891,7 +1936,7 @@ class MagisPortalClient(
                     label = "$displayHeight · $codec ($audio)",
                     heightPx = h.coerceAtLeast(360),
                     streamUrl = url,
-                    headers = makeHeaders(cdns.first().auth),
+                    headers = varHeaders,
                     trackIndex = idx,
                     audioInfo = audio,
                     codec = codec
@@ -1901,16 +1946,32 @@ class MagisPortalClient(
             val selectedVariant = variants[chosenIdx]
             val selectedFmt = chosenTrack.optString("videoFormat", "").trim().lowercase()
             val selectedExt = if (selectedFmt == "ts") "ts" else "mp4"
-            val pathSuffix = "/vod/${chosenTrack.optString("contentId", "").trim()}_media.$selectedExt"
+            val pathSuffix = "/vod/${chosenContentId}_media.$selectedExt"
 
-            val backups = mutableListOf<BackupStreamUrl>()
-            cdns.forEachIndexed { cIdx, cdn ->
-                cdn.bases.forEachIndexed { bIdx, base ->
-                    if (!(cIdx == 0 && bIdx == 0)) {
-                        backups += BackupStreamUrl(url = "$base$pathSuffix", headers = makeHeaders(cdn.auth))
-                    }
+            val directMirrors = mutableListOf<BackupStreamUrl>()
+            cdns.forEach { cdn ->
+                cdn.bases.forEach { base ->
+                    directMirrors += BackupStreamUrl(url = "$base$pathSuffix", headers = makeHeaders(cdn.auth))
                 }
             }
+            val promoteRangerVod = !hasHealthyDirectVod && rangerVodMirrors.isNotEmpty()
+            val orderedVodPool = if (promoteRangerVod) {
+                rangerVodMirrors + directMirrors
+            } else {
+                directMirrors + rangerVodMirrors
+            }.distinctBy { it.url }
+
+            val primaryVodUrl = if (promoteRangerVod) {
+                orderedVodPool.first().url
+            } else {
+                selectedVariant.streamUrl.ifBlank { orderedVodPool.firstOrNull()?.url.orEmpty() }
+            }
+            val primaryVodHeaders = if (promoteRangerVod) {
+                orderedVodPool.first().headers
+            } else {
+                selectedVariant.headers
+            }
+            val backups = orderedVodPool.filter { it.url.isNotBlank() && it.url != primaryVodUrl }
 
             val playRoot = playData.optJSONObject("play")
             val cdnBases = cdns.flatMap { it.bases }
@@ -1920,10 +1981,16 @@ class MagisPortalClient(
                 track = chosenTrack,
                 cdnBases = cdnBases
             )
+            val resolvedMime = when {
+                primaryVodUrl.contains(".m3u8", ignoreCase = true) -> "application/x-mpegurl"
+                primaryVodUrl.contains(".ts", ignoreCase = true) -> "video/mp2t"
+                selectedExt == "ts" -> "video/mp2t"
+                else -> "video/mp4"
+            }
             ResolvedStream(
-                url = selectedVariant.streamUrl,
-                headers = selectedVariant.headers,
-                mimeType = if (selectedExt == "ts") "video/mp2t" else "video/mp4",
+                url = primaryVodUrl,
+                headers = primaryVodHeaders,
+                mimeType = resolvedMime,
                 qualityVariants = variants,
                 selectedTrackIndex = chosenIdx,
                 subtitles = subtitles,
@@ -2140,10 +2207,15 @@ class MagisPortalClient(
         val clean = channelCode?.removePrefix("portal:")?.trim().orEmpty()
         if (clean.isEmpty()) {
             liveResolveCache.clear()
+            rangerLiveCache.clear()
         } else {
             val prefix = "$clean:"
             liveResolveCache.keys.filter { it.startsWith(prefix) }.forEach {
                 liveResolveCache.remove(it)
+            }
+            val rangerPrefix = "$clean|"
+            rangerLiveCache.keys.filter { it.startsWith(rangerPrefix) }.forEach {
+                rangerLiveCache.remove(it)
             }
         }
     }
@@ -2424,13 +2496,48 @@ class MagisPortalClient(
                 if (firstLicense.isEmpty()) error("el portal no devolvió licencia para el canal")
 
                 val initialSlb = slbDeferred?.await()?.getOrNull() ?: getSlbInfo(forceRefresh = false)
-                var rawLiveCdns = extractLiveCdns(initialSlb)
-                if (rawLiveCdns.isEmpty()) {
-                    rawLiveCdns = extractLiveCdns(getSlbInfo(forceRefresh = true))
+                var effectiveSlb = initialSlb
+                var rawLiveCdns = extractLiveCdns(effectiveSlb)
+                if (rawLiveCdns.isEmpty() && (effectiveSlb.optJSONArray("cdn_list")?.length() ?: 0) == 0) {
+                    effectiveSlb = getSlbInfo(forceRefresh = true)
+                    rawLiveCdns = extractLiveCdns(effectiveSlb)
                 }
-                if (rawLiveCdns.isEmpty()) error("el portal no expuso CDN de vivo")
 
                 val healthyLiveCdns = rawLiveCdns.filterNot { DnsXResolver.isLiveServerPenalized(it.cflHost) }
+                val rangerLiveDeferred = if (!quickProbe) {
+                    async(Dispatchers.IO) {
+                        val rangerTimeoutMs = if (healthyLiveCdns.isEmpty()) 4500L else 1800L
+                        withTimeoutOrNull(rangerTimeoutMs) {
+                            resolveRangerLiveBackups(
+                                slb = effectiveSlb,
+                                addrs = validAddrs,
+                                fallbackPlayCode = cleanCode,
+                                fallbackLicense = firstLicense,
+                                forceRefresh = force
+                            )
+                        }.orEmpty()
+                    }
+                } else {
+                    null
+                }
+
+                if (rawLiveCdns.isEmpty()) {
+                    val rangerOnly = rangerLiveDeferred?.await().orEmpty()
+                    if (rangerOnly.isEmpty()) error("el portal no expuso CDN de vivo")
+                    val primaryRanger = rangerOnly.first()
+                    val resolvedRangerOnly = ResolvedStream(
+                        url = primaryRanger.url,
+                        headers = primaryRanger.headers,
+                        mimeType = mimeTypeForLiveUrl(primaryRanger.url),
+                        qualityVariants = emptyList(),
+                        selectedTrackIndex = 0,
+                        backupUrls = rangerOnly.drop(1),
+                        sourceLabel = "TV HD"
+                    )
+                    liveResolveCache[cacheKey] = CachedValue(System.currentTimeMillis(), resolvedRangerOnly)
+                    return@coroutineScope resolvedRangerOnly
+                }
+
                 val candidateLiveCdns = if (healthyLiveCdns.isNotEmpty()) healthyLiveCdns else rawLiveCdns
                 val liveCdns = candidateLiveCdns.withIndex()
                     .sortedWith(
@@ -2461,14 +2568,16 @@ class MagisPortalClient(
                     startMoment = startMoment
                 )
 
-                fun makeHeaders(auth: String, license: String) = mapOf(
-                    "Content-Auth" to auth,
-                    "Content-License" to license,
-                    "User-Agent" to UA_CDN,
-                    "App" to APP_ID,
-                    "App-Version" to APK_VERSION,
-                    "X-Buffer" to "0"
-                )
+                fun makeHeaders(auth: String, license: String, reqId: String = nextRangerId()) = buildMap {
+                    put("Content-Auth", auth)
+                    put("Content-License", license)
+                    put("User-Agent", UA_CDN)
+                    put("App", APP_ID)
+                    put("App-Version", APK_VERSION)
+                    if (reqId.isNotEmpty()) put("Ranger-Id", reqId)
+                    put("Pragma", "akamai-x-cache-on")
+                    put("X-Buffer", "0")
+                }
 
                 val rawVariants = validAddrs.mapIndexed { idx, addr ->
                     val pCode = addr.optString("playCode", "").trim().ifEmpty { cleanCode }
@@ -2561,20 +2670,38 @@ class MagisPortalClient(
                 }
                 val cflCdnBackups = liveCdns.drop(1).filter { it.isCfl || it.isPreferredType4 }.map(::buildCdnBackup)
                 val otherCdnBackups = liveCdns.drop(1).filter { !it.isCfl && !it.isPreferredType4 }.map(::buildCdnBackup)
-                val seenBackupUrls = HashSet<String>().apply {
-                    add(chosenVariant.streamUrl)
-                    cflCdnBackups.forEach { add(it.url) }
-                    otherCdnBackups.forEach { add(it.url) }
+                val rangerLiveRaw = rangerLiveDeferred?.await().orEmpty()
+                val healthyRangerBackups = rangerLiveRaw.filterNot { DnsXResolver.isLiveServerPenalized(it.url) }
+                val penalizedRangerBackups = rangerLiveRaw.filter { DnsXResolver.isLiveServerPenalized(it.url) }
+
+                val promoteRangerPrimary = healthyLiveCdns.isEmpty() && healthyRangerBackups.isNotEmpty()
+                val finalPrimaryUrl = if (promoteRangerPrimary) healthyRangerBackups.first().url else chosenVariant.streamUrl
+                val finalPrimaryHeaders = if (promoteRangerPrimary) healthyRangerBackups.first().headers else chosenVariant.headers
+                val finalMimeType = if (promoteRangerPrimary) mimeTypeForLiveUrl(finalPrimaryUrl) else "application/x-mpegurl"
+
+                val seenBackupUrls = HashSet<String>().apply { add(finalPrimaryUrl) }
+                fun addUnique(items: List<BackupStreamUrl>): List<BackupStreamUrl> =
+                    items.filter { it.url.isNotBlank() && seenBackupUrls.add(it.url) }
+
+                val uniqueCflBackups = addUnique(cflCdnBackups)
+                val uniqueVariantBackups = addUnique(
+                    variants.filterIndexed { idx, _ -> idx != chosenIdx }
+                        .map { v -> BackupStreamUrl(url = v.streamUrl, headers = v.headers) }
+                )
+                val uniqueOtherCdnBackups = addUnique(otherCdnBackups)
+                val uniqueHealthyRanger = addUnique(healthyRangerBackups)
+                val uniquePenalizedRanger = addUnique(penalizedRangerBackups)
+
+                val backups = if (promoteRangerPrimary) {
+                    uniqueHealthyRanger + uniqueCflBackups + uniqueVariantBackups + uniqueOtherCdnBackups + uniquePenalizedRanger
+                } else {
+                    uniqueCflBackups + uniqueVariantBackups + uniqueOtherCdnBackups + uniqueHealthyRanger + uniquePenalizedRanger
                 }
-                val variantBackups = variants
-                    .filterIndexed { idx, v -> idx != chosenIdx && v.streamUrl.isNotBlank() && seenBackupUrls.add(v.streamUrl) }
-                    .map { v -> BackupStreamUrl(url = v.streamUrl, headers = v.headers) }
-                val backups = cflCdnBackups + variantBackups + otherCdnBackups
 
                 val resolved = ResolvedStream(
-                    url = chosenVariant.streamUrl,
-                    headers = chosenVariant.headers,
-                    mimeType = "application/x-mpegurl",
+                    url = finalPrimaryUrl,
+                    headers = finalPrimaryHeaders,
+                    mimeType = finalMimeType,
                     qualityVariants = if (variants.size > 1) variants else emptyList(),
                     selectedTrackIndex = chosenIdx,
                     backupUrls = backups,
@@ -2688,6 +2815,7 @@ class MagisPortalClient(
             for (i in 0 until cdnList.length()) {
                 val cdn = cdnList.optJSONObject(i) ?: continue
                 if (cdn.optString("tag").trim() != "vod") continue
+                if (cdn.optString("cdn_type").trim() == "1") continue
                 val urls = cdn.optJSONArray("url_list") ?: continue
                 for (j in 0 until urls.length()) {
                     val uObj = urls.optJSONObject(j) ?: continue
@@ -2783,10 +2911,11 @@ class MagisPortalClient(
             }
         }
 
-        // 3) Respaldo: entradas con token= y firma sign_o3
+        // 3) Respaldo: entradas con token= y firma sign_o3 (excluyendo cdn_type=1 que requiere Ranger SLB)
         for (i in 0 until cdnList.length()) {
             val cdn = cdnList.optJSONObject(i) ?: continue
             if (cdn.optString("tag") != "live") continue
+            if (cdn.optString("cdn_type").trim() == "1") continue
             val urls = cdn.optJSONArray("url_list") ?: continue
             for (j in 0 until urls.length()) {
                 val uObj = urls.optJSONObject(j) ?: continue
@@ -2798,6 +2927,380 @@ class MagisPortalClient(
             }
         }
         return out
+    }
+
+    private fun nextRangerId(): String {
+        val uidNum = userId.trim().toULongOrNull()?.toLong() ?: 0L
+        val androidNum = activeDeviceProfile.androidId.trim().toULongOrNull(16)?.toLong() ?: 0L
+        val seconds = (System.currentTimeMillis() / 1000L) and 0xFFFFFFFFL
+        val nonce = random.nextInt().toLong() and 0xFFFFFFFFL
+        return RangerCodec.rangerRequestId(uidNum, androidNum, seconds, nonce)
+    }
+
+    private fun mimeTypeForLiveUrl(url: String): String = when {
+        url.contains(".m3u8", ignoreCase = true) -> "application/x-mpegurl"
+        url.contains(".mp4", ignoreCase = true) -> "video/mp4"
+        else -> "video/mp2t"
+    }
+
+    private fun extractQueryParam(rawUrl: String, key: String): String {
+        val qIdx = rawUrl.indexOf('?')
+        var start = if (qIdx >= 0) qIdx + 1 else 0
+        while (start < rawUrl.length) {
+            val end = rawUrl.indexOf('&', start)
+            val eq = rawUrl.indexOf('=', start)
+            if (eq >= 0 && (end < 0 || eq < end) && rawUrl.substring(start, eq) == key) {
+                return if (end < 0) rawUrl.substring(eq + 1) else rawUrl.substring(eq + 1, end)
+            }
+            if (end < 0) break
+            start = end + 1
+        }
+        return ""
+    }
+
+    private fun preserveHttpOrDefaultHttps(addr: String): String {
+        val trimmed = addr.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+    }
+
+    private fun buildRangerSlbEndpointUrl(baseAddr: String, mode: RangerMode, encodedAuth: String): String {
+        val normalizedBase = preserveHttpOrDefaultHttps(baseAddr)
+        if (normalizedBase.isEmpty()) return ""
+        val parsed = normalizedBase.toHttpUrlOrNull() ?: return ""
+        return parsed.newBuilder()
+            .encodedPath(mode.route)
+            .query(null)
+            .encodedQuery("auth=$encodedAuth")
+            .fragment(null)
+            .build()
+            .toString()
+    }
+
+    private fun isValidNonLoopbackHttpUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val host = trimmed.toHttpUrlOrNull()?.host?.lowercase()
+            ?: runCatching { URI(trimmed).host?.lowercase() }.getOrNull()
+            ?: return false
+        return host.isNotEmpty() &&
+            host != "localhost" &&
+            host != "::1" &&
+            host != "[::1]" &&
+            !host.startsWith("127.")
+    }
+
+    private fun fetchRangerSlbJson(baseAddr: String, mode: RangerMode, encodedAuth: String, reqId: String): JSONObject? {
+        val endpoint = buildRangerSlbEndpointUrl(baseAddr, mode, encodedAuth)
+        if (endpoint.isEmpty()) return null
+        val req = Request.Builder()
+            .url(endpoint)
+            .get()
+            .header("Content-Type", "application/octet-stream")
+            .header("App", APP_ID)
+            .header("App-Version", APK_VERSION)
+            .header("Ranger-Id", reqId)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        val rawBody = runCatching {
+            rangerSlbClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                res.body?.string()
+            }
+        }.getOrNull()?.trim().orEmpty()
+        if (rawBody.isEmpty()) return null
+        val plain = RangerCodec.decode(CLIENT_META_SALT, mode, rawBody, response = true) ?: return null
+        return runCatching { JSONObject(plain) }.getOrNull()
+    }
+
+    private suspend fun resolveRangerLiveBackups(
+        slb: JSONObject,
+        addrs: List<JSONObject>,
+        fallbackPlayCode: String,
+        fallbackLicense: String,
+        forceRefresh: Boolean = false
+    ): List<BackupStreamUrl> {
+        val cdnList = slb.optJSONArray("cdn_list") ?: return emptyList()
+        val firstAddr = addrs.firstOrNull()
+        val primaryPlayCode = firstAddr?.optString("playCode", "")?.trim().orEmpty().ifEmpty { fallbackPlayCode }
+        val cacheKey = "$fallbackPlayCode|$primaryPlayCode"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            rangerLiveCache[cacheKey]?.takeIf { now - it.atMs < 45_000L }?.let { cached ->
+                if (cached.value.isNotEmpty()) return cached.value
+            }
+        }
+
+        data class RangerLiveTask(
+            val addrs: List<String>,
+            val cdnType: String,
+            val authUrl: String,
+            val playCode: String,
+            val avFormat: String,
+            val license: String
+        )
+
+        val tasks = mutableListOf<RangerLiveTask>()
+        val seenTaskKeys = HashSet<String>()
+        val targetAddrs = if (addrs.isNotEmpty()) addrs else listOf(JSONObject())
+
+        for (addr in targetAddrs) {
+            val addrPlayCode = addr.optString("playCode", "").trim().ifEmpty { fallbackPlayCode }
+            val addrLicense = addr.optString("license", "").trim().ifEmpty { fallbackLicense }
+            val addrTag = addr.optString("tag", "").trim()
+            val addrCdnType = addr.optString("cdnType", "").trim()
+            val addrAvFormat = addr.optString("AVFormat", "").trim()
+            if (addrPlayCode.isEmpty() || addrLicense.isEmpty()) continue
+
+            for (i in 0 until cdnList.length()) {
+                val cdn = cdnList.optJSONObject(i) ?: continue
+                if (cdn.optString("tag").trim() != "live") continue
+                val cdnType = cdn.optString("cdn_type").trim()
+                val matchesCdnType = when {
+                    cdnType == "1" -> true
+                    addrCdnType.isNotEmpty() && addrCdnType != "4" -> cdnType == addrCdnType
+                    else -> false
+                }
+                if (!matchesCdnType) continue
+
+                val urls = cdn.optJSONArray("url_list") ?: continue
+                val hostCandidates = listOf(
+                    cdn.optString("main_addr", "").trim(),
+                    cdn.optString("spared_addr", "").trim()
+                ).filter { it.isNotEmpty() }.distinct()
+                if (hostCandidates.isEmpty()) continue
+
+                for (j in 0 until urls.length()) {
+                    val uObj = urls.optJSONObject(j) ?: continue
+                    val entryTag = uObj.optString("tag", "").trim()
+                    val tagMatches = when {
+                        addrTag.isNotEmpty() -> entryTag == addrTag
+                        else -> entryTag == "free" || j == 0
+                    }
+                    if (!tagMatches) continue
+                    val authUrl = uObj.optString("url", "").trim()
+                    if (authUrl.isEmpty()) continue
+                    val dedup = "${hostCandidates.first()}|$cdnType|$authUrl|$addrPlayCode|$addrAvFormat"
+                    if (seenTaskKeys.add(dedup)) {
+                        tasks += RangerLiveTask(
+                            addrs = hostCandidates,
+                            cdnType = cdnType,
+                            authUrl = authUrl,
+                            playCode = addrPlayCode,
+                            avFormat = addrAvFormat,
+                            license = addrLicense
+                        )
+                    }
+                }
+            }
+        }
+
+        if (tasks.isEmpty()) return emptyList()
+
+        val collected = mutableListOf<BackupStreamUrl>()
+        val seenMediaUrls = HashSet<String>()
+        for (task in tasks.take(4)) {
+            currentCoroutineContext().ensureActive()
+            val encodedAuth = RangerCodec.encode(CLIENT_META_SALT, RangerMode.LIVE, task.authUrl, response = false)
+                ?: continue
+            val sortedAddrs = task.addrs.sortedBy { if (DnsXResolver.isLiveServerPenalized(it)) 1 else 0 }
+            var decodedJson: JSONObject? = null
+            var usedReqId = ""
+            for (addr in sortedAddrs) {
+                currentCoroutineContext().ensureActive()
+                val reqId = nextRangerId()
+                val parsed = fetchRangerSlbJson(addr, RangerMode.LIVE, encodedAuth, reqId)
+                if (parsed != null) {
+                    decodedJson = parsed
+                    usedReqId = reqId
+                    break
+                }
+            }
+            val servers = decodedJson?.optJSONArray("servers") ?: continue
+            for (sIdx in 0 until servers.length()) {
+                val rawMediaUrl = servers.optJSONObject(sIdx)?.optString("media_url", "")?.trim().orEmpty()
+                if (!isValidNonLoopbackHttpUrl(rawMediaUrl)) continue
+                val effectiveUrl = if (task.cdnType == "1") {
+                    RangerCodec.rewriteSlbLiveMediaUrl(rawMediaUrl, task.playCode, task.avFormat)
+                } else {
+                    rawMediaUrl
+                }
+                if (effectiveUrl.isEmpty() || !isValidNonLoopbackHttpUrl(effectiveUrl)) continue
+                if (!seenMediaUrls.add(effectiveUrl)) continue
+
+                // Native BuildReq signs original media_url Uri::resource() before cdn_type=1 path rewrite.
+                val origResource = RangerCodec.extractUriResource(rawMediaUrl)
+                val momentMs = System.currentTimeMillis()
+                val contentAuth = RangerCodec.rangerLiveContentAuth(origResource, instance = 0, momentMs = momentMs)
+                if (contentAuth.isEmpty()) continue
+
+                val mediaHost = effectiveUrl.toHttpUrlOrNull()?.host.orEmpty()
+                if (mediaHost.isNotEmpty() && !DnsXResolver.isIpv4(mediaHost)) {
+                    DnsXResolver.prewarmMediaHostAsync(mediaHost)
+                }
+                val streamHeaders = buildMap {
+                    put("Content-Auth", contentAuth)
+                    put("Content-License", task.license)
+                    put("User-Agent", UA_CDN)
+                    put("App", APP_ID)
+                    put("App-Version", APK_VERSION)
+                    if (usedReqId.isNotEmpty()) put("Ranger-Id", usedReqId)
+                    put("Pragma", "akamai-x-cache-on")
+                    put("X-Buffer", "0")
+                }
+                collected += BackupStreamUrl(url = effectiveUrl, headers = streamHeaders)
+            }
+        }
+        val ordered = collected.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<BackupStreamUrl>> { (_, b) ->
+                    when {
+                        DnsXResolver.isLiveServerPenalized(b.url) -> 2
+                        DnsXResolver.isLiveServerProven(b.url) -> 0
+                        else -> 1
+                    }
+                }.thenBy { (_, b) ->
+                    if (DnsXResolver.isLiveServerProven(b.url)) DnsXResolver.liveServerRttMs(b.url) else 0L
+                }.thenBy { it.index }
+            )
+            .map { it.value }
+        if (ordered.isNotEmpty()) {
+            rangerLiveCache[cacheKey] = CachedValue(System.currentTimeMillis(), ordered)
+        }
+        return ordered
+    }
+
+    private suspend fun resolveRangerVodBackups(
+        slb: JSONObject,
+        mediaCode: String,
+        license: String,
+        forceRefresh: Boolean = false
+    ): List<BackupStreamUrl> {
+        if (mediaCode.isEmpty() || license.isEmpty()) return emptyList()
+        val cacheKey = "$mediaCode|${license.hashCode()}"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            rangerVodCache[cacheKey]?.takeIf { now - it.atMs < 60_000L }?.let { cached ->
+                if (cached.value.isNotEmpty()) return cached.value
+            }
+        }
+
+        val cdnList = slb.optJSONArray("cdn_list") ?: return emptyList()
+        val licAppId = extractQueryParam(license, "app_id")
+        val licTag = extractQueryParam(license, "tag")
+
+        data class RangerVodTask(
+            val addrs: List<String>,
+            val authUrl: String
+        )
+
+        val tasks = mutableListOf<RangerVodTask>()
+        val seenTaskKeys = HashSet<String>()
+        for (i in 0 until cdnList.length()) {
+            val cdn = cdnList.optJSONObject(i) ?: continue
+            if (cdn.optString("tag").trim() != "vod") continue
+            val cdnType = cdn.optString("cdn_type").trim()
+            if (cdnType != "1") continue
+            val urls = cdn.optJSONArray("url_list") ?: continue
+            val hostCandidates = listOf(
+                cdn.optString("main_addr", "").trim(),
+                cdn.optString("spared_addr", "").trim()
+            ).filter { it.isNotEmpty() }.distinct()
+            if (hostCandidates.isEmpty()) continue
+
+            for (j in 0 until urls.length()) {
+                val uObj = urls.optJSONObject(j) ?: continue
+                val authUrl = uObj.optString("url", "").trim()
+                if (authUrl.isEmpty()) continue
+                if (licAppId.isNotEmpty() || licTag.isNotEmpty()) {
+                    val authAppId = extractQueryParam(authUrl, "app_id")
+                    val authTag = extractQueryParam(authUrl, "tag")
+                    if (licAppId.isNotEmpty() && authAppId.isNotEmpty() && authAppId != licAppId) continue
+                    if (licTag.isNotEmpty() && authTag.isNotEmpty() && authTag != licTag) continue
+                } else if (uObj.optString("tag", "").trim() != "free") {
+                    continue
+                }
+                val dedup = "${hostCandidates.first()}|$authUrl"
+                if (seenTaskKeys.add(dedup)) {
+                    tasks += RangerVodTask(addrs = hostCandidates, authUrl = authUrl)
+                }
+            }
+        }
+
+        if (tasks.isEmpty()) return emptyList()
+
+        val collected = mutableListOf<BackupStreamUrl>()
+        val seenMediaUrls = HashSet<String>()
+        for (task in tasks.take(3)) {
+            currentCoroutineContext().ensureActive()
+            val reqJson = JSONArray().put(
+                JSONObject().apply {
+                    put("auth", task.authUrl)
+                    put("license", license)
+                    put("media_code", mediaCode)
+                }
+            ).toString()
+            val encodedAuth = RangerCodec.encode(CLIENT_META_SALT, RangerMode.VOD, reqJson, response = false)
+                ?: continue
+            val sortedAddrs = task.addrs.sortedBy {
+                if (VodMediaCache.isVodCdnHostDegraded(preserveHttpOrDefaultHttps(it))) 1 else 0
+            }
+            var decodedJson: JSONObject? = null
+            var usedReqId = ""
+            for (addr in sortedAddrs) {
+                currentCoroutineContext().ensureActive()
+                val reqId = nextRangerId()
+                val parsed = fetchRangerSlbJson(addr, RangerMode.VOD, encodedAuth, reqId)
+                if (parsed != null) {
+                    decodedJson = parsed
+                    usedReqId = reqId
+                    break
+                }
+            }
+            val playInfos = decodedJson?.optJSONArray("play_infos") ?: continue
+            for (pIdx in 0 until playInfos.length()) {
+                val info = playInfos.optJSONObject(pIdx) ?: continue
+                if (info.optString("media_code", "").trim() != mediaCode) continue
+                if (info.optString("status_code", "").trim() != "200") continue
+                val servers = info.optJSONArray("servers") ?: continue
+                for (sIdx in 0 until servers.length()) {
+                    val mediaUrl = servers.optJSONObject(sIdx)?.optString("media_url", "")?.trim().orEmpty()
+                    if (!isValidNonLoopbackHttpUrl(mediaUrl)) continue
+                    if (!seenMediaUrls.add(mediaUrl)) continue
+                    val mediaHost = mediaUrl.toHttpUrlOrNull()?.host.orEmpty()
+                    if (mediaHost.isNotEmpty() && !DnsXResolver.isIpv4(mediaHost)) {
+                        DnsXResolver.prewarmMediaHostAsync(mediaHost)
+                    }
+                    val streamHeaders = buildMap {
+                        put("Content-Auth", task.authUrl)
+                        put("Content-License", license)
+                        put("User-Agent", UA_CDN)
+                        put("App", APP_ID)
+                        put("App-Version", APK_VERSION)
+                        if (usedReqId.isNotEmpty()) put("Ranger-Id", usedReqId)
+                        put("Pragma", "akamai-x-cache-on")
+                    }
+                    collected += BackupStreamUrl(url = mediaUrl, headers = streamHeaders)
+                }
+            }
+        }
+        val ordered = collected.withIndex()
+            .sortedBy { (idx, b) -> VodMediaCache.vodHostTier(b.url) * 1000 + idx }
+            .map { it.value }
+        if (ordered.isNotEmpty()) {
+            rangerVodCache[cacheKey] = CachedValue(System.currentTimeMillis(), ordered)
+        }
+        return ordered
     }
 
     private fun collectVodTracks(episode: JSONObject): List<JSONObject> {
