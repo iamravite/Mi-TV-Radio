@@ -24,7 +24,6 @@ object XuperRangerCodec {
     const val KEY_BASE64: String = "568e194f-d170-4369-96e8-4a457f641880"
     const val APP_ID: String = "com.android.msandroid"
     const val APK_VERSION: String = "43404"
-    const val VOD_APK_VERSION: String = "49920"
     const val MANIFEST_VERSION: String = "43500"
     const val ACCOUNT_TYPE: String = "auto"
     const val LOGIN_TYPE: String = "2"
