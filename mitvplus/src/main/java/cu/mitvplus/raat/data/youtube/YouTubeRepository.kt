@@ -50,7 +50,9 @@ class YouTubeRepository(
                     gate.withPermit {
                         val key = sub.stableKey.lowercase()
                         val cached = channelFeedCache[key]
-                        if (!forceRefresh && cached != null && (now - cached.fetchedAtMs) < FEED_TTL_MS) {
+                        if (!forceRefresh && cached != null &&
+                            cu.mitvplus.raat.data.CatalogDiskCache.isFresh(cached.fetchedAtMs, now)
+                        ) {
                             return@withPermit cached.videos
                         }
                         val fetchedPair = kotlinx.coroutines.withTimeoutOrNull(5_500L) {
@@ -208,7 +210,6 @@ class YouTubeRepository(
     }
 
     companion object {
-        private const val FEED_TTL_MS = 10 * 60_000L
         private const val SEARCH_TTL_MS = 5 * 60_000L
         private const val STREAM_TTL_MS = 30 * 60_000L
     }

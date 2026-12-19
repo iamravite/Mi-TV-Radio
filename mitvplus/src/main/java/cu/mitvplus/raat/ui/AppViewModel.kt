@@ -746,7 +746,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             ensureLiveMenuOpened()
         } else if (tab == HomeTab.YOUTUBE) {
-            loadYouTubeFeedIfNeeded(forceRefresh = false)
+            loadYouTubeFeedIfNeeded(forceRefresh = true)
         } else {
             ensureVodTabLoaded(tab)
             if (tab == HomeTab.FEATURED) {
@@ -1110,6 +1110,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .toSet()
         if (!allowLiveReplacement) {
             loadedRemoteVodTabs.addAll(freshCachedVodTabs)
+            for (tab in freshCachedVodTabs) {
+                vodTabTimestamps[tab.name]?.let { ts ->
+                    vodTabSessionSyncedAtMs[tab] = ts
+                }
+            }
         }
         val isActiveTabCacheFresh = activeTab in freshCachedVodTabs
 
@@ -1146,7 +1151,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        if (sessionWarmJob != null) {
+        val novedadesVodTabs = listOf(
+            HomeTab.FEATURED,
+            HomeTab.MOVIES,
+            HomeTab.SERIES,
+            HomeTab.KIDS,
+            HomeTab.ANIME,
+            HomeTab.NOVELAS
+        )
+        val tabsToSyncInSplash = novedadesVodTabs.filter { tab ->
+            allowLiveReplacement || tab !in freshCachedVodTabs
+        }
+        val isYouTubeDiskCacheFresh = cachedYtVideos.isNotEmpty() &&
+            CatalogDiskCache.isFresh(cachedYouTubeSnap.savedAtMs, nowMs)
+        if (isYouTubeDiskCacheFresh) {
+            youtubeFeedLoadedAtMs = cachedYouTubeSnap.savedAtMs
+        }
+
+        if (sessionWarmJob != null && tabsToSyncInSplash.isNotEmpty()) {
             val splashWaitMs = if (hasInternetNetwork()) 2_400L else 120L
             withTimeoutOrNull(splashWaitMs) {
                 sessionWarmJob.join()
@@ -1182,50 +1204,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val novedadesVodTabs = listOf(
-            HomeTab.FEATURED,
-            HomeTab.MOVIES,
-            HomeTab.SERIES,
-            HomeTab.KIDS,
-            HomeTab.ANIME,
-            HomeTab.NOVELAS
-        )
-        val tabsToSyncInSplash = novedadesVodTabs.filter { tab ->
-            val syncedThisSession = (vodTabSessionSyncedAtMs[tab] ?: 0L).let {
-                it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
-            }
-            allowLiveReplacement || tab !in freshCachedVodTabs || !syncedThisSession
-        }
-
-        // During Splash: warm Continue Watching + sync ALL Novedades VOD categories & subscribed YouTube
+        // During Splash: warm Continue Watching + sync only VOD categories / YouTube whose 24h midnight cache expired
         // (no Live TV channel pre-warming during splash).
-        val splashSyncBudgetMs = if (hasOnlineNetwork) 8_500L else 120L
-        withTimeoutOrNull(splashSyncBudgetMs) {
-            coroutineScope {
-                if (continueWatchingPrewarmJob != null) {
-                    launch {
-                        withTimeoutOrNull(4_200L) {
-                            continueWatchingPrewarmJob.join()
-                        }
-                    }
-                }
-                if (tabsToSyncInSplash.isNotEmpty() && hasOnlineNetwork) {
-                    val vodGate = Semaphore(3)
-                    tabsToSyncInSplash.forEach { tab ->
+        val needsSplashNetworkSync = tabsToSyncInSplash.isNotEmpty() || (!isYouTubeDiskCacheFresh && hasOnlineNetwork)
+        val splashSyncBudgetMs = if (hasOnlineNetwork && (needsSplashNetworkSync || continueWatchingPrewarmJob != null)) 8_500L else 0L
+        if (splashSyncBudgetMs > 0L) {
+            withTimeoutOrNull(splashSyncBudgetMs) {
+                coroutineScope {
+                    if (continueWatchingPrewarmJob != null) {
                         launch {
-                            vodGate.withPermit {
-                                fetchAndMergeRemoteVodTab(
-                                    tab = tab,
-                                    forceUpdateProjection = tab == HomeTab.FEATURED || tab == activeTab,
-                                    publishReadyState = false
-                                )
+                            withTimeoutOrNull(4_200L) {
+                                continueWatchingPrewarmJob.join()
                             }
                         }
                     }
-                }
-                if (hasOnlineNetwork) {
-                    launch {
-                        refreshYouTubeFeedInternal(forceRefresh = true)
+                    if (tabsToSyncInSplash.isNotEmpty() && hasOnlineNetwork) {
+                        val vodGate = Semaphore(3)
+                        tabsToSyncInSplash.forEach { tab ->
+                            launch {
+                                vodGate.withPermit {
+                                    fetchAndMergeRemoteVodTab(
+                                        tab = tab,
+                                        forceUpdateProjection = tab == HomeTab.FEATURED || tab == activeTab,
+                                        publishReadyState = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (hasOnlineNetwork && !isYouTubeDiskCacheFresh) {
+                        launch {
+                            refreshYouTubeFeedInternal(forceRefresh = false)
+                        }
                     }
                 }
             }
@@ -1250,11 +1260,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        val activeSyncedThisSession = (vodTabSessionSyncedAtMs[activeTab] ?: 0L).let {
-            it > 0L && (System.currentTimeMillis() - it) < SESSION_REFRESH_COOLDOWN_MS
+        val activeSyncedToday = (vodTabSessionSyncedAtMs[activeTab] ?: 0L).let {
+            CatalogDiskCache.isFresh(it, System.currentTimeMillis())
         }
         val remoteJob = if (activeTab != HomeTab.FEATURED &&
-            (allowLiveReplacement || !isActiveTabCacheFresh || !activeSyncedThisSession)
+            (allowLiveReplacement || !isActiveTabCacheFresh || !activeSyncedToday)
         ) {
             viewModelScope.launch {
                 fetchAndMergeRemoteVodTab(activeTab, forceUpdateProjection = true)
@@ -1287,8 +1297,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             for (tab in syncOrder) {
                 val lastSynced = vodTabSessionSyncedAtMs[tab] ?: 0L
-                val isFreshInSession = lastSynced > 0L && (System.currentTimeMillis() - lastSynced) < SESSION_REFRESH_COOLDOWN_MS
-                if (isFreshInSession) continue
+                val isFreshToday = tab in loadedRemoteVodTabs &&
+                    CatalogDiskCache.isFresh(lastSynced, System.currentTimeMillis())
+                if (isFreshToday) continue
                 awaitPlaybackYield()
                 val existingJob = vodTabLoadJobs[tab]
                 if (existingJob?.isActive == true) {
@@ -1303,7 +1314,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun ensureVodTabLoaded(tab: HomeTab, forceReload: Boolean = false) {
         if (tab == HomeTab.LIVE || tab == HomeTab.YOUTUBE) return
         val lastSynced = vodTabSessionSyncedAtMs[tab] ?: 0L
-        val syncedRecently = lastSynced > 0L && (System.currentTimeMillis() - lastSynced) < SESSION_REFRESH_COOLDOWN_MS
+        val syncedRecently = CatalogDiskCache.isFresh(lastSynced, System.currentTimeMillis())
         if (!forceReload && syncedRecently && tab in loadedRemoteVodTabs) return
         if (!forceReload && vodTabLoadJobs[tab]?.isActive == true) return
         vodTabLoadJobs[tab]?.cancel()
@@ -3315,7 +3326,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun refreshYouTubeFeedInternal(forceRefresh: Boolean = false) {
         val current = _uiState.value
         val now = System.currentTimeMillis()
-        val isFresh = current.youtubeVideos.isNotEmpty() && (now - youtubeFeedLoadedAtMs) < 5 * 60_000L
+        val isFresh = current.youtubeVideos.isNotEmpty() &&
+            CatalogDiskCache.isFresh(youtubeFeedLoadedAtMs, now)
         if (!forceRefresh && isFresh) return
 
         _uiState.update { it.copy(isLoadingYouTube = true, youtubeError = null) }
@@ -3380,7 +3392,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val current = _uiState.value
         val now = System.currentTimeMillis()
-        val isFresh = current.youtubeVideos.isNotEmpty() && (now - youtubeFeedLoadedAtMs) < 5 * 60_000L
+        val isFresh = current.youtubeVideos.isNotEmpty() &&
+            CatalogDiskCache.isFresh(youtubeFeedLoadedAtMs, now)
         if (!forceRefresh && (isFresh || youtubeFeedJob?.isActive == true)) return
 
         youtubeFeedJob?.cancel()

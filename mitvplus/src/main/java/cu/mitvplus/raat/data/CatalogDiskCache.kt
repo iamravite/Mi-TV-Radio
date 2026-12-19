@@ -8,16 +8,21 @@ import cu.mitvplus.raat.data.model.M3uAddonSource
 import cu.mitvplus.raat.data.model.StreamQualityVariant
 import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeVideoItem
+import cu.mitvplus.raat.util.CubaTimeUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Calendar
+import java.util.Locale
 
 /**
- * 24-hour disk cache for VOD tab freshness, Live TV categories/channels, and M3U playlists.
+ * 24-hour disk cache (resetting daily at 12:00 AM midnight) for VOD tab freshness,
+ * YouTube feed, Live TV categories/channels, and M3U playlists.
  * Stores metadata JSON only — never keeps any network socket or stream connection open.
  */
 object CatalogDiskCache {
 
+    const val CACHE_TTL_12H_MS: Long = 12L * 60L * 60L * 1000L
     const val CACHE_TTL_24H_MS: Long = 24L * 60L * 60L * 1000L
     private const val MIN_TV_FREE_BYTES: Long = 160L * 1024L * 1024L
 
@@ -49,12 +54,28 @@ object CatalogDiskCache {
         val channels: List<LiveChannel> = emptyList()
     )
 
+    fun startOfCurrentDayMidnightMs(nowMs: Long = System.currentTimeMillis()): Long {
+        val cal = Calendar.getInstance(CubaTimeUtils.CUBA_TIMEZONE, Locale.US).apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
     fun isFresh(
         savedAtMs: Long,
         nowMs: Long = System.currentTimeMillis(),
         ttlMs: Long = CACHE_TTL_24H_MS
     ): Boolean {
-        return savedAtMs > 0L && nowMs >= savedAtMs && (nowMs - savedAtMs) < ttlMs
+        if (savedAtMs <= 0L || nowMs < savedAtMs) return false
+        if (ttlMs == CACHE_TTL_24H_MS) {
+            return savedAtMs >= startOfCurrentDayMidnightMs(nowMs) &&
+                (nowMs - savedAtMs) < CACHE_TTL_24H_MS
+        }
+        return (nowMs - savedAtMs) < ttlMs
     }
 
     private fun hasSafeDiskSpace(dir: File): Boolean {
@@ -62,7 +83,7 @@ object CatalogDiskCache {
         return runCatching { dir.usableSpace >= MIN_TV_FREE_BYTES }.getOrDefault(true)
     }
 
-    // ---- VOD per-tab 24h freshness ----
+    // ---- VOD per-tab 24h midnight-aligned freshness ----
 
     fun readVodTabTimestamps(filesDir: File): Map<String, Long> {
         return runCatching {
