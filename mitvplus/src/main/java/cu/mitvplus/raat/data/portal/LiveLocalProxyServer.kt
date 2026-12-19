@@ -41,7 +41,16 @@ object LiveLocalProxyServer {
     private const val MAX_TOKENS = 6
     private const val UPSTREAM_CONNECT_TIMEOUT_MS = 5_000L
     private const val UPSTREAM_READ_TIMEOUT_MS = 16_000L
+    private const val MANIFEST_CONNECT_TIMEOUT_MS = 4_000L
+    private const val MANIFEST_READ_TIMEOUT_MS = 8_000L
+    private const val MANIFEST_CALL_TIMEOUT_MS = 8_500L
     private const val MAX_FORWARD_ATTEMPTS = 8
+    private const val MAX_MANIFEST_FORWARD_ATTEMPTS = 12
+    private const val LIVE_SLIDING_MAX_KEEP = 24
+    private const val LIVE_SLIDING_MIN_WINDOW = 6
+    private const val LIVE_SLIDING_MAX_WINDOW = 12
+    private const val LIVE_SLIDING_MAX_STALE_SERVES = 2
+    private const val LIVE_SEEN_KEYS_MAX = 120
 
     private val RNG = SecureRandom()
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
@@ -61,6 +70,8 @@ object LiveLocalProxyServer {
         val is247: Boolean,
         val childIps: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         val hlsStates: ConcurrentHashMap<String, HlsSequenceState> = ConcurrentHashMap(),
+        val knownPlaylistUrls: ConcurrentHashMap<String, Boolean> = ConcurrentHashMap(),
+        val childPlaylistRedirects: ConcurrentHashMap<String, BackupEntry> = ConcurrentHashMap(),
         @Volatile var manifestCount: Int = 0,
         @Volatile var maskSni: Boolean = false,
         @Volatile var retriedProtocol: Boolean = false,
@@ -70,10 +81,26 @@ object LiveLocalProxyServer {
         val parentRef: ProxyRecord? = null
     )
 
+    data class CachedHlsSegment(
+        val dedupKey: String,
+        val cdnKey: String,
+        val seq: Long,
+        val preTags: List<String>,
+        val segUriLine: String,
+        val hasDiscontinuity: Boolean
+    )
+
     class HlsSequenceState(val isLive: Boolean) {
         val lock = Any()
-        var map: MutableMap<String, Long>? = null
         var nextSeq: Long = 0L
+        var headerTpl: List<String> = emptyList()
+        val cachedSegments: ArrayDeque<CachedHlsSegment> = ArrayDeque()
+        val seenKeys: HashSet<String> = HashSet()
+        val seenKeyOrder: ArrayDeque<String> = ArrayDeque()
+        var activeCdnKey: String = ""
+        var discSeqBase: Long = 0L
+        var lastWindowCount: Int = LIVE_SLIDING_MIN_WINDOW
+        var staleServeCount: Int = 0
     }
 
     private data class ActiveUpstream(
@@ -119,6 +146,14 @@ object LiveLocalProxyServer {
             .connectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(UPSTREAM_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
+            .build()
+    }
+
+    private val manifestUpstreamClient by lazy {
+        baseUpstreamClient.newBuilder()
+            .connectTimeout(MANIFEST_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(MANIFEST_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(MANIFEST_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -354,40 +389,139 @@ object LiveLocalProxyServer {
 
     private val URI_ATTR_REGEX = Regex("""URI=("|')([^"']+)\1""")
     private val TARGET_DUR_REGEX = Regex("""^#EXT-X-TARGETDURATION:\s*([\d.]+)""")
+    private val MEDIA_SEQ_REGEX = Regex("""^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)""")
+    private val DISC_SEQ_REGEX = Regex("""^#EXT-X-DISCONTINUITY-SEQUENCE:\s*(\d+)""")
+    private val RESOLUTION_ATTR_REGEX = Regex("""RESOLUTION=\s*\d+\s*[xX]\s*(\d+)""")
+
+    private data class ParsedHlsSegment(
+        val preTags: List<String>,
+        val rewrittenLine: String,
+        val rawSegUrl: String
+    )
+
+    private fun canonicalSegKey(cdnKey: String, rawSegUrl: String): String {
+        val noQuery = rawSegUrl.substringBefore('?').substringBefore('#').trim()
+        val fileName = noQuery.substringAfterLast('/', "")
+        val hasDigits = fileName.any { it.isDigit() }
+        return if (fileName.isNotEmpty() && hasDigits) {
+            "$cdnKey|$fileName"
+        } else {
+            "$cdnKey|${rawSegUrl.substringBefore('#').trim()}"
+        }
+    }
+
+    private fun chooseMasterVariantUrl(rawManifest: String, baseUrl: String, maxPreferredHeight: Int = 760): String? {
+        val lines = rawManifest.removePrefix("\uFEFF").split(Regex("""\r?\n"""))
+        data class VariantCand(val url: String, val height: Int, val index: Int)
+        val cands = ArrayList<VariantCand>()
+        var pendingHeight = 0
+        var expectVariantUri = false
+        for (raw in lines) {
+            val s = raw.trim()
+            if (s.isEmpty()) continue
+            if (s.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                pendingHeight = RESOLUTION_ATTR_REGEX.find(s)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                expectVariantUri = true
+            } else if (!s.startsWith("#") && expectVariantUri) {
+                expectVariantUri = false
+                cands += VariantCand(resolveUrl(baseUrl, s), pendingHeight, cands.size)
+                pendingHeight = 0
+            } else if (s.startsWith("#") && !s.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                // Keep expectVariantUri if another tag appears, though standard HLS puts URI right after STREAM-INF
+            }
+        }
+        if (cands.isEmpty()) return null
+        val capped = cands.filter { it.height in 1..maxPreferredHeight }.maxWithOrNull(
+            compareBy<VariantCand> { it.height }.thenByDescending { -it.index }
+        )
+        if (capped != null) return capped.url
+        val smallestKnown = cands.filter { it.height > 0 }.minByOrNull { it.height }
+        return smallestKnown?.url ?: cands.first().url
+    }
+
+    private fun renderSlidingWindowManifest(state: HlsSequenceState): String {
+        val n = state.cachedSegments.size
+        if (n == 0) return ""
+        val windowN = state.lastWindowCount.coerceIn(LIVE_SLIDING_MIN_WINDOW, LIVE_SLIDING_MAX_WINDOW)
+        val startI = (n - windowN).coerceAtLeast(0)
+        val firstSeg = state.cachedSegments[startI]
+        var discInPrefix = 0
+        for (idx in 0 until startI) {
+            if (state.cachedSegments[idx].hasDiscontinuity) discInPrefix++
+        }
+        val effectiveDiscSeq = state.discSeqBase + discInPrefix
+
+        val out = ArrayList<String>(state.headerTpl.size + (n - startI) * 3 + 4)
+        var emittedMediaSeq = false
+        var emittedDiscSeq = false
+        for (hl in state.headerTpl) {
+            when {
+                hl.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                    out += "#EXT-X-MEDIA-SEQUENCE:${firstSeg.seq}"
+                    emittedMediaSeq = true
+                }
+                hl.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:") -> {
+                    if (effectiveDiscSeq > 0L) {
+                        out += "#EXT-X-DISCONTINUITY-SEQUENCE:$effectiveDiscSeq"
+                        emittedDiscSeq = true
+                    }
+                }
+                else -> out += hl
+            }
+        }
+        if (out.isEmpty()) {
+            out += "#EXTM3U"
+        }
+        if (!emittedMediaSeq) {
+            val insertAt = 1.coerceAtMost(out.size)
+            out.add(insertAt, "#EXT-X-MEDIA-SEQUENCE:${firstSeg.seq}")
+        }
+        if (!emittedDiscSeq && effectiveDiscSeq > 0L) {
+            val seqIdx = out.indexOfFirst { it.startsWith("#EXT-X-MEDIA-SEQUENCE:") }
+            val insertAt = if (seqIdx >= 0) seqIdx + 1 else 1.coerceAtMost(out.size)
+            out.add(insertAt, "#EXT-X-DISCONTINUITY-SEQUENCE:$effectiveDiscSeq")
+        }
+        for (idx in startI until n) {
+            val seg = state.cachedSegments[idx]
+            for (tag in seg.preTags) {
+                out += tag
+            }
+            out += seg.segUriLine
+        }
+        return out.joinToString("\n")
+    }
+
+    private fun tryRenderStaleLiveManifest(state: HlsSequenceState?): String? {
+        if (state == null || !state.isLive) return null
+        synchronized(state.lock) {
+            if (state.cachedSegments.isEmpty() || state.staleServeCount >= LIVE_SLIDING_MAX_STALE_SERVES) {
+                return null
+            }
+            state.staleServeCount += 1
+            return renderSlidingWindowManifest(state).takeIf { it.isNotBlank() }
+        }
+    }
 
     fun rewriteHlsManifest(
         rawManifest: String,
         token: String,
         manifestUrl: String,
         is247: Boolean,
-        state: HlsSequenceState?
+        state: HlsSequenceState?,
+        cdnKey: String = parseHost(manifestUrl).lowercase(),
+        parentRecord: ProxyRecord? = null
     ): String {
         val lines = rawManifest
             .removePrefix("\uFEFF")
             .split(Regex("""\r?\n"""))
             .toMutableList()
 
-        for (i in lines.indices) {
-            val s = lines[i].trim()
-            if (s.isNotEmpty()) {
-                if (!s.startsWith("#")) {
-                    lines[i] = hlsChildUrl(token, manifestUrl, s)
-                } else if ("URI=" in s) {
-                    lines[i] = URI_ATTR_REGEX.replace(s) { m ->
-                        val q = m.groupValues[1]
-                        val orig = m.groupValues[2]
-                        "URI=$q${hlsChildUrl(token, manifestUrl, orig)}$q"
-                    }
-                }
-            }
-        }
-
         var finite = false
         var target = 0.0
         val segStarts = ArrayList<Int>()
         var isMaster = false
         for (i in lines.indices) {
-            val s2 = lines[i]
+            val s2 = lines[i].trim()
             if (s2.startsWith("#EXT-X-PLAYLIST-TYPE:VOD") || s2.startsWith("#EXT-X-ENDLIST")) {
                 finite = true
             }
@@ -402,118 +536,190 @@ object LiveLocalProxyServer {
             }
         }
 
+        val rawSegByLineIdx = HashMap<Int, String>()
+        for (i in lines.indices) {
+            val s = lines[i].trim()
+            if (s.isNotEmpty()) {
+                if (!s.startsWith("#")) {
+                    val resolvedChild = resolveUrl(manifestUrl, s)
+                    rawSegByLineIdx[i] = resolvedChild
+                    if (isMaster && parentRecord != null) {
+                        parentRecord.knownPlaylistUrls[resolvedChild] = true
+                    }
+                    lines[i] = hlsChildUrl(token, manifestUrl, s)
+                } else if ("URI=" in s) {
+                    lines[i] = URI_ATTR_REGEX.replace(s) { m ->
+                        val q = m.groupValues[1]
+                        val orig = m.groupValues[2]
+                        if (isMaster && parentRecord != null && !orig.startsWith("data:", ignoreCase = true)) {
+                            parentRecord.knownPlaylistUrls[resolveUrl(manifestUrl, orig)] = true
+                        }
+                        "URI=$q${hlsChildUrl(token, manifestUrl, orig)}$q"
+                    }
+                }
+            }
+        }
+
+        if (finite || isMaster || state == null || !state.isLive) {
+            return lines.joinToString("\n")
+        }
+
+        // Live media playlist: apply 24/7 edge trim only on initial cold buffer fill
+        val coldStart = synchronized(state.lock) { state.cachedSegments.isEmpty() }
         var working: MutableList<String> = lines
-        if (is247 && !finite) {
-            if (segStarts.size >= 5) {
-                var drop = ceil(10.0 / (if (target > 0.0) target else 5.0)).toInt()
-                if (drop < 1) drop = 1
-                if (drop > 3) drop = 3
-                if (drop > segStarts.size - 3) drop = segStarts.size - 3
-                if (drop > 0) {
-                    val cutAt = segStarts[drop]
-                    val head = working.subList(0, segStarts[0]).toMutableList()
-                    var keyTag = ""
-                    var mapTag = ""
-                    var discDropped = 0
-                    for (idx in segStarts[0] until cutAt) {
-                        val line = working[idx]
-                        if (line.startsWith("#EXT-X-KEY:")) keyTag = line
-                        if (line.startsWith("#EXT-X-MAP:")) mapTag = line
-                        if (line.startsWith("#EXT-X-DISCONTINUITY")) discDropped++
-                    }
-                    for (hi in head.indices) {
-                        val hl = head[hi]
-                        if (hl.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-                            val baseSeq = hl.substring(22).trim().toLongOrNull() ?: 0L
-                            head[hi] = "#EXT-X-MEDIA-SEQUENCE:${baseSeq + drop}"
-                        }
-                        if (hl.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
-                            val baseDisc = hl.substring(30).trim().toLongOrNull() ?: 0L
-                            head[hi] = "#EXT-X-DISCONTINUITY-SEQUENCE:${baseDisc + discDropped}"
-                        }
-                    }
-                    if (keyTag.isNotEmpty()) head.add(keyTag)
-                    if (mapTag.isNotEmpty()) head.add(mapTag)
-                    head.addAll(working.subList(cutAt, working.size))
-                    working = head
+        if (is247 && coldStart && segStarts.size >= 5) {
+            var drop = ceil(10.0 / (if (target > 0.0) target else 5.0)).toInt()
+            if (drop < 1) drop = 1
+            if (drop > 3) drop = 3
+            if (drop > segStarts.size - 3) drop = segStarts.size - 3
+            if (drop > 0) {
+                val cutAt = segStarts[drop]
+                val head = working.subList(0, segStarts[0]).toMutableList()
+                var keyTag = ""
+                var mapTag = ""
+                var discDropped = 0
+                for (idx in segStarts[0] until cutAt) {
+                    val line = working[idx]
+                    if (line.startsWith("#EXT-X-KEY:")) keyTag = line
+                    if (line.startsWith("#EXT-X-MAP:")) mapTag = line
+                    if (line.startsWith("#EXT-X-DISCONTINUITY")) discDropped++
                 }
+                for (hi in head.indices) {
+                    val hl = head[hi]
+                    if (hl.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                        val baseSeq = hl.substring(22).trim().toLongOrNull() ?: 0L
+                        head[hi] = "#EXT-X-MEDIA-SEQUENCE:${baseSeq + drop}"
+                    }
+                    if (hl.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) {
+                        val baseDisc = hl.substring(30).trim().toLongOrNull() ?: 0L
+                        head[hi] = "#EXT-X-DISCONTINUITY-SEQUENCE:${baseDisc + discDropped}"
+                    }
+                }
+                if (keyTag.isNotEmpty()) head.add(keyTag)
+                if (mapTag.isNotEmpty()) head.add(mapTag)
+                head.addAll(working.subList(cutAt, working.size))
+                working = head
+                // Adjust rawSegByLineIdx keys to match `working` indices
+                val adjusted = HashMap<Int, String>()
+                val headLen = head.size - (lines.size - cutAt)
+                for ((origIdx, u) in rawSegByLineIdx) {
+                    if (origIdx >= cutAt) {
+                        adjusted[headLen + (origIdx - cutAt)] = u
+                    }
+                }
+                rawSegByLineIdx.clear()
+                rawSegByLineIdx.putAll(adjusted)
             }
-            if (!finite) {
-                var startAt = -1
-                var headerAt = 0
-                for (i2 in working.indices) {
-                    val s2 = working[i2]
-                    if (s2.startsWith("#EXT-X-START:")) startAt = i2
-                    if (s2.startsWith("#EXT-X-VERSION:") ||
+        }
+
+        val parsedHeaders = ArrayList<String>()
+        val parsedSegs = ArrayList<ParsedHlsSegment>()
+        val pendingTags = ArrayList<String>()
+        var sawFirstSeg = false
+        var upstreamMediaSeq: Long? = null
+        var upstreamDiscSeq: Long = 0L
+
+        for (i2 in working.indices) {
+            val s2 = working[i2].trim()
+            if (s2.isEmpty()) continue
+            if (!s2.startsWith("#")) {
+                sawFirstSeg = true
+                val rawSeg = rawSegByLineIdx[i2] ?: s2
+                parsedSegs += ParsedHlsSegment(
+                    preTags = pendingTags.toList(),
+                    rewrittenLine = s2,
+                    rawSegUrl = rawSeg
+                )
+                pendingTags.clear()
+            } else if (!sawFirstSeg && (
+                    s2.startsWith("#EXTM3U") ||
+                        s2.startsWith("#EXT-X-VERSION:") ||
                         s2.startsWith("#EXT-X-TARGETDURATION:") ||
-                        s2.startsWith("#EXT-X-MEDIA-SEQUENCE:") ||
+                        s2.startsWith("#EXT-X-INDEPENDENT-SEGMENTS") ||
+                        s2.startsWith("#EXT-X-ALLOW-CACHE:") ||
                         s2.startsWith("#EXT-X-PLAYLIST-TYPE:")
-                    ) {
-                        headerAt = i2
-                    }
-                }
-                if (startAt >= 0) {
-                    working.removeAt(startAt)
-                    if (startAt < headerAt) headerAt--
-                }
-                val totalSegs = working.count { it.startsWith("#EXTINF") }
-                val effectiveDur = if (target > 0.0) target else 4.0
-                val safeOffset = (totalSegs * effectiveDur * 0.65).coerceIn(4.0, 15.0).toInt()
-                val insertPos = (headerAt + 1).coerceIn(0, working.size)
-                working.add(insertPos, "#EXT-X-START:TIME-OFFSET=-$safeOffset")
+                    )
+            ) {
+                parsedHeaders += s2
+            } else if (!sawFirstSeg && MEDIA_SEQ_REGEX.matches(s2)) {
+                upstreamMediaSeq = MEDIA_SEQ_REGEX.find(s2)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                parsedHeaders += s2
+            } else if (!sawFirstSeg && DISC_SEQ_REGEX.matches(s2)) {
+                upstreamDiscSeq = DISC_SEQ_REGEX.find(s2)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                parsedHeaders += s2
+            } else if (s2.startsWith("#EXT-X-START:")) {
+                // Re-inserted cleanly below for 24/7 streams
+            } else {
+                pendingTags += s2
             }
         }
 
-        if (!finite && !isMaster && state != null && state.isLive) {
-            val segKeys = ArrayList<String>()
-            var msLineAt = -1
-            val occ = HashMap<String, Int>()
-            for (i2 in working.indices) {
-                val s2 = working[i2]
-                if (s2.isNotEmpty() && !s2.startsWith("#")) {
-                    val count = (occ[s2] ?: 0) + 1
-                    occ[s2] = count
-                    segKeys.add(if (count > 1) "$s2#$count" else s2)
-                }
-                if (s2.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
-                    msLineAt = i2
-                }
-            }
-            if (segKeys.isNotEmpty()) {
-                synchronized(state.lock) {
-                    val map = state.map ?: LinkedHashMap<String, Long>().also {
-                        state.map = it
-                        state.nextSeq = if (msLineAt >= 0) {
-                            working[msLineAt].substring(22).trim().toLongOrNull() ?: 0L
-                        } else {
-                            0L
-                        }
-                    }
-                    for (key in segKeys) {
-                        if (!map.containsKey(key)) {
-                            map[key] = state.nextSeq++
-                        }
-                    }
-                    val firstKey = segKeys[0]
-                    val newMs = map[firstKey] ?: 0L
-                    if (msLineAt >= 0) {
-                        working[msLineAt] = "#EXT-X-MEDIA-SEQUENCE:$newMs"
-                    } else {
-                        val insertPos = 1.coerceAtMost(working.size)
-                        working.add(insertPos, "#EXT-X-MEDIA-SEQUENCE:$newMs")
-                    }
-                    val iter = map.entries.iterator()
-                    while (iter.hasNext()) {
-                        val entry = iter.next()
-                        if (entry.value < newMs - 60L) {
-                            iter.remove()
-                        }
-                    }
-                }
-            }
+        if (is247) {
+            val totalSegs = parsedSegs.size.coerceAtLeast(LIVE_SLIDING_MIN_WINDOW)
+            val effectiveDur = if (target > 0.0) target else 4.0
+            val safeOffset = (totalSegs * effectiveDur * 0.65).coerceIn(4.0, 15.0).toInt()
+            parsedHeaders += "#EXT-X-START:TIME-OFFSET=-$safeOffset"
         }
 
-        return working.joinToString("\n")
+        if (parsedSegs.isEmpty()) {
+            return working.joinToString("\n")
+        }
+
+        val effectiveCdnKey = cdnKey.ifBlank { "default" }
+        synchronized(state.lock) {
+            if (parsedHeaders.isNotEmpty()) {
+                state.headerTpl = parsedHeaders
+            }
+            if (state.cachedSegments.isEmpty()) {
+                state.nextSeq = upstreamMediaSeq ?: 0L
+                state.discSeqBase = upstreamDiscSeq
+            }
+            val switchedCdn = state.activeCdnKey.isNotEmpty() &&
+                state.activeCdnKey != effectiveCdnKey &&
+                state.cachedSegments.isNotEmpty()
+            var needsSwitchDiscontinuity = switchedCdn
+            state.activeCdnKey = effectiveCdnKey
+            state.lastWindowCount = parsedSegs.size.coerceIn(LIVE_SLIDING_MIN_WINDOW, LIVE_SLIDING_MAX_WINDOW)
+
+            for (seg in parsedSegs) {
+                val key = canonicalSegKey(effectiveCdnKey, seg.rawSegUrl)
+                if (!state.seenKeys.add(key)) {
+                    continue
+                }
+                state.seenKeyOrder.addLast(key)
+                while (state.seenKeyOrder.size > LIVE_SEEN_KEYS_MAX) {
+                    val evicted = state.seenKeyOrder.removeFirst()
+                    state.seenKeys.remove(evicted)
+                }
+
+                val pre = if (needsSwitchDiscontinuity && seg.preTags.none { it.startsWith("#EXT-X-DISCONTINUITY") }) {
+                    listOf("#EXT-X-DISCONTINUITY") + seg.preTags
+                } else {
+                    seg.preTags
+                }
+                needsSwitchDiscontinuity = false
+                val hasDisc = pre.any { it.startsWith("#EXT-X-DISCONTINUITY") }
+                state.cachedSegments.addLast(
+                    CachedHlsSegment(
+                        dedupKey = key,
+                        cdnKey = effectiveCdnKey,
+                        seq = state.nextSeq++,
+                        preTags = pre,
+                        segUriLine = seg.rewrittenLine,
+                        hasDiscontinuity = hasDisc
+                    )
+                )
+                while (state.cachedSegments.size > LIVE_SLIDING_MAX_KEEP) {
+                    val dropped = state.cachedSegments.removeFirst()
+                    if (dropped.hasDiscontinuity) {
+                        state.discSeqBase += 1L
+                    }
+                }
+            }
+
+            state.staleServeCount = 0
+            return renderSlidingWindowManifest(state)
+        }
     }
 
     private fun parseHost(rawUrl: String): String {
@@ -625,7 +831,10 @@ object LiveLocalProxyServer {
                     )
                     return
                 }
-                val childHost = parseHost(targetUrl)
+                val redirectEntry = s.childPlaylistRedirects[targetUrl]
+                val effectiveTargetUrl = redirectEntry?.url ?: targetUrl
+                val effectiveHeaders = redirectEntry?.headers ?: s.headers
+                val childHost = parseHost(effectiveTargetUrl)
                 var pinnedIp = ""
                 if (childHost.isNotEmpty()) {
                     pinnedIp = s.childIps[childHost].orEmpty()
@@ -637,20 +846,18 @@ object LiveLocalProxyServer {
                         }
                     }
                 }
-                // Only inherit backupUrls for child playlists? No: backupUrls are root stream URLs,
-                // never valid replacements for a specific .ts segment or child variant path.
                 val childRec = ProxyRecord(
-                    url = targetUrl,
+                    url = effectiveTargetUrl,
                     backupUrls = emptyList(),
                     backupIndex = s.backupIndex,
-                    headers = s.headers,
+                    headers = effectiveHeaders,
                     resolvedIp = pinnedIp,
                     isLive = s.isLive,
                     is247 = s.is247,
                     maskSni = s.maskSni,
                     parentRef = s
                 )
-                forward(method, reqHeaders, socket, out, childRec, tok)
+                forward(method, reqHeaders, socket, out, childRec, tok, logicalStreamKeyUrl = targetUrl)
                 return
             }
 
@@ -681,13 +888,100 @@ object LiveLocalProxyServer {
         }
     }
 
+    private fun isManifestLikeRequest(rec: ProxyRecord, logicalUrl: String): Boolean {
+        if (isLikelyPlaylistUrl(rec.url) || isLikelyPlaylistUrl(logicalUrl)) return true
+        val root = rec.parentRef
+        if (root != null) {
+            if (root.knownPlaylistUrls.containsKey(logicalUrl) || root.knownPlaylistUrls.containsKey(rec.url)) {
+                return true
+            }
+            return false
+        }
+        return rec.isLive && !isLikelyBinarySegmentUrl(rec.url)
+    }
+
+    private data class BackupResolution(
+        val targetUrl: String,
+        val maskSni: Boolean = false
+    )
+
+    private fun resolveBackupTargetUrl(
+        backup: BackupEntry,
+        isChildPlaylist: Boolean,
+        conn: ActiveUpstream,
+        token: String
+    ): BackupResolution? {
+        val rawUrl = sanitizeUrlForHttp(backup.url)
+        val initialHttpUrl = rawUrl.toHttpUrlOrNull() ?: return BackupResolution(backup.url)
+        val origHost = initialHttpUrl.host
+        val resolvedIps = DnsXResolver.cached(origHost)?.ips
+            ?: DnsXResolver.resolveMediaHost(origHost).getOrNull()?.ips
+            ?: emptyList()
+        val targetIp = if (resolvedIps.isNotEmpty()) {
+            DnsXResolver.pickPreferredLiveIp(origHost, resolvedIps)
+        } else {
+            origHost
+        }
+        val isCf = DnsXResolver.isCacheFlyHost(origHost, listOf(targetIp))
+        val sniModes = if (isCf) listOf(false, true) else listOf(false)
+        for (useMaskSni in sniModes) {
+            if (activeToken != token || conn.clientSocket?.isClosed == true) return null
+            val effectiveUrl = if (useMaskSni && rawUrl.startsWith("http://", ignoreCase = true)) {
+                "https://" + rawUrl.removePrefix("http://")
+            } else {
+                rawUrl
+            }
+            val sslFactory = if (useMaskSni) {
+                DnsXResolver.cacheFlyMaskedSniSslSocketFactory
+            } else {
+                DnsXResolver.trustAllSslSocketFactory
+            }
+            val client = manifestUpstreamClient.newBuilder()
+                .dns(PinnedIpDns(origHost, targetIp))
+                .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)
+                .build()
+            val reqBuilder = Request.Builder().url(effectiveUrl).get()
+            for ((k, v) in backup.headers) {
+                if (v.isNotEmpty() && !k.equals("Accept-Encoding", ignoreCase = true) && !k.equals("Host", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            reqBuilder.header("Accept-Encoding", "identity")
+            val call = client.newCall(reqBuilder.build())
+            conn.call = call
+            var retryWithSniMask = false
+            val resolved = runCatching {
+                call.execute().use { res ->
+                    if (isCf && !useMaskSni && (res.code == 403 || res.code == 451)) {
+                        retryWithSniMask = true
+                        return@use null
+                    }
+                    if (res.code !in 200..299) return@use null
+                    val finalU = res.request.url.toString()
+                    val text = res.body?.string().orEmpty()
+                    if (!text.contains("#EXTM3U", ignoreCase = true)) return@use null
+                    val chosenU = if (isChildPlaylist && ("-STREAM-INF" in text || "#EXT-X-MEDIA:" in text)) {
+                        chooseMasterVariantUrl(text, finalU) ?: finalU
+                    } else {
+                        finalU
+                    }
+                    BackupResolution(chosenU, maskSni = useMaskSni)
+                }
+            }.getOrNull()
+            if (resolved != null) return resolved
+            if (!retryWithSniMask) break
+        }
+        return null
+    }
+
     private fun forward(
         method: String,
         reqHeaders: Map<String, String>,
         clientSocket: Socket,
         out: OutputStream,
         rec: ProxyRecord,
-        token: String
+        token: String,
+        logicalStreamKeyUrl: String = rec.url
     ) {
         val shouldKillOldToken = synchronized(activeTokenLock) {
             if (activeToken != token) {
@@ -704,9 +998,35 @@ object LiveLocalProxyServer {
         val conn = ActiveUpstream(clientSocket = clientSocket)
         activeUpstreams.add(conn)
 
+        val isManifestRequest = method == "GET" && isManifestLikeRequest(rec, logicalStreamKeyUrl)
+        val maxAttempts = if (isManifestRequest) MAX_MANIFEST_FORWARD_ATTEMPTS else MAX_FORWARD_ATTEMPTS
+        val rootRecord = rec.parentRef ?: rec
+        val stateKey = logicalStreamKeyUrl.substringBefore('#')
+        val currentSeqState = if (isManifestRequest && rec.isLive) {
+            rootRecord.hlsStates.computeIfAbsent(stateKey) { HlsSequenceState(isLive = rec.isLive) }
+        } else {
+            null
+        }
+
+        fun sendStaleOr502() {
+            val staleBody = if (isManifestRequest) tryRenderStaleLiveManifest(currentSeqState) else null
+            if (staleBody != null) {
+                val outBytes = staleBody.toByteArray(StandardCharsets.UTF_8)
+                val hdrs = linkedMapOf(
+                    "Content-Type" to "application/vnd.apple.mpegurl",
+                    "Accept-Ranges" to "bytes",
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "no-cache, no-store"
+                )
+                sendSimpleResponse(out, 200, "OK", hdrs, outBytes)
+            } else {
+                send502(out)
+            }
+        }
+
         try {
             var attempts = 0
-            while (!clientSocket.isClosed && activeToken == token && attempts < MAX_FORWARD_ATTEMPTS) {
+            while (!clientSocket.isClosed && activeToken == token && attempts < maxAttempts) {
                 attempts += 1
                 val resolvedIp = resolveHostIp(rec)
                 val sanitizedRecUrl = sanitizeUrlForHttp(rec.url)
@@ -720,10 +1040,10 @@ object LiveLocalProxyServer {
                     ?.trim()
                     .orEmpty()
                 if (origHost.isEmpty()) {
-                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, "", resolvedIp)) {
+                    if (attempts < maxAttempts && retryUpstreamStep(rec, "", resolvedIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                         continue
                     }
-                    send502(out)
+                    sendStaleOr502()
                     return
                 }
                 val rawPort = httpUrl?.port ?: (parsedUri?.port ?: -1)
@@ -769,10 +1089,10 @@ object LiveLocalProxyServer {
                     reqBuilder.build()
                 }.getOrNull()
                 if (builtReq == null) {
-                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                    if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                         continue
                     }
-                    send502(out)
+                    sendStaleOr502()
                     return
                 }
 
@@ -782,7 +1102,8 @@ object LiveLocalProxyServer {
                     DnsXResolver.trustAllSslSocketFactory
                 }
                 val pinnedDns = PinnedIpDns(origHost, targetIp)
-                val client = baseUpstreamClient.newBuilder()
+                val baseClient = if (isManifestRequest) manifestUpstreamClient else baseUpstreamClient
+                val client = baseClient.newBuilder()
                     .dns(pinnedDns)
                     .sslSocketFactory(sslFactory, DnsXResolver.trustAllManagers[0] as X509TrustManager)
                     .build()
@@ -798,13 +1119,13 @@ object LiveLocalProxyServer {
                     if (DnsXResolver.isIpv4(targetIp)) {
                         DnsXResolver.markLiveEndpointFailure(targetIp)
                     }
-                    if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                    if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                         continue
                     }
                     if (origHost.isNotEmpty()) {
                         rec.parentRef?.childIps?.remove(origHost)
                     }
-                    send502(out)
+                    sendStaleOr502()
                     return
                 }
 
@@ -819,13 +1140,14 @@ object LiveLocalProxyServer {
                         rec.maskSni = true
                         rec.parentRef?.maskSni = true
                         rec.resolvedIp = ""
-                        if (attempts < MAX_FORWARD_ATTEMPTS) {
+                        if (attempts < maxAttempts) {
                             shouldRetry = true
                             return@use
                         }
                     }
 
                     val isChildSegment404 = rec.parentRef != null &&
+                        !isManifestRequest &&
                         (statusCode == 404 || statusCode == 410) &&
                         !isLikelyPlaylistUrl(finalUrl) &&
                         !isLikelyPlaylistUrl(rec.url)
@@ -837,7 +1159,7 @@ object LiveLocalProxyServer {
                         if (DnsXResolver.isIpv4(targetIp)) {
                             DnsXResolver.markLiveEndpointFailure(targetIp)
                         }
-                        if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                        if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest, logicalStreamKeyUrl, conn, token)) {
                             shouldRetry = true
                             return@use
                         }
@@ -857,7 +1179,7 @@ object LiveLocalProxyServer {
                     val finalHost = runCatching { upstreamRes.request.url.host }.getOrNull().orEmpty()
 
                     val ctLower = upstreamRes.header("Content-Type").orEmpty().lowercase()
-                    val urlLooksPlaylist = isLikelyPlaylistUrl(finalUrl) || isLikelyPlaylistUrl(rec.url)
+                    val urlLooksPlaylist = isLikelyPlaylistUrl(finalUrl) || isLikelyPlaylistUrl(rec.url) || isManifestRequest
                     val ctAmbiguous = ctLower.isEmpty() || "text/plain" in ctLower || "octet-stream" in ctLower
                     val outMime = when {
                         "mp4" in ctLower -> "video/mp4"
@@ -899,22 +1221,22 @@ object LiveLocalProxyServer {
                         val rawBytes = try {
                             upstreamRes.body?.bytes() ?: ByteArray(0)
                         } catch (_: Exception) {
-                            if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                            if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest = true, logicalStreamKeyUrl = logicalStreamKeyUrl, conn = conn, token = token)) {
                                 shouldRetry = true
                                 return@use
                             }
-                            send502(out)
+                            sendStaleOr502()
                             return
                         }
                         val rawText = String(rawBytes, StandardCharsets.UTF_8)
                         val looksValidM3u = rawText.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U", ignoreCase = true) ||
                             rawText.contains("#EXTM3U", ignoreCase = true)
                         if (statusCode in 200..299 && !looksValidM3u) {
-                            if (attempts < MAX_FORWARD_ATTEMPTS && retryUpstreamStep(rec, origHost, targetIp)) {
+                            if (attempts < maxAttempts && retryUpstreamStep(rec, origHost, targetIp, isManifestRequest = true, logicalStreamKeyUrl = logicalStreamKeyUrl, conn = conn, token = token)) {
                                 shouldRetry = true
                                 return@use
                             }
-                            send502(out)
+                            sendStaleOr502()
                             return
                         }
                         rec.manifestCount += 1
@@ -924,9 +1246,7 @@ object LiveLocalProxyServer {
                         if (finalHost.isNotEmpty() && !finalHost.equals(origHost, ignoreCase = true)) {
                             DnsXResolver.markLiveServerProven(finalHost, responseRttMs)
                         }
-                        val statesMap = rec.parentRef?.hlsStates ?: rec.hlsStates
-                        val stateKey = finalUrl.substringBefore('#')
-                        val seqState = statesMap.computeIfAbsent(stateKey) {
+                        val seqState = currentSeqState ?: rootRecord.hlsStates.computeIfAbsent(stateKey) {
                             HlsSequenceState(isLive = rec.isLive)
                         }
                         val rewritten = rewriteHlsManifest(
@@ -934,7 +1254,9 @@ object LiveLocalProxyServer {
                             token = token,
                             manifestUrl = finalUrl,
                             is247 = rec.isLive && rec.is247,
-                            state = seqState
+                            state = seqState,
+                            cdnKey = finalHost.ifBlank { origHost }.lowercase(),
+                            parentRecord = rootRecord
                         )
                         val outBytes = rewritten.toByteArray(StandardCharsets.UTF_8)
                         val hdrs = linkedMapOf(
@@ -978,7 +1300,7 @@ object LiveLocalProxyServer {
                 if (shouldRetry) continue
             }
             if (!clientSocket.isClosed && activeToken == token) {
-                send502(out)
+                sendStaleOr502()
             }
         } catch (_: Exception) {
         } finally {
@@ -1020,9 +1342,17 @@ object LiveLocalProxyServer {
      * 2) Enable `_maskSni` (`cachefly.net`) if CacheFly host (never poison parentRef on non-403)
      * 3) Protocol flip `https <-> http` (skipped when `maskSni` forces HTTPS on CacheFly)
      * 4) Clear DNS cache and re-resolve via DoH
-     * 5) Advance to next URL in `backupUrls`
+     * 5) Advance to next URL in `backupUrls` (initial connect OR silent mid-stream live manifest failover)
      */
-    private fun retryUpstreamStep(rec: ProxyRecord, host: String, lastIp: String): Boolean {
+    private fun retryUpstreamStep(
+        rec: ProxyRecord,
+        host: String,
+        lastIp: String,
+        isManifestRequest: Boolean = false,
+        logicalStreamKeyUrl: String = rec.url,
+        conn: ActiveUpstream? = null,
+        token: String = ""
+    ): Boolean {
         if (host.isNotEmpty()) {
             val cached = DnsXResolver.cached(host)
             if (cached != null && cached.ips.size > 1 && rec.ipRotations < cached.ips.size - 1) {
@@ -1067,31 +1397,51 @@ object LiveLocalProxyServer {
             return true
         }
 
-        if (!serverConfirmed && host.isNotEmpty()) {
+        val allowSilentLiveManifestFailover = isManifestRequest && rec.isLive
+        if ((!serverConfirmed || allowSilentLiveManifestFailover) && host.isNotEmpty()) {
             DnsXResolver.markLiveServerPenalized(host)
         }
 
-        if (!serverConfirmed && rec.backupIndex < rec.backupUrls.size) {
-            val remainingStart = rec.backupIndex
-            val hasHealthyRemaining = (remainingStart until rec.backupUrls.size).any { idx ->
-                val candidateUrl = rec.backupUrls[idx].url
+        val root = rec.parentRef ?: rec
+        if ((!serverConfirmed || allowSilentLiveManifestFailover) && root.backupIndex < root.backupUrls.size) {
+            val remainingStart = root.backupIndex
+            val hasHealthyRemaining = (remainingStart until root.backupUrls.size).any { idx ->
+                val candidateUrl = root.backupUrls[idx].url
                 candidateUrl.isNotEmpty() && !DnsXResolver.isLiveServerPenalized(candidateUrl)
             }
-            while (rec.backupIndex < rec.backupUrls.size) {
-                val next = rec.backupUrls[rec.backupIndex++]
+            while (root.backupIndex < root.backupUrls.size) {
+                val next = root.backupUrls[root.backupIndex++]
                 if (next.url.isEmpty()) continue
                 if (hasHealthyRemaining && DnsXResolver.isLiveServerPenalized(next.url)) {
                     continue
                 }
-                rec.url = next.url
+                val resolution = if (rec.parentRef != null && isManifestRequest && conn != null) {
+                    resolveBackupTargetUrl(next, isChildPlaylist = true, conn = conn, token = token) ?: continue
+                } else {
+                    BackupResolution(next.url, maskSni = false)
+                }
+                rec.url = resolution.targetUrl
                 if (next.headers.isNotEmpty()) {
                     rec.headers = next.headers
+                    root.headers = next.headers
                 }
                 rec.resolvedIp = ""
                 rec.retriedProtocol = false
-                rec.maskSni = false
+                rec.maskSni = resolution.maskSni
                 rec.dnsRetry = false
                 rec.ipRotations = 0
+                if (rec.parentRef != null) {
+                    root.url = next.url
+                    root.resolvedIp = ""
+                    root.maskSni = resolution.maskSni
+                    root.retriedProtocol = false
+                    root.dnsRetry = false
+                    root.ipRotations = 0
+                    root.childPlaylistRedirects[logicalStreamKeyUrl] = BackupEntry(
+                        url = resolution.targetUrl,
+                        headers = next.headers.ifEmpty { root.headers }
+                    )
+                }
                 return true
             }
         }

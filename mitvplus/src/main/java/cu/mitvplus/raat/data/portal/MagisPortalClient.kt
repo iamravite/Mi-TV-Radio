@@ -2454,11 +2454,12 @@ class MagisPortalClient(
                 for (cdn in liveCdns) {
                     DnsXResolver.prewarmMediaHostAsync(cdn.cflHost.substringBefore(':'))
                 }
-                val tokenMatch = Regex("""token=([0-9a-fA-F]{32})""").find(primary.authBase)
-                val tokenHex = tokenMatch?.groupValues?.getOrNull(1).orEmpty()
                 val startMoment = System.currentTimeMillis()
-                val sig = signO3(tokenHex, startMoment)
-                val contentAuth = "${primary.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$sig"
+                val contentAuth = buildLiveContentAuth(
+                    authBase = primary.authBase,
+                    requiresSignO3 = primary.requiresSignO3,
+                    startMoment = startMoment
+                )
 
                 fun makeHeaders(auth: String, license: String) = mapOf(
                     "Content-Auth" to auth,
@@ -2544,10 +2545,12 @@ class MagisPortalClient(
                 val chosenLicense = chosenVariant.headers["Content-License"] ?: firstLicense
 
                 fun buildCdnBackup(cdn: LiveCdn): BackupStreamUrl {
-                    val bToken = Regex("""token=([0-9a-fA-F]{32})""").find(cdn.authBase)?.groupValues?.getOrNull(1).orEmpty()
-                    val bAuth = if (bToken.isNotEmpty() && cdn.authBase != primary.authBase) {
-                        val bSig = signO3(bToken, startMoment)
-                        "${cdn.authBase}&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$bSig"
+                    val bAuth = if (cdn.authBase != primary.authBase || cdn.requiresSignO3 != primary.requiresSignO3) {
+                        buildLiveContentAuth(
+                            authBase = cdn.authBase,
+                            requiresSignO3 = cdn.requiresSignO3,
+                            startMoment = startMoment
+                        )
                     } else {
                         contentAuth
                     }
@@ -2556,8 +2559,8 @@ class MagisPortalClient(
                         headers = makeHeaders(bAuth, chosenLicense)
                     )
                 }
-                val cflCdnBackups = liveCdns.drop(1).filter { it.isCfl }.map(::buildCdnBackup)
-                val otherCdnBackups = liveCdns.drop(1).filter { !it.isCfl }.map(::buildCdnBackup)
+                val cflCdnBackups = liveCdns.drop(1).filter { it.isCfl || it.isPreferredType4 }.map(::buildCdnBackup)
+                val otherCdnBackups = liveCdns.drop(1).filter { !it.isCfl && !it.isPreferredType4 }.map(::buildCdnBackup)
                 val seenBackupUrls = HashSet<String>().apply {
                     add(chosenVariant.streamUrl)
                     cflCdnBackups.forEach { add(it.url) }
@@ -2651,7 +2654,26 @@ class MagisPortalClient(
     }
 
     private data class VodCdn(val bases: List<String>, val auth: String)
-    private data class LiveCdn(val cflHost: String, val authBase: String, val isCfl: Boolean = false)
+    private data class LiveCdn(
+        val cflHost: String,
+        val authBase: String,
+        val isCfl: Boolean = false,
+        val isPreferredType4: Boolean = false,
+        val requiresSignO3: Boolean = true
+    )
+
+    private fun buildLiveContentAuth(
+        authBase: String,
+        requiresSignO3: Boolean,
+        startMoment: Long
+    ): String {
+        val cleanAuth = authBase.trim()
+        if (cleanAuth.isEmpty() || !requiresSignO3 || "sign2=" in cleanAuth) return cleanAuth
+        val tokenHex = Regex("""token=([0-9a-fA-F]{32})""").find(cleanAuth)?.groupValues?.getOrNull(1).orEmpty()
+        if (tokenHex.isEmpty()) return cleanAuth
+        val sig = signO3(tokenHex, startMoment)
+        return "$cleanAuth&sign2_method=sign_o3&instance=0&start_moment=$startMoment&sign2=$sig"
+    }
 
     private fun withHttpsScheme(addr: String): String {
         val trimmed = addr.trim().trimEnd('/').replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
@@ -2696,16 +2718,57 @@ class MagisPortalClient(
         val seen = HashSet<String>()
         val cdnList = slb.optJSONArray("cdn_list") ?: return out
 
-        fun addHost(addr: String, authBase: String, isCfl: Boolean) {
+        fun addHost(
+            addr: String,
+            authBase: String,
+            isCfl: Boolean,
+            isPreferredType4: Boolean = false,
+            requiresSignO3: Boolean = true
+        ) {
             val host = addr.trim()
                 .removePrefix("https://")
                 .removePrefix("http://")
                 .substringBefore('/')
             if (host.isNotEmpty() && seen.add(host)) {
-                out += LiveCdn(host, authBase, isCfl = isCfl)
+                out += LiveCdn(
+                    cflHost = host,
+                    authBase = authBase,
+                    isCfl = isCfl,
+                    isPreferredType4 = isPreferredType4,
+                    requiresSignO3 = requiresSignO3
+                )
             }
         }
 
+        // 1) Prioridad: cdn_type = "4" (comportamiento nativo Roku + spared_addr)
+        for (i in 0 until cdnList.length()) {
+            val cdn = cdnList.optJSONObject(i) ?: continue
+            if (cdn.optString("tag") != "live") continue
+            if (cdn.optString("cdn_type").trim() != "4") continue
+            val urls = cdn.optJSONArray("url_list") ?: continue
+            if (urls.length() == 0) continue
+            val firstObj = urls.optJSONObject(0) ?: continue
+            val uStr = firstObj.optString("url", "").trim()
+            if (uStr.isNotEmpty()) {
+                val isCfl = firstObj.optString("sign_type") == "cfl" || uStr.contains("sign_type=cfl")
+                addHost(
+                    addr = cdn.optString("main_addr"),
+                    authBase = uStr,
+                    isCfl = isCfl,
+                    isPreferredType4 = true,
+                    requiresSignO3 = isCfl
+                )
+                addHost(
+                    addr = cdn.optString("spared_addr"),
+                    authBase = uStr,
+                    isCfl = isCfl,
+                    isPreferredType4 = true,
+                    requiresSignO3 = isCfl
+                )
+            }
+        }
+
+        // 2) Respaldo: sign_type = "cfl" con firma sign_o3
         for (i in 0 until cdnList.length()) {
             val cdn = cdnList.optJSONObject(i) ?: continue
             if (cdn.optString("tag") != "live") continue
@@ -2719,6 +2782,8 @@ class MagisPortalClient(
                 }
             }
         }
+
+        // 3) Respaldo: entradas con token= y firma sign_o3
         for (i in 0 until cdnList.length()) {
             val cdn = cdnList.optJSONObject(i) ?: continue
             if (cdn.optString("tag") != "live") continue
