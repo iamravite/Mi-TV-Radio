@@ -250,6 +250,7 @@ jobs:
           BUILD_MITVPLUS_TV: ${{ steps.prep.outputs.build_mitvplus_tv }}
           BUILD_MITVPLUS_MOVIL: ${{ steps.prep.outputs.build_mitvplus_movil }}
           RELEASES_READ_TOKEN: ${{ secrets.RELEASES_READ_TOKEN }}
+          OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
         run: |
           rm -f my-upload-key.jks
           trap 'rm -f my-upload-key.jks' EXIT

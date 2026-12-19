@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -105,6 +106,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import cu.mitvplus.raat.BuildConfig
 import kotlinx.coroutines.delay
@@ -112,6 +115,7 @@ import kotlinx.coroutines.launch
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.AppUpdateUiState
 import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.WeatherUiState
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.MediaItem
 import cu.mitvplus.raat.data.model.NetworkCheckResult
@@ -160,6 +164,7 @@ fun SettingsScreen(
     m3uStatusMessage: String?,
     isM3uBusy: Boolean,
     updateState: AppUpdateUiState,
+    weatherState: WeatherUiState = WeatherUiState(),
     focusRestoreNonce: Int = 0,
     onUpdatePlayback: (
         preferredResHeight: Int?,
@@ -171,6 +176,7 @@ fun SettingsScreen(
         subColor: SubtitleColor?,
         subBg: SubtitleBackground?
     ) -> Unit,
+    onSetWeatherCityId: (String) -> Unit = {},
     onToggleM3uSource: (String) -> Unit,
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
@@ -191,7 +197,10 @@ fun SettingsScreen(
     var activePanel by remember(initialPanel) { mutableStateOf(initialPanel) }
     var showM3uKeyboard by remember { mutableStateOf(false) }
     var prevShowM3uKeyboard by remember { mutableStateOf(false) }
+    var showCityIdKeyboard by remember { mutableStateOf(false) }
+    var prevShowCityIdKeyboard by remember { mutableStateOf(false) }
     var customM3uDraft by remember { mutableStateOf("https://") }
+    var cityIdDraft by remember(preferences.weatherCityId) { mutableStateOf(preferences.weatherCityId) }
     var settingsRootHasFocus by remember { mutableStateOf(false) }
     var enterPanelNonce by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
@@ -217,6 +226,7 @@ fun SettingsScreen(
     fun handleSettingsBack() {
         when {
             showM3uKeyboard -> showM3uKeyboard = false
+            showCityIdKeyboard -> showCityIdKeyboard = false
             else -> onBack()
         }
     }
@@ -256,12 +266,19 @@ fun SettingsScreen(
         prevShowM3uKeyboard = showM3uKeyboard
     }
 
+    LaunchedEffect(showCityIdKeyboard) {
+        if (!isMobile && prevShowCityIdKeyboard && !showCityIdKeyboard) {
+            panelEntryRequesters.getValue(SettingsPanel.PLAYBACK).requestFocusReliable(maxAttempts = 6)
+        }
+        prevShowCityIdKeyboard = showCityIdKeyboard
+    }
+
     // Watchdog: never allow Fire TV Settings selector to vanish into null focus
-    LaunchedEffect(isMobile, showM3uKeyboard, activePanel, settingsRootHasFocus) {
-        if (!isMobile && !showM3uKeyboard && !settingsRootHasFocus) {
+    LaunchedEffect(isMobile, showM3uKeyboard, showCityIdKeyboard, activePanel, settingsRootHasFocus) {
+        if (!isMobile && !showM3uKeyboard && !showCityIdKeyboard && !settingsRootHasFocus) {
             withFrameNanos { }
             delay(75L)
-            if (!settingsRootHasFocus && !showM3uKeyboard) {
+            if (!settingsRootHasFocus && !showM3uKeyboard && !showCityIdKeyboard) {
                 sidebarRequesterFor(activePanel).requestFocusReliable(maxAttempts = 4)
             }
         }
@@ -373,6 +390,11 @@ fun SettingsScreen(
                     when (activePanel) {
                         SettingsPanel.PLAYBACK -> PlaybackSettingsPanel(
                             preferences = preferences,
+                            weatherState = weatherState,
+                            cityIdDraft = cityIdDraft,
+                            onCityIdDraftChange = { cityIdDraft = it },
+                            onOpenCityIdKeyboard = { showCityIdKeyboard = true },
+                            onSaveWeatherCityId = onSetWeatherCityId,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions
                         )
@@ -560,9 +582,14 @@ fun SettingsScreen(
                     when (activePanel) {
                         SettingsPanel.PLAYBACK -> PlaybackSettingsPanel(
                             preferences = preferences,
+                            weatherState = weatherState,
+                            cityIdDraft = cityIdDraft,
                             listState = playbackListState,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.PLAYBACK) },
+                            onCityIdDraftChange = { cityIdDraft = it },
+                            onOpenCityIdKeyboard = { showCityIdKeyboard = true },
+                            onSaveWeatherCityId = onSetWeatherCityId,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions
                         )
@@ -639,6 +666,19 @@ fun SettingsScreen(
                     showM3uKeyboard = false
                 },
                 onCancel = { showM3uKeyboard = false }
+            )
+        }
+
+        if (showCityIdKeyboard) {
+            TvOnScreenCityIdKeyboardDialog(
+                initialValue = cityIdDraft,
+                onConfirm = { typed ->
+                    val clean = typed.filter { it.isDigit() }.ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
+                    cityIdDraft = clean
+                    onSetWeatherCityId(clean)
+                    showCityIdKeyboard = false
+                },
+                onCancel = { showCityIdKeyboard = false }
             )
         }
     }
@@ -974,9 +1014,14 @@ private fun SettingsGroupCard(
 @Composable
 private fun PlaybackSettingsPanel(
     preferences: UserPreferencesState,
+    weatherState: WeatherUiState = WeatherUiState(),
+    cityIdDraft: String = preferences.weatherCityId,
     listState: LazyListState = rememberLazyListState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
+    onCityIdDraftChange: (String) -> Unit = {},
+    onOpenCityIdKeyboard: () -> Unit = {},
+    onSaveWeatherCityId: (String) -> Unit = {},
     onUpdatePlayback: (
         Int?, AspectRatioMode?, Boolean?, String?, String?,
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
@@ -1002,7 +1047,7 @@ private fun PlaybackSettingsPanel(
         item {
             SettingsPanelHeader(
                 title = "Reproducción y Pantalla",
-                subtitle = "Ajusta calidad y formato de imagen",
+                subtitle = "Ajusta calidad, formato de imagen y ciudad del clima",
                 icon = Icons.Filled.DisplaySettings
             )
         }
@@ -1081,6 +1126,272 @@ private fun PlaybackSettingsPanel(
             }
         }
 
+        item {
+            SettingsGroupCard(
+                title = "Clima y Temperatura (OpenWeather)",
+                icon = Icons.Filled.WbSunny,
+                activeBadge = "ID ${preferences.weatherCityId}"
+            ) {
+                val statusLine = when {
+                    weatherState.tempCelsius != null -> {
+                        val loc = weatherState.cityName.ifBlank { "Ciudad ${weatherState.cityId}" }
+                        val desc = weatherState.description.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                        "Actual: $loc · ${weatherState.tempCelsius}°C$desc"
+                    }
+                    weatherState.isLoading -> "Consultando temperatura actual en OpenWeather…"
+                    !weatherState.hasApiKey -> "Clave OPENWEATHER_API_KEY pendiente en secretos de compilación."
+                    !weatherState.errorMessage.isNullOrBlank() -> "Error: ${weatherState.errorMessage}"
+                    else -> null
+                }
+                if (!statusLine.isNullOrBlank()) {
+                    Text(
+                        text = statusLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            weatherState.tempCelsius != null -> LiveEmerald
+                            weatherState.isLoading -> AppGold
+                            else -> StatusAmber
+                        }
+                    )
+                }
+
+                Text(
+                    text = "Introduce el número de ciudad (City ID) de OpenWeatherMap para mostrar el clima junto a la hora. Ej: 3553478 (La Habana).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                if (isMobile) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = cityIdDraft,
+                            onValueChange = { typed ->
+                                onCityIdDraftChange(typed.filter { it.isDigit() }.take(12))
+                            },
+                            singleLine = true,
+                            placeholder = { Text("Ej: 3553478", color = TextMuted) },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { onSaveWeatherCityId(cityIdDraft) }),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedBorderColor = AppGold,
+                                unfocusedBorderColor = CinemaBorder,
+                                focusedContainerColor = CinemaVoid,
+                                unfocusedContainerColor = CinemaVoid
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_weather_city_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppPillButton(
+                                text = "Guardar ID",
+                                isSelected = true,
+                                onClick = { onSaveWeatherCityId(cityIdDraft) },
+                                testTag = "settings_weather_city_save"
+                            )
+                            AppPillButton(
+                                text = "La Habana (3553478)",
+                                onClick = {
+                                    onCityIdDraftChange(WeatherUiState.DEFAULT_CITY_ID)
+                                    onSaveWeatherCityId(WeatherUiState.DEFAULT_CITY_ID)
+                                },
+                                testTag = "settings_weather_city_default"
+                            )
+                        }
+                    }
+                } else {
+                    val kbRequester = remember { FocusRequester() }
+                    val saveRequester = remember { FocusRequester() }
+                    val defaultRequester = remember { FocusRequester() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CinemaVoid)
+                                .border(1.dp, CinemaBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "City ID: ${cityIdDraft.ifEmpty { WeatherUiState.DEFAULT_CITY_ID }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        AppPillButton(
+                            text = "Teclado",
+                            onClick = onOpenCityIdKeyboard,
+                            testTag = "settings_weather_city_kb",
+                            modifier = Modifier
+                                .focusRequester(kbRequester)
+                                .focusProperties { right = saveRequester }
+                                .tvLeftEdgeBackTo(
+                                    enabled = true,
+                                    initialIsLeftEdge = true,
+                                    onLeftEdge = onFocusSidebar
+                                )
+                        )
+                        AppPillButton(
+                            text = "Guardar",
+                            isSelected = true,
+                            onClick = { onSaveWeatherCityId(cityIdDraft) },
+                            testTag = "settings_weather_city_save",
+                            modifier = Modifier
+                                .focusRequester(saveRequester)
+                                .focusProperties {
+                                    left = kbRequester
+                                    right = defaultRequester
+                                }
+                        )
+                        AppPillButton(
+                            text = "La Habana",
+                            onClick = {
+                                onCityIdDraftChange(WeatherUiState.DEFAULT_CITY_ID)
+                                onSaveWeatherCityId(WeatherUiState.DEFAULT_CITY_ID)
+                            },
+                            testTag = "settings_weather_city_default",
+                            modifier = Modifier
+                                .focusRequester(defaultRequester)
+                                .focusProperties { left = saveRequester }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TvOnScreenCityIdKeyboardDialog(
+    initialValue: String,
+    onConfirm: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+    val confirmFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { confirmFocusRequester.requestFocusReliable() }
+
+    var draft by remember(initialValue) {
+        mutableStateOf(initialValue.filter { it.isDigit() })
+    }
+    val digits = listOf(
+        listOf("1", "2", "3", "4", "5"),
+        listOf("6", "7", "8", "9", "0")
+    )
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BackHandler { onCancel() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinemaVoid.copy(alpha = 0.88f))
+                .tvHandleBackPress(enabled = !BuildConfig.IS_MOBILE) { onCancel() }
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.68f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(CinemaSurfaceElevated)
+                    .border(1.dp, CinemaBorder, RoundedCornerShape(18.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Número de Ciudad OpenWeather (City ID)",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CinemaVoid)
+                        .border(1.dp, AppGold, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = draft.ifEmpty { WeatherUiState.DEFAULT_CITY_ID },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (draft.isEmpty()) TextMuted else TextPrimary,
+                        maxLines = 1
+                    )
+                }
+
+                digits.forEach { rowDigits ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        rowDigits.forEach { digit ->
+                            AppPillButton(
+                                text = digit,
+                                onClick = {
+                                    if (draft.length < 12) {
+                                        draft += digit
+                                    }
+                                },
+                                testTag = "city_kb_digit_$digit",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppPillButton(
+                        text = "Borrar",
+                        onClick = { if (draft.isNotEmpty()) draft = draft.dropLast(1) },
+                        testTag = "city_kb_backspace"
+                    )
+                    AppPillButton(
+                        text = "Limpiar",
+                        onClick = { draft = "" },
+                        testTag = "city_kb_clear"
+                    )
+                    AppPillButton(
+                        text = "La Habana (3553478)",
+                        onClick = { draft = WeatherUiState.DEFAULT_CITY_ID },
+                        testTag = "city_kb_habana"
+                    )
+                    AppPillButton(
+                        text = "Guardar",
+                        isSelected = true,
+                        onClick = { onConfirm(draft) },
+                        testTag = "city_kb_confirm",
+                        modifier = Modifier.focusRequester(confirmFocusRequester)
+                    )
+                    AppPillButton(
+                        text = "Cancelar",
+                        onClick = onCancel,
+                        testTag = "city_kb_cancel"
+                    )
+                }
+            }
+        }
     }
 }
 

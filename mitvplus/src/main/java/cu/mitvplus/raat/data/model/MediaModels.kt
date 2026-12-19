@@ -337,7 +337,8 @@ data class UserPreferencesState(
     val installedM3uSources: List<M3uAddonSource> = emptyList(),
     val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList(),
     val dnsMode: String = "auto",
-    val unstableNetworkMode: Boolean = false
+    val unstableNetworkMode: Boolean = false,
+    val weatherCityId: String = "3553478"
 ) {
     fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {
         val ov = perTitleAudioSubOverrides[mediaId] ?: return this

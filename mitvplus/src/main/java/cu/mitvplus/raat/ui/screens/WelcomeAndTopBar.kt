@@ -1,7 +1,6 @@
 package cu.mitvplus.raat.ui.screens
 
 import android.view.KeyEvent
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -34,6 +33,8 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,17 +63,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
+import cu.mitvplus.raat.data.WeatherUiState
 import cu.mitvplus.raat.data.model.CatalogLoadState
 import cu.mitvplus.raat.data.model.HomeTab
+import cu.mitvplus.raat.ui.components.ClockAndWeatherBadge
 import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
 import cu.mitvplus.raat.ui.components.AppIconButton
 import cu.mitvplus.raat.ui.components.AppPillButton
@@ -88,7 +89,6 @@ import cu.mitvplus.raat.ui.theme.AppCrimson
 import cu.mitvplus.raat.ui.theme.AppCrimsonBright
 import cu.mitvplus.raat.ui.theme.AppCrimsonDark
 import cu.mitvplus.raat.ui.theme.AppGold
-import cu.mitvplus.raat.util.CubaTimeUtils
 import kotlinx.coroutines.delay
 
 @Composable
@@ -158,31 +158,6 @@ fun WelcomeScreen(
     }
 }
 
-@Composable
-private fun CubaClockBadge(
-    isMobile: Boolean,
-    modifier: Modifier = Modifier
-) {
-    var currentTime by remember { mutableStateOf(formatClock()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            currentTime = formatClock()
-            delay(10_000L)
-        }
-    }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-    ) {
-        Text(
-            text = currentTime,
-            style = if (isMobile) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            color = TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.testTag("top_clock_text")
-        )
-    }
-}
 
 @Stable
 class HomeTvFocusBridge {
@@ -246,6 +221,7 @@ class HomeTvFocusBridge {
 @Composable
 fun AppSideNavigationRail(
     activeTab: HomeTab,
+    weatherState: WeatherUiState = WeatherUiState(),
     onSelectTab: (HomeTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenMyList: () -> Unit,
@@ -327,40 +303,34 @@ fun AppSideNavigationRail(
             .padding(horizontal = 11.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Clean Brand Header & Independent Clock (no shared button background)
+        // Clean Centered Brand Header & Clock + Animated Weather
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 1.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
-                Image(
-                    painter = painterResource(id = R.mipmap.ic_launcher),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(22.dp)
+                Text(
+                    text = "Mi TV",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Mi TV",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = " +",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
+                Text(
+                    text = " +",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
 
-            CubaClockBadge(
+            ClockAndWeatherBadge(
+                weatherState = weatherState,
                 isMobile = false,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -518,11 +488,10 @@ fun AppSideNavigationRail(
 @Composable
 fun AppMobileTopBar(
     activeTab: HomeTab,
-    activeDownloadCount: Int = 0,
+    weatherState: WeatherUiState = WeatherUiState(),
     onSelectTab: (HomeTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenMyList: () -> Unit,
-    onOpenDownloads: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val seasonalPalette = LocalSeasonalPalette.current
@@ -539,93 +508,67 @@ fun AppMobileTopBar(
             .padding(top = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "Mi TV",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = " +",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            ClockAndWeatherBadge(
+                weatherState = weatherState,
+                isMobile = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Image(
-                        painter = painterResource(id = R.mipmap.ic_launcher),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Mi TV",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = " +",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (seasonalPalette.isSeasonal) seasonalPalette.accentPrimary else AppGold,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-                CubaClockBadge(isMobile = true)
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppIconButton(
-                    icon = Icons.Filled.Search,
-                    contentDescription = stringResource(R.string.action_search),
-                    onClick = onOpenSearch,
-                    testTag = "top_search_button"
-                )
-                Box {
-                    AppIconButton(
-                        icon = Icons.Filled.Download,
-                        contentDescription = stringResource(R.string.action_downloads),
-                        onClick = onOpenDownloads,
-                        isSelected = activeDownloadCount > 0,
-                        isGoldAccent = activeDownloadCount > 0,
-                        testTag = "top_downloads_button"
-                    )
-                    if (activeDownloadCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(AppCrimsonBright),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = activeDownloadCount.coerceAtMost(9).toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                        }
-                    }
-                }
-                AppIconButton(
-                    icon = Icons.Filled.Bookmark,
-                    contentDescription = stringResource(R.string.action_mylist),
-                    onClick = onOpenMyList,
-                    testTag = "top_mylist_button"
-                )
-                AppIconButton(
-                    icon = Icons.Filled.Settings,
-                    contentDescription = stringResource(R.string.action_settings),
-                    onClick = onOpenSettings,
-                    testTag = "top_settings_button"
-                )
-            }
+            AppPillButton(
+                text = stringResource(R.string.action_search),
+                icon = Icons.Filled.Search,
+                onClick = onOpenSearch,
+                horizontalArrangement = Arrangement.Start,
+                minHeight = 44.dp,
+                testTag = "top_search_button",
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            )
+            AppIconButton(
+                icon = Icons.Filled.Bookmark,
+                contentDescription = stringResource(R.string.action_mylist),
+                onClick = onOpenMyList,
+                testTag = "top_mylist_button"
+            )
+            AppIconButton(
+                icon = Icons.Filled.Settings,
+                contentDescription = stringResource(R.string.action_settings),
+                onClick = onOpenSettings,
+                testTag = "top_settings_button"
+            )
         }
 
         val mobileTabs = listOf(
@@ -634,9 +577,7 @@ fun AppMobileTopBar(
             HomeTab.SERIES,
             HomeTab.KIDS,
             HomeTab.ANIME,
-            HomeTab.NOVELAS,
-            HomeTab.YOUTUBE,
-            HomeTab.LIVE
+            HomeTab.NOVELAS
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -675,72 +616,89 @@ fun AppMobileTopBar(
 @Composable
 fun AppMobileBottomNavBar(
     activeTab: HomeTab,
+    activeDownloadCount: Int = 0,
     onSelectTab: (HomeTab) -> Unit,
-    onOpenSearch: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenDownloads: () -> Unit
 ) {
     val seasonalPalette = LocalSeasonalPalette.current
+    val navColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = AppCrimsonBright,
+        selectedTextColor = TextPrimary,
+        indicatorColor = AppCrimson.copy(alpha = 0.25f),
+        unselectedIconColor = TextSecondary,
+        unselectedTextColor = TextSecondary
+    )
     Column(modifier = Modifier.fillMaxWidth()) {
         if (seasonalPalette.isSeasonal) {
             SeasonalAccentHairline(palette = seasonalPalette)
         }
-    NavigationBar(
-        containerColor = if (seasonalPalette.isSeasonal) CinemaVoid.copy(alpha = 0.90f) else CinemaVoid,
-        contentColor = TextPrimary,
-        tonalElevation = 0.dp
-    ) {
-        NavigationBarItem(
-            selected = activeTab != HomeTab.LIVE,
-            onClick = { onSelectTab(HomeTab.FEATURED) },
-            icon = { Icon(Icons.Filled.Home, contentDescription = "Inicio") },
-            label = { Text("Inicio", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.testTag("bottom_nav_home"),
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = AppCrimsonBright,
-                selectedTextColor = TextPrimary,
-                indicatorColor = AppCrimson.copy(alpha = 0.25f),
-                unselectedIconColor = TextSecondary,
-                unselectedTextColor = TextSecondary
+        NavigationBar(
+            containerColor = if (seasonalPalette.isSeasonal) CinemaVoid.copy(alpha = 0.90f) else CinemaVoid,
+            contentColor = TextPrimary,
+            tonalElevation = 0.dp
+        ) {
+            NavigationBarItem(
+                selected = activeTab != HomeTab.LIVE && activeTab != HomeTab.YOUTUBE,
+                onClick = { onSelectTab(HomeTab.FEATURED) },
+                icon = { Icon(Icons.Filled.Home, contentDescription = "Inicio") },
+                label = { Text("Inicio", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("bottom_nav_home"),
+                colors = navColors
             )
-        )
-        NavigationBarItem(
-            selected = activeTab == HomeTab.LIVE,
-            onClick = { onSelectTab(HomeTab.LIVE) },
-            icon = { Icon(Icons.Filled.LiveTv, contentDescription = "TV") },
-            label = { Text("TV Vivo", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.testTag("bottom_nav_live"),
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = AppCrimsonBright,
-                selectedTextColor = TextPrimary,
-                indicatorColor = AppCrimson.copy(alpha = 0.25f),
-                unselectedIconColor = TextSecondary,
-                unselectedTextColor = TextSecondary
+            NavigationBarItem(
+                selected = activeTab == HomeTab.LIVE,
+                onClick = { onSelectTab(HomeTab.LIVE) },
+                icon = { Icon(Icons.Filled.LiveTv, contentDescription = "TV") },
+                label = { Text("TV", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("bottom_nav_live"),
+                colors = navColors
             )
-        )
-        NavigationBarItem(
-            selected = false,
-            onClick = onOpenSearch,
-            icon = { Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.action_search)) },
-            label = { Text(stringResource(R.string.action_search), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.testTag("bottom_nav_search"),
-            colors = NavigationBarItemDefaults.colors(
-                unselectedIconColor = TextSecondary,
-                unselectedTextColor = TextSecondary
+            NavigationBarItem(
+                selected = activeTab == HomeTab.YOUTUBE,
+                onClick = { onSelectTab(HomeTab.YOUTUBE) },
+                icon = {
+                    Icon(
+                        imageVector = YouTubeMenuIcon,
+                        contentDescription = "YouTube",
+                        modifier = Modifier.size(22.dp)
+                    )
+                },
+                label = { Text("YouTube", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier.testTag("bottom_nav_youtube"),
+                colors = navColors
             )
-        )
-        NavigationBarItem(
-            selected = false,
-            onClick = onOpenSettings,
-            icon = { Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.action_settings)) },
-            label = { Text(stringResource(R.string.action_settings), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.testTag("bottom_nav_settings"),
-            colors = NavigationBarItemDefaults.colors(
-                unselectedIconColor = TextSecondary,
-                unselectedTextColor = TextSecondary
+            NavigationBarItem(
+                selected = false,
+                onClick = onOpenDownloads,
+                icon = {
+                    BadgedBox(
+                        badge = {
+                            if (activeDownloadCount > 0) {
+                                Badge(
+                                    containerColor = AppCrimsonBright,
+                                    contentColor = TextPrimary
+                                ) {
+                                    Text(text = activeDownloadCount.coerceAtMost(9).toString())
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = stringResource(R.string.action_downloads)
+                        )
+                    }
+                },
+                label = {
+                    Text(
+                        text = stringResource(R.string.action_downloads),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.testTag("bottom_nav_downloads"),
+                colors = navColors
             )
-        )
-    }
+        }
     }
 }
-
-private fun formatClock(): String = CubaTimeUtils.formatCubaClock12h()

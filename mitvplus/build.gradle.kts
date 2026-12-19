@@ -32,6 +32,29 @@ val releasesReadTokenProp: String =
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+val openWeatherApiKeyProp: String = run {
+  val dotEnvFile = rootProject.file(".env")
+  val fromDotEnv = if (dotEnvFile.exists()) {
+    dotEnvFile.readLines()
+      .asSequence()
+      .map { it.trim() }
+      .filter { it.isNotEmpty() && !it.startsWith("#") && it.startsWith("OPENWEATHER_API_KEY=") }
+      .map { it.substringAfter("OPENWEATHER_API_KEY=").trim().trim('"', '\'') }
+      .firstOrNull { it.isNotBlank() && it != "OPENWEATHER_API_KEY_DEFAULT_VALUE" }
+  } else {
+    null
+  }
+  val resolved = fromDotEnv
+    ?: providers.gradleProperty("OPENWEATHER_API_KEY")
+      .orElse(providers.environmentVariable("OPENWEATHER_API_KEY"))
+      .orElse("")
+      .get()
+      .trim()
+      .takeUnless { it == "OPENWEATHER_API_KEY_DEFAULT_VALUE" }
+    ?: ""
+  resolved.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
   namespace = "cu.mitvplus.raat"
   compileSdk = 36
@@ -46,6 +69,7 @@ android {
     buildConfigField("String", "APP_VARIANT", "\"$requestedAppVariant\"")
     buildConfigField("Boolean", "IS_MOBILE", (requestedAppVariant == "movil").toString())
     buildConfigField("String", "RELEASES_READ_TOKEN", "\"$releasesReadTokenProp\"")
+    buildConfigField("String", "OPENWEATHER_API_KEY", "\"$openWeatherApiKeyProp\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

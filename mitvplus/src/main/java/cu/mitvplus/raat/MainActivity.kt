@@ -738,20 +738,19 @@ fun MiTvPlusApp(
                             topBar = {
                                 AppMobileTopBar(
                                     activeTab = uiState.activeTab,
-                                    activeDownloadCount = activeDownloadCount,
+                                    weatherState = uiState.weatherState,
                                     onSelectTab = { viewModel.selectTab(it) },
                                     onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
                                     onOpenMyList = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.MY_LIST)) },
-                                    onOpenDownloads = { viewModel.openDownloadsScreen() },
                                     onOpenSettings = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.PLAYBACK)) }
                                 )
                             },
                             bottomBar = {
                                 AppMobileBottomNavBar(
                                     activeTab = uiState.activeTab,
+                                    activeDownloadCount = activeDownloadCount,
                                     onSelectTab = { viewModel.selectTab(it) },
-                                    onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
-                                    onOpenSettings = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.PLAYBACK)) }
+                                    onOpenDownloads = { viewModel.openDownloadsScreen() }
                                 )
                             }
                         ) { innerPadding ->
@@ -776,6 +775,7 @@ fun MiTvPlusApp(
                         ) {
                             AppSideNavigationRail(
                                 activeTab = uiState.activeTab,
+                                weatherState = uiState.weatherState,
                                 onSelectTab = { viewModel.selectTab(it) },
                                 onOpenSearch = { viewModel.navigateTo(AppScreen.Search) },
                                 onOpenMyList = { viewModel.navigateTo(AppScreen.Settings(SettingsPanel.MY_LIST)) },
@@ -974,6 +974,7 @@ fun MiTvPlusApp(
                         m3uStatusMessage = uiState.m3uStatusMessage,
                         isM3uBusy = uiState.isM3uBusy,
                         updateState = uiState.updateState,
+                        weatherState = uiState.weatherState,
                         focusRestoreNonce = uiState.focusRestoreNonce,
                         onUpdatePlayback = { resHeight, aspect, subEnabled, subLang, audioLang, subSize, subColor, subBg ->
                             viewModel.updatePlaybackSettings(
@@ -987,6 +988,7 @@ fun MiTvPlusApp(
                                 subtitleBackground = subBg
                             )
                         },
+                        onSetWeatherCityId = { cityId -> viewModel.setWeatherCityId(cityId) },
                         onToggleM3uSource = { id -> viewModel.toggleM3uSource(id) },
                         onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
                         onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },

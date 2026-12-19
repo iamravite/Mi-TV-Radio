@@ -17,6 +17,8 @@ import cu.mitvplus.raat.data.VodDownloadManager
 import cu.mitvplus.raat.data.VodDownloadOption
 import cu.mitvplus.raat.data.VodDownloadQueueManager
 import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.WeatherRepository
+import cu.mitvplus.raat.data.WeatherUiState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveLocalProxyServer
 import cu.mitvplus.raat.data.portal.PosterRescueResolver
@@ -188,7 +190,8 @@ data class AppUiState(
     val perYouTubeVideoResolutionHeight: Map<String, Int> = emptyMap(),
     val youtubeDownloadFormats: List<YouTubeDownloadFormat> = emptyList(),
     val isLoadingYouTubeDownloadFormats: Boolean = false,
-    val youtubeDownloadFormatsError: String? = null
+    val youtubeDownloadFormatsError: String? = null,
+    val weatherState: WeatherUiState = WeatherUiState(hasApiKey = BuildConfig.OPENWEATHER_API_KEY.isNotBlank())
 ) {
     val currentScreen: AppScreen
         get() = backStack.lastOrNull() ?: AppScreen.Home
@@ -200,6 +203,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefsRepo = PreferencesRepository(appContext)
     private val networkRepo = NetworkRepository(appContext)
     private val youtubeRepo = YouTubeRepository(preferencesRepository = prefsRepo)
+    private val weatherRepo = WeatherRepository()
     private val downloadQueue = VodDownloadQueueManager.getInstance(appContext)
 
     val preferences: StateFlow<UserPreferencesState> = prefsRepo.preferencesFlow.stateIn(
@@ -278,6 +282,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lockedNovedadesSubsKey: String = ""
     @Volatile
     private var lockedNovedadesHasYoutube: Boolean = false
+    private var weatherRefreshJob: Job? = null
+    @Volatile
+    private var lastObservedWeatherCityId: String = ""
 
     private fun cancelActivePlaybackConnections(closeLiveSockets: Boolean = false) {
         DnsXResolver.cancelPlaybackResolutionCalls()
@@ -400,6 +407,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 DnsXResolver.setMode(prefs.dnsMode)
                 DnsXResolver.setUnstableNetworkMode(prefs.unstableNetworkMode)
                 scheduleLiveProjectionRecompute(prefs)
+                if (prefs.weatherCityId != lastObservedWeatherCityId) {
+                    lastObservedWeatherCityId = prefs.weatherCityId
+                    refreshWeather(cityId = prefs.weatherCityId, forceRefresh = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(20L * 60_000L)
+                val targetCityId = preferences.value.weatherCityId
+                refreshWeather(cityId = targetCityId, forceRefresh = true)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2389,6 +2407,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 subtitleBackground = subtitleBackground,
                 seasonalThemeMode = seasonalThemeMode
             )
+        }
+    }
+
+    fun setWeatherCityId(cityId: String) {
+        val clean = cityId.trim().filter { it.isDigit() }
+            .ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
+        lastObservedWeatherCityId = clean
+        viewModelScope.launch {
+            prefsRepo.setWeatherCityId(clean)
+            refreshWeather(cityId = clean, forceRefresh = true)
+        }
+    }
+
+    fun refreshWeather(
+        cityId: String = preferences.value.weatherCityId,
+        forceRefresh: Boolean = true
+    ) {
+        val cleanCityId = cityId.trim().filter { it.isDigit() }
+            .ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
+        if (!weatherRepo.hasConfiguredApiKey()) {
+            _uiState.update {
+                it.copy(
+                    weatherState = WeatherUiState(
+                        cityId = cleanCityId,
+                        hasApiKey = false,
+                        errorMessage = null
+                    )
+                )
+            }
+            return
+        }
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    weatherState = it.weatherState.copy(
+                        cityId = cleanCityId,
+                        isLoading = true,
+                        hasApiKey = true
+                    )
+                )
+            }
+            val result = weatherRepo.fetchCurrentWeather(
+                rawCityId = cleanCityId,
+                forceRefresh = forceRefresh
+            )
+            _uiState.update { it.copy(weatherState = result) }
         }
     }
 
