@@ -951,7 +951,10 @@ class XuperSwitchLiveClient(
                         appVersion = apkVersion
                     )
                     val body = bodyResult.getOrElse { err ->
-                        lastStatus = "Ranger/CDN: ${err.message}"
+                        val shortErr = err.message.orEmpty()
+                            .replace("Servidor respondió ", "")
+                            .ifBlank { "error de red" }
+                        lastStatus = "CDN ${itemCdnType.ifEmpty { "?" }} ($apkVersion): $shortErr"
                         continue
                     }
 
@@ -1436,6 +1439,8 @@ class XuperSwitchLiveClient(
                         }
                         if (!attempt.ok || attempt.source.isEmpty()) {
                             // Hybrid fallback: retry non-CDN1 (or failed 43404) with 49920 SLB/session.
+                            val primaryErr = attempt.status.ifBlank { "CDN ${cdnType.ifEmpty { "?" }} (43404): sin respuesta" }
+                            var legacyNote = ""
                             val legacyCtx = ensureLegacySlb(false)
                             if (legacyCtx != null && hasCompatibleLiveCdnRoute(legacyCtx.metadata, tag, cdnType)) {
                                 val legAttempt = resolveRangerLiveWithMetadata(
@@ -1453,6 +1458,14 @@ class XuperSwitchLiveClient(
                                 if (legAttempt.ok && legAttempt.source.isNotEmpty()) {
                                     attempt = legAttempt
                                     resolvedViaLegacy = true
+                                } else {
+                                    legacyNote = legAttempt.status
+                                }
+                            } else {
+                                legacyNote = if (legacyCtx == null) {
+                                    "49920: sin sesión"
+                                } else {
+                                    "49920: sin ruta CDN ${cdnType.ifEmpty { "?" }}"
                                 }
                             }
                             if ((!attempt.ok || attempt.source.isEmpty()) && legacyCtx != null) {
@@ -1466,6 +1479,14 @@ class XuperSwitchLiveClient(
                                     attempt = legHit.first
                                     resolvedViaLegacy = true
                                 }
+                            }
+                            if (!attempt.ok || attempt.source.isEmpty()) {
+                                val combined = if (legacyNote.isNotBlank() && legacyNote != primaryErr) {
+                                    "$primaryErr · $legacyNote"
+                                } else {
+                                    primaryErr
+                                }
+                                attempt = attempt.copy(status = combined)
                             }
                         }
                         attempt
