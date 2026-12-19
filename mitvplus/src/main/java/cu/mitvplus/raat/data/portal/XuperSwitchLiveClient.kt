@@ -1123,13 +1123,11 @@ class XuperSwitchLiveClient(
                 val low = rawCandidates.first().lowercase(Locale.ROOT)
                 when {
                     low == "fhd" || "full hd" in low -> "1080p"
-                    low == "uhd" || low == "4k" -> "4K"
-                    low == "hd" -> "HD"
-                    low == "sd" -> "SD"
-                    else -> "Fuente ${idx + 1}"
+                    low == "uhd" || low == "4k" -> "2160p"
+                    else -> "Opción ${idx + 1}"
                 }
             }
-            else -> "Fuente ${idx + 1}"
+            else -> "Opción ${idx + 1}"
         }
         return label to heightPx
     }

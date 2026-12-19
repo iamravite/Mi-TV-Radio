@@ -72,23 +72,19 @@ internal object PlayerSettingsSupport {
             M3uAndCatalogParser.parseResolutionHeight(rawLabel)
         }
         val base = when {
-            inferredHeight >= 2160 -> "Ultra HD (4K)"
-            inferredHeight >= 1080 -> "Alta (1080p)"
-            inferredHeight >= 720 -> "HD (720p)"
-            inferredHeight >= 480 -> "Estándar (480p)"
-            inferredHeight > 0 -> "Básica (${inferredHeight}p)"
+            inferredHeight >= 2160 -> "${inferredHeight}p"
+            inferredHeight > 0 -> "${inferredHeight}p"
             else -> {
                 val stripped = stripTechnicalJargon(
                     RESOLUTION_TOKEN_REGEX.replace(rawLabel, " ")
                 )
                 val low = stripped.lowercase()
                 when {
-                    "4k" in low || "uhd" in low || "ultra" in low -> "Ultra HD (4K)"
-                    "fhd" in low || "full hd" in low -> "Alta (1080p)"
-                    low == "hd" || "alta" in low -> "HD"
-                    low == "sd" || "estándar" in low || "estandar" in low -> "Estándar"
-                    stripped.isNotEmpty() -> stripped
-                    else -> "Señal principal"
+                    "4k" in low || "uhd" in low || "ultra" in low -> "2160p"
+                    "fhd" in low || "full hd" in low -> "1080p"
+                    low == "hd" || low == "sd" || "alta" in low || "estándar" in low || "estandar" in low -> "Detectando…"
+                    Regex("""^(?:fuente|opci[oó]n)\s*\d+$""", RegexOption.IGNORE_CASE).matches(stripped) -> stripped
+                    else -> "Detectando…"
                 }
             }
         }
@@ -299,7 +295,8 @@ internal object PlayerSettingsSupport {
         activeVariantIdx: Int,
         manualAutoSelected: Boolean,
         detectedVideoHeight: Int,
-        activeVariantLabel: String?
+        activeVariantLabel: String?,
+        probedHeightsByVariant: Map<Int, Int> = emptyMap()
     ): List<UnifiedQualityOption> {
         // Case 1: Adaptive HLS/DASH tracks detected by ExoPlayer
         if (detectedVideoTracks.size > 1) {
@@ -359,10 +356,11 @@ internal object PlayerSettingsSupport {
 
             if (pool.size > 1) {
                 val effectiveHeights = pool.map { (origIdx, variant) ->
+                    val probeKey = variant.trackIndex.takeIf { it >= 0 } ?: origIdx
                     when {
-                        variant.heightPx > 0 -> variant.heightPx
                         origIdx == activeVariantIdx && detectedVideoHeight > 0 -> detectedVideoHeight
-                        else -> 0
+                        variant.heightPx > 0 -> variant.heightPx
+                        else -> probedHeightsByVariant[probeKey] ?: 0
                     }
                 }
                 val baseLabels = pool.mapIndexed { pos, (_, variant) ->
@@ -391,10 +389,13 @@ internal object PlayerSettingsSupport {
         // Case 3: Single quality available
         val selectedTrack = detectedVideoTracks.firstOrNull { it.isSelected }
         val activeVar = qualityVariants.getOrNull(activeVariantIdx) ?: qualityVariants.firstOrNull()
+        val activeProbeKey = activeVar?.trackIndex?.takeIf { it >= 0 } ?: activeVariantIdx
         val bestHeight = (selectedTrack?.heightPx ?: 0)
             .takeIf { it > 0 }
+            ?: detectedVideoHeight.takeIf { it > 0 }
             ?: (activeVar?.heightPx ?: 0).takeIf { it > 0 }
-            ?: detectedVideoHeight
+            ?: probedHeightsByVariant[activeProbeKey]
+            ?: 0
         val rawFallback = selectedTrack?.label ?: activeVar?.label ?: activeVariantLabel.orEmpty()
         return listOf(
             UnifiedQualityOption(

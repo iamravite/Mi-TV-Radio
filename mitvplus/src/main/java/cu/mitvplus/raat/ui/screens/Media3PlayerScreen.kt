@@ -203,6 +203,7 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import cu.mitvplus.raat.data.portal.LiveLocalProxyServer
+import cu.mitvplus.raat.data.portal.LiveResolutionProbe
 import cu.mitvplus.raat.data.portal.MagisPortalClient
 import cu.mitvplus.raat.data.portal.VodMediaCache
 import cu.mitvplus.raat.data.youtube.YouTubeChunkedRangeDataSourceFactory
@@ -500,11 +501,13 @@ fun Media3PlayerHost(
 
     var detectedVideoTracks by remember { mutableStateOf<List<DetectedVideoTrack>>(emptyList()) }
     var detectedAudioTracks by remember { mutableStateOf<List<DetectedAudioTrack>>(emptyList()) }
-    var detectedLiveTextTracks by remember(activeTarget) { mutableStateOf<List<DetectedTextTrackOption>>(emptyList()) }
-    var detectedVideoWidth by remember(activeTarget) { mutableIntStateOf(0) }
-    var detectedVideoHeight by remember(activeTarget) { mutableIntStateOf(0) }
-    var detectedVideoFps by remember(activeTarget) { mutableFloatStateOf(0f) }
-    var detectedVideoCodec by remember(activeTarget) { mutableStateOf("") }
+    // Keep these unkeyed so Player.Listener (created once) always writes to the active state instances.
+    var detectedLiveTextTracks by remember { mutableStateOf<List<DetectedTextTrackOption>>(emptyList()) }
+    var detectedVideoWidth by remember { mutableIntStateOf(0) }
+    var detectedVideoHeight by remember { mutableIntStateOf(0) }
+    var detectedVideoFps by remember { mutableFloatStateOf(0f) }
+    var detectedVideoCodec by remember { mutableStateOf("") }
+    var probedLiveVariantHeights by remember(activeTarget) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var manualAutoSelected by remember(activeTarget) { mutableStateOf(currentEffectivePref == 0) }
     var userExplicitVideoOverride by remember(activeTarget) { mutableStateOf(false) }
     var userExplicitTrackKey by remember(activeTarget) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -1316,6 +1319,85 @@ fun Media3PlayerHost(
             exoPlayer.volume = 1f
             if (exoPlayer.playbackState == Player.STATE_READY) {
                 isBuffering = false
+            }
+        }
+    }
+
+    // Cache the active live variant's decoded pixel height so switching options keeps previous resolutions visible.
+    LaunchedEffect(activeTarget, resolvedStream, detectedVideoHeight, selectedVariantIndex) {
+        val liveTarget = activeTarget as? PlayerTarget.Live ?: return@LaunchedEffect
+        val stream = resolvedStream ?: return@LaunchedEffect
+        if (detectedVideoHeight <= 0) return@LaunchedEffect
+        val activeIdx = selectedVariantIndex ?: stream.selectedTrackIndex
+        val activeVar = stream.qualityVariants.getOrNull(activeIdx)
+        val trackKey = activeVar?.trackIndex?.takeIf { it >= 0 } ?: 0
+        LiveResolutionProbe.putCached(liveTarget.channel.id, trackKey, detectedVideoHeight)
+        if (probedLiveVariantHeights[trackKey] != detectedVideoHeight) {
+            probedLiveVariantHeights = probedLiveVariantHeights + (trackKey to detectedVideoHeight)
+        }
+    }
+
+    // Pre-populate and probe real pixel height for all live TV options (not just the currently active one).
+    LaunchedEffect(activeTarget, resolvedStream, showPlayerSettingsModal, detectedVideoHeight > 0) {
+        val liveTarget = activeTarget as? PlayerTarget.Live ?: return@LaunchedEffect
+        val stream = resolvedStream ?: return@LaunchedEffect
+        val variants = stream.qualityVariants
+        if (variants.size <= 1) return@LaunchedEffect
+
+        val preloaded = probedLiveVariantHeights.toMutableMap()
+        var changed = false
+        for (i in variants.indices) {
+            val v = variants[i]
+            val key = v.trackIndex.takeIf { it >= 0 } ?: i
+            if (v.heightPx > 0 && preloaded[key] != v.heightPx) {
+                preloaded[key] = v.heightPx
+                changed = true
+            } else if (!preloaded.containsKey(key)) {
+                LiveResolutionProbe.getCached(liveTarget.channel.id, key)?.let { cachedH ->
+                    preloaded[key] = cachedH
+                    changed = true
+                }
+            }
+        }
+        if (changed) {
+            probedLiveVariantHeights = preloaded.toMap()
+        }
+
+        // Wait until settings is open or active stream already has a frame before probing inactive variants.
+        if (!showPlayerSettingsModal && detectedVideoHeight <= 0) return@LaunchedEffect
+
+        val activeIdx = selectedVariantIndex ?: stream.selectedTrackIndex
+        for (i in variants.indices) {
+            val v = variants[i]
+            val key = v.trackIndex.takeIf { it >= 0 } ?: i
+            if (i == activeIdx || v.heightPx > 0 || probedLiveVariantHeights.containsKey(key)) continue
+            if (v.trackIndex < 0) continue
+
+            val probeUrl: String
+            val probeHeaders: Map<String, String>
+            val probeMime: String?
+            if (v.streamUrl.startsWith("http://", true) || v.streamUrl.startsWith("https://", true)) {
+                probeUrl = v.streamUrl
+                probeHeaders = v.headers
+                probeMime = null
+            } else {
+                val res = withTimeoutOrNull(8_000L) {
+                    onResolvePlayback(liveTarget, 0, v.trackIndex, false)
+                }?.getOrNull() ?: continue
+                probeUrl = res.url
+                probeHeaders = res.headers
+                probeMime = res.mimeType
+            }
+
+            val h = LiveResolutionProbe.probeHeight(
+                context = context,
+                url = probeUrl,
+                headers = probeHeaders,
+                mimeType = probeMime
+            )
+            if (h > 0) {
+                LiveResolutionProbe.putCached(liveTarget.channel.id, key, h)
+                probedLiveVariantHeights = probedLiveVariantHeights + (key to h)
             }
         }
     }
@@ -6138,7 +6220,8 @@ fun Media3PlayerHost(
                 activeVariantIdx,
                 manualAutoSelected,
                 detectedVideoHeight,
-                activeVariantLabel
+                activeVariantLabel,
+                probedLiveVariantHeights
             ) {
                 PlayerSettingsSupport.buildUnifiedQualityOptions(
                     detectedVideoTracks = detectedVideoTracks,
@@ -6146,7 +6229,8 @@ fun Media3PlayerHost(
                     activeVariantIdx = activeVariantIdx,
                     manualAutoSelected = manualAutoSelected,
                     detectedVideoHeight = detectedVideoHeight,
-                    activeVariantLabel = activeVariantLabel
+                    activeVariantLabel = activeVariantLabel,
+                    probedHeightsByVariant = probedLiveVariantHeights
                 )
             }
             val qualitySummary = remember(
