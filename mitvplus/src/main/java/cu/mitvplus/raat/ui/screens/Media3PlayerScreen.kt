@@ -680,9 +680,9 @@ fun Media3PlayerHost(
                 val initialLiveChannelSub = (externalTarget as? PlayerTarget.Live)?.let { live ->
                     preferences.effectiveSubtitlesForChannel(live.channel.id)
                 }
-                val allowLiveText = initialLiveChannelSub?.subtitleEnabled == true
-                val allowAnyText = allowVodText || allowLiveText
-                val disableTextAtStart = externalTarget is PlayerTarget.Live && !allowLiveText
+                val allowLiveText = false
+                val allowAnyText = allowVodText
+                val disableTextAtStart = externalTarget is PlayerTarget.Live
                 val paramsBuilder = trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disableTextAtStart)
                     .setIgnoredTextSelectionFlags(
@@ -694,13 +694,6 @@ fun Media3PlayerHost(
                     paramsBuilder.setPreferredTextLanguages(
                         *VodSubtitleSupport.preferredTextLanguagesFor(initialVodPrefs.subtitleLanguage).toTypedArray()
                     )
-                } else if (allowLiveText) {
-                    val liveLang = initialLiveChannelSub?.subtitleLanguage?.takeIf { it.isNotBlank() }
-                    if (liveLang != null) {
-                        paramsBuilder.setPreferredTextLanguages(
-                            *VodSubtitleSupport.preferredTextLanguagesFor(liveLang).toTypedArray()
-                        )
-                    }
                 }
                 if (externalTarget is PlayerTarget.Vod && !externalTarget.item.isYouTube) {
                     val prefAudioLangs = VodSubtitleSupport.preferredAudioLanguagesFor(initialVodPrefs.audioLanguage)
@@ -1047,9 +1040,9 @@ fun Media3PlayerHost(
             target = activeTarget,
             subtitleEnabled = effectiveVodPrefs.subtitleEnabled,
             subtitleLanguage = effectiveVodPrefs.subtitleLanguage,
-            liveChannelSubtitleEnabled = effectiveLiveChannelSub.subtitleEnabled,
-            liveChannelPreferredTrackId = effectiveLiveChannelSub.subtitleTrackId,
-            liveChannelPreferredLanguage = effectiveLiveChannelSub.subtitleLanguage.orEmpty()
+            liveChannelSubtitleEnabled = false,
+            liveChannelPreferredTrackId = null,
+            liveChannelPreferredLanguage = ""
         )
     }
 
@@ -6202,10 +6195,6 @@ fun Media3PlayerHost(
                 if (freshVideo.isNotEmpty()) detectedVideoTracks = freshVideo
                 val freshAudio = extractAudioTracks(freshTracks)
                 if (freshAudio.isNotEmpty()) detectedAudioTracks = freshAudio
-                if (activeTarget is PlayerTarget.Live) {
-                    val freshText = VodSubtitleSupport.extractLiveTextTrackOptions(freshTracks)
-                    if (freshText.isNotEmpty()) detectedLiveTextTracks = freshText
-                }
                 if (!isMobile) {
                     if (!settingsFirstOptionFocus.requestFocusReliable(maxAttempts = 4)) {
                         settingsAspectFocus.requestFocusReliable(maxAttempts = 4)
@@ -6388,75 +6377,77 @@ fun Media3PlayerHost(
                             }
                         }
 
-                        // 2. Audio unificado (sin duplicados ni tecnicismos)
-                        PlayerSettingsSectionCard(
-                            title = "Audio",
-                            summary = audioSummary,
-                            icon = Icons.Filled.Audiotrack
-                        ) {
-                            if (unifiedAudioOptions.isEmpty() && isResolvingStream) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = XuperCrimsonBright,
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Text(
-                                        text = "Comprobando audios disponibles…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary
-                                    )
-                                }
-                            } else {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    unifiedAudioOptions.forEachIndexed { idx, audioOpt ->
-                                        XuperTvPillButton(
-                                            text = audioOpt.label,
-                                            icon = Icons.Filled.Audiotrack,
-                                            isSelected = audioOpt.isSelected,
-                                            onClick = {
-                                                activePopupInteractionTick += 1L
-                                                when {
-                                                    audioOpt.track != null -> {
-                                                        selectAudioTrack(audioOpt.track, audioOpt.preferenceLanguageValue)
-                                                    }
-                                                    audioOpt.variantIndex != null -> {
-                                                        qualityVariants.getOrNull(audioOpt.variantIndex)?.let { variant ->
-                                                            selectStreamVariant(variant, audioOpt.variantIndex)
+                        // 2. Audio unificado (solo VOD)
+                        if (activeTarget is PlayerTarget.Vod) {
+                            PlayerSettingsSectionCard(
+                                title = "Audio",
+                                summary = audioSummary,
+                                icon = Icons.Filled.Audiotrack
+                            ) {
+                                if (unifiedAudioOptions.isEmpty() && isResolvingStream) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = XuperCrimsonBright,
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text(
+                                            text = "Comprobando audios disponibles…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                } else {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        unifiedAudioOptions.forEachIndexed { idx, audioOpt ->
+                                            XuperTvPillButton(
+                                                text = audioOpt.label,
+                                                icon = Icons.Filled.Audiotrack,
+                                                isSelected = audioOpt.isSelected,
+                                                onClick = {
+                                                    activePopupInteractionTick += 1L
+                                                    when {
+                                                        audioOpt.track != null -> {
+                                                            selectAudioTrack(audioOpt.track, audioOpt.preferenceLanguageValue)
+                                                        }
+                                                        audioOpt.variantIndex != null -> {
+                                                            qualityVariants.getOrNull(audioOpt.variantIndex)?.let { variant ->
+                                                                selectStreamVariant(variant, audioOpt.variantIndex)
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            val vodId = (activeTarget as PlayerTarget.Vod).item.id
+                                                            onUpdateVodAudioAndSubs(
+                                                                vodId,
+                                                                audioOpt.preferenceLanguageValue,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null,
+                                                                null
+                                                            )
                                                         }
                                                     }
-                                                    activeTarget is PlayerTarget.Vod -> {
-                                                        val vodId = (activeTarget as PlayerTarget.Vod).item.id
-                                                        onUpdateVodAudioAndSubs(
-                                                            vodId,
-                                                            audioOpt.preferenceLanguageValue,
-                                                            null,
-                                                            null,
-                                                            null,
-                                                            null,
-                                                            null
-                                                        )
-                                                    }
-                                                }
-                                            },
-                                            testTag = audioOpt.testTag,
-                                            fontSize = 12.5.sp,
-                                            minHeight = optionMinHeight,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            modifier = if (unifiedQualityOptions.isEmpty() && idx == 0) Modifier.focusRequester(settingsFirstOptionFocus) else Modifier
-                                        )
+                                                },
+                                                testTag = audioOpt.testTag,
+                                                fontSize = 12.5.sp,
+                                                minHeight = optionMinHeight,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = if (unifiedQualityOptions.isEmpty() && idx == 0) Modifier.focusRequester(settingsFirstOptionFocus) else Modifier
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // 3. Subtítulos / CC (VOD y Canales en vivo cuando el stream incluye CC o subtítulos)
+                        // 3. Subtítulos (solo VOD)
                         if (activeTarget is PlayerTarget.Vod) {
                             val vodItem = (activeTarget as PlayerTarget.Vod).item
                             val mergedSubLangs = remember(
@@ -6658,247 +6649,6 @@ fun Media3PlayerHost(
                                                             pendingSubBg = bg
                                                             onUpdateVodAudioAndSubs(
                                                                 vodItem.id,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                bg
-                                                            )
-                                                        },
-                                                        testTag = "player_sub_bg_${bg.name.lowercase()}",
-                                                        fontSize = 12.sp,
-                                                        minHeight = optionMinHeight,
-                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if (activeTarget is PlayerTarget.Live) {
-                            val liveChannel = (activeTarget as PlayerTarget.Live).channel
-                            val liveTextTracks = remember(detectedLiveTextTracks, tracksRevision) {
-                                detectedLiveTextTracks.ifEmpty {
-                                    VodSubtitleSupport.extractLiveTextTrackOptions(exoPlayer.currentTracks)
-                                }
-                            }
-                            val selectedLiveTrack = remember(
-                                liveTextTracks,
-                                effectiveLiveChannelSub
-                            ) {
-                                if (!effectiveLiveChannelSub.subtitleEnabled || liveTextTracks.isEmpty()) {
-                                    null
-                                } else {
-                                    val prefCode = VodSubtitleSupport.normalizeLanguageCode(
-                                        effectiveLiveChannelSub.subtitleLanguage.orEmpty()
-                                    )
-                                    liveTextTracks.firstOrNull {
-                                        !effectiveLiveChannelSub.subtitleTrackId.isNullOrBlank() &&
-                                            it.trackKey == effectiveLiveChannelSub.subtitleTrackId
-                                    } ?: liveTextTracks.firstOrNull {
-                                        prefCode.isNotEmpty() && it.languageCode == prefCode
-                                    } ?: liveTextTracks.firstOrNull {
-                                        !effectiveLiveChannelSub.subtitleLanguage.isNullOrBlank() &&
-                                            it.label.equals(effectiveLiveChannelSub.subtitleLanguage, ignoreCase = true)
-                                    } ?: liveTextTracks.firstOrNull { it.isSelected } ?: liveTextTracks.first()
-                                }
-                            }
-                            val liveSubSummary = when {
-                                liveTextTracks.isEmpty() -> if (isResolvingStream || isBuffering) "Comprobando…" else "No disponibles"
-                                effectiveLiveChannelSub.subtitleEnabled -> selectedLiveTrack?.label ?: "Activados"
-                                else -> "Desactivados"
-                            }
-
-                            PlayerSettingsSectionCard(
-                                title = "Subtítulos / CC",
-                                summary = liveSubSummary,
-                                icon = Icons.Filled.Subtitles,
-                                modifier = Modifier.animateContentSize()
-                            ) {
-                                if (liveTextTracks.isEmpty()) {
-                                    Text(
-                                        text = if (isResolvingStream || isBuffering) {
-                                            "Buscando subtítulos o CC disponibles…"
-                                        } else {
-                                            "No hay subtítulos ni CC disponibles para este canal"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        modifier = Modifier.testTag("audio_subs_unavailable")
-                                    )
-                                } else {
-                                    val usedLiveTagSlugs = mutableMapOf<String, Int>()
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        XuperTvPillButton(
-                                            text = if (effectiveLiveChannelSub.subtitleEnabled) "Activados" else "Desactivados",
-                                            isSelected = effectiveLiveChannelSub.subtitleEnabled,
-                                            isGoldAccent = effectiveLiveChannelSub.subtitleEnabled,
-                                            onClick = {
-                                                activePopupInteractionTick += 1L
-                                                val nextEnabled = !effectiveLiveChannelSub.subtitleEnabled
-                                                val chosenTrack = if (nextEnabled) {
-                                                    val prefCode = VodSubtitleSupport.normalizeLanguageCode(
-                                                        effectiveLiveChannelSub.subtitleLanguage.orEmpty()
-                                                    )
-                                                    liveTextTracks.firstOrNull {
-                                                        !effectiveLiveChannelSub.subtitleTrackId.isNullOrBlank() &&
-                                                            it.trackKey == effectiveLiveChannelSub.subtitleTrackId
-                                                    } ?: liveTextTracks.firstOrNull {
-                                                        prefCode.isNotEmpty() && it.languageCode == prefCode
-                                                    } ?: liveTextTracks.first()
-                                                } else {
-                                                    null
-                                                }
-                                                val nextOverride = effectiveLiveChannelSub.copy(
-                                                    subtitleEnabled = nextEnabled,
-                                                    subtitleTrackId = chosenTrack?.trackKey ?: effectiveLiveChannelSub.subtitleTrackId,
-                                                    subtitleLanguage = chosenTrack?.label ?: effectiveLiveChannelSub.subtitleLanguage
-                                                )
-                                                pendingChannelSubOverride = nextOverride
-                                                onUpdateChannelSubtitles(
-                                                    liveChannel.id,
-                                                    nextEnabled,
-                                                    chosenTrack?.trackKey,
-                                                    chosenTrack?.label,
-                                                    null,
-                                                    null,
-                                                    null
-                                                )
-                                                VodSubtitleSupport.applyTrackSelection(
-                                                    player = exoPlayer,
-                                                    target = activeTarget,
-                                                    subtitleEnabled = false,
-                                                    subtitleLanguage = "",
-                                                    liveChannelSubtitleEnabled = nextEnabled,
-                                                    liveChannelPreferredTrackId = nextOverride.subtitleTrackId,
-                                                    liveChannelPreferredLanguage = nextOverride.subtitleLanguage.orEmpty()
-                                                )
-                                            },
-                                            testTag = "audio_subs_toggle",
-                                            fontSize = 12.5.sp,
-                                            minHeight = optionMinHeight,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                        )
-                                        liveTextTracks.forEach { trackOpt ->
-                                            val baseSlug = PlayerSettingsSupport.toTestTagSlug(trackOpt.label)
-                                            val slugOrd = (usedLiveTagSlugs[baseSlug] ?: 0) + 1
-                                            usedLiveTagSlugs[baseSlug] = slugOrd
-                                            val pillTag = if (slugOrd == 1) {
-                                                "player_sub_lang_$baseSlug"
-                                            } else {
-                                                "player_sub_lang_${baseSlug}_$slugOrd"
-                                            }
-                                            XuperTvPillButton(
-                                                text = trackOpt.label,
-                                                isSelected = effectiveLiveChannelSub.subtitleEnabled &&
-                                                    selectedLiveTrack?.trackKey == trackOpt.trackKey,
-                                                onClick = {
-                                                    activePopupInteractionTick += 1L
-                                                    val nextOverride = LiveChannelSubtitleOverride(
-                                                        subtitleEnabled = true,
-                                                        subtitleTrackId = trackOpt.trackKey,
-                                                        subtitleLanguage = trackOpt.label
-                                                    )
-                                                    pendingChannelSubOverride = nextOverride
-                                                    onUpdateChannelSubtitles(
-                                                        liveChannel.id,
-                                                        true,
-                                                        trackOpt.trackKey,
-                                                        trackOpt.label,
-                                                        null,
-                                                        null,
-                                                        null
-                                                    )
-                                                    VodSubtitleSupport.applyTrackSelection(
-                                                        player = exoPlayer,
-                                                        target = activeTarget,
-                                                        subtitleEnabled = false,
-                                                        subtitleLanguage = "",
-                                                        liveChannelSubtitleEnabled = true,
-                                                        liveChannelPreferredTrackId = trackOpt.trackKey,
-                                                        liveChannelPreferredLanguage = trackOpt.label
-                                                    )
-                                                },
-                                                testTag = pillTag,
-                                                fontSize = 12.5.sp,
-                                                minHeight = optionMinHeight,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                            )
-                                        }
-                                    }
-
-                                    if (effectiveLiveChannelSub.subtitleEnabled) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 4.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            PlayerSettingsSubRow(label = "Tamaño") {
-                                                SubtitleSize.entries.forEach { size ->
-                                                    XuperTvPillButton(
-                                                        text = size.label,
-                                                        isSelected = activeSubSize == size,
-                                                        onClick = {
-                                                            activePopupInteractionTick += 1L
-                                                            pendingSubSize = size
-                                                            onUpdateChannelSubtitles(
-                                                                liveChannel.id,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                size,
-                                                                null,
-                                                                null
-                                                            )
-                                                        },
-                                                        testTag = "player_sub_size_${size.name.lowercase()}",
-                                                        fontSize = 12.sp,
-                                                        minHeight = optionMinHeight,
-                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                            PlayerSettingsSubRow(label = "Color") {
-                                                SubtitleColor.entries.forEach { color ->
-                                                    XuperTvPillButton(
-                                                        text = color.label,
-                                                        isSelected = activeSubColor == color,
-                                                        onClick = {
-                                                            activePopupInteractionTick += 1L
-                                                            pendingSubColor = color
-                                                            onUpdateChannelSubtitles(
-                                                                liveChannel.id,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                null,
-                                                                color,
-                                                                null
-                                                            )
-                                                        },
-                                                        testTag = "player_sub_color_${color.name.lowercase()}",
-                                                        fontSize = 12.sp,
-                                                        minHeight = optionMinHeight,
-                                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                            PlayerSettingsSubRow(label = "Fondo") {
-                                                SubtitleBackground.entries.forEach { bg ->
-                                                    XuperTvPillButton(
-                                                        text = PlayerSettingsSupport.subtitleBackgroundFriendlyLabel(bg),
-                                                        isSelected = activeSubBg == bg,
-                                                        onClick = {
-                                                            activePopupInteractionTick += 1L
-                                                            pendingSubBg = bg
-                                                            onUpdateChannelSubtitles(
-                                                                liveChannel.id,
                                                                 null,
                                                                 null,
                                                                 null,
