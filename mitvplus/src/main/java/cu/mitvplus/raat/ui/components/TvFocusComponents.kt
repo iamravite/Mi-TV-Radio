@@ -56,9 +56,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
@@ -269,6 +272,42 @@ fun YouTubeLogoIcon(
         }
         drawPath(path = playPath, color = Color.White)
     }
+}
+
+val YouTubeMenuIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "YouTubeMenu",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd
+        ) {
+            // Classic YouTube rounded-rectangle play button silhouette
+            moveTo(21.58f, 7.19f)
+            curveTo(21.35f, 6.33f, 20.67f, 5.65f, 19.81f, 5.42f)
+            curveTo(18.25f, 5.0f, 12.0f, 5.0f, 12.0f, 5.0f)
+            curveTo(12.0f, 5.0f, 5.75f, 5.0f, 4.19f, 5.42f)
+            curveTo(3.33f, 5.65f, 2.65f, 6.33f, 2.42f, 7.19f)
+            curveTo(2.0f, 8.75f, 2.0f, 12.0f, 2.0f, 12.0f)
+            curveTo(2.0f, 12.0f, 2.0f, 15.25f, 2.42f, 16.81f)
+            curveTo(2.65f, 17.67f, 3.33f, 18.35f, 4.19f, 18.58f)
+            curveTo(5.75f, 19.0f, 12.0f, 19.0f, 12.0f, 19.0f)
+            curveTo(12.0f, 19.0f, 18.25f, 19.0f, 19.81f, 18.58f)
+            curveTo(20.67f, 18.35f, 21.35f, 17.67f, 21.58f, 16.81f)
+            curveTo(22.0f, 15.25f, 22.0f, 12.0f, 22.0f, 12.0f)
+            curveTo(22.0f, 12.0f, 22.0f, 8.75f, 21.58f, 7.19f)
+            close()
+            // Hollow play triangle inside
+            moveTo(10.0f, 15.0f)
+            lineTo(15.19f, 12.0f)
+            lineTo(10.0f, 9.0f)
+            close()
+        }
+    }.build()
 }
 
 /**

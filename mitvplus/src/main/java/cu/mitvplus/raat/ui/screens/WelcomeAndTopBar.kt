@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,6 +78,7 @@ import cu.mitvplus.raat.data.model.HomeTab
 import cu.mitvplus.raat.ui.components.SeasonalAccentHairline
 import cu.mitvplus.raat.ui.components.AppIconButton
 import cu.mitvplus.raat.ui.components.AppPillButton
+import cu.mitvplus.raat.ui.components.YouTubeMenuIcon
 import cu.mitvplus.raat.ui.components.requestFocusReliable
 import cu.mitvplus.raat.ui.theme.CinemaBackground
 import cu.mitvplus.raat.ui.theme.CinemaBorder
@@ -465,7 +465,7 @@ fun AppSideNavigationRail(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
-                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.SmartDisplay
+                    HomeTab.YOUTUBE -> "YouTube" to YouTubeMenuIcon
                 }
                 val tabRequester = remember(focusBridge, tab) { focusBridge.requesterForTab(tab) }
                 val prevRequester = remember(focusBridge, idx) {
@@ -655,7 +655,7 @@ fun AppMobileTopBar(
                     HomeTab.KIDS -> "Kids" to Icons.Filled.ChildCare
                     HomeTab.ANIME -> "Anime" to Icons.Filled.Animation
                     HomeTab.NOVELAS -> "Novelas" to Icons.Filled.Favorite
-                    HomeTab.YOUTUBE -> "YouTube" to Icons.Filled.SmartDisplay
+                    HomeTab.YOUTUBE -> "YouTube" to YouTubeMenuIcon
                 }
                 AppPillButton(
                     text = label,
