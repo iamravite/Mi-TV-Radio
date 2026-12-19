@@ -7,6 +7,7 @@ import cu.mitvplus.raat.data.model.LiveCategoryInfo
 import cu.mitvplus.raat.data.model.LiveChannel
 import cu.mitvplus.raat.data.model.ResolvedStream
 import cu.mitvplus.raat.data.model.StreamQualityVariant
+import cu.mitvplus.raat.data.model.SubtitleTrackInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -22,18 +23,17 @@ import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
- * Exact Kotlin port of XuperSwitch 0.14.1's Live TV subsystem (`source/service.cpp`):
+ * Exact Kotlin port of XuperSwitch 0.14.1's Live TV & VOD Ranger subsystem (`source/service.cpp`):
  * - Uses XuperSwitch config (`apk_version = "43404"`, `manifest_version = "43500"`,
  *   `app_id = "com.android.msandroid"`, `portal_hosts = [fuxok.nguvmqhpk.com, mptec.dhkrxuzcy.com]`).
- * - Maintains an isolated Live TV session (`xuper_switch_device_state.json`) with atomic writes
- *   so VOD (`MagisPortalClient` `APK_VERSION = "49920"`) remains completely untouched.
+ * - Maintains an isolated session (`xuper_switch_device_state.json`) with atomic writes.
  * - Resolves live channels via `v4/startPlayLive` -> `v15/getSlbInfo` -> `/slb/v9/live`
- *   with exact `cdn_type` (including `cdn_type == "1"` path rewriting to `/live/<code>.ts|.mp4`)
- *   and `tag` matching, `Ranger-Id`, original-resource `Content-Auth`, and `Pragma: akamai-x-cache-on`.
+ *   and VOD via `v10/startPlayVOD` -> `v15/getSlbInfo` -> `/slb/v11/vod`, prioritizing `cdn_type == "1"`.
  */
 class XuperSwitchLiveClient(
     private val context: Context? = null,
@@ -90,6 +90,8 @@ class XuperSwitchLiveClient(
         private const val MAX_CACHED_CATEGORIES = 64
         private const val MAX_RESPONSE_BYTES = 16 * 1024 * 1024
         private const val MAX_OPEN_COUNT = 2147483646
+        private const val SLB_TTL_MS = 300_000L
+        private const val PLAY_TTL_MS = 60_000L
         private const val GEO_BLOCKED = "portal100024"
         private const val OUTDATED_VERSION = "portal200001"
         private const val JSON_MEDIA_TYPE = "application/json;charset=utf-8"
@@ -225,8 +227,16 @@ class XuperSwitchLiveClient(
     @Volatile
     private var cachedCategories: List<LiveCategoryInfo>? = null
 
+    private data class CachedEntry<T>(val atMs: Long, val value: T)
+
     @Volatile
     private var lastStatus: String = ""
+
+    @Volatile
+    private var slbCache: CachedEntry<JSONObject>? = null
+
+    private val slbMutex = Mutex()
+    private val vodPlayCache = ConcurrentHashMap<String, CachedEntry<JSONObject>>()
 
     private var inMemoryDeviceState: DeviceState? = null
 
@@ -591,6 +601,8 @@ class XuperSwitchLiveClient(
     fun resetSession() {
         session = null
         cachedCategories = null
+        slbCache = null
+        vodPlayCache.clear()
         lastStatus = ""
     }
 
@@ -661,8 +673,16 @@ class XuperSwitchLiveClient(
                     val id = parseColumnId(item)
                     if (id < 0 || isProtectedItem(item)) continue
                     if (out.size >= MAX_CATEGORIES) break
-                    val title = cleanTitle(item)
-                    if (M3uAndCatalogParser.isProhibitedAdultText(title)) continue
+                    val rawTitle = cleanTitle(item)
+                    if (M3uAndCatalogParser.isProhibitedAdultText(rawTitle)) continue
+                    val title = if (rawTitle.equals("ChannelList", ignoreCase = true) ||
+                        rawTitle.equals("channel list", ignoreCase = true) ||
+                        rawTitle.equals("channel_list", ignoreCase = true)
+                    ) {
+                        "Todos"
+                    } else {
+                        rawTitle
+                    }
                     liveIds += id
                     out += LiveCategoryInfo(
                         id = id.toString(),
@@ -841,13 +861,23 @@ class XuperSwitchLiveClient(
 
         var lastStatus = "Ranger: no hay una ruta CDN compatible con la licencia de esta fuente."
 
-        // Exact XuperSwitch server-order loop:
-        // matches tag == "live" AND (cdnType.isEmpty() || cdn.cdn_type == cdnType) AND entry.tag == tag.
+        // Prioritize cdn_type == "1" first if cdnType is empty; otherwise match requested cdnType.
+        val liveCdns = mutableListOf<JSONObject>()
         for (i in 0 until cdns.length()) {
             val cdn = cdns.optJSONObject(i) ?: continue
             val itemCdnType = jsonText(cdn, "cdn_type")
             if (jsonText(cdn, "tag") != XuperRangerCodec.RangerMode.LIVE.businessTag) continue
             if (cdnType.isNotEmpty() && itemCdnType != cdnType) continue
+            liveCdns += cdn
+        }
+        val orderedLiveCdns = liveCdns.withIndex()
+            .sortedBy { (idx, cdn) ->
+                (if (jsonText(cdn, "cdn_type") == "1") 0 else 1) * 1000 + idx
+            }
+            .map { it.value }
+
+        for (cdn in orderedLiveCdns) {
+            val itemCdnType = jsonText(cdn, "cdn_type")
 
             val auths = cdn.optJSONArray("url_list") ?: continue
             for (j in 0 until auths.length()) {
@@ -969,7 +999,11 @@ class XuperSwitchLiveClient(
                         primaryHeaders = headers
                         primaryMime = mime
                     } else {
-                        backupList += BackupStreamUrl(url = playbackSource, headers = headers)
+                        backupList += BackupStreamUrl(
+                            url = playbackSource,
+                            headers = headers,
+                            cdnType = itemCdnType
+                        )
                     }
                 }
 
@@ -988,6 +1022,70 @@ class XuperSwitchLiveClient(
             }
         }
         return SourceResult(status = lastStatus)
+    }
+
+    private fun extractLiveAddressQuality(
+        address: JSONObject?,
+        idx: Int,
+        hasMultiple: Boolean
+    ): Pair<String, Int> {
+        if (address == null) return "Fuente ${idx + 1}" to 0
+        var heightPx = address.optInt("height", 0)
+            .takeIf { it in 144..2160 }
+            ?: address.optInt("videoHeight", 0).takeIf { it in 144..2160 }
+            ?: address.optInt("video_height", 0).takeIf { it in 144..2160 }
+            ?: 0
+
+        val rawCandidates = listOf(
+            jsonText(address, "quality"),
+            jsonText(address, "resolution"),
+            jsonText(address, "definition"),
+            jsonText(address, "videoQuality"),
+            jsonText(address, "name"),
+            jsonText(address, "label"),
+            jsonText(address, "desc")
+        ).filter { it.isNotBlank() }
+
+        if (heightPx == 0) {
+            val resRegex = Regex("""(?i)\b(2160|1440|1080|720|576|480|360|240)p?\b""")
+            for (cand in rawCandidates) {
+                val m = resRegex.find(cand)
+                if (m != null) {
+                    heightPx = m.groupValues[1].toIntOrNull() ?: 0
+                    if (heightPx > 0) break
+                }
+                val low = cand.lowercase(Locale.ROOT)
+                when {
+                    "4k" in low || "uhd" in low -> {
+                        heightPx = 2160
+                        break
+                    }
+                    "fhd" in low || "full hd" in low || "fullhd" in low -> {
+                        heightPx = 1080
+                        break
+                    }
+                }
+            }
+        }
+
+        val cdnSuffix = if (hasMultiple && jsonText(address, "cdnType") == "1") " · CDN 1" else ""
+        val label = when {
+            heightPx > 0 -> "${heightPx}p$cdnSuffix"
+            rawCandidates.isNotEmpty() -> {
+                val clean = rawCandidates.first()
+                val low = clean.lowercase(Locale.ROOT)
+                val normalized = when {
+                    low == "hd" -> "HD"
+                    low == "sd" -> "SD"
+                    low == "fhd" -> "1080p"
+                    low == "uhd" || low == "4k" -> "4K"
+                    else -> "Fuente ${idx + 1}"
+                }
+                "$normalized$cdnSuffix"
+            }
+            else -> "Fuente ${idx + 1}$cdnSuffix"
+        }
+        return label to heightPx
     }
 
     suspend fun resolveLive(
@@ -1019,7 +1117,19 @@ class XuperSwitchLiveClient(
                 throw LivePortalException("no_addresses", "Fuente de TV no disponible.")
             }
 
-            val variantLabels = (0 until addresses.length()).map { idx -> "Fuente ${idx + 1}" }
+            val playableIndices = (0 until addresses.length()).filter { idx ->
+                val addr = addresses.optJSONObject(idx) ?: return@filter false
+                val c = jsonText(addr, "playCode")
+                val lic = jsonText(addr, "license")
+                lic.isNotEmpty() || (XuperRangerCodec.isValidSource(c) && (c.startsWith("https://") || c.startsWith("http://")))
+            }
+            if (playableIndices.isEmpty()) {
+                throw LivePortalException("no_addresses", "Fuente de TV no disponible.")
+            }
+
+            val variantMeta = playableIndices.map { idx ->
+                idx to extractLiveAddressQuality(addresses.optJSONObject(idx), idx, playableIndices.size > 1)
+            }
             val targetIndices = if (trackIndex != null) {
                 if (trackIndex !in 0 until addresses.length()) {
                     throw LivePortalException("bad_variant", "Fuente de TV no disponible.")
@@ -1027,7 +1137,7 @@ class XuperSwitchLiveClient(
                 listOf(trackIndex)
             } else {
                 // Prioritize cdn_type == "1" first if multiple entries exist, preserving server order otherwise.
-                (0 until addresses.length()).sortedBy { idx ->
+                playableIndices.sortedBy { idx ->
                     val addr = addresses.optJSONObject(idx)
                     if (jsonText(addr, "cdnType") == "1") 0 else 1
                 }
@@ -1076,13 +1186,15 @@ class XuperSwitchLiveClient(
                     continue
                 }
 
-                val variants = variantLabels.mapIndexed { vIdx, label ->
+                val selectedListIdx = variantMeta.indexOfFirst { it.first == idx }.coerceAtLeast(0)
+                val variants = variantMeta.map { (origIdx, meta) ->
+                    val (label, heightPx) = meta
                     StreamQualityVariant(
                         label = label,
-                        heightPx = 0,
-                        streamUrl = if (vIdx == idx) res.source else "portal:$cleanCode",
-                        headers = if (vIdx == idx) res.headers else emptyMap(),
-                        trackIndex = vIdx
+                        heightPx = heightPx,
+                        streamUrl = if (origIdx == idx) res.source else "",
+                        headers = if (origIdx == idx) res.headers else emptyMap(),
+                        trackIndex = origIdx
                     )
                 }
 
@@ -1091,13 +1203,504 @@ class XuperSwitchLiveClient(
                     headers = res.headers,
                     mimeType = res.mimeType,
                     qualityVariants = if (variants.size > 1) variants else emptyList(),
-                    selectedTrackIndex = idx,
+                    selectedTrackIndex = selectedListIdx,
                     backupUrls = res.backups,
-                    sourceLabel = if (res.cdnType == "1") "SLB Tipo 1" else "TV en vivo"
+                    sourceLabel = if (res.cdnType == "1") "SLB Tipo 1" else "TV en vivo",
+                    cdnType = res.cdnType
                 )
             }
 
             throw LivePortalException("live_resolve", lastErrStatus)
+        }.also {
+            if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────
+    // VOD Playback Resolution (exact port of service.cpp vod_source() & resolve_ranger(Vod))
+    // Prioritizes cdn_type == "1" while collecting all backup mirrors for resilient seeking.
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    private suspend fun getSlbInfoCached(
+        s: ServiceSession,
+        forceRefresh: Boolean = false
+    ): JSONObject {
+        val nowFast = System.currentTimeMillis()
+        if (!forceRefresh) {
+            slbCache?.takeIf { nowFast < it.atMs + SLB_TTL_MS }?.let { return it.value }
+        }
+        return slbMutex.withLock {
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                slbCache?.takeIf { now < it.atMs + SLB_TTL_MS }?.let { return@withLock it.value }
+            }
+            val slbPayload = identityPayload(s).apply {
+                put("hasPay", jsonText(s.identity, "hasPay"))
+                put("userIdentity", jsonText(s.identity, "userIdentity"))
+                put("type", "merge")
+                put("appVer", s.apkVersion)
+                put("lang", s.language)
+                put("encMediaSupported", 1)
+                put("liveCodeList", JSONArray().apply { put("${s.portalCode}_live") })
+                put("appParams", "")
+                put("pipFlag", "0")
+            }
+            val metadata = apiPost(
+                portalHosts = s.portalHosts,
+                keyBase64 = s.keyBase64,
+                common = s.common,
+                route = "/api/portalCore/v15/getSlbInfo",
+                payload = slbPayload
+            )
+            if (jsonText(metadata, "error_code") == "0") {
+                slbCache = CachedEntry(now, metadata)
+            }
+            metadata
+        }
+    }
+
+    private fun extractVodTrackHeight(tr: JSONObject): Int {
+        for (key in listOf("videoHeight", "height", "pixelHeight")) {
+            val v = tr.optInt(key, 0)
+            if (v > 0) return v
+        }
+        val res = listOf(
+            tr.optString("resolution"),
+            tr.optString("videoResolution"),
+            tr.optString("definition"),
+            tr.optString("quality")
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        return M3uAndCatalogParser.parseResolutionHeight(rawText = res)
+    }
+
+    private fun rankVodTracks(tracks: List<JSONObject>, preferredHeight: Int): List<JSONObject> {
+        fun audioPenalty(tr: JSONObject): Int {
+            val a = tr.optString("audioInfo").ifBlank {
+                tr.optString("audio").ifBlank { tr.optString("language") }
+            }.lowercase(Locale.ROOT)
+            if (a.isEmpty()) return 0
+            if (a.contains(Regex("""latino|latam|419|am[eé]rica latina"""))) return 0
+            if (a.contains(Regex("""^(es|spa|esp)\b|español|spanish"""))) {
+                return if (a.contains(Regex("""españa|espana|castellano"""))) 400 else 50
+            }
+            if (a.contains(Regex("""^(en|eng|ing)\b|english|ingl[eé]s"""))) return 250
+            if (a.contains(Regex("""^(pt|por|bra)\b|portugu[eé]s|brasil"""))) return 1500
+            return 300
+        }
+
+        fun score(tr: JSONObject): Int {
+            val h = extractVodTrackHeight(tr)
+            val enc = tr.optString("encodeFormat").lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+            val fmt = tr.optString("videoFormat").lowercase(Locale.ROOT)
+            var sc = when {
+                enc.contains("h264") || enc.contains("avc") -> 0
+                enc.contains("h265") || enc.contains("hevc") -> 80
+                else -> 160
+            }
+            if (fmt != "mp4") sc += 2000
+            val target = if (preferredHeight > 0) preferredHeight else 720
+            sc += if (target in 1..900) {
+                when {
+                    h in 1..900 && kotlin.math.abs(h - target) <= 60 -> kotlin.math.abs(h - target)
+                    h in 1..900 -> 600 + kotlin.math.abs(target - h)
+                    h == 0 -> 2_500
+                    h in 1000..1999 -> 4_500 + (h - target)
+                    else -> 9_000
+                }
+            } else {
+                when {
+                    h in 1..1999 && kotlin.math.abs(h - target) <= 60 -> kotlin.math.abs(h - target)
+                    h in 1..1999 && h <= target -> 600 + (target - h)
+                    h == 0 -> 2_500
+                    else -> 3_500 + kotlin.math.abs(h - target)
+                }
+            }
+            return sc + audioPenalty(tr)
+        }
+
+        return tracks.sortedBy { score(it) }
+    }
+
+    private fun parseVodSubtitles(episode: JSONObject, playRoot: JSONObject?, track: JSONObject?): List<SubtitleTrackInfo> {
+        val out = mutableListOf<SubtitleTrackInfo>()
+        val seen = HashSet<String>()
+        for (container in listOfNotNull(track, episode, playRoot)) {
+            for (key in listOf("subtitleList", "subtitles", "subList", "subtitle")) {
+                val arr = container.optJSONArray(key) ?: continue
+                for (i in 0 until arr.length()) {
+                    if (out.size >= 32) return out
+                    val sub = arr.optJSONObject(i) ?: continue
+                    val files = sub.optJSONArray("file")
+                    val fileObj = files?.optJSONObject(0) ?: sub.optJSONObject("file")
+                    val url = listOf(
+                        fileObj?.optString("url").orEmpty(),
+                        fileObj?.optString("fileUrl").orEmpty(),
+                        sub.optString("url"),
+                        sub.optString("fileUrl"),
+                        sub.optString("subtitleUrl")
+                    ).firstOrNull { it.startsWith("https://", true) || it.startsWith("http://", true) }
+                        .orEmpty().trim()
+                    if (url.isEmpty() || !seen.add(url)) continue
+                    val lang = listOf(
+                        sub.optString("languageName"),
+                        sub.optString("language"),
+                        sub.optString("subLanguage"),
+                        sub.optString("lang")
+                    ).firstOrNull { it.isNotBlank() }.orEmpty().ifBlank { "Subtítulo" }
+                    val fmt = fileObj?.optString("fileType").orEmpty()
+                        .ifBlank { url.substringBefore('?').substringAfterLast('.', "srt") }
+                        .lowercase(Locale.ROOT)
+                    out += SubtitleTrackInfo(language = lang, url = url, format = fmt)
+                }
+            }
+        }
+        return out
+    }
+
+    private suspend fun resolveRangerVod(
+        s: ServiceSession,
+        code: String,
+        license: String,
+        tag: String,
+        forceSlbRefresh: Boolean = false
+    ): SourceResult {
+        if (code.isEmpty() || code.length > 8192 || !XuperRangerCodec.isValidHeaderValue(license)) {
+            return SourceResult(status = "Ranger: fuente VOD sin identificador o licencia válida.")
+        }
+
+        val metadata = try {
+            getSlbInfoCached(s, forceRefresh = forceSlbRefresh)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ex: Exception) {
+            return SourceResult(status = ex.message ?: "Ranger: no se pudo consultar getSlbInfo.")
+        }
+
+        if (jsonText(metadata, "error_code") != "0") {
+            return SourceResult(status = "Ranger: el servicio rechazó la configuración CDN.")
+        }
+        val cdns = metadata.optJSONArray("cdn_list")
+            ?: return SourceResult(status = "Ranger: no se recibieron servidores CDN.")
+
+        // Prioritize cdn_type == "1" first (matching XuperSwitch 0.14.1 vod_source),
+        // then non-degraded/proven hosts inside each group, falling back to other cdn_type entries only if needed.
+        val vodCdns = mutableListOf<JSONObject>()
+        for (i in 0 until cdns.length()) {
+            val cdn = cdns.optJSONObject(i) ?: continue
+            if (jsonText(cdn, "tag") == XuperRangerCodec.RangerMode.VOD.businessTag) {
+                vodCdns += cdn
+            }
+        }
+        val orderedCdns = vodCdns.withIndex()
+            .sortedBy { (idx, cdn) ->
+                val isType1 = jsonText(cdn, "cdn_type") == "1"
+                val mainAddr = jsonText(cdn, "main_addr")
+                val hostTier = VodMediaCache.vodHostTier(mainAddr)
+                val typeRank = if (isType1) 0 else 10
+                (typeRank + hostTier) * 1000 + idx
+            }
+            .map { it.value }
+
+        val licenseAppId = XuperRangerCodec.queryValue(license, "app_id")
+        val licenseTag = XuperRangerCodec.queryValue(license, "tag")
+        val plain = JSONArray().put(
+            JSONObject().apply {
+                put("auth", "")
+                put("license", license)
+                put("media_code", code)
+            }
+        )
+
+        val collectedMirrors = mutableListOf<BackupStreamUrl>()
+        val seenUrls = HashSet<String>()
+        var lastStatus = "Ranger: no hay una ruta CDN compatible con la licencia de este video."
+        var hasType1Mirror = false
+
+        for (cdn in orderedCdns) {
+            val itemCdnType = jsonText(cdn, "cdn_type")
+            // Once we have healthy cdn_type == "1" mirror(s), do not query non-"1" fallback CDNs.
+            if (hasType1Mirror && itemCdnType != "1") break
+
+            val auths = cdn.optJSONArray("url_list") ?: continue
+            val slbBases = buildList {
+                jsonText(cdn, "main_addr").takeIf { it.isNotBlank() }?.let { add(it) }
+                jsonText(cdn, "spared_addr").takeIf { it.isNotBlank() && it != firstOrNull() }?.let { add(it) }
+            }
+            if (slbBases.isEmpty()) continue
+
+            for (j in 0 until auths.length()) {
+                val entry = auths.optJSONObject(j) ?: continue
+                if (jsonText(entry, "tag") != tag) continue
+                val auth = jsonText(entry, "url")
+                if (!XuperRangerCodec.isValidHeaderValue(auth)) continue
+                if (XuperRangerCodec.queryValue(auth, "app_id") != licenseAppId ||
+                    XuperRangerCodec.queryValue(auth, "tag") != licenseTag
+                ) {
+                    continue
+                }
+
+                plain.getJSONObject(0).put("auth", auth)
+                val encoded = XuperRangerCodec.rangerEncode(
+                    seed = s.keyBase64,
+                    mode = XuperRangerCodec.RangerMode.VOD,
+                    plain = plain.toString(),
+                    response = false
+                ) ?: run {
+                    lastStatus = "Ranger: no se pudo preparar la solicitud CDN."
+                    continue
+                }
+
+                val uidLong = jsonText(s.identity, "userId").toULongOrNull() ?: 0uL
+                val nonce = random.nextInt().toUInt()
+                val nowSec = (System.currentTimeMillis() / 1000L).toUInt()
+                val rangerId = XuperRangerCodec.rangerRequestId(
+                    user = uidLong.toUInt(),
+                    androidId = 0uL,
+                    seconds = nowSec,
+                    nonce = nonce
+                )
+                if (rangerId.isEmpty()) {
+                    lastStatus = "Ranger: no se pudo preparar el identificador de solicitud."
+                    continue
+                }
+
+                var decoded: JSONObject? = null
+                for (slbBase in slbBases) {
+                    val endpoint = XuperRangerCodec.slbUrl(
+                        baseInput = slbBase,
+                        mode = XuperRangerCodec.RangerMode.VOD,
+                        encoded = encoded
+                    ) ?: run {
+                        lastStatus = "Ranger: servidor de resolución incompatible."
+                        continue
+                    }
+
+                    val bodyResult = executeRequest(url = endpoint, postBody = null, rangerId = rangerId)
+                    val body = bodyResult.getOrElse { err ->
+                        lastStatus = "Ranger/CDN: ${err.message}"
+                        continue
+                    }
+
+                    val responsePlain = XuperRangerCodec.rangerDecode(
+                        seed = s.keyBase64,
+                        mode = XuperRangerCodec.RangerMode.VOD,
+                        wire = body,
+                        response = true
+                    ) ?: run {
+                        val trimmed = body.trimStart()
+                        lastStatus = if (trimmed.startsWith('<') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+                            "Ranger: CDN devolvió HTML/JSON en vez de la respuesta cifrada."
+                        } else {
+                            "Ranger: cifrado CDN no compatible."
+                        }
+                        continue
+                    }
+
+                    decoded = runCatching { JSONObject(responsePlain) }.getOrNull()
+                    if (decoded != null) break
+                }
+
+                val infos = decoded?.optJSONArray("play_infos") ?: continue
+                var servers: JSONArray? = null
+                for (p in 0 until infos.length()) {
+                    val info = infos.optJSONObject(p) ?: continue
+                    if (jsonText(info, "media_code") != code) continue
+                    if (jsonText(info, "status_code") != "200") {
+                        lastStatus = "Ranger: CDN rechazó la reproducción del video."
+                        break
+                    }
+                    servers = info.optJSONArray("servers")
+                    break
+                }
+                if (servers == null) continue
+
+                for (k in 0 until servers.length()) {
+                    val server = servers.optJSONObject(k) ?: continue
+                    val mediaUrl = jsonText(server, "media_url")
+                    if (!XuperRangerCodec.isValidLiveMediaHost(mediaUrl)) continue
+                    if (!seenUrls.add(mediaUrl)) continue
+                    collectedMirrors += BackupStreamUrl(
+                        url = mediaUrl,
+                        headers = emptyMap(),
+                        cdnType = itemCdnType
+                    )
+                    if (itemCdnType == "1") {
+                        hasType1Mirror = true
+                    }
+                }
+                // Stop scanning url_list once this CDN already produced usable mirrors.
+                if (collectedMirrors.isNotEmpty() && (itemCdnType != "1" || hasType1Mirror)) break
+            }
+        }
+
+        if (collectedMirrors.isEmpty()) {
+            return SourceResult(status = lastStatus)
+        }
+
+        val orderedMirrors = collectedMirrors.withIndex()
+            .sortedBy { (idx, mirror) ->
+                VodMediaCache.vodMirrorPriorityKey(mirror.url, mirror.cdnType) * 1000 + idx
+            }
+            .map { it.value }
+
+        val primary = orderedMirrors.first()
+        val lowUrl = primary.url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        val mime = when {
+            lowUrl.endsWith(".m3u8") -> "application/x-mpegurl"
+            lowUrl.endsWith(".mp4") -> "video/mp4"
+            lowUrl.endsWith(".ts") -> "video/mp2t"
+            else -> null
+        }
+
+        return SourceResult(
+            ok = true,
+            source = primary.url,
+            headers = primary.headers,
+            backups = orderedMirrors.drop(1),
+            status = "Ranger: fuente VOD autorizada recibida.",
+            mimeType = mime,
+            cdnType = primary.cdnType
+        )
+    }
+
+    suspend fun resolveVod(
+        contentId: String,
+        seriesContentId: String? = null,
+        preferredHeight: Int = 0,
+        trackIndex: Int? = null,
+        force: Boolean = false
+    ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanContentId = contentId.trim()
+            require(cleanContentId.isNotEmpty()) { "Video sin sesión válida." }
+
+            val s = sessionMutex.withLock { bootstrapLocked(forceNew = false) }
+            val cacheKey = "$cleanContentId:${seriesContentId.orEmpty()}"
+            val now = System.currentTimeMillis()
+            val data = if (!force) {
+                vodPlayCache[cacheKey]?.takeIf { now - it.atMs < PLAY_TTL_MS }?.value
+            } else {
+                null
+            } ?: run {
+                val payload = identityPayload(s).apply {
+                    put("columnId", -1)
+                    put("contentId", cleanContentId)
+                    put(
+                        "seriesContentId",
+                        if (seriesContentId.isNullOrBlank()) JSONObject.NULL else seriesContentId.trim()
+                    )
+                    put("type", "1")
+                    put("startTime", 0)
+                    put("authType", JSONObject.NULL)
+                    put("episodeNumberList", JSONObject.NULL)
+                }
+                apiPost(
+                    portalHosts = s.portalHosts,
+                    keyBase64 = s.keyBase64,
+                    common = s.common,
+                    route = "/api/portalCore/v10/startPlayVOD",
+                    payload = payload
+                ).also { fetched ->
+                    vodPlayCache[cacheKey] = CachedEntry(now, fetched)
+                }
+            }
+
+            val episodes = data.optJSONArray("episodeList")
+                ?: throw LivePortalException("vod_empty", "Video autorizado sin fuentes reconocidas.")
+            var chosenEpisode: JSONObject? = null
+            for (i in 0 until episodes.length()) {
+                val ep = episodes.optJSONObject(i) ?: continue
+                if (jsonText(ep, "programContentId") == cleanContentId) {
+                    chosenEpisode = ep
+                    break
+                }
+            }
+            if (chosenEpisode == null && episodes.length() > 0) {
+                chosenEpisode = episodes.optJSONObject(0)
+            }
+            val episode = chosenEpisode
+                ?: throw LivePortalException("vod_empty", "Video autorizado sin fuentes reconocidas.")
+
+            val rawTracks = mutableListOf<JSONObject>()
+            val groups = episode.optJSONArray("totalMovieList")
+            if (groups != null) {
+                for (g in 0 until groups.length()) {
+                    val movies = groups.optJSONObject(g)?.optJSONArray("movieList") ?: continue
+                    for (m in 0 until movies.length()) {
+                        val movie = movies.optJSONObject(m) ?: continue
+                        val code = jsonText(movie, "contentId")
+                        val licArr = movie.optJSONArray("licenseList")
+                        if (code.isNotEmpty() && licArr != null && licArr.length() > 0) {
+                            rawTracks += movie
+                        }
+                    }
+                }
+            }
+            if (rawTracks.isEmpty()) {
+                throw LivePortalException("vod_no_tracks", "El servicio no devolvió fuentes autorizadas para este video.")
+            }
+
+            val ranked = rankVodTracks(rawTracks, preferredHeight)
+            val chosenIdx = if (trackIndex != null && trackIndex in ranked.indices) trackIndex else 0
+            val chosenTrack = ranked[chosenIdx]
+            val chosenCode = jsonText(chosenTrack, "contentId")
+            val licenses = chosenTrack.optJSONArray("licenseList")
+                ?: throw LivePortalException("vod_no_license", "El servicio no devolvió licencia de reproducción.")
+
+            var resolved: SourceResult? = null
+            var lastStatus = "El servicio no devolvió fuentes autorizadas para este video."
+            for (l in 0 until licenses.length()) {
+                val licObj = licenses.optJSONObject(l) ?: continue
+                val license = jsonText(licObj, "license")
+                val tag = jsonText(licObj, "tag")
+                if (license.isEmpty()) continue
+
+                val attempt = resolveRangerVod(
+                    s = s,
+                    code = chosenCode,
+                    license = license,
+                    tag = tag,
+                    forceSlbRefresh = force && l == 0
+                )
+                if (attempt.ok && attempt.source.isNotEmpty()) {
+                    resolved = attempt
+                    break
+                }
+                if (attempt.status.isNotEmpty()) {
+                    lastStatus = attempt.status
+                }
+            }
+
+            val okRes = resolved ?: throw LivePortalException("vod_resolve", lastStatus)
+            val variants = ranked.mapIndexed { idx, tr ->
+                val h = extractVodTrackHeight(tr)
+                val codec = tr.optString("encodeFormat", "").trim().uppercase(Locale.ROOT).ifEmpty { "H264" }
+                val audio = tr.optString("audioInfo", "").trim().ifEmpty { "Latino" }
+                val qLabel = tr.optString("quality", "").trim()
+                val displayHeight = if (h > 0) "${h}p" else qLabel.ifEmpty { "HD" }
+                StreamQualityVariant(
+                    label = "$displayHeight · $codec ($audio)",
+                    heightPx = h.coerceAtLeast(360),
+                    streamUrl = if (idx == chosenIdx) okRes.source else "",
+                    headers = if (idx == chosenIdx) okRes.headers else emptyMap(),
+                    trackIndex = idx,
+                    audioInfo = audio,
+                    codec = codec
+                )
+            }
+            val subtitles = parseVodSubtitles(episode = episode, playRoot = data, track = chosenTrack)
+
+            ResolvedStream(
+                url = okRes.source,
+                headers = okRes.headers,
+                mimeType = okRes.mimeType,
+                qualityVariants = variants,
+                selectedTrackIndex = chosenIdx,
+                subtitles = subtitles,
+                backupUrls = okRes.backups,
+                sourceLabel = if (okRes.cdnType == "1") "SLB Tipo 1" else "VOD HD",
+                cdnType = okRes.cdnType
+            )
         }.also {
             if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
         }

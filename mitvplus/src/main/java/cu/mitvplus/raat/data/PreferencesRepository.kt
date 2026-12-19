@@ -69,6 +69,7 @@ class PreferencesRepository(private val context: Context) {
         val SEASONAL_THEME_MODE = stringPreferencesKey("seasonal_theme_mode")
         val YOUTUBE_SUBSCRIPTIONS_JSON = stringPreferencesKey("youtube_subscriptions_json")
         val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
+        val DNS_MODE = stringPreferencesKey("dns_mode")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.xuperDataStore.data.map { prefs ->
@@ -101,7 +102,8 @@ class PreferencesRepository(private val context: Context) {
             subtitleBackground = enumOrDefault(prefs[Keys.SUBTITLE_BG], SubtitleBackground.OUTLINE),
             seasonalThemeMode = enumOrDefault(prefs[Keys.SEASONAL_THEME_MODE], SeasonalThemeMode.AUTO),
             installedM3uSources = m3uSources,
-            youtubeSubscriptions = ytSubs
+            youtubeSubscriptions = ytSubs,
+            dnsMode = prefs[Keys.DNS_MODE] ?: "auto"
         )
     }
 
@@ -415,6 +417,17 @@ class PreferencesRepository(private val context: Context) {
             subtitleColor?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
             subtitleBackground?.let { prefs[Keys.SUBTITLE_BG] = it.name }
             seasonalThemeMode?.let { prefs[Keys.SEASONAL_THEME_MODE] = it.name }
+        }
+    }
+
+    suspend fun setDnsMode(mode: String) {
+        val normalized = when (mode.trim().lowercase()) {
+            "system", "direct", "directo" -> "system"
+            "doh", "secure", "seguro" -> "doh"
+            else -> "auto"
+        }
+        context.xuperDataStore.edit { prefs ->
+            prefs[Keys.DNS_MODE] = normalized
         }
     }
 

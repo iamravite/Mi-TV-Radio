@@ -114,7 +114,7 @@ data class PortalSessionInfoUiState(
     val deadSeedsCount: Int = 0,
     val deviceSummary: String = "",
     val macAddress: String = "",
-    val apkVersion: String = "49920",
+    val apkVersion: String = "43404",
     val preferredHost: String = "",
     val sessionAgeMinutes: Long = -1L,
     val seedsUpdatedAgeMinutes: Long = -1L,
@@ -399,6 +399,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
         scheduleLiveProjectionRecompute()
         viewModelScope.launch {
             prefsRepo.preferencesFlow.collect { prefs ->
+                DnsXResolver.setMode(prefs.dnsMode)
                 scheduleLiveProjectionRecompute(prefs)
             }
         }
@@ -1963,8 +1964,7 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
             .map { M3uAndCatalogParser.inferChannelCategory(it.name, it.category) }
             .filter { cat ->
                 cat.isNotBlank() &&
-                    !cat.equals("Todos", ignoreCase = true) &&
-                    !cat.equals("General", ignoreCase = true) &&
+                    !M3uAndCatalogParser.isGenericChannelCategory(cat) &&
                     M3uAndCatalogParser.normalizeForSearch(cat) !in knownExisting &&
                     !M3uAndCatalogParser.isProhibitedAdultText(cat)
             }
@@ -2764,6 +2764,20 @@ class XuperViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+        }
+    }
+
+    fun setDnsMode(mode: String) {
+        val normalized = when (mode.trim().lowercase()) {
+            "system", "direct", "directo" -> "system"
+            "doh", "secure", "seguro" -> "doh"
+            else -> "auto"
+        }
+        DnsXResolver.setMode(normalized)
+        viewModelScope.launch {
+            prefsRepo.setDnsMode(normalized)
+            val snapshot = withContext(Dispatchers.IO) { buildPortalSessionSnapshot() }
+            _uiState.update { it.copy(portalSessionInfo = snapshot) }
         }
     }
 

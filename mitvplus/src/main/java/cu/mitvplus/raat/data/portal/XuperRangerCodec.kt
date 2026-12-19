@@ -697,6 +697,22 @@ object XuperRangerCodec {
         return prefix + newPath + suffix
     }
 
+    /** Exact port of service.cpp query_value() used by VOD Ranger app_id/tag matching. */
+    fun queryValue(input: String, key: String): String {
+        val qIdx = input.indexOf('?')
+        var start = if (qIdx < 0) 0 else qIdx + 1
+        while (start < input.length) {
+            val end = input.indexOf('&', start)
+            val eq = input.indexOf('=', start)
+            if (eq >= 0 && (end < 0 || eq < end) && input.substring(start, eq) == key) {
+                return if (end < 0) input.substring(eq + 1) else input.substring(eq + 1, end)
+            }
+            if (end < 0) break
+            start = end + 1
+        }
+        return ""
+    }
+
     fun searchKey(text: String): String {
         val bytes = text.toByteArray(StandardCharsets.UTF_8)
         val out = StringBuilder(bytes.size)

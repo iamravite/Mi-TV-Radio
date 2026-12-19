@@ -566,7 +566,7 @@ fun Media3PlayerHost(
     // - playerInstanceNonce allows recreating ExoPlayer/MediaCodec cleanly if a live hardware video decoder wedges.
     val bandwidthMeter = remember(isLiveSession, playerInstanceNonce) {
         DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(if (isLiveSession) 6_500_000L else 8_000_000L)
+            .setInitialBitrateEstimate(if (isLiveSession) 3_000_000L else 8_000_000L)
             .setResetOnNetworkTypeChange(true)
             .build()
     }
@@ -1387,7 +1387,18 @@ fun Media3PlayerHost(
         } else {
             emptyList()
         }
+        val useDirectPublicHls = liveTarget != null &&
+            !liveTarget.channel.isPortal &&
+            !liveTarget.channel.isTvPlus &&
+            !liveTarget.channel.streamUrl.startsWith("portal:", ignoreCase = true) &&
+            !liveTarget.channel.streamUrl.startsWith("tvplus:", ignoreCase = true) &&
+            liveTarget.channel.channelCode.isBlank() &&
+            looksLikeHls &&
+            targetUrl.startsWith("https://", ignoreCase = true) &&
+            activeMirrorsForLive.isEmpty() &&
+            !DnsXResolver.isCacheFlyHost(runCatching { Uri.parse(targetUrl).host }.getOrNull())
         val effectiveTargetUrl = if (liveTarget != null &&
+            !useDirectPublicHls &&
             (targetUrl.startsWith("http://", ignoreCase = true) ||
                 targetUrl.startsWith("https://", ignoreCase = true))
         ) {
@@ -1406,6 +1417,7 @@ fun Media3PlayerHost(
 
         val httpClient = when {
             isYouTubeVodTarget -> DnsXResolver.youtubeVodStreamOkHttpClient()
+            useDirectPublicHls -> DnsXResolver.directLiveHlsOkHttpClient()
             else -> DnsXResolver.playerVodStreamOkHttpClient()
         }
         val streamUserAgent = targetHeaders.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
@@ -1440,10 +1452,13 @@ fun Media3PlayerHost(
                 bypassCache = bypassVodCache,
                 targetHeaders = targetHeaders,
                 backupMirrors = activeMirrorsForVod,
+                primaryCdnType = if (backupIndex < 0) stream.cdnType else stream.backupUrls.getOrNull(backupIndex)?.cdnType.orEmpty(),
                 resilientHttpClient = httpClient,
                 userAgent = streamUserAgent,
                 transferListener = bandwidthMeter
             )
+        } else if (useDirectPublicHls) {
+            rawHttpDataSourceFactory
         } else {
             DefaultDataSource.Factory(
                 context,
@@ -1462,8 +1477,8 @@ fun Media3PlayerHost(
         if (activeTarget is PlayerTarget.Live) {
             mediaItemBuilder.setLiveConfiguration(
                 Media3Item.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(10_000L)
-                    .setMinOffsetMs(3_000L)
+                    .setTargetOffsetMs(if (useDirectPublicHls) 18_000L else 10_000L)
+                    .setMinOffsetMs(if (useDirectPublicHls) 8_000L else 3_000L)
                     .setMaxOffsetMs(120_000L)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
@@ -3873,6 +3888,17 @@ fun Media3PlayerHost(
             activeAudioOverrideHeaders = null
             activeVariantHeaders = null
             selectedVodTrackIndex = variant.trackIndex
+        } else if (currentLive != null &&
+            !(variant.streamUrl.startsWith("http://", ignoreCase = true) ||
+                variant.streamUrl.startsWith("https://", ignoreCase = true)) &&
+            variant.trackIndex >= 0
+        ) {
+            activeVariantHeaders = null
+            activeStreamOverrideUrl = null
+            activeAudioOverrideUrl = null
+            activeAudioOverrideHeaders = null
+            selectedLiveVariantTrackIndex = variant.trackIndex
+            retryCounter += 1
         } else {
             activeVariantHeaders = variant.headers.takeIf { it.isNotEmpty() }
             activeStreamOverrideUrl = variant.streamUrl

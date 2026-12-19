@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DisplaySettings
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
@@ -173,6 +174,7 @@ fun SettingsScreen(
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
     onRunDiagnostics: () -> Unit,
+    onSetDnsMode: (String) -> Unit = {},
     onRefreshSessionInfo: () -> Unit = {},
     onResetSession: () -> Unit = {},
     onCheckForUpdates: () -> Unit,
@@ -402,7 +404,9 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
+                            dnsMode = preferences.dnsMode,
                             sessionInfo = portalSessionInfo,
+                            onSetDnsMode = onSetDnsMode,
                             onRefreshSessionInfo = onRefreshSessionInfo,
                             onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
@@ -597,9 +601,11 @@ fun SettingsScreen(
                         SettingsPanel.DIAGNOSTICS -> DiagnosticsPanel(
                             results = diagnosticResults,
                             isRunning = isRunningDiagnostics,
+                            dnsMode = preferences.dnsMode,
                             sessionInfo = portalSessionInfo,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.DIAGNOSTICS) },
+                            onSetDnsMode = onSetDnsMode,
                             onRefreshSessionInfo = onRefreshSessionInfo,
                             onResetSession = onResetSession,
                             onRunDiagnostics = onRunDiagnostics
@@ -1885,9 +1891,11 @@ private fun M3uSettingsPanel(
 private fun DiagnosticsPanel(
     results: List<NetworkCheckResult>,
     isRunning: Boolean,
+    dnsMode: String = "auto",
     sessionInfo: PortalSessionInfoUiState = PortalSessionInfoUiState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
+    onSetDnsMode: (String) -> Unit = {},
     onRefreshSessionInfo: () -> Unit = {},
     onResetSession: () -> Unit = {},
     onRunDiagnostics: () -> Unit
@@ -1938,6 +1946,20 @@ private fun DiagnosticsPanel(
                 isSelected = false,
                 onClick = { if (!sessionInfo.isResettingSession) onResetSession() },
                 testTag = "diagnostics_reset_session_button"
+            )
+            XuperTvPillButton(
+                text = "DoH (Seguro)",
+                icon = Icons.Filled.Security,
+                isSelected = dnsMode != "system",
+                onClick = { onSetDnsMode("doh") },
+                testTag = "diagnostics_dns_doh_button"
+            )
+            XuperTvPillButton(
+                text = "DNS directo",
+                icon = Icons.Filled.Dns,
+                isSelected = dnsMode == "system",
+                onClick = { onSetDnsMode("system") },
+                testTag = "diagnostics_dns_direct_button"
             )
         }
 
@@ -2068,7 +2090,7 @@ private fun DiagnosticsPanel(
                     }
                     HorizontalDivider(color = CinemaBorder.copy(alpha = 0.6f))
                     Text(
-                        text = "Modo: ${sessionInfo.modeLabel} · Versión portal: ${sessionInfo.apkVersion}",
+                        text = "Modo: ${sessionInfo.modeLabel} · Versión portal: ${sessionInfo.apkVersion} · DNS: ${if (dnsMode == "system") "Directo" else "DoH (Seguro)"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextPrimary
                     )

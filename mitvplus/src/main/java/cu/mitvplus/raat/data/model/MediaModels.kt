@@ -84,7 +84,8 @@ data class SubtitleTrackInfo(
 
 data class BackupStreamUrl(
     val url: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val cdnType: String = ""
 )
 
 data class ResolvedStream(
@@ -96,6 +97,7 @@ data class ResolvedStream(
     val subtitles: List<SubtitleTrackInfo> = emptyList(),
     val backupUrls: List<BackupStreamUrl> = emptyList(),
     val sourceLabel: String = "HD",
+    val cdnType: String = "",
     val sponsorSegments: List<cu.mitvplus.raat.data.youtube.SponsorSegment> = emptyList(),
     val isYouTube: Boolean = false,
     val youtubeVideoId: String = "",
@@ -333,7 +335,8 @@ data class UserPreferencesState(
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val seasonalThemeMode: SeasonalThemeMode = SeasonalThemeMode.AUTO,
     val installedM3uSources: List<M3uAddonSource> = emptyList(),
-    val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList()
+    val youtubeSubscriptions: List<cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription> = emptyList(),
+    val dnsMode: String = "auto"
 ) {
     fun effectivePreferencesForVod(mediaId: String): UserPreferencesState {
         val ov = perTitleAudioSubOverrides[mediaId] ?: return this

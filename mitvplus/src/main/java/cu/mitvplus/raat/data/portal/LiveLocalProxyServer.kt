@@ -212,10 +212,13 @@ object LiveLocalProxyServer {
     ): String {
         val p = ensureStarted()
         val is247 = Regex("""24[\s/\-]?7""", RegexOption.IGNORE_CASE).containsMatchIn(channelName)
-        val backups = backupUrls.mapNotNull { b ->
-            val u = b.url.trim()
-            if (u.isEmpty()) null else BackupEntry(u, b.headers)
-        }
+        val backups = backupUrls
+            .withIndex()
+            .sortedBy { (idx, b) -> (if (b.cdnType == "1") 0 else 1) * 1000 + idx }
+            .mapNotNull { (_, b) ->
+                val u = b.url.trim()
+                if (u.isEmpty()) null else BackupEntry(u, b.headers)
+            }
         val host = parseHost(url)
         var initialIp = ""
         if (host.isNotEmpty() && !DnsXResolver.isIpv4(host)) {
@@ -400,13 +403,16 @@ object LiveLocalProxyServer {
     )
 
     private fun canonicalSegKey(cdnKey: String, rawSegUrl: String): String {
-        val noQuery = rawSegUrl.substringBefore('?').substringBefore('#').trim()
-        val fileName = noQuery.substringAfterLast('/', "")
+        val noHash = rawSegUrl.substringBefore('#').trim()
+        val noQuery = noHash.substringBefore('?')
+        val path = runCatching { URI(noQuery).rawPath }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: noQuery
+        val fileName = path.substringAfterLast('/', "")
         val hasDigits = fileName.any { it.isDigit() }
         return if (fileName.isNotEmpty() && hasDigits) {
-            "$cdnKey|$fileName"
+            "$cdnKey|$path"
         } else {
-            "$cdnKey|${rawSegUrl.substringBefore('#').trim()}"
+            "$cdnKey|$noHash"
         }
     }
 

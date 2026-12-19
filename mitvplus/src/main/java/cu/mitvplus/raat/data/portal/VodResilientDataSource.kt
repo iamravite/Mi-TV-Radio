@@ -21,7 +21,8 @@ import java.util.Locale
 data class VodMirrorEndpoint(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
-    val factory: DataSource.Factory? = null
+    val factory: DataSource.Factory? = null,
+    val cdnType: String = ""
 )
 
 /**
@@ -61,11 +62,18 @@ class VodResilientDataSourceFactory(
             primaryUrl: String,
             primaryHeaders: Map<String, String>,
             backupUrls: List<BackupStreamUrl>,
+            primaryCdnType: String = "",
             isHostDegraded: (String) -> Boolean = { VodMediaCache.isVodCdnHostDegraded(it) }
         ): List<VodMirrorEndpoint> {
             val all = buildList {
                 if (primaryUrl.isNotBlank()) {
-                    add(VodMirrorEndpoint(url = primaryUrl.trim(), headers = primaryHeaders))
+                    add(
+                        VodMirrorEndpoint(
+                            url = primaryUrl.trim(),
+                            headers = primaryHeaders,
+                            cdnType = primaryCdnType
+                        )
+                    )
                 }
                 backupUrls.forEach { b ->
                     val clean = b.url.trim()
@@ -73,7 +81,8 @@ class VodResilientDataSourceFactory(
                         add(
                             VodMirrorEndpoint(
                                 url = clean,
-                                headers = b.headers.ifEmpty { primaryHeaders }
+                                headers = b.headers.ifEmpty { primaryHeaders },
+                                cdnType = b.cdnType
                             )
                         )
                     }
@@ -82,10 +91,16 @@ class VodResilientDataSourceFactory(
             if (all.size <= 1) return all
             return all.withIndex()
                 .sortedBy { (idx, endpoint) ->
+                    val isType1 = endpoint.cdnType == "1"
+                    val degraded = isHostDegraded(endpoint.url)
+                    val proven = !degraded && VodMediaCache.isVodCdnHostProven(endpoint.url)
                     val tier = when {
-                        isHostDegraded(endpoint.url) -> 2
-                        VodMediaCache.isVodCdnHostProven(endpoint.url) -> 0
-                        else -> 1
+                        !degraded && isType1 && proven -> 0
+                        !degraded && isType1 -> 1
+                        !degraded && proven -> 2
+                        !degraded -> 3
+                        isType1 -> 4
+                        else -> 5
                     }
                     tier * 1000 + idx
                 }

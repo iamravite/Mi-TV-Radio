@@ -102,7 +102,7 @@ class MagisPortalClient(
         private const val KEY_HEX = "db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
-        private const val APK_VERSION = "49920"
+        private const val APK_VERSION = "43404"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -1821,6 +1821,21 @@ class MagisPortalClient(
         trackIndex: Int? = null,
         force: Boolean = false
     ): Result<ResolvedStream> = withContext(Dispatchers.IO) {
+        // Primary path: XuperSwitch 0.14.1 Ranger VOD (/slb/v11/vod, apk_version = 43404, cdn_type == "1" priority).
+        val switchResult = liveClient.resolveVod(
+            contentId = contentId,
+            seriesContentId = seriesContentId,
+            preferredHeight = preferredHeight,
+            trackIndex = trackIndex,
+            force = force
+        )
+        if (switchResult.isSuccess) {
+            return@withContext switchResult
+        }
+        val switchErr = switchResult.exceptionOrNull()
+        if (switchErr is CancellationException) throw switchErr
+
+        // Fallback path: legacy direct VOD CDN resolution (also prioritizing cdn_type == "1").
         runCatching {
             ensureSession()
             val (playData, slb) = coroutineScope {
@@ -1850,12 +1865,12 @@ class MagisPortalClient(
                     val nonDegradedBases = cdn.bases.filterNot { VodMediaCache.isVodCdnHostDegraded(it) }
                     val basePool = if (nonDegradedBases.isNotEmpty()) nonDegradedBases else cdn.bases
                     val sortedBases = basePool.withIndex()
-                        .sortedBy { (idx, base) -> VodMediaCache.vodHostTier(base) * 1000 + idx }
+                        .sortedBy { (idx, base) -> VodMediaCache.vodMirrorPriorityKey(base, cdn.cdnType) * 1000 + idx }
                         .map { it.value }
                     cdn.copy(bases = sortedBases)
                 }
                 .withIndex()
-                .sortedBy { (idx, cdn) -> VodMediaCache.vodHostTier(cdn.bases.firstOrNull()) * 1000 + idx }
+                .sortedBy { (idx, cdn) -> VodMediaCache.vodMirrorPriorityKey(cdn.bases.firstOrNull(), cdn.cdnType) * 1000 + idx }
                 .map { it.value }
 
             fun makeHeaders(auth: String) = mapOf(
@@ -1897,7 +1912,11 @@ class MagisPortalClient(
             cdns.forEachIndexed { cIdx, cdn ->
                 cdn.bases.forEachIndexed { bIdx, base ->
                     if (!(cIdx == 0 && bIdx == 0)) {
-                        backups += BackupStreamUrl(url = "$base$pathSuffix", headers = makeHeaders(cdn.auth))
+                        backups += BackupStreamUrl(
+                            url = "$base$pathSuffix",
+                            headers = makeHeaders(cdn.auth),
+                            cdnType = cdn.cdnType
+                        )
                     }
                 }
             }
@@ -1918,7 +1937,8 @@ class MagisPortalClient(
                 selectedTrackIndex = chosenIdx,
                 subtitles = subtitles,
                 backupUrls = backups,
-                sourceLabel = "HD"
+                sourceLabel = if (cdns.first().cdnType == "1") "SLB Tipo 1" else "HD",
+                cdnType = cdns.first().cdnType
             )
         }.also {
             if (it.exceptionOrNull() is CancellationException) throw it.exceptionOrNull()!!
@@ -2068,7 +2088,7 @@ class MagisPortalClient(
         }
     }
 
-    private data class VodCdn(val bases: List<String>, val auth: String)
+    private data class VodCdn(val bases: List<String>, val auth: String, val cdnType: String = "")
 
     private fun withHttpsScheme(addr: String): String {
         val trimmed = addr.trim().trimEnd('/').replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
@@ -2083,6 +2103,7 @@ class MagisPortalClient(
             for (i in 0 until cdnList.length()) {
                 val cdn = cdnList.optJSONObject(i) ?: continue
                 if (cdn.optString("tag").trim() != "vod") continue
+                val cdnType = cdn.optString("cdn_type").trim()
                 val urls = cdn.optJSONArray("url_list") ?: continue
                 for (j in 0 until urls.length()) {
                     val uObj = urls.optJSONObject(j) ?: continue
@@ -2099,7 +2120,7 @@ class MagisPortalClient(
                             val sp = withHttpsScheme(spared)
                             if (sp !in bases) bases += sp
                         }
-                        out += VodCdn(bases, uStr)
+                        out += VodCdn(bases, uStr, cdnType)
                         break
                     }
                 }

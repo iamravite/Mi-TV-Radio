@@ -174,21 +174,50 @@ object VodMediaCache {
         else -> 1
     }
 
+    /**
+     * Ranks VOD mirrors so healthy `cdn_type == "1"` servers always keep priority over
+     * non-"1" servers, while still preferring proven hosts and failing over past degraded ones.
+     */
+    fun vodMirrorPriorityKey(
+        urlOrHost: String?,
+        cdnType: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        val isType1 = cdnType == "1"
+        val degraded = isVodCdnHostDegraded(urlOrHost, nowMs)
+        val proven = !degraded && isVodCdnHostProven(urlOrHost, nowMs)
+        return when {
+            !degraded && isType1 && proven -> 0
+            !degraded && isType1 -> 1
+            !degraded && proven -> 2
+            !degraded -> 3
+            isType1 -> 4
+            else -> 5
+        }
+    }
+
     fun reorderHealthyMirrors(stream: ResolvedStream): ResolvedStream {
         if (stream.isYouTube || stream.backupUrls.isEmpty()) return stream
         val all = buildList {
-            add(cu.mitvplus.raat.data.model.BackupStreamUrl(url = stream.url, headers = stream.headers))
+            add(
+                cu.mitvplus.raat.data.model.BackupStreamUrl(
+                    url = stream.url,
+                    headers = stream.headers,
+                    cdnType = stream.cdnType
+                )
+            )
             addAll(stream.backupUrls)
         }
         val sorted = all.withIndex()
-            .sortedBy { (idx, entry) -> vodHostTier(entry.url) * 1000 + idx }
+            .sortedBy { (idx, entry) -> vodMirrorPriorityKey(entry.url, entry.cdnType) * 1000 + idx }
             .map { it.value }
         val newPrimary = sorted.first()
-        if (newPrimary.url == stream.url) return stream
+        if (newPrimary.url == stream.url && newPrimary.cdnType == stream.cdnType) return stream
         return stream.copy(
             url = newPrimary.url,
             headers = newPrimary.headers.ifEmpty { stream.headers },
-            backupUrls = sorted.drop(1)
+            backupUrls = sorted.drop(1),
+            cdnType = newPrimary.cdnType
         )
     }
 
@@ -522,6 +551,7 @@ object VodMediaCache {
         bypassCache: Boolean = false,
         targetHeaders: Map<String, String> = emptyMap(),
         backupMirrors: List<BackupStreamUrl> = emptyList(),
+        primaryCdnType: String = "",
         resilientHttpClient: OkHttpClient? = null,
         userAgent: String = "",
         transferListener: TransferListener? = null
@@ -541,7 +571,8 @@ object VodMediaCache {
             val orderedMirrors = VodResilientDataSourceFactory.buildOrderedMirrors(
                 primaryUrl = targetUrl,
                 primaryHeaders = targetHeaders,
-                backupUrls = backupMirrors
+                backupUrls = backupMirrors,
+                primaryCdnType = primaryCdnType
             )
             val fallbackClient = resilientHttpClient ?: DnsXResolver.playerVodStreamOkHttpClient()
             val resolvedUa = userAgent.ifBlank {
@@ -753,7 +784,8 @@ object VodMediaCache {
             val orderedMirrors = VodResilientDataSourceFactory.buildOrderedMirrors(
                 primaryUrl = targetUrl,
                 primaryHeaders = targetHeaders,
-                backupUrls = backupMirrors
+                backupUrls = backupMirrors,
+                primaryCdnType = stream.cdnType
             )
             val httpFactory: DataSource.Factory = if (YouTubeStrategyHealth.isYouTubeProgressiveCdnUrl(targetUrl) || orderedMirrors.isEmpty()) {
                 OkHttpDataSource.Factory(httpClient).apply {

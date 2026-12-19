@@ -35,7 +35,7 @@ internal object PlayerSettingsSupport {
         RegexOption.IGNORE_CASE
     )
     private val BITRATE_REGEX = Regex("""\b\d+(?:[.,]\d+)?\s*(?:mbps|kbps|bps)\b""", RegexOption.IGNORE_CASE)
-    private val CHANNEL_LAYOUT_REGEX = Regex("""\b\d+(?:\.\d+)?\s*(?:ch)?\b""", RegexOption.IGNORE_CASE)
+    private val CHANNEL_LAYOUT_REGEX = Regex("""\b(?:\d+(?:\.\d+)?\s*ch|2\.0|2\.1|5\.1|6\.1|7\.1)\b""", RegexOption.IGNORE_CASE)
     private val RESOLUTION_TOKEN_REGEX = Regex("""\b(?:2160|1440|1080|720|576|480|360|240)p\b""", RegexOption.IGNORE_CASE)
 
     fun toTestTagSlug(raw: String): String {
@@ -358,15 +358,20 @@ internal object PlayerSettingsSupport {
             }
 
             if (pool.size > 1) {
-                val countsByHeight = pool.groupingBy { it.value.heightPx }.eachCount()
-                val seenByHeight = mutableMapOf<Int, Int>()
-                return pool.map { (origIdx, variant) ->
-                    val hCount = countsByHeight[variant.heightPx] ?: 1
-                    val ord = (seenByHeight[variant.heightPx] ?: 0) + 1
-                    seenByHeight[variant.heightPx] = ord
-                    val suffix = if (hCount > 1) "Opción $ord" else ""
+                val baseLabels = pool.map { (_, variant) ->
+                    friendlyQualityLabel(variant.heightPx, variant.label)
+                }
+                val countsByBase = baseLabels.groupingBy { it.lowercase() }.eachCount()
+                val seenByBase = mutableMapOf<String, Int>()
+                return pool.mapIndexed { pos, (origIdx, variant) ->
+                    val base = baseLabels[pos]
+                    val key = base.lowercase()
+                    val bCount = countsByBase[key] ?: 1
+                    val ord = (seenByBase[key] ?: 0) + 1
+                    seenByBase[key] = ord
+                    val finalLabel = if (bCount > 1) "$base · Opción $ord" else base
                     UnifiedQualityOption(
-                        label = friendlyQualityLabel(variant.heightPx, variant.label, suffix),
+                        label = finalLabel,
                         heightPx = variant.heightPx,
                         isSelected = origIdx == activeVariantIdx,
                         testTag = "quality_variant_${variant.heightPx}_$origIdx",

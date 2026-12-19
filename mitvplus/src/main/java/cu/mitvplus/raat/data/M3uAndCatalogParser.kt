@@ -196,12 +196,34 @@ object M3uAndCatalogParser {
     private val TOPIC_CULTURE = Regex("""(?i)(?:\bDISCOVERY\b|\bNAT\s*GEO\b|\bNATIONAL\s*GEOGRAPHIC\b|\bHISTORY\b|\bANIMAL\s*PLANET\b|\bHGTV\b|\bODISEA\b|\bCULTURA\b|\bDOCUMENTAL\b)""")
     private val TOPIC_RELIGION = Regex("""(?i)(?:\bENLACE\b|\bEWTN\b|\bTBN\b|\bESNE\b|\bMARIA\s*VISION\b|\bRELIGIO|\bCRISTIAN)""")
 
+    private val GENERIC_CHANNEL_CATEGORIES = setOf(
+        "todos",
+        "todo",
+        "all",
+        "general",
+        "channellist",
+        "channel list",
+        "channel_list",
+        "lista",
+        "lista de canales",
+        "canales",
+        "live",
+        "tv",
+        "tv en vivo",
+        "sin categoria",
+        "varios",
+        "otros",
+        "default"
+    )
+
+    fun isGenericChannelCategory(category: String): Boolean {
+        val norm = normalizeForSearch(category)
+        return norm.isEmpty() || norm in GENERIC_CHANNEL_CATEGORIES
+    }
+
     fun inferChannelCategory(name: String, originalCategory: String): String {
         val cleanCat = originalCategory.trim()
-        if (cleanCat.isNotBlank() &&
-            !cleanCat.equals("Todos", ignoreCase = true) &&
-            !cleanCat.equals("General", ignoreCase = true)
-        ) {
+        if (!isGenericChannelCategory(cleanCat)) {
             return cleanCat
         }
         return when {
@@ -232,7 +254,7 @@ object M3uAndCatalogParser {
             TOPIC_CULTURE.containsMatchIn(name) -> "Cultura"
             TOPIC_RELIGION.containsMatchIn(name) -> "Religioso"
             name.contains("24/7") -> "24/7"
-            else -> cleanCat.ifBlank { "General" }
+            else -> if (isGenericChannelCategory(cleanCat)) "TV en vivo" else cleanCat
         }
     }
 

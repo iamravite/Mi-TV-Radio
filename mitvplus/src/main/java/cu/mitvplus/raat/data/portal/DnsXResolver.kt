@@ -169,6 +169,7 @@ object DnsXResolver : Dns {
     private val youtubeVodClientInit = AtomicBoolean(false)
     private val downloadClientInit = AtomicBoolean(false)
     private val livePlayerClientInit = AtomicBoolean(false)
+    private val directLiveHlsClientInit = AtomicBoolean(false)
 
     private val _networkChangeVersion = MutableStateFlow(0L)
     val networkChangeVersion: StateFlow<Long> = _networkChangeVersion.asStateFlow()
@@ -194,6 +195,19 @@ object DnsXResolver : Dns {
     private fun now(): Long = System.currentTimeMillis()
 
     fun mode(): String = mode
+
+    fun setMode(newMode: String) {
+        val normalized = when (newMode.trim().lowercase()) {
+            "system", "direct", "directo" -> "system"
+            "doh", "secure", "seguro" -> "doh"
+            else -> "auto"
+        }
+        if (mode == normalized) return
+        mode = normalized
+        dohDownUntil = 0L
+        providerDown.clear()
+        clearCache()
+    }
 
     fun isIpv4(host: String?): Boolean = ipv4Regex.matches(host.orEmpty().trim())
 
@@ -802,10 +816,12 @@ object DnsXResolver : Dns {
             }
 
             fun fallback(dohError: Throwable?): Result<ResolveResult> {
-                val bootstrapIps = STATIC_BOOTSTRAP[clean]
-                if (!bootstrapIps.isNullOrEmpty()) {
-                    val sb = keep(clean, bootstrapIps, "static", STATIC_TTL_MS)
-                    return Result.success(ResolveResult(clean, sb.ips, sb.source, sb.at))
+                if (mode != "system") {
+                    val bootstrapIps = STATIC_BOOTSTRAP[clean]
+                    if (!bootstrapIps.isNullOrEmpty()) {
+                        val sb = keep(clean, bootstrapIps, "static", STATIC_TTL_MS)
+                        return Result.success(ResolveResult(clean, sb.ips, sb.source, sb.at))
+                    }
                 }
                 if (mode == "doh" || dohOnly) {
                     return Result.failure(dohError ?: UnknownHostException("DoH sin respuesta"))
@@ -813,6 +829,11 @@ object DnsXResolver : Dns {
                 val sysRes = systemLookup(clean)
                 val sysIps = sysRes.getOrNull()
                 if (sysIps == null || sysIps.isEmpty()) {
+                    val bootstrapIps = STATIC_BOOTSTRAP[clean]
+                    if (!bootstrapIps.isNullOrEmpty()) {
+                        val sb = keep(clean, bootstrapIps, "static", STATIC_TTL_MS)
+                        return Result.success(ResolveResult(clean, sb.ips, sb.source, sb.at))
+                    }
                     return Result.failure(dohError ?: sysRes.exceptionOrNull() ?: UnknownHostException("DNS sin respuesta"))
                 }
                 val s = keep(clean, sysIps, "system", SYSTEM_CACHE_MS)
@@ -971,6 +992,8 @@ object DnsXResolver : Dns {
 
     fun playerStreamOkHttpClient(): OkHttpClient = livePlayerStreamClient
 
+    fun directLiveHlsOkHttpClient(): OkHttpClient = directLiveHlsClient
+
     fun playerVodStreamOkHttpClient(): OkHttpClient = vodPlayerStreamClient
 
     fun youtubeVodStreamOkHttpClient(): OkHttpClient = youtubeVodPlayerStreamClient
@@ -984,15 +1007,19 @@ object DnsXResolver : Dns {
         if (livePlayerClientInit.get()) {
             runCatching { livePlayerStreamClient.dispatcher.cancelAll() }
         }
+        if (directLiveHlsClientInit.get()) {
+            runCatching { directLiveHlsClient.dispatcher.cancelAll() }
+        }
     }
 
     fun cancelAndCloseLiveStreamConnections() {
         cancelLiveStreamCalls()
-        if (livePlayerClientInit.get()) {
-            runCatching {
-                socketTeardownExecutor.execute {
-                    runCatching { livePlayerStreamClient.connectionPool.evictAll() }
-                }
+        socketTeardownExecutor.execute {
+            if (livePlayerClientInit.get()) {
+                runCatching { livePlayerStreamClient.connectionPool.evictAll() }
+            }
+            if (directLiveHlsClientInit.get()) {
+                runCatching { directLiveHlsClient.connectionPool.evictAll() }
             }
         }
     }
@@ -1000,6 +1027,7 @@ object DnsXResolver : Dns {
     fun cancelPlayerStreamCalls() {
         LiveLocalProxyServer.abortMedia()
         if (livePlayerClientInit.get()) runCatching { livePlayerStreamClient.dispatcher.cancelAll() }
+        if (directLiveHlsClientInit.get()) runCatching { directLiveHlsClient.dispatcher.cancelAll() }
         if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.dispatcher.cancelAll() }
         if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.dispatcher.cancelAll() }
     }
@@ -1059,6 +1087,7 @@ object DnsXResolver : Dns {
                 if (portalClientInit.get()) runCatching { portalClient.connectionPool.evictAll() }
                 if (imageClientInit.get()) runCatching { imageClient.connectionPool.evictAll() }
                 if (livePlayerClientInit.get()) runCatching { livePlayerStreamClient.connectionPool.evictAll() }
+                if (directLiveHlsClientInit.get()) runCatching { directLiveHlsClient.connectionPool.evictAll() }
                 if (vodPlayerClientInit.get()) runCatching { vodPlayerStreamClient.connectionPool.evictAll() }
                 if (youtubeVodClientInit.get()) runCatching { youtubeVodPlayerStreamClient.connectionPool.evictAll() }
             }
@@ -1230,6 +1259,22 @@ object DnsXResolver : Dns {
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
+            .build()
+    }
+
+    private val directLiveHlsClient: OkHttpClient by lazy {
+        directLiveHlsClientInit.set(true)
+        OkHttpClient.Builder()
+            .dns(this)
+            .dispatcher(buildBoundedDispatcher(maxTotal = 24, maxPerHost = 12))
+            .connectionPool(ConnectionPool(16, 180, TimeUnit.SECONDS))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 
