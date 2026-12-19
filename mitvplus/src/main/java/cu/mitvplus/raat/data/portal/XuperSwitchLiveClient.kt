@@ -325,7 +325,8 @@ class XuperSwitchLiveClient(
     private fun executeRequest(
         url: String,
         postBody: String? = null,
-        rangerId: String = ""
+        rangerId: String = "",
+        apkVersion: String = XuperRangerCodec.APK_VERSION
     ): Result<String> {
         val isResolver = postBody == null && rangerId.isNotEmpty()
         if (!XuperRangerCodec.isValidSource(url) ||
@@ -341,8 +342,8 @@ class XuperSwitchLiveClient(
             if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
                 builder.header("apk", XuperRangerCodec.APP_ID)
             }
-            if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
-                builder.header("apkVer", XuperRangerCodec.APK_VERSION)
+            if (XuperRangerCodec.isValidHeaderValue(apkVersion)) {
+                builder.header("apkVer", apkVersion)
             }
             builder.header("spkgVer", XuperRangerCodec.SPKG_VER)
         } else {
@@ -353,8 +354,8 @@ class XuperSwitchLiveClient(
                 if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APP_ID)) {
                     builder.header("App", XuperRangerCodec.APP_ID)
                 }
-                if (XuperRangerCodec.isValidHeaderValue(XuperRangerCodec.APK_VERSION)) {
-                    builder.header("App-Version", XuperRangerCodec.APK_VERSION)
+                if (XuperRangerCodec.isValidHeaderValue(apkVersion)) {
+                    builder.header("App-Version", apkVersion)
                 }
                 if (XuperRangerCodec.isValidHeaderValue(rangerId)) {
                     builder.header("Ranger-Id", rangerId)
@@ -393,13 +394,17 @@ class XuperSwitchLiveClient(
         keyBase64: String,
         common: JSONObject,
         route: String,
-        payload: JSONObject
+        payload: JSONObject,
+        apkVersion: String = XuperRangerCodec.APK_VERSION
     ): JSONObject {
         val merged = JSONObject(payload.toString())
         val keys = common.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             merged.put(k, common.get(k))
+        }
+        if (apkVersion != XuperRangerCodec.APK_VERSION) {
+            merged.put("apkVersion", apkVersion)
         }
         val encoded = XuperRangerCodec.encodeRequest(merged.toString(), keyBase64)
             ?: throw LivePortalException("encode", "No se pudo preparar la solicitud.")
@@ -411,7 +416,7 @@ class XuperSwitchLiveClient(
             var base = hostRaw.trim().trimEnd('/')
             if (base.isEmpty()) continue
             if (!base.startsWith("https://")) base = "https://$base"
-            val result = executeRequest(url = "$base$route", postBody = encoded)
+            val result = executeRequest(url = "$base$route", postBody = encoded, apkVersion = apkVersion)
             if (result.isSuccess) {
                 body = result.getOrNull()
                 break
@@ -1475,7 +1480,12 @@ class XuperSwitchLiveClient(
                         continue
                     }
 
-                    val bodyResult = executeRequest(url = endpoint, postBody = null, rangerId = rangerId)
+                    val bodyResult = executeRequest(
+                        url = endpoint,
+                        postBody = null,
+                        rangerId = rangerId,
+                        apkVersion = XuperRangerCodec.VOD_APK_VERSION
+                    )
                     val body = bodyResult.getOrElse { err ->
                         lastStatus = "Ranger/CDN: ${err.message}"
                         continue
@@ -1599,7 +1609,8 @@ class XuperSwitchLiveClient(
                     keyBase64 = s.keyBase64,
                     common = s.common,
                     route = "/api/portalCore/v10/startPlayVOD",
-                    payload = payload
+                    payload = payload,
+                    apkVersion = XuperRangerCodec.VOD_APK_VERSION
                 ).also { fetched ->
                     vodPlayCache[cacheKey] = CachedEntry(now, fetched)
                 }

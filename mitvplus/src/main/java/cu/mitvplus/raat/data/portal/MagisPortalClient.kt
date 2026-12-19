@@ -103,6 +103,7 @@ class MagisPortalClient(
         private const val PORTAL_CODE = "masnew"
         private const val APP_ID = "com.android.msandroid"
         private const val APK_VERSION = "43404"
+        private const val VOD_APK_VERSION = "49920"
         private const val SPKG_VER = "2024-12-06 10:43:45_33_13_"
         private const val CLIENT_META_SALT = "213f24ac-14b7-4c03-a209-383ead1b014f"
         private const val USER_AGENT = "okhttp/3.12.12"
@@ -1878,7 +1879,7 @@ class MagisPortalClient(
                 "Content-License" to license,
                 "User-Agent" to UA_CDN,
                 "App" to APP_ID,
-                "App-Version" to APK_VERSION
+                "App-Version" to VOD_APK_VERSION
             )
 
             // Build selectable multi-resolution variants for every track returned by the portal
