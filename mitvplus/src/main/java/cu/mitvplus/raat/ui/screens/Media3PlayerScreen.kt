@@ -94,6 +94,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -235,6 +236,7 @@ import cu.mitvplus.raat.ui.theme.XuperCrimson
 import cu.mitvplus.raat.ui.theme.XuperCrimsonBright
 import cu.mitvplus.raat.ui.theme.XuperCrimsonDark
 import cu.mitvplus.raat.ui.theme.XuperGold
+import cu.mitvplus.raat.ui.theme.XuperGoldDeep
 import cu.mitvplus.raat.util.CubaTimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -5303,7 +5305,252 @@ fun Media3PlayerHost(
                             }
                         }
 
-                        if (isNarrowPortrait) {
+                        @Composable
+                        fun VodMobileIconAction(
+                            icon: androidx.compose.ui.graphics.vector.ImageVector,
+                            contentDescription: String,
+                            testTag: String,
+                            onClick: () -> Unit,
+                            isPrimary: Boolean = false,
+                            isSelected: Boolean = false,
+                            isGoldAccent: Boolean = false
+                        ) {
+                            val buttonSize = if (isPrimary) 52.dp else 48.dp
+                            val bgColor = when {
+                                isPrimary -> XuperCrimsonBright
+                                isSelected && isGoldAccent -> XuperGoldDeep.copy(alpha = 0.85f)
+                                isGoldAccent -> CinemaSurfaceElevated.copy(alpha = 0.85f)
+                                isSelected -> XuperCrimsonDark.copy(alpha = 0.9f)
+                                else -> CinemaSurfaceElevated.copy(alpha = 0.78f)
+                            }
+                            val borderColor = when {
+                                isPrimary -> XuperCrimsonBright
+                                isSelected && isGoldAccent -> XuperGold
+                                isGoldAccent -> XuperGold.copy(alpha = 0.6f)
+                                isSelected -> XuperCrimsonBright
+                                else -> CinemaBorder
+                            }
+                            val iconTint = when {
+                                isPrimary -> TextPrimary
+                                isGoldAccent -> XuperGold
+                                else -> TextPrimary
+                            }
+                            Surface(
+                                onClick = onClick,
+                                shape = CircleShape,
+                                color = bgColor,
+                                border = BorderStroke(1.dp, borderColor),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(buttonSize)
+                                    .testTag(testTag)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = contentDescription,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(if (isPrimary) 26.dp else 22.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        @Composable
+                        fun VodMobileBottomActions() {
+                            val hasLeftExtras = vodInfoItem.seasons.isNotEmpty() || vodInfoItem.isYouTube
+                            if (isNarrowPortrait) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (vodInfoItem.seasons.isNotEmpty()) {
+                                        VodMobileIconAction(
+                                            icon = Icons.AutoMirrored.Filled.List,
+                                            contentDescription = "Episodios",
+                                            testTag = "player_episodes_button",
+                                            onClick = {
+                                                pendingOsdFocusTarget = "episodes"
+                                                activePopupInteractionTick += 1L
+                                                showEpisodesDrawer = true
+                                            }
+                                        )
+                                    }
+                                    VodMobileIconAction(
+                                        icon = Icons.Filled.FastRewind,
+                                        contentDescription = "Retroceder 15 segundos",
+                                        testTag = "vod_mobile_rewind_button",
+                                        onClick = { stepRelativeVodSeek(-15_000L, revealFullOsd = true) }
+                                    )
+                                    VodMobileIconAction(
+                                        icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pausa" else "Reproducir",
+                                        testTag = "player_play_pause_button",
+                                        isPrimary = true,
+                                        onClick = {
+                                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                            bumpOsd()
+                                        }
+                                    )
+                                    VodMobileIconAction(
+                                        icon = Icons.Filled.FastForward,
+                                        contentDescription = "Adelantar 15 segundos",
+                                        testTag = "vod_mobile_forward_button",
+                                        onClick = { stepRelativeVodSeek(15_000L, revealFullOsd = true) }
+                                    )
+                                    if (vodInfoItem.seasons.isNotEmpty()) {
+                                        VodMobileIconAction(
+                                            icon = Icons.Filled.SkipNext,
+                                            contentDescription = "Siguiente episodio",
+                                            testTag = "player_next_episode_button",
+                                            onClick = { playNextEpisode() }
+                                        )
+                                    } else if (vodInfoItem.isYouTube && !vodInfoItem.isYouTubeLive) {
+                                        VodMobileIconAction(
+                                            icon = Icons.Filled.Download,
+                                            contentDescription = "Descargar",
+                                            testTag = "player_youtube_download_btn",
+                                            isGoldAccent = true,
+                                            onClick = {
+                                                activePopupInteractionTick += 1L
+                                                showYouTubeDownloadModal = true
+                                                onOpenYouTubeDownloadFormats(vodInfoItem)
+                                            }
+                                        )
+                                    }
+                                    VodMobileIconAction(
+                                        icon = Icons.Filled.Settings,
+                                        contentDescription = "Ajustes",
+                                        testTag = "player_settings_button",
+                                        onClick = {
+                                            pendingOsdFocusTarget = "settings"
+                                            activePopupInteractionTick += 1L
+                                            showPlayerSettingsModal = true
+                                        }
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (hasLeftExtras) {
+                                            if (vodInfoItem.seasons.isNotEmpty()) {
+                                                VodMobileIconAction(
+                                                    icon = Icons.AutoMirrored.Filled.List,
+                                                    contentDescription = "Episodios",
+                                                    testTag = "player_episodes_button",
+                                                    onClick = {
+                                                        pendingOsdFocusTarget = "episodes"
+                                                        activePopupInteractionTick += 1L
+                                                        showEpisodesDrawer = true
+                                                    }
+                                                )
+                                            }
+                                            if (vodInfoItem.isYouTube) {
+                                                VodMobileIconAction(
+                                                    icon = if (isYouTubeSubscribed) Icons.Filled.Check else Icons.Filled.Add,
+                                                    contentDescription = if (isYouTubeSubscribed) "Suscrito" else "Suscribirse",
+                                                    testTag = "player_youtube_subscribe_btn",
+                                                    isSelected = isYouTubeSubscribed,
+                                                    isGoldAccent = isYouTubeSubscribed,
+                                                    onClick = {
+                                                        onToggleYouTubeSubscribe(
+                                                            vodInfoItem.youtubeChannelId,
+                                                            vodInfoItem.youtubeChannelHandle,
+                                                            vodInfoItem.youtubeChannelName,
+                                                            ""
+                                                        )
+                                                        bumpOsd()
+                                                    }
+                                                )
+                                                if (!vodInfoItem.isYouTubeLive) {
+                                                    VodMobileIconAction(
+                                                        icon = Icons.Filled.Download,
+                                                        contentDescription = "Descargar",
+                                                        testTag = "player_youtube_download_btn",
+                                                        isGoldAccent = true,
+                                                        onClick = {
+                                                            activePopupInteractionTick += 1L
+                                                            showYouTubeDownloadModal = true
+                                                            onOpenYouTubeDownloadFormats(vodInfoItem)
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        VodMobileIconAction(
+                                            icon = Icons.Filled.FastRewind,
+                                            contentDescription = "Retroceder 15 segundos",
+                                            testTag = "vod_mobile_rewind_button",
+                                            onClick = { stepRelativeVodSeek(-15_000L, revealFullOsd = true) }
+                                        )
+                                        VodMobileIconAction(
+                                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (isPlaying) "Pausa" else "Reproducir",
+                                            testTag = "player_play_pause_button",
+                                            isPrimary = true,
+                                            onClick = {
+                                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                                bumpOsd()
+                                            }
+                                        )
+                                        VodMobileIconAction(
+                                            icon = Icons.Filled.FastForward,
+                                            contentDescription = "Adelantar 15 segundos",
+                                            testTag = "vod_mobile_forward_button",
+                                            onClick = { stepRelativeVodSeek(15_000L, revealFullOsd = true) }
+                                        )
+                                        if (vodInfoItem.seasons.isNotEmpty()) {
+                                            VodMobileIconAction(
+                                                icon = Icons.Filled.SkipNext,
+                                                contentDescription = "Siguiente episodio",
+                                                testTag = "player_next_episode_button",
+                                                onClick = { playNextEpisode() }
+                                            )
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        VodMobileIconAction(
+                                            icon = Icons.Filled.Settings,
+                                            contentDescription = "Ajustes",
+                                            testTag = "player_settings_button",
+                                            onClick = {
+                                                pendingOsdFocusTarget = "settings"
+                                                activePopupInteractionTick += 1L
+                                                showPlayerSettingsModal = true
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isMobile) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                VodBottomInfoRow(modifier = Modifier.fillMaxWidth())
+                                VodMobileBottomActions()
+                            }
+                        } else if (isNarrowPortrait) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -6433,29 +6680,48 @@ fun Media3PlayerHost(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     unifiedQualityOptions.forEachIndexed { idx, opt ->
-                                        XuperTvPillButton(
-                                            text = opt.label,
-                                            icon = if (opt.isAuto) Icons.Filled.Hd else null,
-                                            isSelected = opt.isSelected,
-                                            isGoldAccent = opt.isAuto,
-                                            onClick = {
-                                                activePopupInteractionTick += 1L
-                                                when {
-                                                    opt.isAuto -> selectHlsTrack(null)
-                                                    opt.hlsTrack != null -> selectHlsTrack(opt.hlsTrack)
-                                                    opt.variantIndex != null -> {
-                                                        qualityVariants.getOrNull(opt.variantIndex)?.let { variant ->
-                                                            selectStreamVariant(variant, opt.variantIndex)
+                                        Box {
+                                            XuperTvPillButton(
+                                                text = opt.label,
+                                                icon = if (opt.isAuto) Icons.Filled.Hd else null,
+                                                isSelected = opt.isSelected,
+                                                isGoldAccent = opt.isAuto,
+                                                onClick = {
+                                                    activePopupInteractionTick += 1L
+                                                    when {
+                                                        opt.isAuto -> selectHlsTrack(null)
+                                                        opt.hlsTrack != null -> selectHlsTrack(opt.hlsTrack)
+                                                        opt.variantIndex != null -> {
+                                                            qualityVariants.getOrNull(opt.variantIndex)?.let { variant ->
+                                                                selectStreamVariant(variant, opt.variantIndex)
+                                                            }
                                                         }
                                                     }
-                                                }
-                                            },
-                                            testTag = opt.testTag,
-                                            fontSize = 12.5.sp,
-                                            minHeight = optionMinHeight,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            modifier = if (idx == 0) Modifier.focusRequester(settingsFirstOptionFocus) else Modifier
-                                        )
+                                                },
+                                                testTag = opt.testTag,
+                                                fontSize = 12.5.sp,
+                                                minHeight = optionMinHeight,
+                                                contentPadding = PaddingValues(
+                                                    start = 12.dp,
+                                                    end = if (opt.badgeNumber != null) 20.dp else 12.dp,
+                                                    top = 8.dp,
+                                                    bottom = 8.dp
+                                                ),
+                                                modifier = if (idx == 0) Modifier.focusRequester(settingsFirstOptionFocus) else Modifier
+                                            )
+                                            if (opt.badgeNumber != null) {
+                                                Text(
+                                                    text = opt.badgeNumber.toString(),
+                                                    fontSize = 9.5.sp,
+                                                    lineHeight = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (opt.isSelected) TextPrimary.copy(alpha = 0.92f) else XuperGold,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(top = 5.dp, end = 7.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

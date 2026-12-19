@@ -16,7 +16,8 @@ internal data class UnifiedQualityOption(
     val testTag: String,
     val isAuto: Boolean = false,
     val hlsTrack: DetectedVideoTrack? = null,
-    val variantIndex: Int? = null
+    val variantIndex: Int? = null,
+    val badgeNumber: Int? = null
 )
 
 internal data class UnifiedAudioOption(
@@ -317,16 +318,16 @@ internal object PlayerSettingsSupport {
                 val suffix = when {
                     sameHeightTracks.size <= 1 -> ""
                     sameHeightTracks.size == 2 -> if (ordinal == 0) "Mejor" else "Ahorro"
-                    ordinal == 0 -> "Alta"
-                    ordinal == sameHeightTracks.lastIndex -> "Ahorro"
-                    else -> "Opción ${ordinal + 1}"
+                    else -> ""
                 }
+                val hlsBadge = if (sameHeightTracks.size > 2) ordinal + 1 else null
                 out += UnifiedQualityOption(
                     label = friendlyQualityLabel(track.heightPx, track.label, suffix),
                     heightPx = track.heightPx,
                     isSelected = !manualAutoSelected && track.isSelected,
                     testTag = "quality_track_${track.heightPx}_${track.trackIndex}",
-                    hlsTrack = track
+                    hlsTrack = track,
+                    badgeNumber = hlsBadge
                 )
             }
             return out
@@ -374,13 +375,13 @@ internal object PlayerSettingsSupport {
                     val bCount = countsByBase[key] ?: 1
                     val ord = (seenByBase[key] ?: 0) + 1
                     seenByBase[key] = ord
-                    val finalLabel = if (bCount > 1) "$base · Opción $ord" else base
                     UnifiedQualityOption(
-                        label = finalLabel,
+                        label = base,
                         heightPx = effectiveHeights[pos],
                         isSelected = origIdx == activeVariantIdx,
                         testTag = "quality_variant_${effectiveHeights[pos]}_$origIdx",
-                        variantIndex = origIdx
+                        variantIndex = origIdx,
+                        badgeNumber = if (bCount > 1) ord else null
                     )
                 }
             }
