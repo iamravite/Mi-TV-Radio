@@ -1,11 +1,12 @@
 package cu.mitvplus.raat.data
 
-import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.data.portal.DnsXResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class WeatherConditionGroup {
@@ -21,19 +22,21 @@ enum class WeatherConditionGroup {
 }
 
 data class WeatherUiState(
-    val cityId: String = DEFAULT_CITY_ID,
+    val coordinates: String = DEFAULT_COORDINATES,
     val cityName: String = "",
     val tempCelsius: Int? = null,
     val conditionGroup: WeatherConditionGroup? = null,
     val description: String = "",
     val isDaytime: Boolean = true,
     val isLoading: Boolean = false,
-    val hasApiKey: Boolean = false,
     val errorMessage: String? = null,
     val updatedAtMs: Long = 0L
 ) {
     companion object {
-        const val DEFAULT_CITY_ID = "3553478" // La Habana
+        const val DEFAULT_LATITUDE = 20.86123
+        const val DEFAULT_LONGITUDE = -76.64218
+        const val DEFAULT_COORDINATES = "20.86123, -76.64218"
+        const val DEFAULT_LOCATION_NAME = "Buenaventura"
     }
 }
 
@@ -41,38 +44,87 @@ class WeatherRepository {
 
     companion object {
         private const val CACHE_TTL_MS = 20L * 60_000L
+        private const val DEFAULT_EPSILON = 0.0005
+        private val NUMBER_REGEX = Regex("""-?\d+(?:\.\d+)?""")
+
+        fun parseCoordinates(raw: String): Pair<Double, Double> {
+            val matches = NUMBER_REGEX.findAll(raw.trim()).mapNotNull { it.value.toDoubleOrNull() }.toList()
+            if (matches.size >= 2) {
+                val lat = matches[0]
+                val lon = matches[1]
+                if (lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    return lat to lon
+                }
+            }
+            return WeatherUiState.DEFAULT_LATITUDE to WeatherUiState.DEFAULT_LONGITUDE
+        }
+
+        fun formatCoordinates(lat: Double, lon: Double): String {
+            return String.format(Locale.US, "%.5f, %.5f", lat, lon)
+        }
+
+        fun normalizeCoordinates(raw: String): String {
+            val (lat, lon) = parseCoordinates(raw)
+            return formatCoordinates(lat, lon)
+        }
+
+        fun isDefaultCoordinates(lat: Double, lon: Double): Boolean {
+            return abs(lat - WeatherUiState.DEFAULT_LATITUDE) < DEFAULT_EPSILON &&
+                abs(lon - WeatherUiState.DEFAULT_LONGITUDE) < DEFAULT_EPSILON
+        }
+
+        fun sanitizeCoordinatesDraft(raw: String): String {
+            return raw.filter { it.isDigit() || it == '.' || it == '-' || it == ',' || it == ' ' }
+                .take(28)
+        }
+
+        internal fun mapWmoCode(code: Int, isDay: Boolean): Pair<WeatherConditionGroup, String> = when (code) {
+            0 -> (if (isDay) WeatherConditionGroup.CLEAR_DAY else WeatherConditionGroup.CLEAR_NIGHT) to "Despejado"
+            1 -> (if (isDay) WeatherConditionGroup.PARTLY_CLOUDY_DAY else WeatherConditionGroup.PARTLY_CLOUDY_NIGHT) to "Mayormente despejado"
+            2 -> (if (isDay) WeatherConditionGroup.PARTLY_CLOUDY_DAY else WeatherConditionGroup.PARTLY_CLOUDY_NIGHT) to "Parcialmente nublado"
+            3 -> WeatherConditionGroup.CLOUDY to "Nublado"
+            45, 48 -> WeatherConditionGroup.MIST to "Neblina"
+            51, 53, 55, 56, 57 -> WeatherConditionGroup.RAIN to "Llovizna"
+            61, 63, 65, 66, 67 -> WeatherConditionGroup.RAIN to "Lluvia"
+            71, 73, 75, 77, 85, 86 -> WeatherConditionGroup.SNOW to "Nieve"
+            80, 81, 82 -> WeatherConditionGroup.RAIN to "Chubascos"
+            95, 96, 99 -> WeatherConditionGroup.THUNDERSTORM to "Tormenta eléctrica"
+            else -> (if (isDay) WeatherConditionGroup.CLEAR_DAY else WeatherConditionGroup.CLEAR_NIGHT) to "Despejado"
+        }
     }
 
     @Volatile
-    private var cachedCityId: String = ""
+    private var cachedCoordinates: String = ""
     @Volatile
     private var cachedState: WeatherUiState? = null
 
-    fun hasConfiguredApiKey(): Boolean = BuildConfig.OPENWEATHER_API_KEY.isNotBlank()
-
     suspend fun fetchCurrentWeather(
-        rawCityId: String,
+        rawCoordinates: String,
         forceRefresh: Boolean = false
     ): WeatherUiState = withContext(Dispatchers.IO) {
-        val cityId = rawCityId.trim().filter { it.isDigit() }.ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
-        val apiKey = BuildConfig.OPENWEATHER_API_KEY.trim()
-        if (apiKey.isBlank()) {
-            return@withContext WeatherUiState(
-                cityId = cityId,
-                hasApiKey = false,
-                errorMessage = "Falta clave OPENWEATHER_API_KEY"
-            )
+        val (lat, lon) = parseCoordinates(rawCoordinates)
+        val normalized = formatCoordinates(lat, lon)
+        val displayLocation = if (isDefaultCoordinates(lat, lon)) {
+            WeatherUiState.DEFAULT_LOCATION_NAME
+        } else {
+            normalized
         }
 
         val now = System.currentTimeMillis()
         val prev = cachedState
         if (!forceRefresh && prev != null && prev.tempCelsius != null &&
-            cachedCityId == cityId && (now - prev.updatedAtMs) < CACHE_TTL_MS
+            cachedCoordinates == normalized && (now - prev.updatedAtMs) < CACHE_TTL_MS
         ) {
             return@withContext prev
         }
 
-        val url = "https://api.openweathermap.org/data/2.5/weather?id=$cityId&appid=$apiKey&units=metric&lang=es"
+        val latStr = String.format(Locale.US, "%.5f", lat)
+        val lonStr = String.format(Locale.US, "%.5f", lon)
+        val url = "https://api.open-meteo.com/v1/forecast" +
+            "?latitude=$latStr&longitude=$lonStr" +
+            "&current=temperature_2m,weather_code,is_day" +
+            "&timezone=auto"
+
         val result = runCatching {
             val req = Request.Builder()
                 .url(url)
@@ -82,83 +134,62 @@ class WeatherRepository {
             DnsXResolver.sharedOkHttpClient().newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    val apiMsg = runCatching { JSONObject(body).optString("message") }.getOrNull()
+                    val apiMsg = runCatching { JSONObject(body).optString("reason") }.getOrNull()
                     val readable = when (resp.code) {
-                        401 -> "Clave de OpenWeather inválida o inactiva"
-                        404 -> "Ciudad ID $cityId no encontrada"
-                        429 -> "Límite de consultas OpenWeather alcanzado"
+                        400 -> "Coordenadas inválidas"
+                        429 -> "Límite de consultas Open-Meteo alcanzado"
                         else -> apiMsg?.takeIf { it.isNotBlank() } ?: "Error HTTP ${resp.code}"
                     }
                     return@use WeatherUiState(
-                        cityId = cityId,
-                        hasApiKey = true,
+                        coordinates = normalized,
+                        cityName = displayLocation,
                         errorMessage = readable
                     )
                 }
                 val json = JSONObject(body)
-                val main = json.optJSONObject("main")
-                val temp = main?.optDouble("temp", Double.NaN)
+                val current = json.optJSONObject("current")
+                val temp = current?.optDouble("temperature_2m", Double.NaN)
                 if (temp == null || temp.isNaN()) {
                     return@use WeatherUiState(
-                        cityId = cityId,
-                        hasApiKey = true,
+                        coordinates = normalized,
+                        cityName = displayLocation,
                         errorMessage = "Respuesta sin temperatura"
                     )
                 }
-                val weatherArr = json.optJSONArray("weather")
-                val weatherObj = if (weatherArr != null && weatherArr.length() > 0) weatherArr.optJSONObject(0) else null
-                val conditionId = weatherObj?.optInt("id", 800) ?: 800
-                val iconCode = weatherObj?.optString("icon", "01d") ?: "01d"
-                val desc = weatherObj?.optString("description", "")
-                    ?.trim()
-                    ?.replaceFirstChar { it.uppercase() }
-                    .orEmpty()
-                val cityName = json.optString("name", "").trim()
-                val isDay = !iconCode.endsWith("n", ignoreCase = true)
-                val group = mapConditionGroup(conditionId = conditionId, isDay = isDay)
+                val weatherCode = current.optInt("weather_code", 0)
+                val isDay = current.optInt("is_day", 1) == 1
+                val (group, desc) = mapWmoCode(code = weatherCode, isDay = isDay)
 
                 WeatherUiState(
-                    cityId = cityId,
-                    cityName = cityName,
+                    coordinates = normalized,
+                    cityName = displayLocation,
                     tempCelsius = temp.roundToInt(),
                     conditionGroup = group,
                     description = desc,
                     isDaytime = isDay,
                     isLoading = false,
-                    hasApiKey = true,
                     errorMessage = null,
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
         }.getOrElse { err ->
             WeatherUiState(
-                cityId = cityId,
-                cityName = prev?.takeIf { cachedCityId == cityId }?.cityName.orEmpty(),
-                tempCelsius = prev?.takeIf { cachedCityId == cityId }?.tempCelsius,
-                conditionGroup = prev?.takeIf { cachedCityId == cityId }?.conditionGroup,
-                description = prev?.takeIf { cachedCityId == cityId }?.description.orEmpty(),
-                isDaytime = prev?.takeIf { cachedCityId == cityId }?.isDaytime ?: true,
-                hasApiKey = true,
+                coordinates = normalized,
+                cityName = prev?.takeIf { cachedCoordinates == normalized }?.cityName?.ifBlank { displayLocation }
+                    ?: displayLocation,
+                tempCelsius = prev?.takeIf { cachedCoordinates == normalized }?.tempCelsius,
+                conditionGroup = prev?.takeIf { cachedCoordinates == normalized }?.conditionGroup,
+                description = prev?.takeIf { cachedCoordinates == normalized }?.description.orEmpty(),
+                isDaytime = prev?.takeIf { cachedCoordinates == normalized }?.isDaytime ?: true,
                 errorMessage = err.message ?: "Error de red al consultar clima",
-                updatedAtMs = prev?.takeIf { cachedCityId == cityId }?.updatedAtMs ?: 0L
+                updatedAtMs = prev?.takeIf { cachedCoordinates == normalized }?.updatedAtMs ?: 0L
             )
         }
 
         if (result.tempCelsius != null) {
-            cachedCityId = cityId
+            cachedCoordinates = normalized
             cachedState = result
         }
         result
-    }
-
-    private fun mapConditionGroup(conditionId: Int, isDay: Boolean): WeatherConditionGroup = when (conditionId) {
-        in 200..299 -> WeatherConditionGroup.THUNDERSTORM
-        in 300..599 -> WeatherConditionGroup.RAIN
-        in 600..699 -> WeatherConditionGroup.SNOW
-        in 700..799 -> WeatherConditionGroup.MIST
-        800 -> if (isDay) WeatherConditionGroup.CLEAR_DAY else WeatherConditionGroup.CLEAR_NIGHT
-        801, 802 -> if (isDay) WeatherConditionGroup.PARTLY_CLOUDY_DAY else WeatherConditionGroup.PARTLY_CLOUDY_NIGHT
-        in 803..804 -> WeatherConditionGroup.CLOUDY
-        else -> if (isDay) WeatherConditionGroup.CLEAR_DAY else WeatherConditionGroup.CLEAR_NIGHT
     }
 }

@@ -191,7 +191,7 @@ data class AppUiState(
     val youtubeDownloadFormats: List<YouTubeDownloadFormat> = emptyList(),
     val isLoadingYouTubeDownloadFormats: Boolean = false,
     val youtubeDownloadFormatsError: String? = null,
-    val weatherState: WeatherUiState = WeatherUiState(hasApiKey = BuildConfig.OPENWEATHER_API_KEY.isNotBlank())
+    val weatherState: WeatherUiState = WeatherUiState()
 ) {
     val currentScreen: AppScreen
         get() = backStack.lastOrNull() ?: AppScreen.Home
@@ -284,7 +284,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lockedNovedadesHasYoutube: Boolean = false
     private var weatherRefreshJob: Job? = null
     @Volatile
-    private var lastObservedWeatherCityId: String = ""
+    private var lastObservedWeatherCoordinates: String = ""
 
     private fun cancelActivePlaybackConnections(closeLiveSockets: Boolean = false) {
         DnsXResolver.cancelPlaybackResolutionCalls()
@@ -407,17 +407,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 DnsXResolver.setMode(prefs.dnsMode)
                 DnsXResolver.setUnstableNetworkMode(prefs.unstableNetworkMode)
                 scheduleLiveProjectionRecompute(prefs)
-                if (prefs.weatherCityId != lastObservedWeatherCityId) {
-                    lastObservedWeatherCityId = prefs.weatherCityId
-                    refreshWeather(cityId = prefs.weatherCityId, forceRefresh = true)
+                if (prefs.weatherCoordinates != lastObservedWeatherCoordinates) {
+                    lastObservedWeatherCoordinates = prefs.weatherCoordinates
+                    refreshWeather(coordinates = prefs.weatherCoordinates, forceRefresh = true)
                 }
             }
         }
         viewModelScope.launch {
             while (true) {
                 delay(20L * 60_000L)
-                val targetCityId = preferences.value.weatherCityId
-                refreshWeather(cityId = targetCityId, forceRefresh = true)
+                val targetCoordinates = preferences.value.weatherCoordinates
+                refreshWeather(coordinates = targetCoordinates, forceRefresh = true)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2410,47 +2410,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setWeatherCityId(cityId: String) {
-        val clean = cityId.trim().filter { it.isDigit() }
-            .ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
-        lastObservedWeatherCityId = clean
+    fun setWeatherCoordinates(rawCoordinates: String) {
+        val clean = WeatherRepository.normalizeCoordinates(rawCoordinates)
+        lastObservedWeatherCoordinates = clean
         viewModelScope.launch {
-            prefsRepo.setWeatherCityId(clean)
-            refreshWeather(cityId = clean, forceRefresh = true)
+            prefsRepo.setWeatherCoordinates(clean)
+            refreshWeather(coordinates = clean, forceRefresh = true)
         }
     }
 
     fun refreshWeather(
-        cityId: String = preferences.value.weatherCityId,
+        coordinates: String = preferences.value.weatherCoordinates,
         forceRefresh: Boolean = true
     ) {
-        val cleanCityId = cityId.trim().filter { it.isDigit() }
-            .ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
-        if (!weatherRepo.hasConfiguredApiKey()) {
-            _uiState.update {
-                it.copy(
-                    weatherState = WeatherUiState(
-                        cityId = cleanCityId,
-                        hasApiKey = false,
-                        errorMessage = null
-                    )
-                )
-            }
-            return
-        }
+        val cleanCoordinates = WeatherRepository.normalizeCoordinates(coordinates)
         weatherRefreshJob?.cancel()
         weatherRefreshJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     weatherState = it.weatherState.copy(
-                        cityId = cleanCityId,
-                        isLoading = true,
-                        hasApiKey = true
+                        coordinates = cleanCoordinates,
+                        isLoading = true
                     )
                 )
             }
             val result = weatherRepo.fetchCurrentWeather(
-                rawCityId = cleanCityId,
+                rawCoordinates = cleanCoordinates,
                 forceRefresh = forceRefresh
             )
             _uiState.update { it.copy(weatherState = result) }

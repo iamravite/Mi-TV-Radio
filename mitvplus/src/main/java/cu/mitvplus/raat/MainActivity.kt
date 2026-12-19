@@ -988,7 +988,7 @@ fun MiTvPlusApp(
                                 subtitleBackground = subBg
                             )
                         },
-                        onSetWeatherCityId = { cityId -> viewModel.setWeatherCityId(cityId) },
+                        onSetWeatherCoordinates = { coords -> viewModel.setWeatherCoordinates(coords) },
                         onToggleM3uSource = { id -> viewModel.toggleM3uSource(id) },
                         onAddCustomM3uSource = { name, url -> viewModel.addCustomM3uSource(name, url) },
                         onRemoveM3uSource = { id -> viewModel.removeM3uSource(id) },

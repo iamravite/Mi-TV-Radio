@@ -115,6 +115,7 @@ import kotlinx.coroutines.launch
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.AppUpdateUiState
 import cu.mitvplus.raat.data.WatchHistoryHelper
+import cu.mitvplus.raat.data.WeatherRepository
 import cu.mitvplus.raat.data.WeatherUiState
 import cu.mitvplus.raat.data.model.AspectRatioMode
 import cu.mitvplus.raat.data.model.MediaItem
@@ -176,7 +177,7 @@ fun SettingsScreen(
         subColor: SubtitleColor?,
         subBg: SubtitleBackground?
     ) -> Unit,
-    onSetWeatherCityId: (String) -> Unit = {},
+    onSetWeatherCoordinates: (String) -> Unit = {},
     onToggleM3uSource: (String) -> Unit,
     onAddCustomM3uSource: (String, String) -> Unit,
     onRemoveM3uSource: (String) -> Unit,
@@ -200,7 +201,7 @@ fun SettingsScreen(
     var showCityIdKeyboard by remember { mutableStateOf(false) }
     var prevShowCityIdKeyboard by remember { mutableStateOf(false) }
     var customM3uDraft by remember { mutableStateOf("https://") }
-    var cityIdDraft by remember(preferences.weatherCityId) { mutableStateOf(preferences.weatherCityId) }
+    var coordsDraft by remember(preferences.weatherCoordinates) { mutableStateOf(preferences.weatherCoordinates) }
     var settingsRootHasFocus by remember { mutableStateOf(false) }
     var enterPanelNonce by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
@@ -391,10 +392,10 @@ fun SettingsScreen(
                         SettingsPanel.PLAYBACK -> PlaybackSettingsPanel(
                             preferences = preferences,
                             weatherState = weatherState,
-                            cityIdDraft = cityIdDraft,
-                            onCityIdDraftChange = { cityIdDraft = it },
-                            onOpenCityIdKeyboard = { showCityIdKeyboard = true },
-                            onSaveWeatherCityId = onSetWeatherCityId,
+                            coordsDraft = coordsDraft,
+                            onCoordsDraftChange = { coordsDraft = it },
+                            onOpenCoordsKeyboard = { showCityIdKeyboard = true },
+                            onSaveWeatherCoordinates = onSetWeatherCoordinates,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions
                         )
@@ -583,13 +584,13 @@ fun SettingsScreen(
                         SettingsPanel.PLAYBACK -> PlaybackSettingsPanel(
                             preferences = preferences,
                             weatherState = weatherState,
-                            cityIdDraft = cityIdDraft,
+                            coordsDraft = coordsDraft,
                             listState = playbackListState,
                             entryRequester = activeEntryRequester,
                             onFocusSidebar = { focusSidebar(SettingsPanel.PLAYBACK) },
-                            onCityIdDraftChange = { cityIdDraft = it },
-                            onOpenCityIdKeyboard = { showCityIdKeyboard = true },
-                            onSaveWeatherCityId = onSetWeatherCityId,
+                            onCoordsDraftChange = { coordsDraft = it },
+                            onOpenCoordsKeyboard = { showCityIdKeyboard = true },
+                            onSaveWeatherCoordinates = onSetWeatherCoordinates,
                             onUpdatePlayback = onUpdatePlayback,
                             onResetChannelResolutions = onResetChannelResolutions
                         )
@@ -670,12 +671,12 @@ fun SettingsScreen(
         }
 
         if (showCityIdKeyboard) {
-            TvOnScreenCityIdKeyboardDialog(
-                initialValue = cityIdDraft,
+            TvOnScreenCoordinatesKeyboardDialog(
+                initialValue = coordsDraft,
                 onConfirm = { typed ->
-                    val clean = typed.filter { it.isDigit() }.ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
-                    cityIdDraft = clean
-                    onSetWeatherCityId(clean)
+                    val clean = WeatherRepository.normalizeCoordinates(typed)
+                    coordsDraft = clean
+                    onSetWeatherCoordinates(clean)
                     showCityIdKeyboard = false
                 },
                 onCancel = { showCityIdKeyboard = false }
@@ -1015,13 +1016,13 @@ private fun SettingsGroupCard(
 private fun PlaybackSettingsPanel(
     preferences: UserPreferencesState,
     weatherState: WeatherUiState = WeatherUiState(),
-    cityIdDraft: String = preferences.weatherCityId,
+    coordsDraft: String = preferences.weatherCoordinates,
     listState: LazyListState = rememberLazyListState(),
     entryRequester: FocusRequester = remember { FocusRequester() },
     onFocusSidebar: () -> Unit = {},
-    onCityIdDraftChange: (String) -> Unit = {},
-    onOpenCityIdKeyboard: () -> Unit = {},
-    onSaveWeatherCityId: (String) -> Unit = {},
+    onCoordsDraftChange: (String) -> Unit = {},
+    onOpenCoordsKeyboard: () -> Unit = {},
+    onSaveWeatherCoordinates: (String) -> Unit = {},
     onUpdatePlayback: (
         Int?, AspectRatioMode?, Boolean?, String?, String?,
         SubtitleSize?, SubtitleColor?, SubtitleBackground?
@@ -1047,7 +1048,7 @@ private fun PlaybackSettingsPanel(
         item {
             SettingsPanelHeader(
                 title = "Reproducción y Pantalla",
-                subtitle = "Ajusta calidad, formato de imagen y ciudad del clima",
+                subtitle = "Ajusta calidad, formato de imagen y coordenadas del clima",
                 icon = Icons.Filled.DisplaySettings
             )
         }
@@ -1127,19 +1128,24 @@ private fun PlaybackSettingsPanel(
         }
 
         item {
+            val (parsedLat, parsedLon) = WeatherRepository.parseCoordinates(preferences.weatherCoordinates)
+            val badgeLabel = if (WeatherRepository.isDefaultCoordinates(parsedLat, parsedLon)) {
+                WeatherUiState.DEFAULT_LOCATION_NAME
+            } else {
+                preferences.weatherCoordinates
+            }
             SettingsGroupCard(
-                title = "Clima y Temperatura (OpenWeather)",
+                title = "Clima y Temperatura (Open-Meteo)",
                 icon = Icons.Filled.WbSunny,
-                activeBadge = "ID ${preferences.weatherCityId}"
+                activeBadge = badgeLabel
             ) {
                 val statusLine = when {
                     weatherState.tempCelsius != null -> {
-                        val loc = weatherState.cityName.ifBlank { "Ciudad ${weatherState.cityId}" }
+                        val loc = weatherState.cityName.ifBlank { weatherState.coordinates }
                         val desc = weatherState.description.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                         "Actual: $loc · ${weatherState.tempCelsius}°C$desc"
                     }
-                    weatherState.isLoading -> "Consultando temperatura actual en OpenWeather…"
-                    !weatherState.hasApiKey -> "Clave OPENWEATHER_API_KEY pendiente en secretos de compilación."
+                    weatherState.isLoading -> "Consultando temperatura actual en Open-Meteo…"
                     !weatherState.errorMessage.isNullOrBlank() -> "Error: ${weatherState.errorMessage}"
                     else -> null
                 }
@@ -1157,7 +1163,7 @@ private fun PlaybackSettingsPanel(
                 }
 
                 Text(
-                    text = "Introduce el número de ciudad (City ID) de OpenWeatherMap para mostrar el clima junto a la hora. Ej: 3553478 (La Habana).",
+                    text = "Introduce las coordenadas (latitud, longitud) para mostrar el clima junto a la hora. Por defecto: ${WeatherUiState.DEFAULT_COORDINATES} (Buenaventura, Holguín, Cuba).",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -1165,17 +1171,17 @@ private fun PlaybackSettingsPanel(
                 if (isMobile) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = cityIdDraft,
+                            value = coordsDraft,
                             onValueChange = { typed ->
-                                onCityIdDraftChange(typed.filter { it.isDigit() }.take(12))
+                                onCoordsDraftChange(WeatherRepository.sanitizeCoordinatesDraft(typed))
                             },
                             singleLine = true,
-                            placeholder = { Text("Ej: 3553478", color = TextMuted) },
+                            placeholder = { Text("Ej: ${WeatherUiState.DEFAULT_COORDINATES}", color = TextMuted) },
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
+                                keyboardType = KeyboardType.Ascii,
                                 imeAction = ImeAction.Done
                             ),
-                            keyboardActions = KeyboardActions(onDone = { onSaveWeatherCityId(cityIdDraft) }),
+                            keyboardActions = KeyboardActions(onDone = { onSaveWeatherCoordinates(coordsDraft) }),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = TextPrimary,
                                 unfocusedTextColor = TextPrimary,
@@ -1190,16 +1196,20 @@ private fun PlaybackSettingsPanel(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AppPillButton(
-                                text = "Guardar ID",
+                                text = "Guardar",
                                 isSelected = true,
-                                onClick = { onSaveWeatherCityId(cityIdDraft) },
+                                onClick = {
+                                    val clean = WeatherRepository.normalizeCoordinates(coordsDraft)
+                                    onCoordsDraftChange(clean)
+                                    onSaveWeatherCoordinates(clean)
+                                },
                                 testTag = "settings_weather_city_save"
                             )
                             AppPillButton(
-                                text = "La Habana (3553478)",
+                                text = WeatherUiState.DEFAULT_LOCATION_NAME,
                                 onClick = {
-                                    onCityIdDraftChange(WeatherUiState.DEFAULT_CITY_ID)
-                                    onSaveWeatherCityId(WeatherUiState.DEFAULT_CITY_ID)
+                                    onCoordsDraftChange(WeatherUiState.DEFAULT_COORDINATES)
+                                    onSaveWeatherCoordinates(WeatherUiState.DEFAULT_COORDINATES)
                                 },
                                 testTag = "settings_weather_city_default"
                             )
@@ -1223,7 +1233,7 @@ private fun PlaybackSettingsPanel(
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Text(
-                                text = "City ID: ${cityIdDraft.ifEmpty { WeatherUiState.DEFAULT_CITY_ID }}",
+                                text = "Coords: ${coordsDraft.ifBlank { WeatherUiState.DEFAULT_COORDINATES }}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextPrimary,
                                 maxLines = 1,
@@ -1232,7 +1242,7 @@ private fun PlaybackSettingsPanel(
                         }
                         AppPillButton(
                             text = "Teclado",
-                            onClick = onOpenCityIdKeyboard,
+                            onClick = onOpenCoordsKeyboard,
                             testTag = "settings_weather_city_kb",
                             modifier = Modifier
                                 .focusRequester(kbRequester)
@@ -1246,7 +1256,11 @@ private fun PlaybackSettingsPanel(
                         AppPillButton(
                             text = "Guardar",
                             isSelected = true,
-                            onClick = { onSaveWeatherCityId(cityIdDraft) },
+                            onClick = {
+                                val clean = WeatherRepository.normalizeCoordinates(coordsDraft)
+                                onCoordsDraftChange(clean)
+                                onSaveWeatherCoordinates(clean)
+                            },
                             testTag = "settings_weather_city_save",
                             modifier = Modifier
                                 .focusRequester(saveRequester)
@@ -1256,10 +1270,10 @@ private fun PlaybackSettingsPanel(
                                 }
                         )
                         AppPillButton(
-                            text = "La Habana",
+                            text = WeatherUiState.DEFAULT_LOCATION_NAME,
                             onClick = {
-                                onCityIdDraftChange(WeatherUiState.DEFAULT_CITY_ID)
-                                onSaveWeatherCityId(WeatherUiState.DEFAULT_CITY_ID)
+                                onCoordsDraftChange(WeatherUiState.DEFAULT_COORDINATES)
+                                onSaveWeatherCoordinates(WeatherUiState.DEFAULT_COORDINATES)
                             },
                             testTag = "settings_weather_city_default",
                             modifier = Modifier
@@ -1275,7 +1289,7 @@ private fun PlaybackSettingsPanel(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TvOnScreenCityIdKeyboardDialog(
+private fun TvOnScreenCoordinatesKeyboardDialog(
     initialValue: String,
     onConfirm: (String) -> Unit,
     onCancel: () -> Unit
@@ -1284,11 +1298,12 @@ private fun TvOnScreenCityIdKeyboardDialog(
     LaunchedEffect(Unit) { confirmFocusRequester.requestFocusReliable() }
 
     var draft by remember(initialValue) {
-        mutableStateOf(initialValue.filter { it.isDigit() })
+        mutableStateOf(WeatherRepository.sanitizeCoordinatesDraft(initialValue))
     }
-    val digits = listOf(
+    val rows = listOf(
         listOf("1", "2", "3", "4", "5"),
-        listOf("6", "7", "8", "9", "0")
+        listOf("6", "7", "8", "9", "0"),
+        listOf(".", "-", ",", " ")
     )
 
     Dialog(
@@ -1317,7 +1332,7 @@ private fun TvOnScreenCityIdKeyboardDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Número de Ciudad OpenWeather (City ID)",
+                    text = "Coordenadas Open-Meteo (latitud, longitud)",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
@@ -1331,27 +1346,35 @@ private fun TvOnScreenCityIdKeyboardDialog(
                         .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
                     Text(
-                        text = draft.ifEmpty { WeatherUiState.DEFAULT_CITY_ID },
+                        text = draft.ifBlank { WeatherUiState.DEFAULT_COORDINATES },
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (draft.isEmpty()) TextMuted else TextPrimary,
+                        color = if (draft.isBlank()) TextMuted else TextPrimary,
                         maxLines = 1
                     )
                 }
 
-                digits.forEach { rowDigits ->
+                rows.forEach { rowKeys ->
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        rowDigits.forEach { digit ->
+                        rowKeys.forEach { keyChar ->
+                            val label = if (keyChar == " ") "Espacio" else keyChar
+                            val tagKey = when (keyChar) {
+                                "." -> "dot"
+                                "-" -> "minus"
+                                "," -> "comma"
+                                " " -> "space"
+                                else -> keyChar
+                            }
                             AppPillButton(
-                                text = digit,
+                                text = label,
                                 onClick = {
-                                    if (draft.length < 12) {
-                                        draft += digit
+                                    if (draft.length < 28) {
+                                        draft += keyChar
                                     }
                                 },
-                                testTag = "city_kb_digit_$digit",
+                                testTag = "coords_kb_key_$tagKey",
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1365,29 +1388,29 @@ private fun TvOnScreenCityIdKeyboardDialog(
                     AppPillButton(
                         text = "Borrar",
                         onClick = { if (draft.isNotEmpty()) draft = draft.dropLast(1) },
-                        testTag = "city_kb_backspace"
+                        testTag = "coords_kb_backspace"
                     )
                     AppPillButton(
                         text = "Limpiar",
                         onClick = { draft = "" },
-                        testTag = "city_kb_clear"
+                        testTag = "coords_kb_clear"
                     )
                     AppPillButton(
-                        text = "La Habana (3553478)",
-                        onClick = { draft = WeatherUiState.DEFAULT_CITY_ID },
-                        testTag = "city_kb_habana"
+                        text = WeatherUiState.DEFAULT_LOCATION_NAME,
+                        onClick = { draft = WeatherUiState.DEFAULT_COORDINATES },
+                        testTag = "coords_kb_default"
                     )
                     AppPillButton(
                         text = "Guardar",
                         isSelected = true,
                         onClick = { onConfirm(draft) },
-                        testTag = "city_kb_confirm",
+                        testTag = "coords_kb_confirm",
                         modifier = Modifier.focusRequester(confirmFocusRequester)
                     )
                     AppPillButton(
                         text = "Cancelar",
                         onClick = onCancel,
-                        testTag = "city_kb_cancel"
+                        testTag = "coords_kb_cancel"
                     )
                 }
             }

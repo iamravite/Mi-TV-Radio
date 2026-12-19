@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -111,6 +113,7 @@ import coil.size.Scale
 import cu.mitvplus.raat.BuildConfig
 import cu.mitvplus.raat.R
 import cu.mitvplus.raat.data.M3uAndCatalogParser
+import cu.mitvplus.raat.data.VodTranslator
 import cu.mitvplus.raat.data.WatchHistoryHelper
 import cu.mitvplus.raat.data.model.EpisodeItem
 import cu.mitvplus.raat.data.model.HomeTab
@@ -254,8 +257,30 @@ fun VodDetailScreen(
         return true
     }
 
-    LaunchedEffect(item.id, focusRestoreNonce) {
-        if (!isMobile) {
+    var imdbFacts by remember(item.id) {
+        mutableStateOf<PosterRescueResolver.ImdbFactsMeta?>(null)
+    }
+    var imdbFactsSettled by remember(item.id) { mutableStateOf(false) }
+
+    val fallbackSeasonForInit = item.seasons.firstOrNull()
+    val rawTitle = item.title
+    val rawSynopsis = item.synopsis.takeIf { it.isNotBlank() } ?: fallbackSeasonForInit?.synopsis.orEmpty()
+
+    var translatedTitle by remember(item.id) { mutableStateOf(VodTranslator.peekCached(rawTitle)) }
+    var translatedSynopsis by remember(item.id) { mutableStateOf(VodTranslator.peekCached(rawSynopsis)) }
+    var translationSettled by remember(item.id) {
+        val titleCached = VodTranslator.peekCached(rawTitle) != null
+        val synopsisCached = VodTranslator.peekCached(rawSynopsis) != null
+        mutableStateOf(!isLoadingDetail && titleCached && synopsisCached)
+    }
+    var backdropPrefetchSettled by remember(item.id) { mutableStateOf(false) }
+    var loaderCapElapsed by remember(item.id) { mutableStateOf(false) }
+    var entryLoaderDismissed by remember(item.id) { mutableStateOf(false) }
+
+    val showDetailEntryLoader = !entryLoaderDismissed && !loaderCapElapsed
+
+    LaunchedEffect(item.id, focusRestoreNonce, showDetailEntryLoader) {
+        if (!isMobile && !showDetailEntryLoader) {
             if (focusRestoreNonce == 0) {
                 runCatching { listState.scrollToItem(0) }
                 if (!requesterFor("detail_preview_box").requestFocusReliable()) {
@@ -350,9 +375,6 @@ fun VodDetailScreen(
         }
     }
 
-    var imdbFacts by remember(item.id) {
-        mutableStateOf<PosterRescueResolver.ImdbFactsMeta?>(null)
-    }
     LaunchedEffect(item.id, item.alias, item.title, item.year) {
         if (imdbFacts?.liveImdbRating == null) {
             val meta = withContext(Dispatchers.IO) {
@@ -364,10 +386,30 @@ fun VodDetailScreen(
                 imdbFacts = meta
             }
         }
+        imdbFactsSettled = true
+    }
+
+    LaunchedEffect(item.id, rawTitle, rawSynopsis, isLoadingDetail) {
+        if (isLoadingDetail) return@LaunchedEffect
+        val cachedTitle = VodTranslator.peekCached(rawTitle)
+        val cachedSynopsis = VodTranslator.peekCached(rawSynopsis)
+        if (cachedTitle != null && cachedSynopsis != null) {
+            translatedTitle = cachedTitle
+            translatedSynopsis = cachedSynopsis
+            translationSettled = true
+            return@LaunchedEffect
+        }
+        val translated = VodTranslator.translateDetail(
+            originalTitle = rawTitle,
+            originalSynopsis = rawSynopsis
+        )
+        translatedTitle = translated.title
+        translatedSynopsis = translated.synopsis
+        translationSettled = true
     }
 
     val fallbackSeason = item.seasons.firstOrNull()
-    val displayTitle = item.title
+    val displayTitle = translatedTitle?.takeIf { it.isNotBlank() } ?: rawTitle
     val displayYear = imdbFacts?.year?.takeIf { it in 1900..2100 }
         ?: item.year.takeIf { it > 1900 }
         ?: fallbackSeason?.year?.takeIf { it > 1900 }
@@ -381,7 +423,7 @@ fun VodDetailScreen(
     val displayDirector = item.director.takeIf { it.isNotBlank() } ?: fallbackSeason?.director.orEmpty()
     val displayGenres = item.genres.takeIf { it.isNotEmpty() } ?: fallbackSeason?.genres.orEmpty()
     val displayCast = item.cast.takeIf { it.isNotEmpty() } ?: fallbackSeason?.cast.orEmpty()
-    val displaySynopsis = item.synopsis.takeIf { it.isNotBlank() } ?: fallbackSeason?.synopsis.orEmpty()
+    val displaySynopsis = translatedSynopsis?.takeIf { it.isNotBlank() } ?: rawSynopsis
     val displayPosterUrl = item.posterUrl.takeIf { it.isNotBlank() } ?: fallbackSeason?.posterUrl.orEmpty()
     val displayBackdropUrl = item.backdropUrl.takeIf { it.isNotBlank() } ?: fallbackSeason?.backdropUrl.orEmpty()
     val displayLandscapeUrl = item.landscapeUrl.takeIf { it.isNotBlank() } ?: fallbackSeason?.landscapeUrl.orEmpty()
@@ -453,6 +495,43 @@ fun VodDetailScreen(
             !PosterRescueResolver.isKnownDeadUrl(raw) &&
             excludedBackdropUrls.none { it.equals(raw, ignoreCase = true) }
         isAliveCatalog || previewArtworkSettled
+    }
+
+    val context = LocalContext.current
+    val targetBackdropForPrefetch = remember(displayBackdropUrl, displayPosterUrl) {
+        displayBackdropUrl.ifBlank { displayPosterUrl }.trim()
+    }
+    LaunchedEffect(item.id, targetBackdropForPrefetch, previewArtworkSettled) {
+        if (targetBackdropForPrefetch.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    Coil.imageLoader(context).execute(
+                        ImageRequest.Builder(context)
+                            .data(targetBackdropForPrefetch)
+                            .build()
+                    )
+                }
+            }
+            backdropPrefetchSettled = true
+        } else if (previewArtworkSettled) {
+            backdropPrefetchSettled = true
+        }
+    }
+
+    LaunchedEffect(item.id) {
+        delay(4200L)
+        loaderCapElapsed = true
+    }
+
+    val allDetailReady = !isLoadingDetail &&
+        imdbFactsSettled &&
+        previewArtworkSettled &&
+        translationSettled &&
+        backdropPrefetchSettled
+    LaunchedEffect(item.id, allDetailReady, loaderCapElapsed) {
+        if (allDetailReady || loaderCapElapsed) {
+            entryLoaderDismissed = true
+        }
     }
 
     val isSeriesContent = item.isSeriesLike || item.seasons.isNotEmpty()
@@ -1217,6 +1296,57 @@ fun VodDetailScreen(
                 onUpdate = onUpdateAudioAndSubtitles,
                 onClose = { showAudioSubsModal = false }
             )
+        }
+
+        AnimatedVisibility(
+            visible = showDetailEntryLoader,
+            enter = EnterTransition.None,
+            exit = fadeOut(animationSpec = tween(durationMillis = 260))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinemaBackground)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .testTag("vod_detail_entry_loader"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (displayBackdropUrl.isNotBlank() || displayPosterUrl.isNotBlank()) {
+                    ResilientMediaImage(
+                        item = displayMediaItem,
+                        preferBackdrop = true,
+                        highResBackdrop = true,
+                        fullscreenBackdrop = true,
+                        shouldLoadImage = true,
+                        excludeRescueUrls = excludedBackdropUrls,
+                        useSecondaryBackdropResolver = true,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(CinemaVoid.copy(alpha = 0.72f))
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    VodArtworkLoader(item = displayMediaItem)
+                    Text(
+                        text = "Cargando ficha…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondary
+                    )
+                }
+            }
         }
     }
 }

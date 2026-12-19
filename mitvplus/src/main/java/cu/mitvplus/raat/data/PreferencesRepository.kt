@@ -19,6 +19,7 @@ import cu.mitvplus.raat.data.model.SubtitleSize
 import cu.mitvplus.raat.data.model.UserPreferencesState
 import cu.mitvplus.raat.data.model.VodTitleAudioSubOverride
 import cu.mitvplus.raat.data.model.WatchHistoryEntry
+import cu.mitvplus.raat.data.WeatherRepository
 import cu.mitvplus.raat.data.WeatherUiState
 import cu.mitvplus.raat.data.youtube.YouTubeChannelSubscription
 import cu.mitvplus.raat.data.youtube.YouTubeDefaultChannels
@@ -72,7 +73,7 @@ class PreferencesRepository(private val context: Context) {
         val YOUTUBE_DEFAULT_SUBS_SEEDED = booleanPreferencesKey("youtube_default_subs_seeded")
         val DNS_MODE = stringPreferencesKey("dns_mode")
         val UNSTABLE_NETWORK_MODE = booleanPreferencesKey("unstable_network_mode")
-        val WEATHER_CITY_ID = stringPreferencesKey("weather_city_id")
+        val WEATHER_COORDINATES = stringPreferencesKey("weather_coordinates")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.appDataStore.data.map { prefs ->
@@ -108,8 +109,10 @@ class PreferencesRepository(private val context: Context) {
             youtubeSubscriptions = ytSubs,
             dnsMode = prefs[Keys.DNS_MODE] ?: "auto",
             unstableNetworkMode = prefs[Keys.UNSTABLE_NETWORK_MODE] ?: false,
-            weatherCityId = prefs[Keys.WEATHER_CITY_ID]?.takeIf { it.isNotBlank() }
-                ?: WeatherUiState.DEFAULT_CITY_ID
+            weatherCoordinates = prefs[Keys.WEATHER_COORDINATES]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { WeatherRepository.normalizeCoordinates(it) }
+                ?: WeatherUiState.DEFAULT_COORDINATES
         )
     }
 
@@ -443,11 +446,10 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun setWeatherCityId(cityId: String) {
-        val clean = cityId.trim().filter { it.isDigit() }
-            .ifEmpty { WeatherUiState.DEFAULT_CITY_ID }
+    suspend fun setWeatherCoordinates(rawCoordinates: String) {
+        val clean = WeatherRepository.normalizeCoordinates(rawCoordinates)
         context.appDataStore.edit { prefs ->
-            prefs[Keys.WEATHER_CITY_ID] = clean
+            prefs[Keys.WEATHER_COORDINATES] = clean
         }
     }
 
